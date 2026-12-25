@@ -1,0 +1,110 @@
+{
+  "schema": "aieyra.mod/1",
+  "id": "aieyra.tool.update_plan",
+  "kind": "tool",
+  "name": "持久计划",
+  "summary": "计划版本、依赖、验收与完整回执",
+  "version": "1.0.2",
+  "publisher": "aieyra",
+  "license": "MIT",
+  "contracts": {
+    "core": "^1.0.0",
+    "tool": "^1.1.0"
+  },
+  "capabilities": [],
+  "clients": [
+    "desktop",
+    "cli"
+  ],
+  "platforms": [
+    "any"
+  ],
+  "dependencies": [],
+  "entrypoints": {
+    "tool": "native.json",
+    "manual": "manual.txt"
+  },
+  "permissions": [],
+  "presentation": {
+    "desktop": {
+      "contract": "1.0.0",
+      "renderer": "aieyra.native-tool",
+      "entry": "presentation/desktop.mjs"
+    },
+    "cli": {
+      "contract": "1.0.0",
+      "renderer": "aieyra.native-text",
+      "entry": "presentation/text/view.go"
+    }
+  },
+  "data": {
+    "schema": 1,
+    "uninstall": "retain"
+  },
+  "files": {
+    "adapter.go": {
+      "sha256": "7fe1f64b9a1707e74155a635cd206c5b2cd8d52b0ae4070779190ad51d911586",
+      "size": 5843
+    },
+    "contract/types.go": {
+      "sha256": "01493167b8e7065e81327239c18815dac3b89a6a255530640094cc0b9bfecf3f",
+      "size": 6793
+    },
+    "definition.go": {
+      "sha256": "e93c55f4819361e00adc6bd53acd9c9502db3176c9b55ffe1295256673265674",
+      "size": 3391
+    },
+    "dependencies.go": {
+      "sha256": "8fe73603f7b69369f05a40f2f91f230d4dce58dfd5ee1fb8ee0c83c48d680a0e",
+      "size": 1463
+    },
+    "manual.txt": {
+      "sha256": "ceac024b526450d75957f2bfaf518e1663acf882ddb59e326903e475025c7178",
+      "size": 3995
+    },
+    "markdown.go": {
+      "sha256": "6fed925ba5e5a43339ab69e7dd14b30e2c71ab5d33bb12fcfb692b500d8c9a5f",
+      "size": 2620
+    },
+    "native.json": {
+      "sha256": "f3010abf086648302c38b5db91cb86cba27d18708019a82c548b92afb5901153",
+      "size": 102
+    },
+    "plan.go": {
+      "sha256": "b718ad5c68b0be0f4345a3b9667e04b2cdba4d1c7b632106cea28d309347fa1c",
+      "size": 17156
+    },
+    "presentation/card.css": {
+      "sha256": "d482e3ae5d1360e0085f0a8973fc5a660ff51a42f3770d0e35dffaaf8fd64fa7",
+      "size": 2477
+    },
+    "presentation/desktop.css": {
+      "sha256": "38eadaf0626fda00d44c309fc400a50803a84e2b490df70b6fab4438a50230dc",
+      "size": 3016
+    },
+    "presentation/desktop.mjs": {
+      "sha256": "e06e1d560fb9f28efb2d8deeb9af5f8798ec9f8f2a1bf705856bbd99fd67c888",
+      "size": 11613
+    },
+    "presentation/model.mjs": {
+      "sha256": "29c8165452ffb7e731df128a7fbb3c4318519383dd9ee19226e7db838353b706",
+      "size": 483
+    },
+    "presentation/text/view.go": {
+      "sha256": "9ab856bd21df7f1037387e2b78532f5d7ca75108ef3385138d30c769dca8b7fd",
+      "size": 1062
+    },
+    "README.md": {
+      "sha256": "1786a85407ccb04480759be4fcf1d24ca49217d746401665f0394ab26713ca00",
+      "size": 1157
+    },
+    "snapshot.go": {
+      "sha256": "f4679b7301b2f8428c8732288f931ae99975abc9e1ac2bdb22bdf33ba2758121",
+      "size": 4862
+    },
+    "types.go": {
+      "sha256": "963316197bf6fff80eb26b47a0c823d3e85b308083df7bc01b764098285ba7b9",
+      "size": 1135
+    }
+  }
+}

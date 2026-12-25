@@ -1,0 +1,49 @@
+/* <AI-CHAIN v1>
+ * Map: CODEMAP.md
+ * Owner: Client/Desktop/ui/AGENTS.md | ring 1
+ * Chains: module-local; query impact before editing
+ * Regions: module initialization / declarations
+ * Impact: python -B scripts/code-atlas.py show Client/Desktop/ui/ui-foundation.css
+ * Rules: follow the linked map and nearest AGENTS; retain semantic/why comments.
+ * </AI-CHAIN>
+ */
+
+@import url('../../../Theme/official/default/ui-foundation.css');
+
+/* Native windows start at 40 × 24 and resize to the measured content.
+   Using their own viewport as a height limit clips every subsequent frame. */
+body .ui-tip-native{max-height:none}
+.ui-tip:has(> .ui-tip-title){padding:9px 12px;border-radius:10px;text-align:start}
+.ui-tip-title{display:grid;gap:3px;grid-template-columns:minmax(0,1fr);max-width:284px;white-space:normal}
+.ui-tip-title strong,.ui-tip-title small{min-width:0;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere}
+.ui-tip-title strong{font-size:13px;font-weight:600;line-height:1.45;color:var(--ui-text)}
+.ui-tip-title small{font-size:11.5px;font-weight:400;line-height:1.45;color:var(--ui-text-2)}
+
+body .ui-tip[data-topbar-tip] {
+ background:var(--ui-topbar-surface);color:var(--ui-text);
+ backdrop-filter:var(--ui-topbar-filter);
+ border:0;border-radius:0 0 var(--ui-radius-menu) var(--ui-radius-menu);
+ box-shadow:var(--ui-topbar-menu-shadow);padding:10px 14px;
+}
+body .ui-tip[data-topbar-tip=menu]{border-radius:var(--ui-radius-menu)}
+/* Settings, titlebar and modal controls keep their hit area while the glyph responds. */
+body button.ui-round-control,body #onboarding button.ui-round-control{
+ --control-size:32px;display:inline-grid;place-items:center;flex:none;box-sizing:border-box;width:var(--control-size);height:var(--control-size);min-height:0;padding:0;
+ border:0;border-radius:50%;color:var(--ui-text);background:color-mix(in srgb,var(--ui-text) 7%,transparent);box-shadow:none;line-height:1;
+}
+body button.ui-round-control>svg,body #onboarding button.ui-round-control>svg{display:block;width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.45;stroke-linecap:round;stroke-linejoin:round}
+body button.ui-round-control:hover:enabled,body #onboarding button.ui-round-control:hover:enabled{background:color-mix(in srgb,var(--ui-text) 14%,transparent)}
+body button.ui-round-control:disabled{opacity:.42}
+body :is(.ui-tabs,.theme-sorts,.ui-pages,.settings-actions,.ui-dialog-actions,.me-foot) button,body .ui-rail-button,body button.ui-round-control,body .theme-like{
+ transition:background-color 150ms ease-out,color 150ms ease-out,box-shadow 150ms ease-out,scale 130ms ease-out,opacity 150ms ease-out;
+}
+@media(prefers-reduced-motion:no-preference){
+ body:not(.reduce-motion) :is(.ui-tabs,.theme-sorts,.ui-pages,.settings-actions,.me-foot,.ui-dialog-actions) button:enabled:active:not([aria-disabled=true]),body:not(.reduce-motion) :is(button.ui-round-control,.ui-rail-button,.theme-like):enabled:active{scale:.96}
+ body:not(.reduce-motion) :is(#minimize-window,#maximize-window,#close-window) svg{transition:scale 120ms ease-out}
+ body:not(.reduce-motion) :is(#minimize-window,#maximize-window,#close-window):active svg{scale:.84}
+}
+body .ui-tip.model-hover{line-height:1.45;padding:13px 15px;max-width:min(360px,calc(100vw - 16px))}
+body .ui-tip-native.model-hover{max-width:360px}
+body .model-hover .mh-head{align-items:baseline;gap:8px}
+body .model-hover .mh-facts{padding-top:7px;border-top:1px solid color-mix(in srgb,currentColor 13%,transparent)}
+

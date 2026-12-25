@@ -1,0 +1,10 @@
+{
+  "schema": "aieyra.context/1",
+  "id": "example.project-context",
+  "name": "Project continuity",
+  "version": "1.0.0",
+  "state_schema": 1,
+  "engine": "structured",
+  "keep_turns": 3,
+  "summary_guidance": "Keep project decisions, corrections, their source and open tasks."
+}

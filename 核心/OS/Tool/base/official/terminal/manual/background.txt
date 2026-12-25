@@ -1,0 +1,1 @@
+Keep this process across normal replies and human waits. Use background=true for a persistent service with ordinary output. Add tty=true when the user needs an interactive window. Keep the returned session_id to wait, read or stop it. The original timeout still applies. Task cancellation, failure and application shutdown stop the process.

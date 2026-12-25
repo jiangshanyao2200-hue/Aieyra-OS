@@ -1,0 +1,502 @@
+{
+  "schema": 1,
+  "dockOrder": [
+    "home",
+    "code",
+    "workspace",
+    "coding",
+    "browser",
+    "contacts",
+    "link",
+    "center",
+    "operations",
+    "servers",
+    "hub",
+    "settings"
+  ],
+  "modules": [
+    {
+      "id": "core",
+      "title": "核心内核",
+      "ring": 0,
+      "roots": [
+        "核心/OS/Agent",
+        "核心/OS/API",
+        "核心/OS/Config",
+        "核心/OS/Contracts",
+        "核心/OS/Halo",
+        "核心/OS/Theme",
+        "核心/OS/Tool",
+        "核心/OS/Program/contract",
+        "核心/OS/Program/runtime"
+      ],
+      "files": [
+        "核心/OS/LICENSE",
+        "核心/OS/Core/platform/config-file.cjs",
+        "核心/OS/Program/official/catalog.cjs",
+        "核心/OS/Program/official/catalog.json",
+        "核心/OS/Program/official/compatibility.json",
+        "核心/OS/Program/official/navigation.mjs"
+      ],
+      "requires": [],
+      "capabilities": [
+        "core.runtime"
+      ],
+      "aidebug": {
+        "prefixes": [
+          "core"
+        ],
+        "exact": [
+          "core.history"
+        ],
+        "zone": "runtime.core"
+      }
+    },
+    {
+      "id": "shell",
+      "title": "桌面外壳",
+      "ring": 1,
+      "roots": [
+        "核心/OS/Client/Desktop/assets",
+        "核心/OS/Client/Desktop/host",
+        "核心/OS/Client/Desktop/renderer",
+        "核心/OS/Client/Desktop/src",
+        "核心/OS/Client/Desktop/ui",
+        "核心/OS/Program/contacts",
+        "中枢/UI"
+      ],
+      "runtimeBundles": [
+        "中枢/依赖/Matrix",
+        "核心/OS/Client/Desktop/node_modules/electron/dist"
+      ],
+      "requires": [
+        "core"
+      ],
+      "capabilities": [
+        "desktop.shell",
+        "runtime.immune"
+      ],
+      "aidebug": {
+        "prefixes": [
+          "desktop",
+          "topbar",
+          "runtime",
+          "ui",
+          "halo",
+          "lib"
+        ],
+        "exact": [
+          "ui.entry",
+          "ui.preview",
+          "ui.surface-menu",
+          "topbar.notices"
+        ],
+        "zone": "runtime.shell"
+      }
+    },
+    {
+      "id": "home",
+      "title": "首页 Eyra",
+      "ring": 2,
+      "roots": [
+        "核心/OS/Program/os"
+      ],
+      "dock": {
+        "id": "home",
+        "title": "Eyra",
+        "tab": "dock-home",
+        "host": "surface",
+        "detachable": false,
+        "summary": [
+          "主对话",
+          "你和用户说话的地方"
+        ]
+      },
+      "requires": [
+        "core",
+        "shell"
+      ],
+      "capabilities": [
+        "home"
+      ],
+      "aidebug": {
+        "prefixes": [
+          "os",
+          "eyra",
+          "matrix"
+        ],
+        "zone": "runtime.chat"
+      }
+    },
+    {
+      "id": "settings",
+      "title": "设置",
+      "ring": 2,
+      "roots": [
+        "核心/OS/Program/settings"
+      ],
+      "dock": {
+        "id": "settings",
+        "title": "设置",
+        "tab": "api-bubble",
+        "host": "surface",
+        "summary": [
+          "设置",
+          "模型、外观、提示词等全部设置",
+          "toolbox 的 system，section=settings"
+        ]
+      },
+      "requires": [
+        "core",
+        "shell"
+      ],
+      "capabilities": [
+        "settings",
+        "program-agent.settings"
+      ],
+      "aidebug": {
+        "prefixes": [
+          "settings",
+          "api"
+        ],
+        "exact": [
+          "ui.halo"
+        ],
+        "zone": "runtime.settings"
+      }
+    },
+    {
+      "id": "contacts",
+      "title": "联系人与群聊",
+      "ring": 2,
+      "roots": [],
+      "files": [
+        "核心/OS/Client/Desktop/ui/contacts-module.mjs",
+        "核心/OS/Program/contacts/contacts-module.mjs",
+        "核心/OS/Client/Desktop/ui/groups.css",
+        "核心/OS/Client/Desktop/ui/conversation-surface.css",
+        "核心/OS/Client/Desktop/ui/conversation-surface.mjs"
+      ],
+      "dock": {
+        "id": "contacts",
+        "title": "联系人",
+        "tab": "dock-contacts",
+        "host": "surface",
+        "summary": [
+          "联系人与群聊",
+          "OS 左上角会话菜单里的联系人和群聊",
+          "用户在会话菜单中打开私聊、编辑资料。委派给 Nova 时沿用 center 工具的 contacts 分区。"
+        ]
+      },
+      "requires": [
+        "core",
+        "shell",
+        "home"
+      ],
+      "capabilities": [
+        "contacts.drawer",
+        "contacts.page",
+        "program-agent.contacts"
+      ],
+      "aidebug": {
+        "prefixes": [
+          "contacts"
+        ],
+        "zone": "runtime.chat"
+      }
+    },
+    {
+      "id": "executor",
+      "title": "Aria · 编程执行者",
+      "ring": 2,
+      "roots": [],
+      "requires": [
+        "core",
+        "shell",
+        "home",
+        "contacts"
+      ],
+      "capabilities": [
+        "executor.view",
+        "program-agent.executor"
+      ],
+      "aidebug": {
+        "prefixes": [
+          "executor"
+        ],
+        "zone": "runtime.chat"
+      }
+    },
+    {
+      "id": "code",
+      "title": "Code · 编程与项目",
+      "ring": 2,
+      "roots": [
+        "核心/OS/Program/code"
+      ],
+      "dock": {
+        "id": "code",
+        "title": "Code",
+        "tab": "dock-code",
+        "host": "surface",
+        "summary": [
+          "Code",
+          "编程项目地图与 Mira 项目会话"
+        ]
+      },
+      "requires": [
+        "core",
+        "shell",
+        "home",
+        "executor",
+        "contacts"
+      ],
+      "capabilities": [
+        "code.canvas",
+        "program-agent.workspace"
+      ],
+      "aidebug": {
+        "prefixes": [
+          "code"
+        ],
+        "zone": "runtime.shell"
+      }
+    },
+    {
+      "id": "workspace",
+      "title": "Workspace · Iris 绘图",
+      "ring": 2,
+      "roots": [
+        "核心/OS/Program/workspace"
+      ],
+      "dock": {
+        "id": "workspace",
+        "title": "Workspace",
+        "tab": "dock-workspace",
+        "host": "surface",
+        "summary": [
+          "Workspace",
+          "Iris 绘图、画布与作品"
+        ]
+      },
+      "requires": [
+        "core",
+        "shell",
+        "home"
+      ],
+      "capabilities": [
+        "workspace.canvas",
+        "workspace.iris"
+      ],
+      "aidebug": {
+        "prefixes": [
+          "workspace"
+        ],
+        "zone": "runtime.shell"
+      }
+    },
+    {
+      "id": "operations",
+      "title": "运营",
+      "ring": 2,
+      "roots": [
+        "核心/OS/Program/operations"
+      ],
+      "requires": [
+        "core",
+        "shell",
+        "home"
+      ],
+      "capabilities": [
+        "operations.canvas",
+        "program-agent.operations"
+      ],
+      "aidebug": {
+        "prefixes": [
+          "operations"
+        ],
+        "zone": "runtime.shell"
+      }
+    },
+    {
+      "id": "official-programs",
+      "title": "官方原生程序",
+      "ring": 2,
+      "roots": [
+        "核心/OS/Program/official"
+      ],
+      "files": [
+        "核心/OS/Client/Desktop/host/browser.cjs",
+        "核心/OS/Client/Desktop/host/browser-bridge.cjs",
+        "核心/OS/Client/Desktop/host/chat-browser.cjs",
+        "核心/OS/Client/Desktop/src/browser-guard-preload.cjs",
+        "核心/OS/Client/Desktop/src/browser-page-preload.cjs",
+        "核心/OS/Client/Desktop/src/browser-runtime.cjs",
+        "核心/OS/Client/Desktop/src/browser-shell-preload.cjs",
+        "核心/OS/Client/Desktop/assets/programs/browser.ico",
+        "核心/OS/Client/Desktop/assets/programs/browser.svg",
+        "核心/OS/Agent/program/prompts/browser.txt",
+        "核心/OS/Client/Desktop/ui/browser.css",
+        "核心/OS/Client/Desktop/ui/browser.mjs"
+      ],
+      "runtimeBundles": [
+        "核心/OS/Client/Desktop/node_modules/ssh2",
+        "核心/OS/Client/Desktop/node_modules/asn1",
+        "核心/OS/Client/Desktop/node_modules/bcrypt-pbkdf",
+        "核心/OS/Client/Desktop/node_modules/safer-buffer",
+        "核心/OS/Client/Desktop/node_modules/tweetnacl",
+        "核心/OS/Client/Desktop/node_modules/socks",
+        "核心/OS/Client/Desktop/node_modules/smart-buffer",
+        "核心/OS/Client/Desktop/node_modules/ip-address"
+      ],
+      "requires": [
+        "core",
+        "shell"
+      ],
+      "capabilities": [
+        "official-programs"
+      ],
+      "aidebug": {
+        "prefixes": [
+          "browser",
+          "coding",
+          "servers"
+        ],
+        "zone": "runtime.shell"
+      }
+    },
+    {
+      "id": "link",
+      "title": "Aieyra Link",
+      "ring": 2,
+      "roots": [],
+      "maintenance": [
+        {
+          "id": "link.search",
+          "version": 1,
+          "entry": "核心/OS/Program/official/link/product/office/web/station-search.mjs",
+          "write": [
+            "station-search.mjs"
+          ],
+          "read": [
+            "index.html",
+            "link.css"
+          ],
+          "checks": [
+            "link.lino",
+            "link.search"
+          ],
+          "host": "核心/OS/AIDEBUG/ui-probe/lino-search.cjs",
+          "data": "none",
+          "activation": "preview-only",
+          "rollback": "discard-candidate"
+        }
+      ],
+      "dock": {
+        "id": "link",
+        "title": "Aieyra Link",
+        "tab": "dock-link",
+        "host": "surface",
+        "summary": [
+          "Link",
+          "协作工位与工单",
+          "工位与共识使用 Link 的 office 分区，调度交给 Eyra"
+        ]
+      },
+      "requires": [
+        "core",
+        "shell",
+        "home",
+        "official-programs"
+      ],
+      "capabilities": [
+        "link.office",
+        "program-agent.link"
+      ],
+      "aidebug": {
+        "prefixes": [
+          "link"
+        ],
+        "zone": "runtime.shell"
+      }
+    },
+    {
+      "id": "development",
+      "title": "研发模式",
+      "ring": 1,
+      "roots": [
+        "核心/OS/Program/development"
+      ],
+      "requires": [
+        "core",
+        "shell"
+      ],
+      "capabilities": [
+        "native-development",
+        "live-reload",
+        "settings-prewarm",
+        "update-integrity",
+        "foreground-demo",
+        "diagnostics"
+      ],
+      "aidebug": {
+        "prefixes": [],
+        "zone": "dev.aidebug"
+      }
+    },
+    {
+      "id": "hub-dev",
+      "title": "研发中枢",
+      "ring": 1,
+      "roots": [
+        "中枢/AIDEBUG",
+        "中枢/Agent",
+        "中枢/Core/editions"
+      ],
+      "files": [
+        "中枢/依赖/acorn.mjs",
+        "中枢/依赖/three.core.min.mjs",
+        "中枢/依赖/three-LICENSE.txt",
+        "中枢/Core/profile.json",
+        "中枢/Core/tools/stage-edition.mjs",
+        "核心/OS/AIDEBUG/desktop-wire.cjs",
+        "核心/OS/AIDEBUG/settings-controls/topbar-material.cjs",
+        "核心/OS/AIDEBUG/ui-probe/link.cjs",
+        "核心/OS/Client/Desktop/ui/hub-window.html",
+        "核心/OS/Client/Desktop/ui/hub-window.mjs"
+      ],
+      "dock": {
+        "id": "hub",
+        "title": "中枢",
+        "tab": "dock-hub",
+        "host": "surface",
+        "summary": [
+          "中枢",
+          "工程地图、更新议程、共创成员与运行感知",
+          "从生长节点查看更新，点选成员查看其议程和文件"
+        ]
+      },
+      "requires": [
+        "core",
+        "shell",
+        "development"
+      ],
+      "capabilities": [
+        "hub.rpc",
+        "hub.map",
+        "program-agent.center",
+        "program-agent.center_lab"
+      ],
+      "aidebug": {
+        "prefixes": [
+          "hub",
+          "domain"
+        ],
+        "exact": [
+          "os.root"
+        ],
+        "zone": "dev.aidebug"
+      }
+    }
+  ]
+}

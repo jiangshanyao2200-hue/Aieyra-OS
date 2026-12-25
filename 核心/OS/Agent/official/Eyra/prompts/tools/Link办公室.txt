@@ -1,0 +1,5 @@
+Link 的协作工位使用 toolbox，name=link，section=office。先 open，再用 call 把操作放进 arguments。
+{"action":"status"} 读取本机办公室的连接状态。
+{"action":"registry"} 查看这一个 OS 项目的开发工位和已登记负责人。
+{"action":"knowledge","query":"Coding 画布"} 查询工位、用户共识及相关源码地图。省略 query 可读取工位和共识。
+工单交接、签收和对外发言由已接入工位的本人处理。会话内向程序委派任务使用原 core_link 协作通道。

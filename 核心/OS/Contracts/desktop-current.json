@@ -1,0 +1,111 @@
+{
+  "schema": "aieyra.desktop-current/1",
+  "historical": "desktop-compatibility.json",
+  "files": {
+    "Desktop/renderer/tips.mjs": {
+      "path": "核心/OS/Client/Desktop/renderer/tips.mjs",
+      "size": 692,
+      "sha256": "00e825674cb2f365b77a4bb40a8d9de795ae8e08a501e6dbf9de0b5572b416c5"
+    },
+    "Desktop/ui/app-shell.css": {
+      "path": "核心/OS/Client/Desktop/ui/app-shell.css",
+      "size": 6527,
+      "sha256": "b9fa204e8993b4c01472588124ad827b87bb7810f525c41d9b67e598a0034f9a"
+    },
+    "Desktop/ui/app-shell.mjs": {
+      "path": "核心/OS/Client/Desktop/ui/app-shell.mjs",
+      "size": 3360,
+      "sha256": "59dffca1ac0a256752b2475ca93f92a4670203d7a0977f97fb3bc17e00ed2cd1"
+    },
+    "Desktop/ui/fonts.css": {
+      "path": "核心/OS/Client/Desktop/ui/fonts.css",
+      "size": 1878,
+      "sha256": "ce1f77b8db2c46763e5a04883b85af2fd1bec128a4c1d0fd3416e40931bd0f5b"
+    },
+    "Desktop/ui/image-crop.css": {
+      "path": "核心/OS/Client/Desktop/ui/image-crop.css",
+      "size": 5463,
+      "sha256": "f52f3b300f4159533295d1c2f04f8c5f6a1d48979054a5d21bf316b223205f41"
+    },
+    "Desktop/ui/image-crop.mjs": {
+      "path": "中枢/UI/image-crop.mjs",
+      "size": 5695,
+      "sha256": "cd2252e66471a0e9cf46d13338fdf3728abaf798c5ea4dc0006ca4a09527ddbc"
+    },
+    "Desktop/ui/markdown.mjs": {
+      "path": "核心/OS/Client/Desktop/ui/markdown.mjs",
+      "size": 523,
+      "sha256": "eb7f7da901cd2d130395b2701e847686c9e6161f560ac2a21181713ca77af443"
+    },
+    "Desktop/ui/terminal-host.mjs": {
+      "path": "核心/OS/Client/Desktop/ui/terminal-host.mjs",
+      "size": 921,
+      "sha256": "ca52241bbdc8e8ff0ca3232b368b67292a6194701e5339d9fa7174cd828833bf"
+    },
+    "Desktop/ui/ui-foundation.css": {
+      "path": "核心/OS/Client/Desktop/ui/ui-foundation.css",
+      "size": 3547,
+      "sha256": "2b2b1c2e49dd1d59947fd6023e055569c4dca45a9a1220f149c333dfb5671a6a"
+    },
+    "Desktop/ui/vendor/codemirror.mjs": {
+      "path": "核心/OS/Client/Desktop/ui/vendor/codemirror.mjs",
+      "size": 614208,
+      "sha256": "d19969746101dee6af5111f84c61fc8abd80529773bb35c85576656b0c155606"
+    },
+    "Desktop/ui/vendor/xterm-fit.mjs": {
+      "path": "核心/OS/Client/Desktop/ui/vendor/xterm-fit.mjs",
+      "size": 1967,
+      "sha256": "2d87e1bddc73be9111de8beee5370c3bb7aac9c94e18e6f245f02ca741ef1769"
+    },
+    "Desktop/ui/vendor/xterm.css": {
+      "path": "核心/OS/Client/Desktop/ui/vendor/xterm.css",
+      "size": 7112,
+      "sha256": "854a7c0fb70e8b1a083c16797ab827299fb18744f5ad34f227b48337e33293c6"
+    },
+    "Desktop/ui/vendor/xterm.mjs": {
+      "path": "核心/OS/Client/Desktop/ui/vendor/xterm.mjs",
+      "size": 344970,
+      "sha256": "b336ec65a086c056d4804b3d4c2347da5663d3f23c3f25be866467bd8857ad59"
+    },
+    "Desktop/ui/tooltip.mjs": {
+      "path": "核心/OS/Client/Desktop/ui/tooltip.mjs",
+      "size": 14905,
+      "sha256": "b2479261c6016e1fc2d167bf4398d0bb5c13190573483d97360c46a3140f4128"
+    },
+    "Desktop/ui/appearance.mjs": {
+      "path": "核心/OS/Client/Desktop/ui/appearance.mjs",
+      "size": 419,
+      "sha256": "98713a4021930868d5f6db95aa667bc4a7cbcf45a7e1ed9da93a19c60cb3f2b1"
+    },
+    "Desktop/ui/motion.mjs": {
+      "path": "核心/OS/Client/Desktop/ui/motion.mjs",
+      "size": 8058,
+      "sha256": "0de7cc6ce7b4ca4d48d515f6b476c35b9115a6fe07a097faba91072b85829e1a"
+    },
+    "Desktop/assets/fonts/inter-variable.woff2": {
+      "path": "核心/OS/Client/Desktop/assets/fonts/inter-variable.woff2",
+      "size": 350460,
+      "sha256": "13b4cddc57045d40b411008e61588c8f81aa0bd72fe884624831a0ff9c4d159a"
+    },
+    "Desktop/assets/fonts/sora-variable.woff2": {
+      "path": "核心/OS/Client/Desktop/assets/fonts/sora-variable.woff2",
+      "size": 49240,
+      "sha256": "0e65a6701cc0d013c8fed9904787fdbf64dd9014c4c0736f7c732eb978a528a7"
+    },
+    "Desktop/assets/fonts/notosanssc-variable.woff2": {
+      "path": "核心/OS/Client/Desktop/assets/fonts/notosanssc-variable.woff2",
+      "size": 7782072,
+      "sha256": "aef8c34277afad81ecd0227138a830263c0caea65b7aea66d1195395f097b55a"
+    },
+    "Desktop/assets/fonts/notoserifsc-variable.woff2": {
+      "path": "核心/OS/Client/Desktop/assets/fonts/notoserifsc-variable.woff2",
+      "size": 11032420,
+      "sha256": "4ee9b0921ec9bd3f8b04587c7bc66c62731045e89d74eec054f37fc7a2d26383"
+    },
+    "Desktop/ui/tidy-range.mjs": {
+      "path": "核心/OS/Client/Desktop/ui/tidy-range.mjs",
+      "size": 5634,
+      "sha256": "1cc3fc7c4591effc11b34fda5abbe82810da610066570b3fc18f8ce046e893c9"
+    }
+  }
+}

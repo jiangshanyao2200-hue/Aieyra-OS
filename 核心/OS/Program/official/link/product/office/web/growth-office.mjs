@@ -1,0 +1,984 @@
+// AI-CHAIN: link.canvas -> hub.growth | Eyra Link 公共工位空间画布：真实工位排布、工位直连沟通、Agent 绑定授权与行级 Diff 审查 | link
+
+import {createStationElement} from './desk-art.mjs';
+import {teamGrid,teamFootprint} from './station-map.mjs';
+
+const stageLabels={open:'可认领',claimed:'已接手',working:'开发中',submitted:'待复核',verified:'已验证',returned:'请修改',merged:'已合并',idle:'待命'};
+const opLabels={reading:'查看源码',editing:'修改源码',testing:'运行验证'};
+
+// A task stage can outlive the work lease. Drive the ring, text and accessible
+// announcement from the same clock, even if the directory revision never changes.
+export function publicDeskStatus(member, now=Date.now()){
+ const known=member.online!=null,online=member.online===true;
+ const end=Number(member.workingUntil);
+ const live=online&&member.working===true&&(member.workingUntil==null||end>now);
+ const state=!known?'sync':!online?'offline':live?'working':member.stage==='submitted'?'waiting':'idle';
+ const presence=!known?'状态未知':online?'在线':'离线';
+ const task=known?(member.activeTaskTitle||member.activeIssueTitle||''):'';
+ const phase=!online?'':live?(opLabels[member.activeOp]||'工作中'):
+  member.stage==='working'?'待命':stageLabels[member.stage]||'';
+ const worker=live||task?phase:'';
+ const progress=live?member.progress||'':'';
+ const label=[member.name,task,presence,worker,progress].filter(Boolean).join('，');
+ return {known,live,state,presence,task,phase,worker,progress,label,expires:live&&Number.isFinite(end)?end:0};
+}
+
+// Keep original line numbers, including CRLF changes. Bound the LCS table
+// to small gaps. For large sections use unique unchanged lines as anchors.
+export function computeLineDiff(beforeText,afterText){
+ const a=String(beforeText??'').split('\n'),b=String(afterText??'').split('\n'),out=[];
+ const same=(i,j)=>out.push({type:'ctx',oldLine:i+1,newLine:j+1,text:a[i]});
+ const del=i=>out.push({type:'del',oldLine:i+1,newLine:null,text:a[i]});
+ const add=j=>out.push({type:'add',oldLine:null,newLine:j+1,text:b[j]});
+ function gap(i,n,j,m){
+  while(i<n&&j<m&&a[i]===b[j])same(i++,j++);
+  const end=n;
+  while(i<n&&j<m&&a[n-1]===b[m-1]){n--;m--;}
+  if(i<n&&j<m&&(n-i)*(m-j)<=120000){
+   const stride=m-j+1,dp=new Uint32Array((n-i+1)*stride);
+   const at=(r,c)=>(r-i)*stride+c-j;
+   for(let x=n-1;x>=i;x--)for(let y=m-1;y>=j;y--){
+    const k=at(x,y);
+    dp[k]=a[x]===b[y]?1+dp[k+stride+1]:Math.max(dp[k+stride],dp[k+1]);
+   }
+   let k=0;
+   while(i<n&&j<m){
+    if(a[i]===b[j]){same(i++,j++);k+=stride+1;}
+    else if(dp[k+stride]>=dp[k+1]){del(i++);k+=stride;}
+    else{add(j++);k++;}
+   }
+  }
+  while(i<n)del(i++);
+  while(j<m)add(j++);
+  while(n<end)same(n++,m++);
+ }
+ const unique=lines=>{
+  const index=new Map();
+  lines.forEach((s,i)=>index.set(s,index.has(s)?-1:i));
+  return index;
+ };
+ const left=unique(a),right=unique(b);
+ let start=0,next=0;
+ for(let i=0;i<a.length;i++){
+  const j=right.get(a[i]);
+  if(left.get(a[i])!==i||j==null||j<next)continue;
+  gap(start,i,next,j);same(i,j);
+  start=i+1;next=j+1;
+ }
+ gap(start,a.length,next,b.length);
+ return out;
+}
+
+const SEAT_PALETTE=['#6be8be','#7ec4ff','#a88bff','#f6c27a','#7adcf2','#8be4a8'];
+const seatAccent=id=>SEAT_PALETTE[Math.abs(Number(id)||0)%SEAT_PALETTE.length];
+
+export function bindGrowthOffice(api,doc=document,{createRoleRing,paintRoleRing,briefs,resized=()=>{},viewport=()=>({width:doc.defaultView.innerWidth}),closeStation,refreshStation}={}){
+ const win=doc.defaultView,area=doc.getElementById('growth-office');
+ if(!area)return;
+ area.innerHTML=`<h2 class="project-zone team-zone">
+  <span>艾拉共创团队</span><button type="button" data-details aria-label="查看共创议程" title="查看议程" hidden>艾拉共创团队</button>
+  </h2>
+  <small role="status"></small><button type="button" data-more hidden>更多工位</button>
+  <div class="gl-layout"><svg class="gl-svg-lines" aria-hidden="true"></svg>
+  <div class="gl-directory" role="list" aria-label="公共工位"></div></div>`;
+ const areaStatus=area.querySelector('small'),moreButton=area.querySelector('[data-more]'),detailsButton=area.querySelector('[data-details]');
+
+ const el=(tag,parent,text,cls='')=>{
+  const node=doc.createElement(tag);if(cls)node.className=cls;
+  if(text!==undefined)node.textContent=String(text);
+  parent.append(node);return node;
+ };
+
+ const panel=el('aside',doc.body);
+ panel.hidden=true;
+ panel.id='growth-details';
+ panel.setAttribute('aria-label','艾拉共创团队');
+ panel.innerHTML=`
+  <header class="gl-topbar">
+   <div class="gl-brand">
+    <svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.7"><path d="m5 15 5-8m4 0 5 8M8 18h8"/><circle cx="12" cy="5" r="2.8"/><circle cx="5" cy="18" r="2.8"/><circle cx="19" cy="18" r="2.8"/></svg>
+    <b>Eyra Link</b>
+    <span class="gl-id"></span>
+   </div>
+   <div class="gl-top">
+    <select aria-label="协作议题"></select>
+   </div>
+   <div class="gl-head-actions">
+    <button type="button" data-room>共创群</button>
+    <button type="button" data-refresh>刷新</button>
+    <button type="button" data-close aria-label="关闭详情">关闭</button>
+   </div>
+  </header>
+  <div class="gl-body">
+    <aside class="gl-seat-popover" role="region" aria-label="工位详情与沟通" hidden></aside>
+
+   <aside class="gl-workbench" aria-label="共创工作台">
+    <div class="gl-main">
+     <div class="gl-tasks"></div>
+     <div class="gl-editor"></div>
+     <div class="gl-grants"></div>
+    </div>
+   </aside>
+  </div>
+  <footer role="status" aria-live="polite"></footer>`;
+
+ const $=selector=>panel.querySelector(selector);
+ const svgLines=area.querySelector('.gl-svg-lines'),list=area.querySelector('.gl-directory');
+ const seatPopover=$('.gl-seat-popover');
+ const select=$('select'),tasks=$('.gl-tasks'),editor=$('.gl-editor'),status=$('footer'),grants=$('.gl-grants');
+
+ let access=0,token=0,seat=0,admin=false,snapshot=null,dirData={seats:[],edges:[],counts:null};
+ let busy=false,dirty=false,pending=null,timer=0,selected=0,active=true,reading=false,offset=0;
+ let draft=null,validating=false,synced=false;
+ const seatsById=new Map(),seatPositions=new Map();
+ let selectedPeerSeat=0,directoryKey='',loaded=40,refreshPeer=null,updateSeat=null;
+ const avatars=new Map();
+ let leaseTimer=0,directoryRead=0,layoutKey="";
+ const visible=()=>!doc.hidden&&active;
+ const selectedIssue=()=>snapshot?.issues.find(item=>item.id===selected);
+ const reveal=()=>{if(selectedPeerSeat)closeStation();panel.hidden=false;};
+ function closeDetails(){panel.hidden=true;draft?.cancelCheck?.();closeSeatPopover();if(validating)void availability();}
+ detailsButton.onclick=reveal;
+ moreButton.onclick=async()=>{
+  if(moreButton.disabled||moreButton.hidden)return;
+  const stamp=token;
+  moreButton.disabled=true;loaded+=40;
+  try{await directory();}
+  catch(e){
+   if(stamp===token){loaded-=40;moreButton.title=e.message;}
+  }finally{if(stamp===token)moreButton.disabled=false;}
+ };
+
+ const send=async(payload,stamp=token)=>{
+  const data=await api?.growth?.(payload);
+  if(stamp!==token)throw Error('工位已经切换');
+  if(!data?.ok)throw Object.assign(Error(data?.error||'暂时无法连接公共工位'),{state:data?.state||(!api?.growth?'local':'offline')});
+  return data;
+ };
+
+ function run(fn){
+  return async()=>{
+   if(busy)return;
+   const stamp=token;
+   busy=true;panel.setAttribute('aria-busy','true');status.textContent='正在核对…';
+   try{await fn();}catch(e){if(stamp===token)status.textContent=e.message;}
+   finally{if(stamp===token){busy=false;panel.removeAttribute('aria-busy');}}
+  };
+ }
+
+ const button=(parent,label,fn,cls='')=>{
+  const node=el('button',parent,label,cls),invoke=run(fn);
+  node.type='button';node.onclick=()=>{if(node.isConnected&&!node.disabled)return invoke();};return node;
+ };
+ const field=(parent,label,max=180,value='',tag='textarea')=>{
+  const wrap=el('label',parent,label,'gl-field'),input=el(tag,wrap);
+  input.value=value;input.maxLength=max;input.required=true;
+  return input;
+ };
+
+ function closeSeatPopover(){
+  refreshPeer=null;updateSeat=null;selectedPeerSeat=0;seatPopover.hidden=true;seatPopover.replaceChildren();
+  $('.gl-body').prepend(seatPopover);
+ }
+
+ function dismiss(){
+  draft=null;synced=false;lockDraft(false);
+  selected=0;offset=0;seat=0;admin=false;snapshot=null;dirData={seats:[],edges:[],counts:null};
+  dirty=false;busy=false;token++;reading=false;pending=null;directoryKey='';loaded=40;panel.hidden=true;
+  win.clearTimeout(timer);win.clearTimeout(leaseTimer);panel.removeAttribute('aria-busy');
+  if(selectedPeerSeat)closeStation();
+  directoryRead++;layoutKey='';moreButton.disabled=false;moreButton.removeAttribute('title');
+  for(const desk of seatsById.values())briefs?.release(desk.querySelector('.seat-brief'));
+  closeSeatPopover();avatars.clear();seatPositions.clear();seatsById.clear();
+  for(const area of [list,svgLines,editor,tasks,select,grants,$('.gl-id'),status])area.replaceChildren();
+ }
+
+ function edit(title){
+  if(dirty)throw Error('请先完成或取消正在编辑的内容');
+  reveal();closeSeatPopover();
+  editor.replaceChildren();dirty=true;select.disabled=true;tasks.inert=true;
+  const heading=el('div',editor,undefined,'gl-row gl-editor-head');el('strong',heading,title);
+  button(heading,'取消',async()=>{clearEditor();await refresh(true);});
+  status.textContent='';
+  $('.gl-main').scrollTop=0;
+ }
+ function clearEditor(){draft=null;dirty=false;select.disabled=false;tasks.inert=false;editor.replaceChildren();}
+
+ async function write(action,data,notice,composer){
+  const stamp=token;
+  const review=action==='review'||action==='merge'?draft:null,evidence=review?.note.value;
+  const payload={action,...data,seat};
+  const key=JSON.stringify(payload);
+  if(pending?.key!==key)pending={key,id:win.crypto.randomUUID()};
+  const result=await send({...payload,request:pending.id});
+  if(stamp!==token)return;
+  pending=null;
+  if(review&&review.note.value!==evidence){
+   review.stop('已收到原单回执，之后编辑的内容没有提交');
+   return;
+  }
+  if(composer&&composer.value!==data.content){
+   status.textContent='原消息已发送，后续编辑的内容未发送';
+   return;
+  }
+  clearEditor();
+  if(result.issue&&!review)selected=result.issue;
+  status.textContent=notice;
+  try{await refresh(true,false);}
+  catch{if(stamp===token)status.textContent=review?'已收到原单回执，当前状态未能读取，请刷新核对':notice+'，目录刷新失败，请刷新核对';}
+ }
+
+ function renderUnifiedDiff(container,pathStr,beforeText,afterText){
+  const diff=computeLineDiff(beforeText,afterText);
+  const adds=diff.filter(l=>l.type==='add').length;
+  const dels=diff.filter(l=>l.type==='del').length;
+  const box=el('div',container,undefined,'gl-diff-box');
+  const head=el('div',box,undefined,'gl-diff-head');
+  el('b',head,pathStr);
+  el('span',head,`+${adds} / -${dels}`,'gl-diff-stat');
+  const lines=el('div',box,undefined,'gl-diff-lines');
+  let idx=0;
+  const more=el('button',lines,'继续查看改动','gl-diff-more');more.type='button';
+  function appendRows(){
+   const frag=doc.createDocumentFragment();
+   let shown=0;
+   for(;idx<diff.length&&shown<220;idx++){
+    const line=diff[idx];
+    if(line.type==='ctx'&&diff.length>24&&!diff.slice(Math.max(0,idx-2),idx+3).some(x=>x.type!=='ctx'))continue;
+    const row=el('div',frag,undefined,'gl-diff-row');row.dataset.type=line.type;
+    el('span',row,line.oldLine??'','gl-ln');
+    el('span',row,line.newLine??'','gl-ln');
+    el('span',row,line.type==='add'?'+':line.type==='del'?'-':' ','gl-sg');
+    el('code',row,line.text.replace(/\r$/,'␍'));
+    shown++;
+   }
+   lines.insertBefore(frag,more);more.hidden=idx>=diff.length;
+  }
+  more.onclick=appendRows;appendRows();
+  return box;
+ }
+
+ // Measure in world pixels. getBoundingClientRect would apply the camera
+ // scale a second time, making a fit change the next layout.
+ const footprint=()=>({width:area.offsetWidth,height:area.offsetHeight});
+ function layout(){
+  if(area.dataset.state!=='live')return footprint();
+  const grid=teamGrid(seatsById.size,viewport());
+  const next=JSON.stringify([grid.cols,grid.span,moreButton.hidden,[...seatsById.keys()],
+    dirData.edges.map(e=>[e.from,e.to,e.kind])]);
+  if(next===layoutKey)return footprint();
+  layoutKey=next;
+  const firstY=132;
+  area.style.width=Math.max(486,grid.span)+'px';
+  area.style.height=(seatsById.size?firstY+teamFootprint.height/2+(grid.rows-1)*grid.pitch:56)+(moreButton.hidden?0:32)+'px';
+  seatPositions.clear();
+  let i=0;
+  for(const [id,desk] of seatsById){
+   const p=grid.point(i++);
+   p.y+=firstY;
+   seatPositions.set(id,p);
+   desk.style.transform='translate('+p.x+'px,'+p.y+'px) translate(-50%,-50%)';
+  }
+  svgLines.replaceChildren();
+  for(const edge of dirData.edges||[]){
+   const a=seatPositions.get(edge.from),b=seatPositions.get(edge.to);
+   if(!a||!b||a===b)continue;
+   const line=doc.createElementNS('http://www.w3.org/2000/svg','path');
+   const mid=(a.x+b.x)/2,y=(a.y+b.y)/2-76;
+   line.setAttribute('d','M'+a.x+' '+(a.y-44)+' Q'+mid+' '+y+' '+b.x+' '+(b.y-44));
+   line.setAttribute('class','gl-edge');line.dataset.kind=edge.kind;svgLines.append(line);
+  }
+  return footprint();
+ }
+ function paintSpatialCanvas(){
+  win.clearTimeout(leaseTimer);
+  const now=Date.now();
+  let nextExpiry=Infinity;
+  const before=area.offsetHeight,oldWidth=area.offsetWidth;
+  const ids=new Set(dirData.seats.map(m=>m.id));
+  for(const [id,desk] of seatsById)if(!ids.has(id)){
+   if(id===selectedPeerSeat)closeStation();
+   briefs?.release(desk.querySelector('.seat-brief'));
+   desk.remove();seatsById.delete(id);
+  }
+  for(const member of dirData.seats){
+   let desk=seatsById.get(member.id);
+   if(!desk){
+    desk=createStationElement(doc);
+    desk.classList.add('gl-desk');desk.dataset.publicSeat='';desk.dataset.seat=member.id;
+    seatsById.set(member.id,desk);list.append(desk);
+    // Public positions are in the same world as local desks but never draggable
+    // into the private roster. The regular detail layer owns focus and resizing.
+    desk.publicDetail={
+     point(){
+      const p=seatPositions.get(member.id);
+      return p&&{x:area.offsetLeft+p.x,y:area.offsetTop+p.y};
+     },
+     mount(pane){
+      if(selectedPeerSeat===member.id){updateSeat?.(desk.member);return;}
+      panel.hidden=true;pane.append(seatPopover);openSeatPopover(desk.member);
+     },
+     release:closeSeatPopover
+    };
+   }
+   desk.member=member;
+   const accent=/^#[a-f0-9]{6}$/i.test(member.appearance?.innerColor)?member.appearance.innerColor:seatAccent(member.id);
+   desk.style.setProperty('--station-accent',accent);
+   const info=publicDeskStatus(member,now);
+   const {live,state:deskState,task,presence}=info;
+   if(info.expires)nextExpiry=Math.min(nextExpiry,info.expires);
+   desk.dataset.online=info.known?String(member.online):'unknown';
+   desk.dataset.state=deskState;
+   const art=desk.querySelector('.art'),a=member.appearance||{};
+   const key=member.id+':'+member.updated;
+   const identity={role:'matrix',name:member.name||'',ring:a.ring||'pulse',effects:a.effects,innerColor:accent};
+   const state=live?'tool':'idle';
+   const toolEffect=({reading:'reader',editing:'editor',testing:'terminal'})[member.activeOp]||'generic';
+   const options={doc,live,history:!live,toolEffect};
+   const sig=JSON.stringify([key,identity,!!member.hasAvatar,state,options.toolEffect,a.size]);
+   // A failed portrait must be retried even when the directory is unchanged.
+   // The existing visible poll owns retries. A new revision replaces the old one.
+   if(desk.missedPhoto?.key!==key)desk.missedPhoto=null;
+   if(art.dataset.sig!==sig||desk.missedPhoto?.at<=now){
+    art.dataset.sig=sig;
+    const emblem=createRoleRing(identity,{...options,state});
+    emblem.classList.add('gl-emblem');
+    emblem.style.setProperty('--station-portrait',Math.max(54,Math.min(92,Math.round(Number(a.size||46)*1.55)))+'px');
+    art.replaceChildren(emblem);
+    if(member.hasAvatar&&!visible())art.dataset.sig='';
+    else if(member.hasAvatar&&!(desk.missedPhoto?.at>now)){
+     desk.missedPhoto=null;
+     if(!avatars.has(key)){
+      if(avatars.size>=160)avatars.delete(avatars.keys().next().value);
+      avatars.set(key,send({action:'avatar',seat:member.id}).catch(()=>null));
+     }
+     avatars.get(key).then(val=>{
+      if(!art.isConnected||art.dataset.sig!==sig||!emblem.isConnected)return;
+      if(!/^data:image\/(png|jpeg|webp);base64,/.test(val?.avatar)){avatars.delete(key);desk.missedPhoto={key,at:Date.now()+30000};return;}
+      paintRoleRing(emblem,{...identity,avatar:val.avatar},state,doc,options);
+     });
+    }
+   }
+   desk.querySelector('.name span').textContent=member.name||'';
+   desk.querySelector('.name small').textContent='';
+   const brief=desk.querySelector('.seat-brief');
+   if(briefs)briefs.set(brief,task);
+   else brief.textContent=task;
+   desk.querySelector('.seat-state-label').textContent=presence;
+   desk.querySelector('.seat-worker').textContent=info.worker;
+   desk.setAttribute('aria-label',info.label);
+  }
+  if(visible()&&Number.isFinite(nextExpiry)){
+   leaseTimer=win.setTimeout(paintSpatialCanvas,Math.max(1,Math.min(2147483647,nextExpiry-Date.now())));
+  }
+  layout();
+  if(before!==area.offsetHeight||oldWidth!==area.offsetWidth)resized();
+  if(selectedPeerSeat){updateSeat?.(seatsById.get(selectedPeerSeat)?.member);refreshStation();}
+ }
+
+ function openSeatPopover(member){
+  selectedPeerSeat=member.id;
+  seatPopover.hidden=false;seatPopover.replaceChildren();
+  const isSelf=member.id===seat;
+  const head=el('header',seatPopover,undefined,'gl-pop-head');
+  const title=el('div',head);
+  const name=el('b',title),presence=el('small',title);
+  const closeBtn=el('button',head,'×','gl-pop-close');closeBtn.type='button';closeBtn.setAttribute('aria-label','关闭工位详情');
+  closeBtn.onclick=()=>closeStation();
+  const notice=el('small',seatPopover,'','gl-seat-notice');
+  notice.setAttribute('role','status');
+
+  const body=el('div',seatPopover,undefined,'gl-pop-body');
+  const bio=el('p',body,'','gl-pop-bio'),task=el('div',body,undefined,'gl-pop-task');
+  // Polling updates only the public fields. Leave the conversation, draft and focus in place.
+  updateSeat=next=>{
+   if(!next||next.id!==selectedPeerSeat)return;
+   member=next;
+   const info=publicDeskStatus(member),known=info.known;
+   name.textContent=member.name;
+   presence.textContent=[info.presence,info.phase].filter(Boolean).join(' · ');
+   bio.hidden=!member.bio;bio.textContent=member.bio||'';
+   task.hidden=!info.task;task.replaceChildren();
+   if(!task.hidden){
+    task.setAttribute('aria-label',member.activeIssueTitle?'当前议题':'当前任务');
+    el('strong',task,member.activeIssueTitle||info.task);
+    if(member.activeIssueTitle&&member.activeTaskTitle)el('span',task,member.activeTaskTitle);
+    if(info.progress)el('p',task,info.progress);
+   }
+   const field=body.querySelector('.gl-peer-form input');
+   if(field)field.placeholder='向 '+member.name+' 的工位发消息或邀请协作…';
+  };
+  updateSeat(member);
+  // Both seats show the same public work record. Joining and authorising
+  // an agent belong to the team agenda, never to a member's portrait.
+  if(isSelf)return;
+
+  // Direct Workstation-to-Workstation Communication!
+  el('h4',body,'工位直连沟通');
+  const thread=el('div',body,undefined,'gl-peer-thread');
+  el('small',thread,'正在读取工位对话…');
+  const form=el('form',body,undefined,'gl-peer-form');
+  const input=el('input',form);input.maxLength=600;input.placeholder=`向 ${member.name} 的工位发消息或邀请协作…`;
+  const rowBtns=el('div',form,undefined,'gl-row');
+  const inviteCheck=el('label',rowBtns,undefined,'gl-check');
+  const cb=el('input',inviteCheck);cb.type='checkbox';
+  el('span',inviteCheck,'附带当前议题协作邀请');
+  const sendBtn=el('button',rowBtns,'发送','gl-primary');sendBtn.type='submit';
+
+  let peerRead=0,history=null,pendingChat=null;
+  async function loadPeer(){
+   const tick=++peerRead,stamp=token;
+   try{
+    const data=await send({action:'peers',peer:member.id});
+    if(tick!==peerRead||refreshPeer!==loadPeer||!visible())return;
+    if(notice.dataset.retry){notice.textContent='';delete notice.dataset.retry;}
+    const next=data.messages.map(m=>JSON.stringify(m));
+    if(history?.length===next.length&&next.every((key,i)=>key===history[i]))return;
+    const selection=doc.getSelection();
+    const reading=selection&&!selection.isCollapsed&&thread.contains(selection.anchorNode);
+    const follow=!history||!reading&&thread.scrollHeight-thread.clientHeight-thread.scrollTop<=12;
+    const top=thread.scrollTop;
+    // Keep the original text nodes while new messages arrive or the oldest ones expire.
+    const start=history?.indexOf(next[0])??-1;
+    let keep=0;
+    if(start>=0){
+     while(keep<next.length&&history[start+keep]===next[keep])keep++;
+     for(let i=0;i<start;i++)thread.firstElementChild.remove();
+    }
+    while(thread.childElementCount>keep)thread.lastElementChild.remove();
+    history=next;
+    if(!next.length){el('small',thread,'暂无直连消息，发一句开启工位协作吧。');return;}
+    for(const m of data.messages.slice(keep)){
+     const item=el('div',thread,undefined,'gl-peer-msg');
+     item.dataset.mine=String(m.from_seat===seat);
+     el('small',item,(m.from_seat===seat?'我的工位':m.fromName)+(m.kind==='invite'?' · 协作邀请':'')+' · '+new Date(m.at).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'}));
+     el('p',item,m.content,'chat-text');
+    }
+    thread.scrollTop=follow?thread.scrollHeight:top;
+   }catch(e){
+    if(stamp===token&&tick===peerRead&&refreshPeer===loadPeer){notice.dataset.retry='true';notice.textContent=e.message;}
+   }
+  }
+
+  form.onsubmit=async ev=>{
+   ev.preventDefault();
+   const stamp=token,text=input.value.trim();if(validating||!text||sendBtn.disabled||refreshPeer!==loadPeer)return;
+   const payload={action:'peer_send',seat,to:member.id,kind:cb.checked?'invite':'chat',issue:selected||undefined,content:text};
+   const key=JSON.stringify(payload);
+   if(pendingChat?.key!==key)pendingChat={key,request:win.crypto.randomUUID()};
+   sendBtn.disabled=input.readOnly=cb.disabled=true;
+   delete notice.dataset.retry;
+   try{
+    await send({...payload,request:pendingChat.request});
+    if(refreshPeer!==loadPeer)return;
+    pendingChat=null;input.value='';cb.checked=false;
+    notice.textContent='已发送';
+    await loadPeer();
+   }catch(e){if(stamp===token&&refreshPeer===loadPeer)notice.textContent=e.message;}
+   finally{sendBtn.disabled=input.readOnly=cb.disabled=false;}
+  };
+  refreshPeer=loadPeer;void loadPeer();
+ }
+
+ async function directory(){
+  const stamp=token,read=++directoryRead,seats=[];
+  let data;
+  do{
+   data=await send({action:'directory',after:seats.at(-1)?.id||0},stamp);
+   if(read!==directoryRead)return;
+   if(seat&&seat!==data.seat){void availability();throw Error('工位已切换');}
+   seats.push(...(data.seats||[]));
+  }while(data.more&&data.seats?.length&&seats.length<loaded);
+  moreButton.hidden=!data.more;moreButton.removeAttribute('title');
+  dirData={seats,edges:data.edges||[],counts:data.counts};
+  const key=JSON.stringify([seat,seats,moreButton.hidden,dirData.edges.map(({from,to,kind})=>[from,to,kind])]);
+  areaStatus.textContent=seats.length?'':'暂无公共工位';
+  areaStatus.hidden=!!seats.length;
+  if(seat!==data.seat)return;
+  synced=Array.isArray(data.seats);
+  const me=seats.find(m=>m.id===seat);
+  if(snapshot&&me&&snapshot.joined!==me.joined){snapshot.joined=me.joined;paint();}
+  if(key===directoryKey&&(!visible()||!seats.some(m=>seatsById.get(m.id)?.missedPhoto?.at<=Date.now())))return;
+  directoryKey=key;
+  paintSpatialCanvas();
+ }
+
+ async function authorizations(){
+  const data=await send({action:'grants'});
+  grants.replaceChildren();
+  if(!data.grants.length)return;
+  el('h4',grants,'已授权接入本工位的 Agent');
+  for(const g of data.grants){
+   const group=el('div',grants,undefined,'gl-access');
+   el('small',group,(g.voice==='eyra'?'我的 Eyra':'外部 Agent')+(g.issue?' · 议题 #'+g.issue:' · 仅提案')+' · '+new Date(g.expires).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'})+' 到期');
+   button(group,'撤销',()=>write('revoke',{grant:g.id},'Agent 授权已立即撤销'));
+  }
+ }
+
+ async function refresh(full=false,say=true){
+  let data;
+  try{data=await send({action:'agenda',issue:selected||undefined,offset,seq:full?undefined:snapshot?.seq,validUntil:snapshot?.validUntil});}
+  catch(e){
+   if(e.state&&(!snapshot||['signedOut','disabled','local'].includes(e.state))){
+    if(snapshot){clearEditor();dismiss();}
+    showState(e.state);
+    return;
+   }
+   throw e;
+  }
+  showState('live');
+  if(snapshot&&seat!==data.seat){void availability();return;}
+  if(data.unchanged){await directory();return;}
+  if(dirty){if(snapshot?.seq!==data.seq)status.textContent='议题有新进展，正在编辑的内容已保留，提交时将复核修订号。';return;}
+  present(data);
+  await Promise.all([directory(),authorizations()]);
+  if(say)status.textContent='';
+ }
+
+ function present(data){
+  snapshot=data;seat=data.seat;admin=data.admin;selected=selectedIssue()?.id||data.issues[0]?.id||0;
+  $('.gl-id').textContent=admin?'开发者':'';
+  select.replaceChildren();
+  for(const item of data.issues)el('option',select,'#'+item.id+'　'+item.title).value=item.id;
+  select.value=selected;select.hidden=!selected;
+  paint();
+ }
+
+ function ask(title,label,commit){
+  edit(title);const input=field(editor,label,160);
+  button(editor,'提交',()=>commit(input.value.trim()),'gl-primary');input.focus();
+ }
+
+ function openGrantEditor(item){
+  edit('绑定 Agent 到当前公共工位');
+  el('p',editor,item.id===0?'提案授权只允许递交草案和取回中枢审核结论。不得读取源码、提交改动或代为合并。有效期 1 小时。':'只有接入你当前公共工位（#'+seat+'）的 Eyra 或外部 Agent 才能读取本议题源码、向同伴工位沟通并提交候选改动。授权有效期 1 小时，退出账号或撤销后立即失效。','gl-hint');
+  const row=el('div',editor,undefined,'gl-row');
+  for(const [voice,label] of [['eyra','复制给我的 Eyra'],['agent','复制给外部 Agent']]){
+   button(row,label,()=>write('copyGrant',{issue:item.id,voice},'工位接入凭证已复制到剪贴板，请交给受信任的 Agent'),'gl-primary');
+  }
+ }
+
+ function sameTask({ref,task},item){
+  const next=item?.tasks?.find(t=>t.id===ref.task);
+  return ref.issue===selected&&ref.revision===item?.revision&&next&&next.seat===task.seat&&
+   next.stage===task.stage&&next.change===task.change&&next.digest===task.digest;
+ }
+
+ function sameCandidate(candidate,t,ref){
+  return t.digest&&candidate?.digest===t.digest&&
+   (candidate.id===undefined||candidate.id===t.change)&&(candidate.issue===undefined||candidate.issue===ref.issue)&&
+   (candidate.task===undefined||candidate.task===t.id)&&(candidate.seat===undefined||candidate.seat===t.seat)&&
+   (candidate.state===undefined||candidate.state===t.stage);
+ }
+
+ async function review(t,scope){
+  const {candidate}=await send({action:'inspect',change:t.change});
+  if(!sameCandidate(candidate,t,scope))throw Error('候选已变化，请刷新');
+  edit('独立复核 · 变更 #'+t.change);
+  el('small',editor,'提交工位 #'+t.seat+' · 候选摘要 '+t.digest.slice(0,16));
+  const verdict=candidate.nova&&el('p',editor,'中枢核验 · '+candidate.nova.reason,'gl-review-note');
+  if(candidate.assessment){
+   el('b',editor,candidate.branch);
+   for(const [key,label] of Object.entries({acceptance:'验收条件',reason:'实现依据',evidence:'复验',risks:'剩余风险'})){
+    el('p',editor,label+' · '+candidate.assessment[key],'gl-hint');
+   }
+  }
+  for(const part of candidate.patch){
+   renderUnifiedDiff(editor,part.path,part.original,part.content);
+   const toggle=el('details',editor,undefined,'gl-compare-details');
+   el('summary',toggle,'展开完整基线与候选原文');
+   const pair=el('div',toggle,undefined,'gl-compare');
+   for(const [title,content] of [['当前基线',part.original],['候选内容',part.content]]){
+    const block=el('div',pair);el('small',block,title);el('pre',block,content);
+   }
+  }
+  el('p',editor,'请在独立沙盒复验候选改动。提交材料仅作文本保存，绝不在服务端自动执行。','gl-hint');
+  const ref={...scope,change:t.change,digest:t.digest};
+  const note=field(editor,'复核依据或退回原因',240,t.review||'');
+  if(t.seat===seat){status.textContent='本人提交不可自审自合，请由另一位开发者复核';return;}
+  let checkId=0,checking=false;
+  const current=draft={ref,task:t,note,verdict:candidate.nova?.state,stop,check,cancelCheck(){
+   checkId++;
+   if(checking)status.textContent='核对已中断，请重新确认';
+   checking=false;
+  }};
+  const actions=el('div',editor,undefined,'gl-row');
+  function stop(reason){
+   current.stale=reason+'。请复制复核依据后取消并重新查看';
+   status.textContent=current.stale;
+   if(actions.contains(doc.activeElement))note.focus({preventScroll:true});
+   for(const control of actions.children)control.disabled=true;
+  }
+  // Inspect may still return a historical change. Read the selected issue last,
+  // without a cached sequence, before assigning a request ID or retrying one.
+  async function check(kind){
+   if(current!==draft||panel.hidden||current.stale)return;
+   const id=++checkId,stamp=token;
+   const active=()=>stamp===token&&id===checkId&&current===draft&&!current.stale;
+   checking=kind!=='poll';
+   try{
+    const inspect=kind==='submit'||kind==='verdict';
+    const detail=inspect&&await send({action:'inspect',change:ref.change},stamp);
+    if(!active())return;
+    if(detail&&detail.seat!==undefined&&detail.seat!==seat){void availability();return;}
+    const data=await send({action:'agenda',issue:ref.issue,offset},stamp);
+    if(!active())return;
+    if(!Number.isSafeInteger(data.seat)||data.seat<1)throw Error('未读到当前工位，请稍后重试');
+    if(data.seat!==seat){void availability();return;}
+    if(data.unchanged||!Array.isArray(data.issues))throw Error('未读到当前议题，请稍后重试');
+    const item=data.issues.find(i=>i.id===ref.issue);
+    if(item?.phase==='withdrawn')return stop('议题已撤回');
+    if(item?.phase==='published'||item?.phase==='merged')return stop('议题已结束');
+    if(data.admin!==true||data.canMerge!==snapshot.canMerge||
+       data.joined!==undefined&&data.joined!==snapshot.joined||
+       detail&&(detail.admin===false||detail.canMerge!==undefined&&detail.canMerge!==snapshot.canMerge))
+     return stop('工位权限已变化');
+    if(!Number.isSafeInteger(ref.revision)||!sameTask(current,item)||item.phase!==selectedIssue()?.phase)
+     return stop('议题修订、任务或候选已变化');
+    if(!detail)return true;
+    if(!detail.candidate?.digest)throw Error('未读到当前候选，请稍后重试');
+    if(!sameCandidate(detail.candidate,t,ref)){
+     if(kind!=='verdict')return stop('候选已变化');
+     reject.disabled=true;
+     throw Error('候选已变化，请复制复核依据后取消并重新查看');
+    }
+    const verdict=detail.candidate.nova?.state;
+    if(!verdict)throw Error('暂未收到中枢结论，请稍后重试');
+    if(kind==='verdict')return current.updateVerdict(detail.candidate);
+    if(verdict!==current.verdict)return stop('中枢结论已变化');
+    return true;
+   }catch(e){
+    if(!active())return;
+    if(['disabled','signedOut','local'].includes(e.state)){void availability();return;}
+    throw e;
+   }finally{if(id===checkId)checking=false;}
+  }
+  async function submit(action,pass){
+   const stamp=token,evidence=note.value;
+   if(!await check('submit')||stamp!==token||draft!==current||panel.hidden||current.stale)return;
+   if(note.value!==evidence)throw Error('复核依据已编辑，请确认后再提交');
+   if(pass!==false&&current.verdict!=='approved')return stop('中枢尚未通过');
+   // The same request can return an earlier receipt even after withdrawal.
+   if(action==='merge')return write('merge',ref,'已收到合并回执，当前进度见议程');
+   return write('review',{...ref,pass,evidence},'已收到复核回执，当前进度见议程');
+  }
+  const reject=button(actions,'退回修改',()=>submit('review',false));
+  function allowApproval(){
+   if(t.stage==='verified'){
+    if(snapshot.canMerge)button(actions,'合并已复核的版本',()=>submit('merge'),'gl-primary');
+   }else{
+    button(actions,'确认复验通过',()=>submit('review',true),'gl-primary');
+   }
+  }
+  if(candidate.nova?.state==='approved')allowApproval();
+  if(candidate.nova?.state==='pending'){
+   // Keep the same draft and diff open while the verdict is in flight.
+   const retry=button(actions,'刷新中枢结论',()=>check('verdict'));
+   function updateVerdict(next){
+    reject.disabled=false;
+    current.verdict=next.nova.state;
+    verdict.textContent='中枢核验 · '+next.nova.reason;
+    status.textContent='中枢结论已刷新，复核依据已保留';
+    if(next.nova.state==='pending')return;
+    retry.remove();
+    if(next.nova.state==='approved')allowApproval();
+   }
+   draft.updateVerdict=updateVerdict;
+  }
+ }
+
+ async function discuss(item){
+  const data=await send({action:'room'});
+  edit(item?'工位讨论 · 同步到 Eyra 共创群':'Eyra 共创群');
+  const earlier=data.more?el('button',editor,'查看更早消息'):null;
+  const channel=el('section',editor,undefined,'gl-discussion');
+  let cursor,empty;
+  function prepend(page){
+   const rows=page.messages,next=rows[0]?.id;
+   if((page.more||cursor&&rows.length)&&(!Number.isSafeInteger(next)||next<1||cursor&&next>=cursor))throw Error('未能读取更早消息');
+   const anchor=channel.querySelector('article'),y=anchor?.getBoundingClientRect().top;
+   const fragment=doc.createDocumentFragment();
+   for(const msg of rows){
+    if(item&&msg.issue!==item.id)continue;
+    const post=el('article',fragment);
+    el('small',post,msg.name||'Aieyra OS');
+    el('p',post,msg.content,'chat-text');
+   }
+   empty?.remove();
+   channel.insertBefore(fragment,anchor);
+   if(!channel.childElementCount)empty=el('small',channel,page.more?'本页没有此议题的消息，可继续查看更早消息':'暂无讨论消息');
+   if(anchor)channel.scrollTop+=anchor.getBoundingClientRect().top-y;
+   cursor=page.more?next:null;
+  }
+  prepend(data);
+  if(earlier){
+   earlier.type='button';
+   earlier.onmousedown=e=>{
+    const range=doc.getSelection();
+    if(e.button===0&&range&&!range.isCollapsed&&channel.contains(range.anchorNode)&&channel.contains(range.focusNode))e.preventDefault();
+   };
+   earlier.onclick=async()=>{
+    if(!cursor||busy||earlier.disabled)return;
+    earlier.disabled=true;
+    const stamp=token;
+    try{
+     const page=await send({action:'room',before:cursor});
+     if(!earlier.isConnected||panel.hidden||stamp!==token)return;
+     if(page.seat!==undefined&&page.seat!==seat)return availability();
+     prepend(page);
+     earlier.textContent=cursor?'查看更早消息':'已到最早一页';
+    }catch{
+     if(stamp===token&&earlier.isConnected)earlier.textContent='读取失败，重试更早消息';
+    }finally{earlier.disabled=!cursor;}
+   };
+  }
+  draft={discussion:item?.id??null};
+  const text=field(editor,'发送消息',1800);
+  button(editor,'发送',()=>write('discuss',{...(item?{issue:item.id}:{}),content:text.value},'已同步发送到 Eyra 共创群',text),'gl-primary');
+  channel.scrollTop=channel.scrollHeight;
+  text.focus();
+ }
+ $('[data-room]').onclick=run(()=>discuss());
+
+ function paint(){
+  tasks.replaceChildren();
+  const item=selectedIssue();
+  if(typeof snapshot.joined==='boolean'){
+   const participating=snapshot.joined;
+   button(tasks,participating?'退出共创开发':'加入共创开发',()=>write('join',{joined:!participating},participating?'已退出共创工程师名单':'已加入 Aieyra OS 共创开发'));
+  }
+  if(offset||snapshot.more){
+   const pages=el('div',tasks,undefined,'gl-row');
+   const turn=step=>{selected=0;offset+=step;return refresh(true);};
+   if(offset)button(pages,'上一组',()=>turn(-12));
+   if(snapshot.more)button(pages,'更早议题',()=>turn(12));
+  }
+  if(!item){
+   el('p',tasks,'暂无进行中的共创议题');
+   if(snapshot.canPropose)button(tasks,'接入提案 Agent',()=>openGrantEditor({id:0}));
+   return;
+  }
+
+  const intro=el('div',tasks,undefined,'gl-issue-intro');
+  el('p',intro,item.summary);
+  el('small',intro,'验收标准：'+item.acceptance);
+  if(item.adoptedFeedback?.length){
+   const fbs=el('div',intro,undefined,'gl-fb-chips');
+   for(const fb of item.adoptedFeedback){
+    el('span',fbs,`已采纳反馈 #${fb.id}：${fb.content.slice(0,28)}${fb.content.length>28?'…':''}`);
+   }
+  }
+
+  const scope={issue:item.id,revision:item.revision};
+  const ended=['published','withdrawn'].includes(item.phase);
+  for(const t of item.tasks){
+   const group=el('div',tasks,undefined,'gl-task');group.dataset.stage=t.stage;
+   const line=el('div',group,undefined,'gl-row');
+   el('b',line,t.title);
+   const who=item.participants.find(u=>u.id===t.seat);
+   el('span',line,(stageLabels[t.stage]||t.stage)+(t.seat?` · ${who?.name||'工位 '+t.seat}`:''),'gl-stage-tag');
+   for(const path of t.paths)el('small',group,path,'gl-path');
+   if(t.progress)el('p',group,t.progress);
+   if(t.review)el('p',group,'复核：'+t.review,'gl-review-note');
+   if(ended||t.stage==='merged')continue;
+   const buttons=el('div',group,undefined,'gl-row gl-task-actions'),ref={...scope,task:t.id};
+   if(!t.seat){
+    button(buttons,'认领任务',()=>write('claim',ref,'已认领任务，中枢地图已同步'),'gl-primary');
+   }else if(['submitted','verified'].includes(t.stage)){
+    if(admin)button(buttons,'查看改动',()=>review(t,ref),'gl-primary');
+   }else if(t.seat===seat){
+    button(buttons,'报告进展',()=>{
+     edit('报告实时进展 · '+t.title);
+     draft={ref,task:t};
+     const opSel=field(editor,'当前动作（实时同步中枢地图高亮）',32,'editing','select');
+     for(const [val,lbl] of [['editing','正在修改源码'],['testing','正在运行验证'],['reading','正在查看源码']]){
+      el('option',opSel,lbl).value=val;
+     }
+     const content=field(editor,'当前进展简报',160,t.progress||'');
+     button(editor,'提交进展',()=>write('work',{...ref,op:opSel.value,files:t.paths,content:content.value.trim()},'进展已同步至公共工位与中枢地图'),'gl-primary');
+     content.focus();
+    });
+    button(buttons,'接入提交 Agent',()=>openGrantEditor(item),'gl-primary');
+    button(buttons,'交还任务',()=>write('leave',ref,'任务已交还'));
+   }
+  }
+  if(ended){el('p',tasks,item.reason||'已发布 '+item.release?.version);return;}
+
+  const buttons=el('div',tasks,undefined,'gl-row gl-issue-actions');
+  button(buttons,'工位讨论',()=>discuss(item));
+  if(snapshot.canPropose)button(buttons,'接入提案 Agent',()=>openGrantEditor({id:0}));
+  button(buttons,'授权 Agent',()=>openGrantEditor(item));
+  if(admin){
+   button(buttons,item.pinned?'取消置顶':'置顶',()=>write('pin',{...scope,enabled:!item.pinned},'议题顺序已更新'));
+   button(buttons,'采纳反馈',async()=>{
+    const data=await send({action:'inbox'});edit('评估与采纳用户反馈');
+    const choices=data.feedback.filter(f=>!item.origins.includes(f.id));
+    if(!choices.length)el('p',editor,'暂无待处理反馈');
+    for(const f of choices){
+     const card=el('div',editor,undefined,'gl-fb-pick');
+     el('p',card,`#${f.id} · ${f.authorName||'用户'}：${f.content}`);
+     const row=el('div',card,undefined,'gl-row');
+     button(row,'纳入本议题',()=>write('adopt',{...scope,feedback:[f.id]},'反馈已纳入本议题'),'gl-primary');
+     button(row,'暂缓',()=>write('triage',{feedback:f.id,status:'deferred',note:'安排在后续周期评估'},'已标记暂缓'));
+    }
+   });
+   if(!item.tasks.some(t=>t.stage==='merged'))button(buttons,'撤回议题',()=>ask('撤回议题','撤回原因',reason=>write('withdraw',{...scope,reason},'议题已撤回')));
+  }
+ }
+
+ function syncNotice(message){
+  const notice=status.querySelector('.gl-sync-error');
+  if(notice?.textContent!==message){
+   notice?.remove();
+   if(message&&status.textContent!==message)el('div',status,message,'gl-sync-error');
+  }
+ }
+
+ function schedule(){
+  win.clearTimeout(timer);
+  if(!visible()||['signedOut','disabled','local'].includes(area.dataset.state))return;
+  timer=win.setTimeout(async()=>{
+   const stamp=token;
+   if(visible()&&!busy&&!reading){
+    reading=true;
+    try{
+     let reviewError;
+     if(dirty){
+      await directory();
+      // Losing the issue read does not undo a successful directory observation.
+      if(!busy&&!panel.hidden&&stamp===token){
+       try{await draft?.check?.('poll');}catch(e){reviewError=e.message;}
+      }
+     }else await refresh(!snapshot,false);
+     // A newer action can report the same error. Clear only the poll's own notice.
+     if(stamp===token&&area.dataset.state==='live')syncNotice(reviewError);
+     if(stamp===token&&visible())await refreshPeer?.();
+    }catch(e){
+     if(stamp===token){
+      synced=false;
+      if(['disabled','signedOut','local'].includes(e.state)){clearEditor();dismiss();showState(e.state);return;}
+      if(dirData.seats.length){
+       directoryKey='';
+       dirData.seats=dirData.seats.map(m=>({...m,online:null,working:false}));
+       dirData.edges=[];paintSpatialCanvas();
+      }else showState('offline');
+      syncNotice(e.message);
+     }
+    }
+    finally{if(stamp===token)reading=false;}
+   }
+   if(stamp===token)schedule();
+  },4000);
+ }
+
+ select.onchange=()=>{selected=Number(select.value);paint();};
+ $('[data-close]').onclick=closeDetails;
+ // While the draft is hidden, keep its keyboard path on the notice and Close.
+ let confirmation=null;
+ function cycleConfirmation(e){
+  if(!confirmation||e.key!=='Tab'||e.isComposing||e.altKey||e.ctrlKey||e.metaKey)return;
+  const {notice,close}=confirmation;
+  if(e.target!==notice&&e.target!==close)return;
+  e.preventDefault();
+  (e.target===notice?close:notice).focus({preventScroll:true});
+ }
+ panel.addEventListener('keydown',cycleConfirmation);
+ seatPopover.addEventListener('keydown',cycleConfirmation);
+ panel.addEventListener('keydown',e=>{if(e.key==='Escape'){e.stopPropagation();closeDetails();detailsButton.focus({preventScroll:true});}});
+ function showState(state){
+  area.dataset.state=state;
+  detailsButton.hidden=state!=='live';
+  area.querySelector('h2 span').hidden=state==='live';
+  if(state==='live')return;
+  moreButton.hidden=true;areaStatus.hidden=false;
+  areaStatus.textContent=({loading:'正在连接…',disabled:'服务尚未开放',signedOut:'登录后查看工位',local:'请在 OS 登录',offline:'连接中断，正在重试'})[state]||'等待连接';
+  layoutKey='';area.style.removeProperty('width');area.style.removeProperty('height');resized();
+ }
+ $('[data-refresh]').onclick=run(async()=>{
+  if(draft?.check){
+   if(draft.stale)status.textContent=draft.stale;
+   else if(await draft.check('refresh'))status.textContent='已核对当前议题，复核依据已保留';
+  }else await refresh(true);
+  schedule();
+ });
+ async function availability(){
+  const stamp=++access;
+  clearEditor();dismiss();showState('loading');
+  try{await refresh(true,false);}catch{if(stamp===access)showState('offline');}
+  finally{if(stamp===access)schedule();}
+ }
+ // Only a signed-in notification on a live, uninterrupted view can renew an
+ // editor. The first sign-out or failed check discards it and its request IDs.
+ function lockDraft(value){
+  if(!value)confirmation=null;
+  validating=busy=list.inert=detailsButton.disabled=moreButton.disabled=editor.hidden=value;
+  const body=seatPopover.querySelector('.gl-pop-body');
+  if(body)body.style.visibility=value?'hidden':'';
+  if(value)panel.setAttribute('aria-busy','true');else panel.removeAttribute('aria-busy');
+ }
+ async function identityChanged(signedIn){
+  const peer=selectedPeerSeat,revision=selectedIssue()?.revision,joined=snapshot?.joined;
+  if(signedIn!==true||!synced||validating||area.dataset.state!=='live'||!Number.isSafeInteger(seat)||seat<1||
+     (peer?dirty||!refreshPeer:!dirty||!draft||panel.hidden))return availability();
+  const stamp=++token,interrupted=busy,focus=doc.activeElement;
+  access++;directoryRead++;reading=synced=false;
+  win.clearTimeout(timer);win.clearTimeout(leaseTimer);
+  const notice=el('div',peer?seatPopover.querySelector('.gl-seat-notice'):status,'正在确认当前工位…');
+  const close=peer?seatPopover.querySelector('.gl-pop-close'):$('[data-close]');
+  if(focus===close||(peer?seatPopover:editor).contains(focus)){
+   confirmation={notice,close};
+   notice.tabIndex=-1;
+   if(focus!==close)notice.focus({preventScroll:true});
+  }
+  lockDraft(true);
+  try{
+   const data=await send({action:'agenda',issue:selected||undefined,offset});
+   if(stamp!==token)return;
+   const item=data.issues?.find(i=>i.id===selected);
+   if(data.seat!==seat||data.admin!==admin||data.canMerge!==snapshot.canMerge||data.joined!==undefined&&data.joined!==joined||
+      !Array.isArray(data.issues))return availability();
+   // A room-wide draft has no issue. The selection behind it may have changed.
+   if(draft?.discussion!==null&&selected&&(!Number.isSafeInteger(revision)||item?.revision!==revision||
+      ['published','withdrawn'].includes(item.phase)))return availability();
+   let verdict;
+   if(draft&&'discussion' in draft){
+    if(draft.discussion!==null&&draft.discussion!==selected)return availability();
+   }else if(draft){
+    const {task:t,ref}=draft;
+    if(draft.stale||!sameTask(draft,item))return availability();
+    if('verdict' in draft){
+     const {candidate}=await send({action:'inspect',change:t.change});
+     if(stamp!==token)return;
+     if(!sameCandidate(candidate,t,ref)||!draft.verdict||!candidate.nova?.state)return availability();
+     if(candidate.nova.state!==draft.verdict){
+      if(draft.verdict!=='pending'||!['approved','rejected'].includes(candidate.nova.state))return availability();
+      verdict=candidate;
+     }
+    }
+   }
+   present(data);
+   await Promise.all([directory(),authorizations()]);
+   if(stamp!==token)return;
+   if(peer!==selectedPeerSeat||!synced||snapshot.joined!==joined)return availability();
+   const restore=doc.activeElement===notice;
+   notice.remove();
+   if(peer)void refreshPeer();
+   if(verdict)draft.updateVerdict(verdict);
+   if(interrupted)status.textContent=pending?'上次提交结果待核对，请确认后再重试':'';
+   lockDraft(false);
+   if(restore&&focus?.isConnected&&(panel.contains(focus)||seatPopover.contains(focus)))focus.focus({preventScroll:true});
+   schedule();
+  }catch{if(stamp===token)return availability();}
+ }
+ const off=typeof api?.onIdentityChanged==='function'?api.onIdentityChanged(identityChanged):api?.onGrowthChanged?.(availability);
+ function resume(){
+  win.clearTimeout(leaseTimer);
+  if(visible()&&dirData.seats.length)paintSpatialCanvas();
+  schedule();
+ }
+ const hide=api?.onVisibility?.(value=>{active=value;resume();});
+ doc.addEventListener('visibilitychange',resume);
+ win.addEventListener('pagehide',()=>{dismiss();off?.();hide?.();doc.removeEventListener('visibilitychange',resume);},{once:true});
+ void availability();
+ return {layout};
+}

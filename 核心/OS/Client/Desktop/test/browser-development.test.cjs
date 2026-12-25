@@ -1,0 +1,33 @@
+'use strict';
+const test=require('node:test'),assert=require('node:assert/strict');
+const {development}=require('../../../Program/official/browser/service/browser-development.cjs');
+const {createPluginWorkspace}=require('../../../Program/official/browser/service/browser-plugins.cjs');
+test('browser CSS source is stock until authorized, bounded, digest-checked and reversible',()=>{
+ const w=development(),first=w.apply('source_read');
+ const patch=(old,next,digest=first.digest)=>w.apply('source_patch',JSON.stringify({digest,old,new:next}));
+ assert.equal(first.allowed,false);
+ assert.throws(()=>patch('538px','600px'),/approve/);
+ assert.throws(()=>w.approve('wrong'),/expired/);
+ w.approve(first.id);
+ for(const bad of ['8000px','1px','640px;opacity:0','url(test)','199px','538px'])assert.throws(()=>patch('538px',bad));
+ const v=patch('538px','640px');
+ assert.throws(()=>patch('372px','400px'),/stale/);
+ assert.throws(()=>w.apply('source_preview',v.digest),/test/);
+ assert.equal(w.apply('source_test',v.digest).cases.length,4);
+ assert.deepEqual(w.apply('source_preview',v.digest).preview,{address:640,find:372});
+ assert.equal(development().apply('source_read').digest,first.digest);
+ assert.equal(w.apply('source_undo',v.digest).source,first.source);assert.equal(w.status().preview,null);
+ w.release();assert.throws(()=>w.apply('source_read'),/released/);
+});
+test('source grant cannot carry to a fresh workspace or be supplied from a page',async()=>{
+ const w=createPluginWorkspace({task:'navi',origin:'https://fixture.invalid',documentId:3});
+ const call=(op,value)=>w.execute(op,value,()=>assert.fail(),()=>{});
+ const {digest}=await call('source_read');
+ const patch=()=>call('source_patch',JSON.stringify({digest,old:'372px',new:'420px'}));
+ await assert.rejects(call('source_approve',w.status().development.id));
+ await assert.rejects(patch(),/approve/);
+ w.authorizeSource(w.status().development.id);
+ await patch();await call('source_release');await call('source_read');
+ await assert.rejects(patch(),/approve/);
+ w.revoke();await assert.rejects(call('source_read'),/revoked/);
+});

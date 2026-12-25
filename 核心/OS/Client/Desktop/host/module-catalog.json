@@ -1,0 +1,45 @@
+[
+  {
+    "id": "home",
+    "title": "Eyra",
+    "tab": "dock-home",
+    "host": "surface",
+    "detachable": false
+  },
+  {
+    "id": "code",
+    "title": "Code",
+    "tab": "dock-code",
+    "host": "surface"
+  },
+  {
+    "id": "workspace",
+    "title": "Workspace",
+    "tab": "dock-workspace",
+    "host": "surface"
+  },
+  {
+    "id": "contacts",
+    "title": "联系人",
+    "tab": "dock-contacts",
+    "host": "surface"
+  },
+  {
+    "id": "link",
+    "title": "Aieyra Link",
+    "tab": "dock-link",
+    "host": "surface"
+  },
+  {
+    "id": "hub",
+    "title": "中枢",
+    "tab": "dock-hub",
+    "host": "surface"
+  },
+  {
+    "id": "settings",
+    "title": "设置",
+    "tab": "api-bubble",
+    "host": "surface"
+  }
+]

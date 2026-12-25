@@ -1,0 +1,20 @@
+/* AI-CHAIN: settings.main -> lib.canvas | The settings editor and its navigation share one camera. | appearance | appearance.corners */
+body.settings-extension #view-content[data-settings-canvas]{
+ position:relative;overflow:clip;overscroll-behavior:contain;outline:0;
+ touch-action:none;cursor:grab;
+}
+[data-settings-canvas] > #onboarding{transform-origin:0 0;cursor:grab}
+[data-settings-canvas] :is(input,textarea,[contenteditable=true]){cursor:text}
+[data-settings-canvas] :is(input[type=range],button,select,input[type=checkbox],input[type=radio],summary){cursor:pointer}
+[data-settings-canvas]:is([data-zooming],[data-dragging]) #onboarding{will-change:transform}
+body.settings-extension #view-content[data-settings-canvas][data-dragging],
+[data-settings-canvas][data-dragging] #onboarding{cursor:grabbing;user-select:none}
+body.settings-extension .settings-camera{
+ position:absolute;z-index:8;right:14px;bottom:12px;gap:0;--canvas-hit:32px;--canvas-gap:10px;
+}
+body.settings-extension #onboarding :is(#settings-body,.settings-tabs,.glass-select-list){overscroll-behavior:contain}
+/* Keep the lower controls clear of the editor's last visible action. */
+body.settings-extension #view-content[data-settings-canvas]>#onboarding{padding-bottom:50px}
+@media(max-width:830px){
+ body.settings-extension .settings-camera{bottom:8px;right:10px}
+}

@@ -1,0 +1,59 @@
+/* The program colour tints the mark. Availability is always read from the
+   separate state label, including when the user has turned motion off. */
+/* A slight tint in the folds differentiates the programs on light paper. */
+:is(.seat,#station-note)[data-program=core]{--work-color:#d6f2ef;--arrival:0ms}
+:is(.seat,#station-note)[data-program=executor]{--work-color:#dbe2ff;--arrival:38ms}
+:is(.seat,#station-note)[data-program=browser]{--work-color:#d3ecff;--arrival:76ms}
+:is(.seat,#station-note)[data-program=link]{--work-color:#e8e2ff;--arrival:114ms}
+:is(.seat,#station-note)[data-program=center]{--work-color:#f8eddc;--arrival:152ms}
+:is(.seat,#station-note)[data-program=settings]{--work-color:#def4ea;--arrival:190ms}
+:is(.seat,#station-note)[data-program=center_lab]{--work-color:#e0f5fc;--arrival:228ms}
+:is(.seat,#station-note)[data-program=operations]{--work-color:#ffdfdf;--arrival:266ms}
+ :is(.seat,#station-note)[data-program=iris]{--work-color:#d2eef8;--arrival:54ms}
+:is(.seat,#station-note)[data-program=workspace]{--work-color:#f4e8f5}
+:is(.seat,#station-note)[data-program=workstation]{--work-color:#f9e6e1}
+.seat .studio{color:color-mix(in srgb,var(--station-accent) 26%,#f7fbff)}
+.seat[data-program] .studio{color:var(--work-color)}
+.seat[data-art-template=maintainer] .studio{color:#f9eedb}
+.seat[data-art-template=reception] .studio{color:#ddf6ee}
+.seat[data-art-template=archive] .studio{color:#e8e2ff}
+.studio .sweep,.group-art .sweep{opacity:0;stroke-dasharray:10 94}
+.studio :is(.glider,.iris,.flare,.weave){transform-origin:32px 32px}
+.seat .portrait:is([data-state=lost],[data-state=offline],[data-state=sync]){opacity:.54}
+.seat .portrait[data-state=working] .sweep{stroke-width:2.1}
+.seat .portrait[data-state=waiting]{color:#ffd29c}
+.seat .portrait[data-state=error]{color:#ffb4b6}
+
+@keyframes link-sweep{
+  0%{stroke-dashoffset:11;opacity:0}
+  14%,56%{opacity:.96}
+  74%,100%{stroke-dashoffset:-94;opacity:0}
+}
+@keyframes link-navigate{
+  0%,100%{transform:translate(-.8px,.8px)}
+  43%,52%{transform:translate(2px,-2px) rotate(4deg)}
+}
+@keyframes link-connect{
+  0%,100%{transform:translate(1px,-1px)}
+  45%,56%{transform:translate(-2px,2px)}
+}
+@keyframes link-spin{to{transform:rotate(60deg)}}
+@keyframes link-shine{
+  0%,100%{transform:scale(.94)}
+  44%{transform:scale(1.06) rotate(8deg)}
+}
+@media(prefers-reduced-motion:no-preference){
+  body:not(.reduce-motion,[data-visible=false]) #surface[data-view=stations]{
+    & .seat[data-state=working]:not([data-pair]) .studio,
+    & .portrait[data-state=working]{
+      & .sweep{animation:link-sweep 2.45s cubic-bezier(.36,.1,.37,.96) infinite}
+      & .glider{animation:link-navigate 3.8s ease-in-out infinite}
+      & .weave{animation:link-connect 3.2s ease-in-out infinite}
+      & .iris{animation:link-spin 3.5s cubic-bezier(.45,.08,.28,1) infinite}
+      & .flare{animation:link-shine 3s ease-in-out infinite}
+    }
+    & .portrait:is(.face-workstation,.face-workspace)[data-state=working] .sweep{animation-delay:-1s}
+  }
+}
+#surface:is([data-moving],[data-arranging]) .studio *,
+.seat[data-offscreen] :is(.studio *,.status-signal i){animation-play-state:paused!important}

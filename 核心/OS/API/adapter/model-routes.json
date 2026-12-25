@@ -1,0 +1,398 @@
+{
+  "schema": 2,
+  "routes": [
+    {
+      "adapter": "deepseek",
+      "model": "deepseek-flash",
+      "wire": "responses",
+      "origins": [
+        "https://api.deepseek.com",
+        "https://api.deepseek.com/v1"
+      ],
+      "enhancement": "deepseek.flash.responses@1.2.0",
+      "features": {
+        "append_only": true,
+        "vision": true,
+        "image_detail": true,
+        "native_patch": true,
+        "direct_web": true,
+        "tool_search": true,
+        "hosted_web": true
+      }
+    },
+    {
+      "adapter": "deepseek",
+      "model": "deepseek-flash",
+      "wire": "chat_completions",
+      "origins": [
+        "https://api.deepseek.com",
+        "https://api.deepseek.com/v1"
+      ],
+      "enhancement": "deepseek.flash.chat@1.1.0",
+      "features": {
+        "append_only": true,
+        "vision": true,
+        "image_detail": true,
+        "direct_web": true
+      }
+    },
+    {
+      "adapter": "deepseek",
+      "model": "deepseek-flash",
+      "wire": "anthropic_messages",
+      "origins": [
+        "https://api.deepseek.com",
+        "https://api.deepseek.com/v1",
+        "https://api.deepseek.com/anthropic",
+        "https://api.deepseek.com/anthropic/v1"
+      ],
+      "enhancement": "deepseek.flash.messages@1.1.0",
+      "features": {
+        "messages_thinking": true,
+        "vision": true,
+        "direct_web": true
+      }
+    },
+    {
+      "adapter": "deepseek",
+      "model": "deepseek-v4-pro",
+      "wire": "responses",
+      "origins": [
+        "https://api.deepseek.com",
+        "https://api.deepseek.com/v1"
+      ],
+      "enhancement": "deepseek.pro.responses@1.1.0",
+      "features": {
+        "append_only": true,
+        "native_patch": true,
+        "direct_web": true
+      }
+    },
+    {
+      "adapter": "deepseek",
+      "model": "deepseek-v4-pro",
+      "wire": "chat_completions",
+      "origins": [
+        "https://api.deepseek.com",
+        "https://api.deepseek.com/v1"
+      ],
+      "enhancement": "deepseek.pro.chat@1.1.0",
+      "features": {
+        "append_only": true,
+        "direct_web": true
+      }
+    },
+    {
+      "adapter": "deepseek",
+      "model": "deepseek-v4-pro",
+      "wire": "anthropic_messages",
+      "origins": [
+        "https://api.deepseek.com",
+        "https://api.deepseek.com/v1",
+        "https://api.deepseek.com/anthropic",
+        "https://api.deepseek.com/anthropic/v1"
+      ],
+      "enhancement": "deepseek.pro.messages@1.1.0",
+      "features": {
+        "messages_thinking": true,
+        "direct_web": true
+      }
+    },
+    {
+      "adapter": "openai",
+      "model": "deepseek-v4-flash-vision-exp",
+      "wire": "chat_completions",
+      "origins": [
+        "https://opencode.ai/zen/go/v1"
+      ],
+      "features": {
+        "vision": true
+      }
+    },
+    {
+      "adapter": "openai",
+      "model": "mimo-v2.6-flash",
+      "wire": "chat_completions",
+      "origins": [
+        "https://opencode.ai/zen/go/v1"
+      ],
+      "features": {
+        "vision": true
+      }
+    },
+    {
+      "adapter": "openai",
+      "model": "qwen3.8-flash",
+      "wire": "chat_completions",
+      "endpoint_group": "bailian",
+      "features": {
+        "vision": true
+      }
+    },
+    {
+      "adapter": "openai",
+      "models": [
+        "gpt-6.3-astra",
+        "gpt-6.2-astra",
+        "gpt-6.2-astra-pro",
+        "gpt-6.2-sol",
+        "gpt-6.2-sol-pro",
+        "gpt-6.1-sol",
+        "gpt-6.1-terra",
+        "gpt-6-astra",
+        "gpt-6-sol",
+        "gpt-6-luna",
+        "gpt-5.6",
+        "gpt-5.6-sol",
+        "gpt-5.6-luna",
+        "gpt-5.6-terra",
+        "gpt-5.5",
+        "gpt-5.5-2026-04-23",
+        "gpt-5.5-pro",
+        "gpt-5.4",
+        "gpt-5.4-2026-03-05",
+        "gpt-5.4-pro",
+        "gpt-5.4-mini",
+        "gpt-5.4-mini-2026-03-17",
+        "gpt-daybreak-blue-latest",
+        "gpt-daybreak-red-latest"
+      ],
+      "wire": "responses",
+      "origins": [
+        "https://api.openai.com/v1"
+      ],
+      "enhancement": "openai.gpt.discovery.responses@1.1.0",
+      "features": {
+        "append_only": true,
+        "vision": true,
+        "image_detail": true,
+        "tool_search": true,
+        "tool_search_status": true
+      }
+    },
+    {
+      "adapter": "openai",
+      "models": [
+        "gpt-5.4-nano",
+        "gpt-5.4-nano-2026-03-17",
+        "gpt-4o",
+        "gpt-4o-2024-08-06",
+        "gpt-4o-2024-11-20",
+        "gpt-4o-2024-05-13",
+        "gpt-4o-mini",
+        "gpt-4o-mini-2024-07-18",
+        "gpt-4.1",
+        "gpt-4.1-2025-04-14",
+        "gpt-4.1-mini",
+        "gpt-4.1-mini-2025-04-14",
+        "gpt-4.1-nano",
+        "gpt-4.1-nano-2025-04-14",
+        "gpt-5",
+        "gpt-5-2025-08-07",
+        "gpt-5-pro",
+        "gpt-5-codex",
+        "gpt-5-mini",
+        "gpt-5-mini-2025-08-07",
+        "gpt-5-nano",
+        "gpt-5-nano-2025-08-07",
+        "gpt-5.1",
+        "gpt-5.1-2025-11-13",
+        "gpt-5.1-codex",
+        "gpt-5.1-codex-max",
+        "gpt-5.1-codex-mini",
+        "gpt-5.2",
+        "gpt-5.2-2025-12-11",
+        "gpt-5.2-pro",
+        "gpt-5.2-codex",
+        "gpt-5.3-codex",
+        "o1",
+        "o3",
+        "o4-mini"
+      ],
+      "wire": "responses",
+      "origins": [
+        "https://api.openai.com/v1"
+      ],
+      "enhancement": "openai.gpt.vision.responses@1.1.0",
+      "features": {
+        "append_only": true,
+        "vision": true,
+        "image_detail": true
+      }
+    },
+    {
+      "adapter": "openai",
+      "models": [
+        "gpt-5.3-codex-spark",
+        "o3-mini"
+      ],
+      "wire": "responses",
+      "origins": [
+        "https://api.openai.com/v1"
+      ],
+      "enhancement": "openai.gpt.text.responses@1.0.0",
+      "features": {
+        "append_only": true
+      }
+    },
+    {
+      "adapter": "openai",
+      "models": [
+        "gpt-6.3-astra",
+        "gpt-6.2-astra",
+        "gpt-6.2-astra-pro",
+        "gpt-6.2-sol",
+        "gpt-6.2-sol-pro",
+        "gpt-6.1-sol",
+        "gpt-6.1-terra",
+        "gpt-6-astra",
+        "gpt-6-sol",
+        "gpt-6-luna",
+        "gpt-5.6",
+        "gpt-5.6-sol",
+        "gpt-5.6-luna",
+        "gpt-5.6-terra",
+        "gpt-5.5",
+        "gpt-5.5-2026-04-23",
+        "gpt-5.5-pro",
+        "gpt-5.4",
+        "gpt-5.4-2026-03-05",
+        "gpt-5.4-pro",
+        "gpt-5.4-mini",
+        "gpt-5.4-mini-2026-03-17",
+        "gpt-5.4-nano",
+        "gpt-5.4-nano-2026-03-17",
+        "gpt-daybreak-blue-latest",
+        "gpt-daybreak-red-latest",
+        "gpt-4o",
+        "gpt-4o-2024-08-06",
+        "gpt-4o-2024-11-20",
+        "gpt-4o-2024-05-13",
+        "gpt-4o-mini",
+        "gpt-4o-mini-2024-07-18",
+        "gpt-4.1",
+        "gpt-4.1-2025-04-14",
+        "gpt-4.1-mini",
+        "gpt-4.1-mini-2025-04-14",
+        "gpt-4.1-nano",
+        "gpt-4.1-nano-2025-04-14",
+        "gpt-5",
+        "gpt-5-2025-08-07",
+        "gpt-5-pro",
+        "gpt-5-mini",
+        "gpt-5-mini-2025-08-07",
+        "gpt-5-nano",
+        "gpt-5-nano-2025-08-07",
+        "gpt-5.1",
+        "gpt-5.1-2025-11-13",
+        "gpt-5.2",
+        "gpt-5.2-2025-12-11",
+        "gpt-5.2-pro",
+        "o1",
+        "o3",
+        "o4-mini"
+      ],
+      "wire": "chat_completions",
+      "origins": [
+        "https://api.openai.com/v1"
+      ],
+      "enhancement": "openai.gpt.vision.chat@1.1.0",
+      "features": {
+        "append_only": true,
+        "vision": true,
+        "image_detail": true
+      }
+    },
+    {
+      "adapter": "openai",
+      "models": [
+        "o3-mini"
+      ],
+      "wire": "chat_completions",
+      "origins": [
+        "https://api.openai.com/v1"
+      ],
+      "enhancement": "openai.gpt.text.chat@1.0.0",
+      "features": {
+        "append_only": true
+      }
+    },
+    {
+      "adapter": "openai",
+      "models": [
+        "gemini-2.5-pro",
+        "gemini-2.5-flash",
+        "gemini-2.5-flash-lite",
+        "gemini-3-pro",
+        "gemini-3-pro-preview",
+        "gemini-3-flash",
+        "gemini-3-flash-preview",
+        "gemini-3.1-pro",
+        "gemini-3.1-pro-preview",
+        "gemini-3.1-pro-preview-customtools",
+        "gemini-3.1-flash-lite",
+        "gemini-3.1-flash-lite-preview",
+        "gemini-3.5-flash-lite",
+        "gemini-3.6-flash",
+        "gemini-3.7-flash",
+        "gemini-3.8-flash",
+        "gemini-4-argon",
+        "gemini-4-neon",
+        "gemini-4-carbon",
+        "gemini-4-pro",
+        "gemini-4-flash",
+        "gemini-pro-latest",
+        "gemini-flash-latest",
+        "gemini-flash-lite-latest"
+      ],
+      "wire": "google_generate",
+      "origins": [
+        "https://generativelanguage.googleapis.com",
+        "https://generativelanguage.googleapis.com/v1beta"
+      ],
+      "enhancement": "google.gemini.native@1.0.0",
+      "features": {
+        "append_only": true,
+        "vision": true
+      }
+    },
+    {
+      "adapter": "openai",
+      "models": [
+        "gemini-2.5-pro",
+        "gemini-2.5-flash",
+        "gemini-2.5-flash-lite",
+        "gemini-3-pro",
+        "gemini-3-pro-preview",
+        "gemini-3-flash",
+        "gemini-3-flash-preview",
+        "gemini-3.1-pro",
+        "gemini-3.1-pro-preview",
+        "gemini-3.1-pro-preview-customtools",
+        "gemini-3.1-flash-lite",
+        "gemini-3.1-flash-lite-preview",
+        "gemini-3.5-flash-lite",
+        "gemini-3.6-flash",
+        "gemini-3.7-flash",
+        "gemini-3.8-flash",
+        "gemini-4-argon",
+        "gemini-4-neon",
+        "gemini-4-carbon",
+        "gemini-4-pro",
+        "gemini-4-flash",
+        "gemini-pro-latest",
+        "gemini-flash-latest",
+        "gemini-flash-lite-latest"
+      ],
+      "wire": "chat_completions",
+      "origins": [
+        "https://generativelanguage.googleapis.com/v1beta/openai"
+      ],
+      "enhancement": "google.gemini.chat@1.0.0",
+      "features": {
+        "append_only": true,
+        "vision": true
+      }
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+/* AI-CHAIN: ui.entry -> desktop.extensions | OS 和独立程序共用当前图标、标题及窗口控制 | topbar | topbar.detach */
+/* The host sets each caption's height. Its material, active state, title
+   and window buttons are identical on either side of a dock transfer. */
+body #status-anchor.topbar { align-items:center; border-bottom:0; background:var(--ui-topbar-surface); backdrop-filter:var(--ui-topbar-filter); box-shadow:inset 0 -1px 0 color-mix(in srgb,var(--ui-text) 9%,transparent),0 6px 16px color-mix(in srgb,#000 22%,transparent); }
+#desktop-dock #route-title,
+.module-bar .module-brand strong { margin-inline-start:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; pointer-events:none; font-size:13px; font-weight:600; color:var(--ui-text-2); }
+#desktop-dock button[aria-current=page],
+body #status-anchor .module-brand .module-mark[aria-current=page] { color:var(--ui-text); background:#ffffff0d; box-shadow:inset 0 0 0 1.5px #e6e9f0c7,0 0 14px #b9c8ff1f; }
+#desktop-dock button[aria-busy=true] { color:var(--ui-text); background:color-mix(in srgb,var(--ui-accent) 11%,transparent); box-shadow:inset 0 0 0 1px var(--ui-accent); }
+body #status-anchor .window-controls { display:flex; align-items:center; gap:2px; height:32px; }
+body #status-anchor .window-controls button { display:grid; place-items:center; width:34px; height:32px; padding:0; border:0; border-radius:var(--ui-radius-control); background:transparent; color:var(--ui-text-2); transition:color var(--t1) var(--ease),background-color var(--t1) var(--ease); }
+body #status-anchor .window-controls button:hover { color:#eef1f7; background:#ffffff0d; }
+body #status-anchor .window-controls #close-window:hover { color:#f6dcd9; background:#e3a29c2e; }
+body #status-anchor .window-controls svg { width:16px; height:16px; fill:none; stroke:currentColor; stroke-width:1.4; }

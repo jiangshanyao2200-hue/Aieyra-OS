@@ -1,0 +1,108 @@
+/* AI-CHAIN: workspace.canvas -> lib.canvas | OS owns the frame and caption. */
+#workspace-module-view .ws-cast-plane{position:absolute;inset:0;z-index:65;pointer-events:none}
+.ws-cast-plane[data-drag]{opacity:0}
+.ws-cast-plane dialog{pointer-events:auto}
+#workspace-module-view button.ws-cast-launch{
+  position:absolute;top:16px;left:16px;z-index:8;width:38px;height:38px;padding:0;display:grid;place-items:center;
+  color:var(--ui-text,#f0f6ff);border-radius:50%;border:var(--ws-edge);box-shadow:0 4px 16px #020d251f,inset 0 1px 0 #ffffff18;
+  background:var(--glass-sheen,none),color-mix(in srgb,var(--ui-glass,#152038) 70%,transparent);
+  backdrop-filter:var(--glass-filter,blur(16px))
+}
+#workspace-module-view button.ws-cast-launch:is(:hover,[aria-expanded=true]){background:var(--ui-glass,#243047);color:var(--ws-ink)}
+.ws-cast-launch svg,.ws-cast-symbol svg{display:block;width:21px;height:21px}
+.ws-cast-symbol{display:grid;place-items:center;color:var(--ws-ink)}
+.ws-cast{background:color-mix(in srgb,var(--ui-glass,#161f2f) 28%,transparent);flex:1;min-height:0;display:flex;flex-direction:column;user-select:none;font-size:13px;line-height:1.45}
+.ws-cast *{box-sizing:border-box;scrollbar-width:thin;scrollbar-color:var(--ws-line) transparent}
+.ws-cast :is(strong,b){font-weight:580}
+.ws-cast :is(small,.ws-muted),.ws-muted{color:var(--ws-soft);font-size:12px}
+.ws-cast svg{width:17px;height:17px;display:block;flex:none}
+.ws-cast img{width:100%;height:100%;display:block;object-fit:cover;pointer-events:none}
+#workspace-module-view .ws-cast button.ws-cast-icon{display:inline-grid;place-items:center;width:29px;height:29px;padding:4px;border-radius:8px;color:var(--ws-soft)}
+#workspace-module-view .ws-cast button.ws-cast-icon:hover{color:var(--ws-ink)}
+.ws-cast-bar,.ws-cast-foot{display:flex;gap:6px;align-items:center;min-width:0;flex:none}
+.ws-cast-bar>strong,.ws-cast-bar>span:first-child,.ws-cast-bar>small:first-child,.ws-cast-folder span,.ws-cast-name{
+  min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-right:auto
+}
+.ws-cast-home{flex:1;display:grid;min-height:0;grid-template-columns:clamp(145px,21cqw,202px) minmax(0,1fr)}
+.ws-cast-side,.ws-cast-main{min-height:0;min-width:0;display:flex;flex-direction:column;gap:5px}
+.ws-cast-side{padding:16px 10px 12px;border-right:var(--ws-edge);background:#0a102318;overflow:auto;overscroll-behavior:contain}
+.ws-cast-side>.ws-cast-bar{margin:12px 0 0 10px}
+#workspace-module-view button.ws-cast-folder{height:34px;display:flex;align-items:center;gap:9px;border-radius:9px;text-align:left}
+#workspace-module-view button.ws-cast-folder[aria-pressed=true],#workspace-module-view .ws-cast button.ws-cast-save{
+  background:color-mix(in srgb,var(--ws-ink) 17%,transparent);color:var(--ws-ink);font-weight:600
+}
+.ws-cast-main>.ws-cast-bar{padding:16px 18px 9px}
+.ws-cast-main>.ws-cast-bar strong{font-size:15px}
+#workspace-module-view .ws-cast :is(.ws-cast-search,.ws-cast-field input,select,textarea){
+  display:flex;align-items:center;gap:7px;color:inherit;font:inherit;padding:7px 10px;border:var(--ws-edge);
+  background:color-mix(in srgb,currentColor 5%,transparent);border-radius:9px;min-width:0;min-height:34px
+}
+#workspace-module-view .ws-cast-search{flex-direction:row;margin-left:6px;width:min(43%,244px);flex:none}
+#workspace-module-view .ws-cast-search input{width:100%;outline:none;background:transparent;padding:0;font-size:12px}
+#workspace-module-view .ws-cast :is(.ws-cast-search,.ws-cast-field input,select,textarea):focus-within{outline:1px solid var(--ws-ink);outline-offset:0}
+.ws-cast-search svg{width:15px;opacity:.7}
+.ws-cast-grid{
+  flex:1;display:grid;grid-template-columns:repeat(auto-fill,minmax(min(135px,100%),1fr));gap:18px 13px;
+  padding:4px 18px 18px;align-content:start;overflow:auto;overscroll-behavior:contain
+}
+.ws-cast-grid:has(.ws-cast-empty){display:flex;align-items:center;justify-content:center}
+.ws-cast-empty{display:grid;justify-items:center;gap:9px;color:var(--ws-soft);text-align:center;line-height:1.65}
+.ws-cast-empty strong{font-size:16px;color:var(--ui-text)}
+.ws-cast-empty svg{width:44px;height:44px;stroke-width:1.1;color:var(--ws-ink)}
+.ws-cast-tile{min-width:0}
+.ws-cast-tile .ws-cast-bar{padding-top:5px}
+#workspace-module-view .ws-cast-tile button.ws-cast-name{flex:1;text-align:left;font-size:13px;padding:5px 2px;font-weight:550}
+#workspace-module-view .ws-cast-tile button.ws-cast-face{
+  display:block;width:100%;padding:0;border-radius:12px;overflow:hidden;position:relative;cursor:grab;
+  background:#0b132433;aspect-ratio:4/5;touch-action:none;border:var(--ws-edge)
+}
+.ws-cast-face img{position:absolute;inset:0}
+.ws-cast-count{position:absolute;left:8px;bottom:8px;color:white;background:#07132980;backdrop-filter:blur(10px);padding:3px 7px;border-radius:8px;font-size:11px}
+.ws-cast>.ws-cast-bar{padding:9px 18px 8px 11px}
+.ws-cast-detail{flex:1;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:21px;padding:0 20px 18px;min-height:0;overflow:auto}
+.ws-cast-stage,.ws-cast-sheet{display:flex;flex-direction:column;min-height:0;gap:12px}
+.ws-cast-stage{min-height:240px}
+.ws-cast-hero{position:relative;flex:1;min-height:108px;border-radius:12px;overflow:hidden;background:color-mix(in srgb,currentColor 6%,transparent)}
+.ws-cast-hero>img{position:absolute;inset:0;object-fit:contain}
+#workspace-module-view .ws-cast button.ws-cast-cover{
+  position:absolute;top:10px;left:10px;font-size:12px;color:#fff;opacity:1;background:#0c192fb3;backdrop-filter:blur(9px);border-radius:9px
+}
+.ws-cast-strip{display:flex;gap:8px;flex:none;overflow:auto;padding:3px 3px 6px}
+#workspace-module-view .ws-cast button.ws-cast-sample{width:50px;height:50px;overflow:hidden;padding:0;border-radius:8px}
+#workspace-module-view .ws-cast button.ws-cast-sample[aria-pressed=true]{outline:2px solid var(--ws-ink);outline-offset:1px}
+.ws-cast-original{display:grid;gap:6px;overflow:auto;max-height:32%;min-height:57px;overscroll-behavior:contain}
+.ws-cast-source{display:grid;align-items:center;grid-template-columns:1fr auto}
+.ws-cast-source p{margin:0;grid-column:1/-1;white-space:pre-wrap;user-select:text;overflow-wrap:anywhere;line-height:1.65}
+.ws-cast-sheet{overflow:auto;padding:2px 4px}
+.ws-cast-field{display:flex;flex-direction:column;gap:6px;flex:none;color:inherit;font-size:13px}
+.ws-cast-field:has(textarea){flex:1;min-height:116px}
+.ws-cast-field textarea{flex:1;resize:none;line-height:1.7;user-select:text}
+.ws-cast-field select option{color:CanvasText;background:Canvas}
+.ws-cast-foot{justify-content:flex-end;flex-wrap:wrap}
+.ws-cast-foot .ws-danger:first-child{margin-right:auto}
+.ws-cast .ws-library-error:empty,.ws-cast-ask .ws-library-error:empty{display:none}
+#workspace-module-view .ws-library.ws-cast-ask[open]{width:min(350px,90vw);overflow-wrap:anywhere}
+#workspace-module-view .ws-cast-ghost{
+  z-index:110;position:absolute;pointer-events:none;width:90px;background:var(--ui-glass,#172138);padding:4px;
+  border-radius:12px;box-shadow:0 8px 21px #050d1e73;overflow:hidden;color:var(--ui-text);font-size:12px
+}
+.ws-cast-ghost img{display:block;object-fit:cover;width:100%;height:88px;border-radius:9px}
+.ws-cast-ghost span{display:block;padding:4px;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+@container system-program (width < 620px){
+  .ws-cast-home{grid-template-columns:100%;grid-template-rows:auto minmax(0,1fr)}
+  .ws-cast-side{flex-direction:row;border:0;padding:8px;gap:3px}
+  .ws-cast-side>.ws-cast-bar{margin:0;order:-1}
+  .ws-cast-side>.ws-cast-bar small{display:none}
+  .ws-cast-main>.ws-cast-bar{padding:9px}
+  .ws-cast-grid{padding:4px 9px 12px;gap:12px 8px;grid-template-columns:repeat(auto-fill,minmax(115px,1fr))}
+  .ws-cast-detail{grid-template-columns:100%;padding:0 12px 12px;grid-template-rows:auto auto}
+  .ws-cast-stage{height:330px;gap:6px}
+  .ws-cast-sheet{overflow:visible;min-height:max-content}
+  .ws-cast-field:has(textarea){min-height:180px}
+}
+@media (prefers-reduced-motion:no-preference){
+  body:not(.reduce-motion) .ws-cast-face img{transition:scale var(--ws-motion)}
+  body:not(.reduce-motion) .ws-cast-face:hover img{scale:1.045}
+  body:not(.reduce-motion) .ws-cast-plane{transition:opacity .14s}
+  body:not(.reduce-motion) .ws-cast-tile,body:not(.reduce-motion) .ws-cast-detail{animation:ws-panel-in .2s ease-out}
+}

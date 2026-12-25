@@ -1,0 +1,29 @@
+/* <AI-CHAIN v1>
+ * Map: CODEMAP.md
+ * Owner: Client/Desktop/ui/AGENTS.md | ring 1
+ * Chains: module-local; query impact before editing
+ * Regions: #desktop-dock [data-unpinned]; #dock-pinned-apps; #dock-pinned-apps > button; #desktop-dock #dock-apps; body #desktop-dock; #desktop-dock [data-dock-overflow]
+ * Impact: python -B scripts/code-atlas.py show Client/Desktop/ui/apps-menu.css
+ * Rules: follow the linked map and nearest AGENTS; retain semantic/why comments.
+ * </AI-CHAIN>
+ */
+
+/* 顶栏排列：程序和首页使用用户顺序。菜单和窗口控制不占程序槽。 */
+#desktop-dock [data-unpinned] { display:none!important; }
+#desktop-dock [data-domain-child] { display:none!important; }
+#dock-pinned-apps { display:contents; }
+#dock-pinned-apps > button { order:900; }
+#desktop-dock #dock-apps { order:1000; }
+/* A fixed flex basis keeps fitting independent of which optional entries are
+   visible. Session, Home and Apps keep their ordinary nodes and click regions. */
+body #desktop-dock { flex:1 1 0;min-width:calc(124px * var(--os-scale,1)); }
+#desktop-dock [data-dock-overflow] { display:none!important; }
+
+/* One reachable icon beside the pinned menu even with all indicators. */
+@media(max-width:390px){
+ body #status-anchor #desktop-dock { min-width:72px; }
+}
+@media(max-width:340px){
+ body #status-anchor:not(.module-bar) #window-drag-region { flex-basis:12px; }
+ body #status-anchor.topbar:not(.module-bar) .window-controls button[id] {width:26px}
+}

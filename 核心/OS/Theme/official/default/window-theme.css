@@ -1,0 +1,24 @@
+/* <AI-CHAIN v1>
+ * Map: CODEMAP.md
+ * Owner: Theme/official/AGENTS.md | ring 3
+ * Chains: module-local; query impact before editing
+ * Regions: html:has(body.has-space-background); html:has(body.settings-extension[data-placement=attached]); body.has-space-background; body.has-space-background::before; body.has-space-background::after; body.settings-extension[data-placement=attached]::before,body.settings-extension[data-placement=attached]::after; body.settings-extension[data-placement=attached]
+ * Impact: python -B scripts/code-atlas.py show Theme/official/default/window-theme.css
+ * Rules: follow the linked map and nearest AGENTS; retain semantic/why comments.
+ * </AI-CHAIN>
+ */
+
+/* One projection for the desktop, detached programs and attached settings.
+   Transparent overlays do not paint a second copy of the wallpaper. */
+@property --space-background {syntax:"<image> | none";inherits:true;initial-value:none;}
+html:has(body.has-space-background) { background:#08090b; }
+html:has(body.settings-extension[data-placement=attached]) { background:transparent; }
+body.has-space-background { background:transparent; }
+:is(body,.space-background-surface).has-space-background::before {
+ content:'';position:fixed;inset:var(--space-bleed,0px);z-index:-1;pointer-events:none;
+ --space-mask:rgb(8 9 11 / var(--space-veil,0));
+ background:linear-gradient(var(--space-mask),var(--space-mask)),var(--space-background) center/cover no-repeat;
+ filter:var(--space-still-filter,none);
+}
+body.settings-extension[data-placement=attached]::before,body.settings-extension[data-placement=attached]::after { display:none; }
+body.settings-extension[data-placement=attached] { background:transparent; }

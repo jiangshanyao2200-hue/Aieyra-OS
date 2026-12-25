@@ -1,0 +1,209 @@
+/* <AI-CHAIN v1>
+ * Map: ../../../文档/INDEX.md
+ * Owner: Client/Desktop/ui/AGENTS.md | ring 1
+ * Chains: module-local; query impact before editing
+ * Regions: body[data-os-appearance]:is([data-form=chat],[data-form=work]) #screen #voice; body[data-os-appearance][data-form=folded] #screen #voice; body[data-os-appearance] .chat-text; body[data-os-appearance] :is(#message,.gv-composer textarea); body .chat-entry.user .chat-name; body #onboarding .look-preview; body #onboarding .look-preview > summary; body #onboarding .look-stage; @media (max-height:560px); body #onboarding .look-preview; body #onboarding .look-preview > summary; body #onboarding .look-preview > summary::-webkit-details-marker; body #onboarding .look-preview > summary::before; body #onboarding .look-preview[open] > summary::before; body #onboarding .look-preview > summary:is(:hover,:focus-visible); body #onboarding .look-preview[open] .look-stage; body #onboarding .look-screen; body #onboarding .look-screen::before; body #onboarding .look-screen::after; body #onboarding .look-stage:is([data-tab=text],[data-tab=people]) .look-screen; body #onboarding .look-column; body #onboarding .look-window; body #onboarding .look-window-inner; body #onboarding .look-window-column; body #onboarding .look-next; body #onboarding .look-next .chat-avatar; body #onboarding .look-guide; body #onboarding .look-guide.top; body #onboarding .look-guide.left; body #onboarding .look-guide.right; body #onboarding .look-guide.max; body #onboarding .look-group; body #onboarding .look-group-title; body #onboarding .look-grid; body #onboarding .look-grid.look-2; body #onboarding .look-grid.look-effects; body #onboarding .look-grid.look-layout; @media (max-width:740px); body #onboarding .look-window-inner::before; .theme-editor; body #onboarding .look-preview.theme-editing; body #onboarding .look-preview.theme-editing > summary; .theme-editor summary; .theme-editor-version; .theme-token-grid; .theme-token-field; .theme-token-field span; .theme-token-field input; .theme-definition-editor; .theme-definition-editor label; .theme-definition; .theme-editor-actions; .theme-preset-fields; .theme-preset-fields select; .theme-conflict; .theme-conflict h4; .theme-conflict-values; .theme-conflict-values > div; .theme-conflict pre; body #onboarding .look-stage[data-tab=status] .look-state; body #onboarding .look-state::after; body #onboarding .look-state-main; body #onboarding .look-state .presence-identity; body #onboarding .look-state .chat-name; body #onboarding .look-state .presence-work-status; body #onboarding .look-state .thinking-content; body #onboarding .look-state :is(.thinking-content,.look-work-example); body #onboarding .look-state .look-work-example; body #onboarding .look-state .thinking-content .thought-view; body #onboarding .look-grid.look-presentation; body #onboarding .look-stage .chat-name; body #onboarding .look-presentation > label,body #onboarding .look-presentation select
+ * Impact: python -B scripts/code-atlas.py show Program/settings/look.css
+ * Rules: follow the linked map and nearest AGENTS; retain semantic/why comments.
+ * </AI-CHAIN>
+ */
+
+/* 外观页（docs/UI设计知识库.md 设置 E5/E6）：标签、实景预览、三列参数；以及“正文”参数落到真实界面的规则。
+   这个文件最后加载：预览与真实界面用同一套 .chat-entry / .chat-text 样式，这里只补外壳和变量。 */
+
+/* —— 正文：Eyra 与你的正文同一套字体与排版 ——
+   作用于聊天列、聊天形态托着的回复、历史记录；字号与行距来自 --chat-text / --chat-leading（chatLayout）。
+   工作形态和其他页面的正文条保持固定的最佳值，只跟随字体；输入框也跟随字体。 */
+body[data-os-appearance] .chat-text,
+body[data-os-appearance]:is([data-form=chat],[data-form=work]) #screen #voice { --region-paragraph:var(--os-assistant-paragraph,12px); font-family:var(--os-assistant-font); font-weight:var(--os-assistant-weight); letter-spacing:var(--os-assistant-letter); -webkit-text-stroke:calc(var(--os-assistant-stroke,0px) * 2) var(--os-assistant-strokeColor,transparent); paint-order:stroke fill; text-shadow:var(--os-assistant-shadow,none); }
+body[data-os-appearance][data-form=folded] #screen #voice { font-family:var(--os-assistant-font); }
+body[data-os-appearance] .chat-entry.eyra .chat-text { color:var(--os-assistant-color,#fff); }
+body[data-os-appearance] .chat-entry.user .chat-text {
+ font-family:var(--os-user-font);font-size:var(--chat-text,var(--os-user-size));line-height:var(--chat-leading,var(--os-user-line));
+ font-weight:var(--os-user-weight);letter-spacing:var(--os-user-letter);color:var(--os-user-color,#fff);
+ --region-paragraph:var(--os-user-paragraph);-webkit-text-stroke:calc(var(--os-user-stroke,0px) * 2) var(--os-user-strokeColor,transparent);text-shadow:var(--os-user-shadow,none);
+}
+body[data-os-appearance] :is(#message,.gv-composer textarea) { --region-font:var(--os-assistant-font); }
+/* 名字字号分成 Eyra 与你两个（E6 Q5）。 */
+body .chat-entry.user .chat-name { font-size:var(--chat-name-user,var(--chat-name,14px)); }
+
+/* —— 外观页外壳 —— */
+
+body #onboarding .look-stage { --chat-axis:max(var(--eyra-avatar,80px),var(--user-avatar,44px)); position:relative; margin:0; border-radius:var(--ui-radius,9px); overflow:hidden; background:#0b0d12; box-shadow:0 16px 40px #0006,inset 0 0 0 1px #ffffff12; pointer-events:none; }
+body #onboarding .look-screen { position:relative; isolation:isolate; overflow:hidden; color:var(--text); }
+@property --look-bg {syntax:"<image> | none";inherits:true;initial-value:none;}
+body #onboarding .look-screen::before { content:''; position:absolute; inset:-40px; z-index:-2; background:var(--look-bg,none) center/cover no-repeat,linear-gradient(160deg,#151a24,#0a0c11); filter:blur(var(--look-blur,0px)); }
+body #onboarding .look-screen::after {
+  content:''; position:absolute; inset:0; z-index:-1;
+  background:linear-gradient(rgb(5 6 10 / var(--look-chat-veil,.18)) 0 0),rgb(8 9 11 / var(--look-veil,0));
+  backdrop-filter:blur(var(--look-chat-blur,12px));
+}
+
+/* 正文、头像与名字：真实尺寸的一段对话。 */
+body #onboarding .look-stage:is([data-tab=text],[data-tab=people]) .look-screen { max-height:min(350px,44vh); padding:16px 24px; }
+body #onboarding .look-column { display:flex; flex-direction:column; gap:var(--chat-gap,15px); max-width:var(--chat-max,780px); }
+
+/* 版面：和当前窗口等比例的小窗口，按真实像素排好再整体缩小。 */
+body #onboarding .look-window { position:relative; width:100%; max-height:min(440px,54vh); overflow:hidden; }
+@media(max-width:760px),(max-height:560px) {
+ body.settings-extension #onboarding .look-window {max-height:var(--look-layout-preview-height,180px);}
+ body.settings-extension #onboarding .look-window-column {
+  mask-image:linear-gradient(to bottom,#000 max(0px,calc(var(--look-visible-height,100%) - 1.5em)),transparent var(--look-visible-height,100%));
+ }
+}
+body #onboarding .look-window-inner { position:absolute; left:0; top:0; transform-origin:0 0; }
+body #onboarding .look-window-column { position:absolute; inset:0 var(--chat-right) 0 var(--chat-left); max-width:var(--chat-max); padding:var(--chat-top) 0 0; display:flex; flex-direction:column; gap:var(--chat-gap); }
+body #onboarding .look-next { display:grid; grid-template-columns:var(--chat-axis) minmax(0,1fr); column-gap:var(--chat-byline-gap,16px); }
+body #onboarding .look-next .chat-avatar { justify-self:center; }
+body #onboarding .look-guide { position:absolute; border:0 dashed #a9c0ec66; }
+body #onboarding .look-guide.top { left:0; right:0; top:var(--chat-top); border-top-width:2px; }
+body #onboarding .look-guide.left { top:0; bottom:0; left:var(--chat-left); border-left-width:2px; }
+body #onboarding .look-guide.right { top:0; bottom:0; right:var(--chat-right); border-right-width:2px; }
+body #onboarding .look-guide.max { top:0; bottom:0; left:calc(var(--chat-left) + var(--chat-max)); border-left-width:2px; border-color:#ffd17a4d; }
+body #onboarding .look-window-inner::before { background-image:var(--look-bg,none),radial-gradient(ellipse at 95% 65%,#43566b 0%,#252c42 35%,#111722 75%); }
+.theme-editor { margin-block:24px; min-width:0; }
+.theme-editor summary { cursor:pointer; color:var(--ui-text); }
+.theme-editor-version { color:var(--ui-text-2); overflow-wrap:anywhere; }
+.theme-token-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr)); gap:12px; }
+.theme-token-field { display:flex; flex-direction:column; gap:8px; min-width:0; }
+.theme-token-field span { font-size:12px; overflow-wrap:anywhere; color:var(--ui-text-2); }
+.theme-token-field input { min-width:0; width:100%; }
+.theme-definition-editor { margin-block:16px; }
+.theme-definition-editor label { display:block; margin-block:8px; }
+.theme-definition { width:100%; min-height:160px; resize:vertical; font-family:monospace; }
+.theme-editor-actions { display:flex; flex-wrap:wrap; gap:8px; }
+.theme-preset-fields { display:grid; gap:12px; margin-block:16px; }
+.theme-preset-fields select { width:100%; min-width:0; }
+.theme-conflict { margin-block:16px; padding:16px; border:1px solid var(--ui-edge); border-radius:var(--ui-radius,9px); content-visibility:auto; }
+.theme-conflict h4 { margin:0; overflow-wrap:anywhere; }
+.theme-conflict-values { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr)); gap:12px; }
+.theme-conflict-values > div { min-width:0; }
+.theme-conflict pre { white-space:pre-wrap; overflow-wrap:anywhere; max-height:240px; overflow:auto; font-size:12px; }
+
+/* Status preview reuses the actual compact thought renderer. */
+body #onboarding .look-stage[data-tab=status] .look-state { display:grid;grid-template-columns:var(--chat-axis) minmax(0,1fr);align-items:start;column-gap:var(--chat-byline-gap,16px);padding:24px 28px;min-height:calc(var(--eyra-avatar) + 48px);max-height:calc(var(--eyra-avatar) * 2 + 48px); }
+body #onboarding .look-state::after { background:rgb(5 6 9 / max(.66,var(--look-veil,0))); }
+body #onboarding .look-state-main { display:grid;grid-template-rows:auto 72px;min-width:0;padding-top:calc(var(--eyra-avatar) * .2); }
+body #onboarding .look-state .presence-identity { display:flex;align-items:flex-end;gap:12px;min-width:0;margin-bottom:8px; }
+body #onboarding .look-state .chat-name { flex:none;max-inline-size:50%;overflow:visible;white-space:nowrap;font-size:var(--chat-name,25px);margin:0; }
+body #onboarding .look-state .presence-work-status { min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--os-status-font);font-size:var(--os-status-size);font-weight:var(--os-status-weight);line-height:1.5;letter-spacing:var(--os-status-letter);color:var(--os-status-color);text-shadow:var(--os-status-shadow,none); }
+body #onboarding .look-state .thinking-content { --thought-height:72px; }
+body #onboarding .look-state :is(.thinking-content,.look-work-example) { grid-area:2 / 1;min-width:0; }
+body #onboarding .look-state .look-work-example { align-self:start;color:var(--ui-text-soft);overflow-wrap:anywhere; }
+body #onboarding .look-state .thinking-content .thought-view { min-width:0; }
+body #onboarding .look-stage .chat-name {color:var(--os-identity-color);}
+
+body.settings-extension :is(#appearance-settings,#profile-settings) { container-type:inline-size; max-width:1040px; margin-inline:auto; min-width:0; }
+body.settings-extension #appearance-settings .settings-head { align-items:center; flex-wrap:wrap; gap:10px 24px; }
+body.settings-extension #look-tabs { display:flex; flex-wrap:wrap; gap:4px; min-width:0; }
+body.settings-extension #onboarding #look-stage { margin-block-end:16px; }
+body.settings-extension #onboarding #look-fields { display:grid;gap:12px; }
+body.settings-extension #onboarding #look-fields .look-grid { display:grid;min-width:0; }
+body.settings-extension #onboarding #look-fields .look-fonts {
+  grid-template-columns:minmax(0,1.2fr) minmax(0,1fr) minmax(0,.8fr);
+  gap:16px; padding-bottom:10px; border-bottom:1px solid var(--ui-edge);
+}
+body.settings-extension #onboarding #look-fields .select-field {
+  display:grid; grid-template-columns:minmax(0,1fr);align-content:start;justify-items:stretch;
+  min-width:0;gap:2px; color:var(--ui-text); font-size:13px;letter-spacing:0;
+}
+body.settings-extension #onboarding #look-fields .select-field > span { text-align:start; }
+body.settings-extension #onboarding #look-fields .glass-select {
+  display:flex;align-items:center;justify-content:space-between; width:100%;max-width:100%; min-width:0;
+  min-height:32px;text-align:start;padding-inline:0 4px;color:var(--ui-text);
+}
+body.settings-extension #onboarding #look-fields .glass-select-value {
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;text-align:start;
+}
+body.settings-extension #onboarding #look-fields .look-ranges { grid-template-columns:minmax(0,1fr); }
+body.settings-extension #onboarding #look-fields .look-people {grid-template-columns:repeat(2,minmax(0,1fr));column-gap:28px;}
+body.settings-extension #onboarding #look-fields .look-motions {grid-template-columns:repeat(3,minmax(0,1fr));gap:8px 24px;border-top:1px solid var(--ui-edge);padding-top:12px;}
+body.settings-extension #onboarding #look-fields .slider-field {
+  display:grid;grid-template-columns:8em minmax(32px,1fr) 8.5ch;
+  gap:8px;align-items:center;min-height:34px;color:var(--ui-text);font-size:13px;letter-spacing:0;
+}
+body.settings-extension #onboarding #look-fields .slider-field > span:first-of-type {text-align:start;white-space:normal;}
+body.settings-extension #onboarding #look-fields .slider-field input[type=range] {grid-area:1 / 2;width:100%;min-width:0;}
+body.settings-extension #onboarding #look-fields .slider-field output {grid-area:1 / 3;width:100%;}
+body.settings-extension #onboarding #look-fields .range-value input.range-number {width:6.5ch;}
+/* A settings document opened before this layout can receive CSS while its
+   original JS still owns the draft. Flatten its old wrappers in place. */
+body.settings-extension #appearance-settings .look-preview {margin:0;padding:0;border:0;background:none;}
+body.settings-extension #appearance-settings .look-preview > summary {display:none;}
+body.settings-extension #appearance-settings .look-preview::details-content {display:block;content-visibility:visible;}
+body.settings-extension #onboarding #look-fields:has(> .look-group) {
+  grid-template-columns:minmax(0,1.2fr) minmax(0,1fr) minmax(0,.8fr);
+  gap:0 16px;
+}
+body.settings-extension #onboarding #look-fields .look-group,
+body.settings-extension #onboarding #look-fields .look-group > .look-grid {display:contents;}
+body.settings-extension #onboarding #look-fields .look-group-title {display:none;}
+body.settings-extension #onboarding #look-fields .look-group .slider-field {grid-column:1 / -1;order:2;position:relative;}
+body.settings-extension #onboarding #look-fields .look-group :is([data-look-field=textSize],[data-look-field=status_size]) {order:0;}
+body.settings-extension #onboarding #look-fields .look-group :is([data-look-field=weight],[data-look-field=status_weight]) {order:1;}
+body.settings-extension #onboarding #look-fields .look-group [data-look-field=letter_spacing] {order:1;}
+body.settings-extension #onboarding #look-fields .look-group [data-look-field$="font_cjk"] {grid-area:1 / 1;}
+body.settings-extension #onboarding #look-fields .look-group [data-look-field$="font_latin"] {grid-area:1 / 2;}
+body.settings-extension #onboarding #look-fields .look-group [data-look-field$="color"] {grid-area:1 / 3;}
+body.settings-extension #onboarding #look-fields .look-group .select-field:has([data-motion-setting]) {order:3;}
+body.settings-extension #onboarding #look-fields .look-group .range-recommended[aria-pressed=false] {display:none;}
+/* An already locked legacy field must remain unlockable while its editor is live. */
+body.settings-extension #onboarding #look-fields .look-group .range-recommended[aria-pressed=true] {position:absolute;right:8ch;}
+body.settings-extension #appearance-settings .appearance-actions { display:flex; justify-content:flex-end; align-items:center; flex-wrap:wrap; gap:8px; padding:14px 0; }
+body.settings-extension #appearance-settings #look-status { margin-inline-end:auto; }
+body.settings-extension #onboarding .background-area { margin:24px 0 10px; padding:16px 0 0; border-top:1px solid var(--ui-edge); }
+body.settings-extension #onboarding .background-area h3 { margin:0 0 12px; font-size:15px; }
+body #onboarding .background-source { display:grid; min-width:0; align-content:start; gap:8px; }
+body #onboarding .background-actions { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:6px; }
+body #onboarding .background-actions button { width:100%; min-width:0; min-height:32px; padding-inline:4px; }
+body #onboarding #background-random-time { grid-column:1 / -1; }
+body.settings-extension #onboarding .background-grid {
+  grid-template-columns:repeat(2,minmax(0,1fr));
+  gap:12px 24px; align-items:stretch;
+}
+body.settings-extension #onboarding .background-preview { height:auto; min-height:0; margin:0; aspect-ratio:16 / 9; }
+body.settings-extension #onboarding .background-controls { grid-template-columns:minmax(0,1fr); gap:8px; align-content:space-between; }
+body.settings-extension #onboarding .background-controls .slider-field { min-width:0; }
+body.settings-extension #onboarding .background-controls .range-value input.range-number { width:5ch; }
+body.settings-extension #onboarding .background-preview[data-empty=true] .bg-chat { display:none; }
+body.settings-extension #onboarding .background-controls .slider-field {
+  grid-template-columns:minmax(0,1fr) auto minmax(58px,auto); column-gap:2px; row-gap:1px;
+  color:var(--ui-text); font-size:13px; letter-spacing:0;
+}
+body.settings-extension #onboarding .slider-field .range-value {
+  box-sizing:border-box; min-height:28px; padding:2px 3px; border-radius:4px;
+  align-items:center; background:transparent; color:var(--ui-text);
+}
+body.settings-extension #onboarding .slider-field .range-value input.range-number {width:7ch;}
+body.settings-extension #onboarding .slider-field .range-value:hover {background:var(--s-face-2);}
+body.settings-extension #onboarding .slider-field .range-value:focus-within {background:var(--ui-glass);outline:1px solid var(--ui-accent);}
+body.settings-extension #onboarding .background-area {background:transparent; box-shadow:none; border-radius:0;}
+@container (max-width:640px) {
+ body #onboarding .look-stage:is([data-tab=text],[data-tab=people]) .look-screen {padding:12px 16px;}
+ body.settings-extension #onboarding #look-fields :is(.look-fonts,.look-people) {column-gap:10px;}
+  body.settings-extension #onboarding #look-fields .look-people {grid-template-columns:minmax(0,1fr);}
+}
+@container (max-width:430px) {
+  body.settings-extension #onboarding #look-fields .look-motions {grid-template-columns:repeat(2,minmax(0,1fr));}
+}
+@container (max-width:610px) {
+  body.settings-extension #onboarding .background-grid { grid-template-columns:minmax(0,1fr); gap:12px; }
+}
+@container (max-width:330px) {
+  body.settings-extension #onboarding .background-controls { grid-template-columns:minmax(0,1fr); gap:10px; }
+  body.settings-extension #onboarding .background-actions { grid-template-columns:repeat(2,minmax(0,1fr)); }
+}
+
+@container (min-width:620px) {
+ body.settings-extension #onboarding #look-fields[data-tab=text] .look-ranges {
+  grid-template:repeat(4,auto) / repeat(2,minmax(0,1fr));grid-auto-flow:column;column-gap:24px;
+ }
+ body.settings-extension #onboarding #look-fields[data-tab=text] .slider-field {grid-template-columns:4em minmax(40px,1fr) 7ch;}
+}
+
+@container (min-width:620px) {
+ body.settings-extension #onboarding #look-fields[data-tab=status] .look-ranges {
+  grid-template:repeat(2,auto) / repeat(2,minmax(0,1fr));grid-auto-flow:column;column-gap:24px;
+ }
+ body.settings-extension #onboarding #look-fields[data-tab=status] .slider-field {grid-template-columns:4em minmax(40px,1fr) 7ch;}
+}

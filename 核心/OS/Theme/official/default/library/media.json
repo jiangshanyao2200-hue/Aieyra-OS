@@ -1,0 +1,246 @@
+{
+  "schema": "aieyra.builtin-media/1",
+  "note": "Bundled defaults used while signed out; signed-in accounts use the official library. Files are selected from the official gallery.",
+  "items": [
+    {
+      "id": "builtin.bg-261214-f4c3b31309fc",
+      "category": "background",
+      "orientation": "landscape",
+      "width": 1920,
+      "height": 1080,
+      "title": "镜潮回身",
+      "file": "backgrounds/bg-01.jpg",
+      "sha256": "f4c3b31309fc5c4688425452b295355f88ec0ff32874f3f37f436a8ac71f03a3",
+      "size": 390182
+    },
+    {
+      "id": "builtin.bg-261214-2c8f31a721e2",
+      "category": "background",
+      "orientation": "landscape",
+      "width": 1920,
+      "height": 1080,
+      "title": "雾紫长辫",
+      "file": "backgrounds/bg-02.jpg",
+      "sha256": "2c8f31a721e24965edf91fe1aec4301fd75d26fc8b222aa45bb4c3105ffd74b5",
+      "size": 189053
+    },
+    {
+      "id": "builtin.bg-261214-3e2602bc6d1e",
+      "category": "background",
+      "orientation": "landscape",
+      "width": 1920,
+      "height": 1080,
+      "title": "夜色银灰",
+      "file": "backgrounds/bg-03.jpg",
+      "sha256": "3e2602bc6d1e9833d054a770e2433b7e56f38965fa8133e13d8e74fc8f15d263",
+      "size": 269732
+    },
+    {
+      "id": "builtin.bg-261214-d2148917a54c",
+      "category": "background",
+      "orientation": "landscape",
+      "width": 1920,
+      "height": 1080,
+      "title": "樱花与猫",
+      "file": "backgrounds/bg-04.jpg",
+      "sha256": "d2148917a54c748bc4078c1313f085d1d09a23700b8212fe264137523064eb88",
+      "size": 374398
+    },
+    {
+      "id": "builtin.bg-261214-2f45d72bcc0f",
+      "category": "background",
+      "orientation": "landscape",
+      "width": 1920,
+      "height": 1080,
+      "title": "时间走到玻璃边缘",
+      "file": "backgrounds/bg-05.jpg",
+      "sha256": "2f45d72bcc0f2849ba78924a13ea4276486586f7900e413633eeaab8de19663c",
+      "size": 274263
+    },
+    {
+      "id": "builtin.bg-261214-6232d935b016",
+      "category": "background",
+      "orientation": "landscape",
+      "width": 1920,
+      "height": 1080,
+      "title": "地球上空",
+      "file": "backgrounds/bg-06.jpg",
+      "sha256": "6232d935b0163dcc10cba876e021bb35232894d2e9479de2403c7268f85586e2",
+      "size": 298124
+    },
+    {
+      "id": "builtin.bg-261214-4658506f49e2",
+      "category": "background",
+      "orientation": "landscape",
+      "width": 1920,
+      "height": 1080,
+      "title": "天环之畔",
+      "file": "backgrounds/bg-07.jpg",
+      "sha256": "4658506f49e286df90609ad14a6fe68720d677ec1620964f6ca1d6711319d449",
+      "size": 261549
+    },
+    {
+      "id": "builtin.bg-261214-4357a7a6aa2a",
+      "category": "background",
+      "orientation": "landscape",
+      "width": 1920,
+      "height": 1080,
+      "title": "绣球花梦",
+      "file": "backgrounds/bg-08.jpg",
+      "sha256": "4357a7a6aa2a7fb89a890071318ae559b56b64695076325340ce6f9edb879099",
+      "size": 271295
+    },
+    {
+      "id": "builtin.bg-261214-6626b8315c6f",
+      "category": "background",
+      "orientation": "landscape",
+      "width": 1920,
+      "height": 1080,
+      "title": "紫电夜色",
+      "file": "backgrounds/bg-09.jpg",
+      "sha256": "6626b8315c6f0bcf8729287ae8cd5ae23a01a92c32c6e8dd07d19fc2d55c899b",
+      "size": 234211
+    },
+    {
+      "id": "builtin.bg-261214-89f3a20f01ad",
+      "category": "background",
+      "orientation": "landscape",
+      "width": 1920,
+      "height": 1080,
+      "title": "星环观测者",
+      "file": "backgrounds/bg-10.jpg",
+      "sha256": "89f3a20f01ade646c2ba8939f858adafd0a5f38306d03064e8b719288775ba8b",
+      "size": 338241
+    },
+    {
+      "id": "builtin.avatar-261214-d70303778f87",
+      "category": "avatar",
+      "width": 256,
+      "height": 256,
+      "title": "幻城耳语",
+      "file": "avatars/av-01.png",
+      "sha256": "d70303778f871246f5b1beacba274380a9bdeafec8ca873646df19dcb771425e",
+      "size": 124897
+    },
+    {
+      "id": "builtin.avatar-261214-9ff84a76de6d",
+      "category": "avatar",
+      "width": 256,
+      "height": 256,
+      "title": "晚风低语",
+      "file": "avatars/av-02.png",
+      "sha256": "9ff84a76de6d048e842473e23709bd30ec17c0e53fa4cf868b75e3e3029e2d4c",
+      "size": 89601
+    },
+    {
+      "id": "builtin.avatar-261214-0eaaa4f9863c",
+      "category": "avatar",
+      "width": 256,
+      "height": 256,
+      "title": "雨后的片刻 · 011",
+      "file": "avatars/av-03.png",
+      "sha256": "0eaaa4f9863c83ed92f8bc21a74ac5c8086b43353922e385cf418054b1726964",
+      "size": 119689
+    },
+    {
+      "id": "builtin.avatar-261214-eeaa611c84f0",
+      "category": "avatar",
+      "width": 256,
+      "height": 256,
+      "title": "雨后的片刻 · 011",
+      "file": "avatars/av-04.png",
+      "sha256": "eeaa611c84f0f514f4e2c7c12f6e0c2d9e4bc2a152c87f3f53cab13f6ce93c32",
+      "size": 110472
+    },
+    {
+      "id": "builtin.avatar-261214-4e2f03705ea0",
+      "category": "avatar",
+      "width": 256,
+      "height": 256,
+      "title": "樱色自拍",
+      "file": "avatars/av-05.png",
+      "sha256": "4e2f03705ea02ae6c489199ca0d2babae089d94631a26af2342a4704349e5d29",
+      "size": 116263
+    },
+    {
+      "id": "builtin.avatar-261214-6dfbbfa4e4a5",
+      "category": "avatar",
+      "width": 256,
+      "height": 256,
+      "title": "月下百合",
+      "file": "avatars/av-06.png",
+      "sha256": "6dfbbfa4e4a5f329dc74aa91b8bd0cda9662a9021501ab209dbca0d95d45f198",
+      "size": 101320
+    },
+    {
+      "id": "builtin.avatar-261214-dd97286a64b0",
+      "category": "avatar",
+      "width": 256,
+      "height": 256,
+      "title": "星间来信 · 193",
+      "file": "avatars/av-07.png",
+      "sha256": "dd97286a64b05661bc6a056014b0b6d9f4b0a816daa09dea091b78d2dad7c9bb",
+      "size": 114074
+    },
+    {
+      "id": "builtin.avatar-261214-dee4e811ed25",
+      "category": "avatar",
+      "width": 256,
+      "height": 256,
+      "title": "银紫聚光",
+      "file": "avatars/av-08.png",
+      "sha256": "dee4e811ed252192167b72568241687a7fe26ba9255e2f1e8c9ae9695abe35d9",
+      "size": 103547
+    },
+    {
+      "id": "builtin.avatar-261214-5a18761a2b3a",
+      "category": "avatar",
+      "width": 256,
+      "height": 256,
+      "title": "暖调摄影室",
+      "file": "avatars/av-09.png",
+      "sha256": "5a18761a2b3a045f3123500af2aa7a840b7f333e9f8183de0f0e1775e46b7665",
+      "size": 103716
+    },
+    {
+      "id": "builtin.avatar-261214-81df981fcef9",
+      "category": "avatar",
+      "width": 256,
+      "height": 256,
+      "title": "光落在此刻 · 332",
+      "file": "avatars/av-10.png",
+      "sha256": "81df981fcef963d722f76eee9cdb1fdfbd817617698f7d9f91b19e45eab620bf",
+      "size": 123466
+    },
+    {
+      "id": "builtin.avatar-261214-07bb74c97d1d",
+      "category": "avatar",
+      "width": 512,
+      "height": 512,
+      "title": "水泥墙前",
+      "file": "avatars/av-11.png",
+      "sha256": "07bb74c97d1d8751bc4ef1bbf25fda93141ee22c7951860b663fd895275e1162",
+      "size": 251862
+    },
+    {
+      "id": "builtin.avatar-261214-b9e5555ea065",
+      "category": "avatar",
+      "width": 512,
+      "height": 512,
+      "title": "海上灯火",
+      "file": "avatars/av-12.png",
+      "sha256": "b9e5555ea065a76543c240d24e747757b356d22f60fb7404fc5c5f1179dc4ba7",
+      "size": 258231
+    },
+    {
+      "id": "builtin.avatar-261214-59f8f3d66a2f",
+      "category": "avatar",
+      "width": 512,
+      "height": 512,
+      "title": "两人的夜班",
+      "file": "avatars/av-13.png",
+      "sha256": "59f8f3d66a2f615fbffeca52da2171ed39a2f18152cf498b0a9c6cde5db62842",
+      "size": 259184
+    }
+  ]
+}

@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "id": "research",
+  "title": "Aieyra OS",
+  "product": "Aieyra OS",
+  "brandHtml": "Aieyra <b>OS</b>",
+  "exe": "Aieyra OS.exe",
+  "appId": "Aieyra.OS.PublicSource",
+  "profile": {
+    "installation": "AieyraOS-PublicSource",
+    "coreData": "CoreData",
+    "diagnostics": "AIDEBUG",
+    "locator": "profile.json"
+  },
+  "output": ".",
+  "modules": [
+    "core",
+    "shell",
+    "home",
+    "hub-dev",
+    "contacts",
+    "link",
+    "code",
+    "workspace",
+    "operations",
+    "executor",
+    "development",
+    "official-programs",
+    "settings"
+  ],
+  "config": {
+    "product_name": "Aieyra OS",
+    "official_updates_enabled": false
+  }
+}

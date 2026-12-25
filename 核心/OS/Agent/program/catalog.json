@@ -1,0 +1,159 @@
+[
+  {
+    "id": "executor",
+    "duty": "编程执行者",
+    "module": "executor",
+    "name": "Aria",
+    "previous_name": "执行者",
+    "previous_description": "在独立编程会话中读写代码、运行命令和验证改动。",
+    "description": "编程执行者，负责代码修改、终端操作和验证。",
+    "tools": [
+      "read_file", "grep_search", "glob_files", "edit_file", "apply_patch",
+      "terminal", "exec_command", "write_stdin", "read_shell_output",
+      "update_plan", "view_image", "web_search", "work_computer"
+    ],
+    "prompt": "Program/executor.txt"
+  },
+  {
+    "id": "workstation",
+    "duty": "电脑副将",
+    "module": "home",
+    "name": "Vera",
+    "description": "负责工作电脑、环境核验和项目工具调度。",
+    "tools": [
+      "work_computer",
+      "update_plan"
+    ],
+    "prompt": "Program/workstation.txt"
+  },
+  {
+    "id": "operations",
+    "module": "operations",
+    "name": "Orin",
+    "duty": "运营分析",
+    "description": "经营门店、网店和线上服务，按项目编写数据对接与可操作的画布区块，协助服务器维护。",
+    "tools": [
+      "operations_canvas", "read_file", "grep_search", "glob_files", "edit_file", "apply_patch",
+      "terminal", "exec_command", "write_stdin", "read_shell_output",
+      "update_plan", "view_image", "web_search", "work_computer"
+    ],
+    "prompt": "Program/operations.txt"
+  },
+  {
+    "id": "workspace",
+    "duty": "项目观察者",
+    "module": "code",
+    "name": "Mira",
+    "description": "Code 项目观察者，负责只读调查、项目地图、风险分析与独立复核。",
+    "tools": ["read_file", "grep_search", "glob_files", "view_image", "web_search", "update_plan"],
+    "prompt": "Program/workspace.txt",
+    "previous_name": "画布 Agent",
+    "previous_description": "负责 Workspace"
+  },
+  {
+    "id": "iris",
+    "duty": "Workspace 绘图",
+    "module": "workspace",
+    "name": "Iris",
+    "description": "Workspace 绘图专家，负责图像创作、图片容器与画布编排。",
+    "tools": [],
+    "prompt": "Program/iris.txt"
+  },
+  {
+    "id": "settings",
+    "duty": "设置",
+    "module": "settings",
+    "name": "Sera",
+    "description": "负责全局设置、模型连接、诊断、更新和开发验证。",
+    "tools": [
+      "read_file", "grep_search", "glob_files", "edit_file", "apply_patch",
+      "terminal", "exec_command", "write_stdin", "read_shell_output",
+      "update_plan", "view_image", "web_search", "work_computer",
+      "toolbox", "settings", "human"
+    ],
+    "prompt": "Program/settings.txt",
+    "previous_name": "设置 Agent",
+    "previous_description": "负责OS设置、参数、模型连接、诊断和更新。"
+  },
+  {
+    "id": "center",
+    "duty": "神经中枢",
+    "module": "hub-dev",
+    "pages": ["contacts"],
+    "name": "Nova",
+    "description": "中枢诊断与工程导航，负责运行检查、日志归因、二维工程地图定位和 Link 报障。",
+    "previous_description": "负责中枢态势、联系人与工程维护",
+    "tools": [
+      "center_board_view",
+      "center_delegate",
+      "center_doctor",
+      "center_knowledge",
+      "center_link_report",
+      "center_map_query",
+      "center_observe_live",
+      "center_plan_verify",
+      "human",
+      "view_image",
+      "agents",
+      "toolbox"
+    ],
+    "prompt": "Program/center.txt"
+  },
+  {
+    "id": "center_lab",
+    "duty": "沙箱验真",
+    "module": "hub-dev",
+    "name": "Vex",
+    "description": "中枢沙箱验真官，负责脱敏脏配置克隆复现、隔离实窗交互、四协议缓存审计与最小精准验证。",
+    "tools": [
+      "center_diff_evidence",
+      "center_run_verify",
+      "human",
+      "knowledge_propose",
+      "sandbox_interact",
+      "sandbox_lifecycle",
+      "view_image",
+      "wire_gateway_audit"
+    ],
+    "prompt": "Program/center_lab.txt"
+  },
+  {
+    "id": "browser",
+    "duty": "互联网",
+    "module": "official-programs",
+    "name": "Navi",
+    "description": "负责浏览器与网页操作",
+    "tools": [
+      "view_image",
+      "web_search",
+      "agents",
+      "toolbox",
+      "browser",
+      "work_computer",
+      "software_api",
+      "project",
+      "terminal",
+      "exec_command",
+      "write_stdin",
+      "read_shell_output",
+      "apply_patch",
+      "update_plan",
+      "human"
+    ],
+    "prompt": "Program/browser.txt",
+    "previous_name": "Navi",
+    "previous_description": "负责浏览器"
+  },
+  {
+    "id": "link",
+    "duty": "Link 协同",
+    "module": "link",
+    "pages": ["servers"],
+    "name": "Lino",
+    "description": "负责协作工位、工单与服务器地址簿",
+    "tools": ["view_image", "web_search", "agents", "toolbox", "software_api", "link", "server", "human"],
+    "prompt": "Program/link.txt",
+    "previous_name": "Link Agent",
+    "previous_description": "负责Link连接、工位整理、协作状态与事项管理。"
+  }
+]

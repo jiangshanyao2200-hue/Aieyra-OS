@@ -1,0 +1,960 @@
+/* AI-SPEC: eyra.research-tool-stream-css | 研发模式定向样式：真·物理空间利用（顶部起笔自然累积，有空位绝不乱拱，满屏才丝滑上挤，最高顶边零浪费）、根治思考流抖动、修复流式正文光标、统一工具流为用户正文字体、纯白通透工具微环、零横线零竖线、ApplyPatch/Shell 多行智能截断与全工具（含 WebSearch / Plan 再显） | 知识库/07-Aieyra-OS-风格审美与动效协约.md */
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   1. 研发模式纯净视界：只呈现 OS 首页聊天/工具流 + 真实历史面板
+   ═══════════════════════════════════════════════════════════════════════════ */
+body #dock-hub,
+body #dock-link,
+body #dock-contacts,
+body #api-slot,
+body #dock-situation,
+body #status-rail,
+body #activity-orbits,
+body .sd-edge,
+body .sd-drawer,
+body #home-inbox,
+body .chat-layer-fold,
+body .chat-layer-mini,
+body #stage,
+body #shell-work-stage,
+body #home-work-documents {
+  display: none !important;
+  pointer-events: none !important;
+}
+
+body[data-chat-layer="true"] #screen > .chat-layer-veil {
+  pointer-events: none;
+}
+
+body.panel-open #eyra-stream-viewport,
+body.panel-open #aidebug-sim-fab,
+body.panel-open #aidebug-sim-drawer {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   2. 真·物理空间利用：自顶向下自然累积 + 顶部空间最大化（上方零无谓空带）
+      - 无消息 / 只有一条消息时：直接位于最上方紧贴顶栏留白（padding-top: 4px，覆盖 layered-chat.css 的 --chat-top）；
+      - 用户继续发消息时：只要下方还有空间，新消息和 Eyra 直接往下生长，不强行拱走上方消息；
+      - 直到视口装满后，随着思考/正文/工具不断增长，才以 60fps 阻尼平滑把上方内容一点点顶上去。
+   ═══════════════════════════════════════════════════════════════════════════ */
+body[data-view="home"] #screen #conversation,
+body[data-view="home"][data-chat-layer="true"] #screen #conversation.layered-chat-content {
+  display: flex !important;
+  flex-direction: column !important;
+  justify-content: flex-start !important;
+  padding-top: 4px !important;
+  padding-bottom: 14px !important;
+  overflow-x: hidden !important;
+  overflow-y: auto !important;
+  scroll-behavior: auto !important;
+}
+
+/* 彻底取消把单条消息推到底部的顶部垫片，以及可能造成底部空洞的尾部垫片 */
+body[data-view="home"] #screen #conversation.chat-bottom-flow::before,
+body[data-view="home"] #screen #conversation::before,
+body[data-view="home"] #screen #conversation .chat-follow-space {
+  display: none !important;
+  content: none !important;
+  height: 0 !important;
+  min-height: 0 !important;
+}
+
+body[data-view="home"] #screen #conversation #conversation-content {
+  flex: 0 0 auto !important;
+}
+body[data-view="home"] #screen #conversation #conversation-content:empty {
+  display: none !important;
+}
+
+/* 收紧 #emergence 网格：无多余隐形行、紧贴上方内容 */
+body[data-view="home"] #screen #conversation #emergence,
+body[data-view="home"][data-chat-layer="true"] #screen #conversation #emergence {
+  flex: 0 0 auto !important;
+  grid-template-rows: auto !important;
+  margin-top: var(--chat-safe-gap, 24px) !important;
+  margin-bottom: 0 !important;
+  min-height: 0 !important;
+  will-change: transform;
+}
+body[data-view="home"] #screen #conversation #conversation-content:empty + #emergence,
+body[data-view="home"][data-chat-layer="true"] #screen #conversation #conversation-content:empty + #emergence {
+  margin-top: 0 !important;
+}
+body[data-view="home"] #screen #conversation #emergence .presence-header {
+  grid-row: 1 !important;
+  top: 0 !important;
+}
+body[data-view="home"] #screen #conversation #emergence #presence-caption:empty,
+body[data-view="home"] #screen #conversation #emergence #voice-tabs[hidden],
+body[data-view="home"] #screen #conversation #emergence #live-details[hidden] {
+  display: none !important;
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   3. 根治「正在思考疯狂抖动」& 修复「正文流式光标」
+   ═══════════════════════════════════════════════════════════════════════════ */
+/* 思考流：锁定稳定容器高度、去掉每帧会引发 reflow 抖动的 inline-block scale/translateY 弹跳，改为纯透明度与微焦顺滑浮现 */
+body[data-view="home"] #screen #conversation #answer-stage[data-kind="thinking"] #voice {
+  height: var(--thought-height, 96px) !important;
+  min-height: var(--thought-height, 96px) !important;
+  max-height: var(--thought-height, 96px) !important;
+  overflow: hidden !important;
+  contain: layout style !important;
+  font-family: var(--os-assistant-font, var(--os-thinking-font, inherit)) !important;
+}
+body[data-view="home"] #screen #conversation .thought-view {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  overflow: hidden;
+}
+body[data-view="home"] #screen #conversation .thought-view .tv-titles {
+  flex: none;
+  min-height: 1.5em;
+  overflow: hidden;
+  font-family: var(--os-assistant-font, inherit) !important;
+}
+body[data-view="home"] #screen #conversation .thought-view .tv-flow {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+}
+body[data-view="home"] #screen #conversation .thought-view .tv-text {
+  font-family: var(--os-assistant-font, inherit) !important;
+  will-change: auto !important;
+}
+/* 关键：严禁 .tv-new 使用 display:inline-block + transform/scale，这是中文行内断行高度来回跳动的直接元凶！ */
+body[data-view="home"] #screen #conversation .thought-view .tv-new {
+  display: inline !important;
+  transform: none !important;
+  will-change: opacity !important;
+  animation: eyraThoughtCalmIn 260ms ease-out both !important;
+}
+@keyframes eyraThoughtCalmIn {
+  0%   { opacity: 0.15; filter: blur(1.5px); }
+  100% { opacity: 1; filter: none; }
+}
+
+/* 修复正文流式光标：替换掉原生 forms.css 里发蓝、过宽且在换行/空段处抖动的渐变块，
+   改为精致、与字高齐平的纤细纯白发光竖光标（并取消继承的黑色描边，只在真正流式输出中显示，停笔即净） */
+body[data-view="home"] #screen #conversation .typing > :is(p,h1,h2,h3,h4,blockquote):last-child::after,
+body[data-view="home"] #screen #conversation .typing > [data-content-schema="aieyra.content.quote/1"]:last-child > blockquote::after,
+body[data-view="home"] #screen #conversation .typing > [data-content-schema="aieyra.content.code/1"]:last-child > pre > code::after,
+body[data-view="home"] #screen #conversation .typing > :is(ul,ol):last-child > li:last-child::after {
+  content: '' !important;
+  display: inline-block !important;
+  width: 2.2px !important;
+  height: 1.05em !important;
+  margin-left: 5px !important;
+  vertical-align: -0.14em !important;
+  border-radius: 1.5px !important;
+  -webkit-text-stroke: 0 transparent !important;
+  background: #ffffff !important;
+  box-shadow: 0 0 8px rgba(255, 255, 255, 0.92), 0 0 2px #ffffff !important;
+  animation: eyraStreamCaret 820ms ease-in-out infinite !important;
+}
+/* 兼容尚未包裹 <p> 或刚起笔时的流式态，且防止双光标 */
+body[data-view="home"] #screen #conversation #voice.streaming::after {
+  display: none !important;
+  content: none !important;
+}
+@keyframes eyraStreamCaret {
+  0%, 100% { opacity: 1; }
+  50%      { opacity: 0.22; }
+}
+
+/* 聊完天「说完了」状态：与正文字体协调，静谧清透 */
+#eyra-work-status[data-settled-label="true"] {
+  display: inline-block !important;
+  color: rgba(240, 245, 255, 0.76) !important;
+  opacity: 1 !important;
+  transition: opacity 240ms cubic-bezier(0.22, 0.84, 0.28, 1), transform 240ms cubic-bezier(0.22, 0.84, 0.28, 1);
+}
+#eyra-work-status.eyra-status-enter {
+  animation: eyraStatusUnfold 300ms cubic-bezier(0.2, 0.9, 0.28, 1) both;
+}
+@keyframes eyraStatusUnfold {
+  0%   { opacity: 0; transform: translateX(-6px); }
+  100% { opacity: 1; transform: translateX(0); }
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   4. 唯一活体光圈行云流水交接（只做两件事：旧行光圈收缩+状态收起 → 下方新活体萌生）
+   ═══════════════════════════════════════════════════════════════════════════ */
+#eyra-trigger {
+  position: relative;
+  overflow: visible !important;
+  will-change: transform, opacity;
+}
+
+#conversation-content .chat-entry.eyra .role-ring {
+  --eyra-light: #ffffff;
+}
+#conversation-content .chat-entry.eyra .role-ring .halo-edge {
+  stroke: rgba(255, 255, 255, 0.92);
+  filter: drop-shadow(0 0 4px rgba(255, 255, 255, 0.35));
+}
+
+#conversation-content .chat-entry.eyra .eyra-retired-status {
+  display: inline-block;
+  margin-left: 0.22em;
+  font-family: var(--os-assistant-font, inherit);
+  font-size: var(--os-status-size, 14px);
+  font-weight: 400;
+  color: rgba(236, 244, 255, 0.72);
+  transform-origin: left center;
+  animation: eyraOldStatusFold 300ms cubic-bezier(0.32, 0.08, 0.22, 1) forwards;
+}
+#conversation-content .chat-entry.eyra .eyra-retired-status::before {
+  content: "/";
+  display: inline-block;
+  margin-inline: 0.22em 0.52em;
+  opacity: 0.72;
+}
+@keyframes eyraOldStatusFold {
+  0%   { opacity: 0.85; transform: translateX(0) scaleX(1); }
+  100% { opacity: 0; transform: translateX(-6px) scaleX(0.84); max-width: 0; overflow: hidden; }
+}
+
+#conversation-content .chat-entry.eyra.eyra-retiring-turn .role-ring {
+  animation: eyraOldRingShrink 480ms cubic-bezier(0.22, 0.92, 0.32, 1) both;
+}
+#conversation-content .chat-entry.eyra.eyra-retiring-turn .role-ring::before,
+#conversation-content .chat-entry.eyra.eyra-retiring-turn .role-ring::after {
+  animation: eyraOldHaloCollapse 440ms cubic-bezier(0.3, 0.06, 0.24, 1) forwards !important;
+}
+@keyframes eyraOldRingShrink {
+  0%   { transform: scale(1.04); filter: brightness(1.18); }
+  28%  { transform: scale(0.95); filter: brightness(1.06); }
+  100% { transform: scale(1); filter: brightness(1); }
+}
+@keyframes eyraOldHaloCollapse {
+  0%   { opacity: 0.78; transform: scale(1.12); }
+  100% { opacity: 0; transform: scale(0.84); }
+}
+
+/* 下方新活体光圈萌生 → 名字出现 → 状态展开 */
+#emergence.eyra-sprouting #eyra-trigger #presence {
+  animation: eyraNewHaloSprout 520ms cubic-bezier(0.2, 1.16, 0.32, 1) both;
+}
+#emergence.eyra-sprouting #eyra-trigger::before,
+#emergence.eyra-sprouting #eyra-trigger::after {
+  content: '';
+  position: absolute;
+  inset: 6%;
+  border-radius: 50%;
+  pointer-events: none;
+}
+#emergence.eyra-sprouting #eyra-trigger::before {
+  border: 1.5px solid rgba(255, 255, 255, 0.92);
+  box-shadow: 0 0 22px rgba(255, 255, 255, 0.55);
+  animation: eyraSproutWave1 640ms cubic-bezier(0.16, 0.88, 0.28, 1) forwards;
+}
+#emergence.eyra-sprouting #eyra-trigger::after {
+  border: 1px solid rgba(242, 248, 255, 0.58);
+  box-shadow: 0 0 14px rgba(235, 245, 255, 0.32);
+  animation: eyraSproutWave2 720ms 85ms cubic-bezier(0.16, 0.88, 0.28, 1) forwards;
+}
+#emergence.eyra-sprouting #eyra-name {
+  animation: eyraNameAppear 340ms 95ms cubic-bezier(0.2, 0.9, 0.28, 1) both;
+}
+#emergence.eyra-sprouting #eyra-work-status {
+  animation: eyraStatusUnfold 340ms 180ms cubic-bezier(0.2, 0.9, 0.28, 1) both;
+}
+
+@keyframes eyraNewHaloSprout {
+  0%   { opacity: 0; transform: scale(0.36); filter: blur(4px) brightness(1.65); }
+  54%  { opacity: 1; transform: scale(1.06); filter: blur(0) brightness(1.15); }
+  78%  { opacity: 1; transform: scale(0.985); filter: blur(0) brightness(1.03); }
+  100% { opacity: 1; transform: scale(1); filter: blur(0) brightness(1); }
+}
+@keyframes eyraSproutWave1 {
+  0%   { opacity: 0.92; transform: scale(0.48); }
+  100% { opacity: 0; transform: scale(1.42); }
+}
+@keyframes eyraSproutWave2 {
+  0%   { opacity: 0.72; transform: scale(0.62); }
+  100% { opacity: 0; transform: scale(1.56); }
+}
+@keyframes eyraNameAppear {
+  0%   { opacity: 0; transform: translateY(7px); }
+  100% { opacity: 1; transform: translateY(0); }
+}
+
+/* 单击头像专属纯白星芒动效（绝不折叠） */
+#eyra-trigger .eyra-signature-burst {
+  position: absolute;
+  inset: -14%;
+  border-radius: 50%;
+  pointer-events: none;
+  z-index: 6;
+}
+#eyra-trigger .eyra-sig-ring {
+  position: absolute;
+  inset: 12%;
+  border-radius: 50%;
+  border: 1.5px solid rgba(255, 255, 255, 0.92);
+  box-shadow: 0 0 18px rgba(255, 255, 255, 0.55), inset 0 0 10px rgba(255, 255, 255, 0.28);
+  animation: eyraSigRing 700ms cubic-bezier(0.18, 0.84, 0.28, 1) forwards;
+}
+#eyra-trigger .eyra-sig-ring.r2 {
+  border-color: rgba(244, 248, 255, 0.62);
+  animation-delay: 85ms;
+  animation-duration: 780ms;
+}
+#eyra-trigger .eyra-sig-spark {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 3.5px;
+  height: 3.5px;
+  margin: -1.75px 0 0 -1.75px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 0 10px rgba(255, 255, 255, 0.96);
+  animation: eyraSigSpark 620ms cubic-bezier(0.18, 0.84, 0.26, 1) forwards;
+}
+#eyra-trigger.eyra-sig-pop #presence {
+  animation: eyraSigPop 480ms cubic-bezier(0.22, 1.32, 0.42, 1);
+}
+@keyframes eyraSigPop {
+  0%   { transform: scale(1); filter: brightness(1); }
+  36%  { transform: scale(1.065); filter: brightness(1.22); }
+  100% { transform: scale(1); filter: brightness(1); }
+}
+@keyframes eyraSigRing {
+  0%   { opacity: 0.94; transform: scale(0.86); }
+  100% { opacity: 0; transform: scale(1.42); }
+}
+@keyframes eyraSigSpark {
+  0%   { opacity: 1; transform: rotate(var(--a, 0deg)) translateY(calc(var(--eyra-avatar, 80px) * -0.42)) scale(1.1); }
+  100% { opacity: 0; transform: rotate(var(--a, 0deg)) translateY(calc(var(--eyra-avatar, 80px) * -0.78)) scale(0.25); }
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   5. 最高顶边锁位工作态：Eyra 头像拉到最高（padding-top: 8px），样式/光圈/字号 100% 不变
+   ═══════════════════════════════════════════════════════════════════════════ */
+#eyra-stream-viewport {
+  width: 100%;
+  flex: 0 0 auto;
+  margin-top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  position: relative;
+  /* 核心：统一使用用户设置的正文字体，彻底消灭下方字体杂乱 */
+  font-family: var(--os-assistant-font, var(--os-user-font, inherit)) !important;
+}
+#eyra-stream-viewport[hidden] {
+  display: none !important;
+}
+
+/* 触顶踩实固定：用高优先级选择器彻底覆盖 layered-chat.css 的 padding-top: var(--chat-top)，让 Eyra 头像稳稳贴到顶栏下 4px 最高可用位置！ */
+body[data-view="home"][data-eyra-ceiling="locked"] #screen #conversation,
+body[data-view="home"][data-chat-layer="true"][data-eyra-ceiling="locked"] #screen #conversation.layered-chat-content {
+  display: flex !important;
+  flex-direction: column !important;
+  justify-content: flex-start !important;
+  overflow: hidden !important;
+  padding-top: 4px !important;
+  padding-bottom: 10px !important;
+  mask-image: none !important;
+}
+body[data-view="home"][data-eyra-ceiling="locked"] #screen #conversation::before,
+body[data-view="home"][data-eyra-ceiling="locked"] #screen #conversation #context-load-more {
+  display: none !important;
+  content: none !important;
+}
+
+/* 已被自然滚出视口顶部的旧消息平滑收起，绝不抢占顶部空间 */
+body[data-view="home"][data-eyra-ceiling="locked"] #screen #conversation #conversation-content {
+  display: none !important;
+  flex: none !important;
+  height: 0 !important;
+  max-height: 0 !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  opacity: 0 !important;
+  overflow: hidden !important;
+  pointer-events: none !important;
+}
+
+/* 顶部固定 Eyra：与聊天态 100% 同宽同高同字号；绝对无横线且 margin-top 归零 */
+body[data-view="home"][data-eyra-ceiling="locked"] #screen #conversation #emergence,
+body[data-view="home"][data-chat-layer="true"][data-eyra-ceiling="locked"] #screen #conversation #emergence {
+  flex: 0 0 auto !important;
+  margin-top: 0 !important;
+  margin-bottom: 0 !important;
+  padding-bottom: 8px !important;
+  position: relative !important;
+  z-index: 8;
+}
+body[data-eyra-ceiling="locked"] #screen #conversation #emergence::after {
+  content: none !important;
+  display: none !important;
+}
+body[data-eyra-ceiling="locked"] #screen #conversation #emergence .presence-header {
+  position: relative !important;
+  top: 0 !important;
+}
+body[data-eyra-ceiling="locked"] #screen #conversation #emergence #voice {
+  max-height: calc(var(--os-assistant-size, var(--chat-text, 16px)) * 1.55 * 3.2);
+  overflow: hidden;
+}
+
+#voice.eyra-voice-swap {
+  animation: eyraVoiceSwap 320ms cubic-bezier(0.22, 0.84, 0.28, 1) both;
+}
+@keyframes eyraVoiceSwap {
+  0%   { opacity: 0; transform: translateY(5px); filter: blur(1.2px); }
+  100% { opacity: 1; transform: translateY(0); filter: blur(0); }
+}
+
+/* 下方工具流滚动视窗：严格在 Eyra 之下独立滚动，零横线零竖线 */
+body[data-eyra-ceiling="locked"] #eyra-stream-viewport {
+  flex: 1 1 auto !important;
+  min-height: 0 !important;
+  margin-top: 6px !important;
+  overflow-y: auto !important;
+  overflow-x: hidden !important;
+  scrollbar-width: none;
+  padding: 6px 0 18px !important;
+  mask-image: linear-gradient(to bottom, transparent 0, #000 14px, #000 calc(100% - 16px), transparent 100%);
+}
+body[data-eyra-ceiling="locked"] #eyra-stream-viewport::-webkit-scrollbar {
+  display: none;
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   6. 统一正文字体 · 纯白通透工具微环 · 零线零框 · 多行智能截断
+   ═══════════════════════════════════════════════════════════════════════════ */
+.eyra-t-batch {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  width: 100%;
+  position: relative;
+}
+.eyra-t-batch::before,
+.eyra-t-batch::after {
+  content: none !important;
+  display: none !important;
+}
+
+.eyra-t-row {
+  display: grid;
+  grid-template-columns: var(--chat-axis, 80px) minmax(0, 1fr);
+  column-gap: var(--eyra-identity-gap, var(--eyra-byline-gap, 16px));
+  align-items: start;
+  width: 100%;
+  border: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  font-family: var(--os-assistant-font, var(--os-user-font, inherit)) !important;
+  will-change: transform, opacity;
+  animation: eyraToolPhysicsIn 360ms cubic-bezier(0.2, 0.94, 0.28, 1) both;
+}
+@keyframes eyraToolPhysicsIn {
+  0%   { opacity: 0; transform: translateY(14px); }
+  100% { opacity: 1; transform: translateY(0); }
+}
+
+/* ── 纯白光圈系 34px 微环 ── */
+.eyra-t-icon {
+  justify-self: center;
+  position: relative;
+  width: 34px;
+  height: 34px;
+  margin-top: -1px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  color: #ffffff;
+  background: transparent;
+  box-shadow: none;
+  z-index: 1;
+  transition: opacity 300ms ease, filter 300ms ease;
+}
+.eyra-t-icon svg.t-ring {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+.eyra-t-icon .t-edge {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.94);
+  stroke-width: 1.65;
+  filter: drop-shadow(0 0 6px rgba(255, 255, 255, 0.62));
+  transition: stroke 300ms ease, filter 300ms ease;
+}
+.eyra-t-icon .t-flow {
+  fill: none;
+  stroke: #ffffff;
+  stroke-width: 2.35;
+  stroke-linecap: round;
+  stroke-dasharray: 28 72;
+  transform-origin: center;
+  filter: drop-shadow(0 0 7px rgba(255, 255, 255, 0.98));
+  transition: opacity 300ms ease;
+}
+.eyra-t-icon::after {
+  content: '';
+  position: absolute;
+  inset: 2px;
+  border-radius: 50%;
+  border: 1.1px solid rgba(255, 255, 255, 0.78);
+  opacity: 0;
+  pointer-events: none;
+}
+.eyra-t-icon svg.t-glyph {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: #ffffff;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  filter: drop-shadow(0 0 5px rgba(255, 255, 255, 0.58));
+  transition: opacity 300ms ease, filter 300ms ease;
+}
+
+.eyra-t-row[data-state="running"] .eyra-t-icon .t-edge {
+  stroke: #ffffff;
+  filter: drop-shadow(0 0 8px rgba(255, 255, 255, 0.82));
+}
+.eyra-t-row[data-state="running"] .eyra-t-icon .t-flow {
+  opacity: 1;
+  animation: eyraWhiteFlow 1.45s linear infinite;
+}
+.eyra-t-row[data-state="running"] .eyra-t-icon::after {
+  animation: eyraWhitePulse 1.9s cubic-bezier(0.2, 0.72, 0.3, 1) infinite;
+}
+.eyra-t-row[data-state="running"] .eyra-t-icon svg.t-glyph {
+  animation: eyraGlyphAlive 1.55s ease-in-out infinite;
+}
+
+.eyra-t-row[data-state="done"] .eyra-t-icon .t-edge {
+  stroke: rgba(255, 255, 255, 0.84);
+  filter: drop-shadow(0 0 4px rgba(255, 255, 255, 0.34));
+}
+.eyra-t-row[data-state="done"] .eyra-t-icon .t-flow {
+  opacity: 0;
+  animation: none;
+}
+.eyra-t-row[data-state="done"] .eyra-t-icon::after {
+  opacity: 0;
+  animation: none;
+}
+.eyra-t-row[data-state="done"] .eyra-t-icon svg.t-glyph {
+  opacity: 0.96;
+  filter: drop-shadow(0 0 3px rgba(255, 255, 255, 0.32));
+  animation: none;
+}
+
+@keyframes eyraWhiteFlow { to { transform: rotate(360deg); } }
+@keyframes eyraWhitePulse {
+  0%   { opacity: 0; transform: scale(0.96); }
+  22%  { opacity: 0.55; transform: scale(1.06); }
+  100% { opacity: 0; transform: scale(1.36); }
+}
+@keyframes eyraGlyphAlive {
+  0%, 100% { opacity: 0.84; transform: scale(0.95); }
+  50%      { opacity: 1; transform: scale(1.06); }
+}
+
+/* ── 右侧主体：全部严格继承用户设置的正文字体（--os-assistant-font），与聊天正文浑然一体 ── */
+.eyra-t-main {
+  min-width: 0;
+  padding-top: 3px;
+  border: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  font-family: var(--os-assistant-font, var(--os-user-font, inherit)) !important;
+  text-shadow: 0 1px 5px rgba(0, 0, 0, 0.45);
+}
+
+.eyra-t-brief-line {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  min-height: 28px;
+  cursor: pointer;
+  user-select: none;
+}
+.eyra-t-brief-text {
+  font-family: var(--os-assistant-font, var(--os-user-font, inherit)) !important;
+  font-size: calc(var(--os-assistant-size, var(--chat-text, 16px)) * 0.95);
+  font-weight: var(--os-assistant-weight, 560);
+  line-height: 1.45;
+  letter-spacing: clamp(0px, calc(var(--os-assistant-letter, 0.4px) * 0.55), 1.1px);
+  color: rgba(255, 255, 255, 0.96);
+  transition: color 240ms ease;
+}
+.eyra-t-row[data-state="done"] .eyra-t-brief-text {
+  color: rgba(242, 246, 255, 0.84);
+}
+.eyra-t-brief-line:hover .eyra-t-brief-text {
+  color: #ffffff;
+}
+.eyra-t-meta {
+  margin-left: auto;
+  flex: none;
+  font-family: var(--os-assistant-font, inherit) !important;
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+  color: rgba(236, 242, 255, 0.60);
+}
+.eyra-t-row[data-state="running"] .eyra-t-meta {
+  color: rgba(255, 255, 255, 0.94);
+}
+
+/* 关键事实行：固定 40px 动词列，字体完全统一为用户正文字体（包括路径、关键词、结果、网页标题） */
+.eyra-t-detail {
+  margin-top: 3px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  border: 0 !important;
+  background: transparent !important;
+  font-family: var(--os-assistant-font, var(--os-user-font, inherit)) !important;
+  font-size: calc(var(--os-assistant-size, var(--chat-text, 16px)) * 0.82);
+  font-weight: 450;
+  line-height: 1.5;
+  letter-spacing: clamp(0px, calc(var(--os-assistant-letter, 0.4px) * 0.35), 0.7px);
+  color: rgba(238, 244, 255, 0.86);
+}
+.eyra-t-fact {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr);
+  column-gap: 10px;
+  align-items: baseline;
+  animation: eyraFactIn 220ms cubic-bezier(0.2, 0.9, 0.28, 1) both;
+}
+@keyframes eyraFactIn {
+  from { opacity: 0; transform: translateY(4px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+.eyra-t-verb {
+  font-family: var(--os-assistant-font, inherit) !important;
+  color: rgba(255, 255, 255, 0.62);
+  font-weight: 500;
+  font-size: inherit;
+  white-space: nowrap;
+}
+.eyra-t-fact-body {
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 3px 9px;
+}
+/* 路径、命令、关键词统一正文字体（绝不再乱切等宽 Consolas 造成割裂），清晰易读 */
+.eyra-t-code {
+  font-family: var(--os-assistant-font, var(--os-user-font, inherit)) !important;
+  font-size: inherit;
+  font-weight: 520;
+  color: rgba(255, 255, 255, 0.96);
+  word-break: break-word;
+}
+.eyra-t-dim {
+  font-family: var(--os-assistant-font, inherit) !important;
+  color: rgba(226, 234, 248, 0.70);
+  font-size: 0.95em;
+}
+
+/* ── 多行输出 & 多行 ApplyPatch 智能截断（默认最多清晰呈现 4 行 + 渐隐与一键展开其余 N 行） ── */
+.eyra-t-stream-wrap {
+  margin-left: 50px;
+  margin-top: 3px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.eyra-t-stream {
+  font-family: var(--os-assistant-font, var(--os-user-font, inherit)) !important;
+  font-size: calc(var(--os-assistant-size, var(--chat-text, 16px)) * 0.80);
+  line-height: 1.52;
+  letter-spacing: clamp(0px, calc(var(--os-assistant-letter, 0.4px) * 0.28), 0.5px);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: rgba(236, 242, 252, 0.86);
+  /* 折叠态：精准截断在 4 行高度，超出自动淡出不撑爆画面 */
+  max-height: calc(1.52em * 4 + 4px);
+  overflow: hidden;
+  transition: max-height 260ms cubic-bezier(0.22, 0.84, 0.28, 1);
+}
+.eyra-t-stream[data-clipped="true"] {
+  mask-image: linear-gradient(to bottom, #000 0%, #000 68%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 68%, transparent 100%);
+}
+.eyra-t-row[data-expanded="true"] .eyra-t-stream {
+  max-height: 260px;
+  overflow-y: auto;
+  scrollbar-width: none;
+  mask-image: none;
+  -webkit-mask-image: none;
+}
+.eyra-t-row[data-expanded="true"] .eyra-t-stream::-webkit-scrollbar {
+  display: none;
+}
+
+.eyra-t-clip-hint {
+  appearance: none;
+  border: 0;
+  padding: 2px 0;
+  margin: 0;
+  background: transparent;
+  align-self: flex-start;
+  font-family: var(--os-assistant-font, inherit) !important;
+  font-size: 12px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.62);
+  cursor: pointer;
+  transition: color 160ms ease;
+}
+.eyra-t-clip-hint:hover {
+  color: #ffffff;
+}
+.eyra-t-clip-hint[hidden] {
+  display: none !important;
+}
+
+.eyra-t-line,
+.eyra-t-diff-line {
+  font-family: var(--os-assistant-font, var(--os-user-font, inherit)) !important;
+  font-size: inherit;
+  line-height: 1.52;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.eyra-t-diff-line.add { color: #b6f8c9; }
+.eyra-t-diff-line.del { color: #ffc0c0; }
+.eyra-t-diff-line.hunk { color: rgba(220, 234, 255, 0.68); }
+
+/* ── Web Search 命中结果（零线条、正文字体、极简标题 + 来源域 + 一行摘要） ── */
+.eyra-t-web-list {
+  margin-left: 50px;
+  margin-top: 3px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.eyra-t-web-hit {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  animation: eyraFactIn 240ms cubic-bezier(0.2, 0.9, 0.28, 1) both;
+}
+.eyra-t-web-title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  color: rgba(255, 255, 255, 0.95);
+  font-weight: 540;
+}
+.eyra-t-web-site {
+  color: rgba(255, 255, 255, 0.56);
+  font-size: 0.9em;
+  font-weight: 450;
+  white-space: nowrap;
+}
+.eyra-t-web-snippet {
+  color: rgba(226, 234, 248, 0.74);
+  font-size: 0.94em;
+  display: -webkit-box;
+  -webkit-line-clamp: 1;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.eyra-t-row[data-expanded="true"] .eyra-t-web-snippet {
+  -webkit-line-clamp: unset;
+}
+
+/* ── View Image：紧凑缩略图 + 纯白扫线 ── */
+.eyra-t-img-row {
+  margin-left: 50px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 3px;
+}
+.eyra-t-thumb {
+  position: relative;
+  width: 108px;
+  height: 62px;
+  border-radius: 8px;
+  overflow: hidden;
+  flex: none;
+  background: rgba(255, 255, 255, 0.05);
+}
+.eyra-t-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.eyra-t-thumb-scan {
+  position: absolute;
+  left: 0; right: 0; height: 2px;
+  background: linear-gradient(90deg, transparent, #ffffff, transparent);
+  box-shadow: 0 0 10px rgba(255, 255, 255, 0.9);
+  animation: eyraScan 1.7s ease-in-out infinite;
+}
+.eyra-t-row[data-state="done"] .eyra-t-thumb-scan { display: none; }
+@keyframes eyraScan {
+  0%   { top: 10%; opacity: 0.25; }
+  50%  { top: 88%; opacity: 1; }
+  100% { top: 10%; opacity: 0.25; }
+}
+
+/* ── Plan 步骤列表：创建与每次更新都会在工具流尾部重新出现完整进度，随后续工具自然被拱走 ── */
+.eyra-t-plan-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 2px;
+}
+.eyra-t-plan-step {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr);
+  column-gap: 10px;
+  align-items: center;
+  font-family: var(--os-assistant-font, inherit) !important;
+  font-size: inherit;
+  color: rgba(232, 240, 252, 0.72);
+}
+.eyra-t-plan-step[data-step-state="running"] { color: #ffffff; font-weight: 560; }
+.eyra-t-plan-step[data-step-state="done"] { color: rgba(214, 224, 240, 0.54); }
+.eyra-t-plan-idx {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.92em;
+  font-variant-numeric: tabular-nums;
+  color: rgba(236, 244, 255, 0.68);
+}
+.eyra-t-plan-dot {
+  width: 5.5px; height: 5.5px; border-radius: 50%; flex: none;
+  box-shadow: inset 0 0 0 1.2px rgba(255, 255, 255, 0.48);
+}
+.eyra-t-plan-step[data-step-state="done"] .eyra-t-plan-dot { background: rgba(255, 255, 255, 0.85); box-shadow: none; }
+.eyra-t-plan-step[data-step-state="running"] .eyra-t-plan-dot { background: #ffffff; box-shadow: 0 0 8px rgba(255, 255, 255, 0.9); }
+
+/* Ask User 选项胶囊 */
+.eyra-ask-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-left: 50px;
+  margin-top: 4px;
+}
+.eyra-ask-pill {
+  appearance: none;
+  border: 0;
+  border-radius: 999px;
+  padding: 5px 14px;
+  font-size: 13px;
+  font-family: var(--os-assistant-font, inherit) !important;
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.08);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.22);
+  cursor: pointer;
+  transition: background 150ms ease, transform 150ms ease, box-shadow 150ms ease;
+}
+.eyra-ask-pill:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.16);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.52);
+  transform: translateY(-1px);
+}
+.eyra-ask-pill[data-chosen="true"] {
+  background: rgba(255, 255, 255, 0.24);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.78);
+}
+.eyra-ask-pill:disabled { opacity: 0.48; cursor: default; }
+
+body.reduce-motion .eyra-t-row,
+body.reduce-motion .eyra-t-icon *,
+body.reduce-motion .eyra-t-icon::after,
+body.reduce-motion #emergence *,
+body[data-visible="false"] .eyra-t-icon *,
+body[data-visible="false"] .eyra-t-icon::after {
+  animation-play-state: paused !important;
+  transition: none !important;
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   7. 研发模式右下角极简演练抽屉
+   ═══════════════════════════════════════════════════════════════════════════ */
+#aidebug-sim-fab {
+  position: fixed;
+  right: 18px;
+  bottom: 18px;
+  z-index: 220;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 14px;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(14, 17, 24, 0.72);
+  backdrop-filter: blur(18px) saturate(1.15);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.16), 0 10px 28px rgba(0, 0, 0, 0.42);
+  color: #f4f7ff;
+  font-family: var(--os-interface-font, inherit);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: transform 180ms ease, background 180ms ease;
+}
+#aidebug-sim-fab:hover { background: rgba(26, 32, 44, 0.86); transform: translateY(-1px); }
+#aidebug-sim-fab i { width: 7px; height: 7px; border-radius: 50%; background: #ffffff; box-shadow: 0 0 10px rgba(255, 255, 255, 0.85); }
+
+#aidebug-sim-drawer {
+  position: fixed;
+  right: 18px;
+  bottom: 62px;
+  z-index: 220;
+  width: min(352px, calc(100vw - 36px));
+  padding: 14px;
+  border-radius: 16px;
+  background: rgba(13, 16, 23, 0.86);
+  backdrop-filter: blur(22px) saturate(1.15);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14), 0 18px 46px rgba(0, 0, 0, 0.56);
+  color: #f0f4fc;
+  font-family: var(--os-interface-font, inherit);
+  font-size: 12.5px;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+#aidebug-sim-drawer[hidden] { display: none !important; }
+.sim-drawer-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.sim-drawer-head strong { font-size: 13px; font-weight: 600; color: #ffffff; }
+.sim-drawer-head small { font-size: 11px; color: rgba(224, 234, 248, 0.72); }
+.sim-sec-label { font-size: 11px; color: rgba(214, 224, 240, 0.68); margin-bottom: 5px; }
+.sim-grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.sim-btn {
+  appearance: none;
+  border: 0;
+  border-radius: 10px;
+  padding: 7px 10px;
+  background: rgba(255, 255, 255, 0.06);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12);
+  color: #eef3fc;
+  font-family: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 150ms ease, box-shadow 150ms ease;
+}
+.sim-btn:hover { background: rgba(255, 255, 255, 0.14); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.34); }
+.sim-btn.primary { background: rgba(255, 255, 255, 0.16); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.38); font-weight: 600; text-align: center; }
+.sim-btn.center { text-align: center; }
+.sim-range-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 12px; color: rgba(224, 234, 248, 0.86); }
+.sim-range-row input[type="range"] { width: 124px; accent-color: #ffffff; }

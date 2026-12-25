@@ -1,0 +1,90 @@
+{
+  "schema": "aieyra.mod/1",
+  "id": "example.specialist-workflow",
+  "kind": "workbox",
+  "name": "Delegated statistics",
+  "summary": "Calculate statistics, await explicit review and write the accepted report once.",
+  "version": "1.0.0",
+  "publisher": "example",
+  "license": "MIT",
+  "contracts": {
+    "core": "^1.0.0",
+    "workbox": "^1.0.0"
+  },
+  "capabilities": [],
+  "clients": [
+    "desktop"
+  ],
+  "platforms": [
+    "any"
+  ],
+  "dependencies": [
+    {
+      "id": "example.statistics",
+      "version": "^1.0.0"
+    },
+    {
+      "id": "example.report",
+      "version": "^1.0.0"
+    },
+    {
+      "id": "example.workflow-manager",
+      "version": "^1.0.0"
+    }
+  ],
+  "entrypoints": {
+    "workflow": "workflow.json",
+    "manual": "manual.md"
+  },
+  "permissions": [
+    {
+      "capability": "package.invoke",
+      "scope": "example.statistics",
+      "reason": "Run the declared statistics workflow."
+    },
+    {
+      "capability": "package.invoke",
+      "scope": "example.report",
+      "reason": "Run the declared statistics workflow."
+    },
+    {
+      "capability": "package.invoke",
+      "scope": "example.workflow-manager",
+      "reason": "Run the declared statistics workflow."
+    }
+  ],
+  "presentation": {
+    "desktop": {
+      "renderer": "aieyra.workbox",
+      "contract": "1.0.0",
+      "entry": "desktop.json"
+    },
+    "cli": {
+      "renderer": "aieyra.text",
+      "contract": "1.0.0",
+      "entry": "cli.json"
+    }
+  },
+  "data": {
+    "schema": 1,
+    "uninstall": "retain"
+  },
+  "files": {
+    "desktop.json": {
+      "sha256": "dfd2a32f3e5254cc696b3f77f208417bfdbac0d42888a9c609554089e981eae5",
+      "size": 99
+    },
+    "cli.json": {
+      "sha256": "bafbc514b53234ebab4635d878861ec054ea836b88a1259732752360101c6f34",
+      "size": 84
+    },
+    "workflow.json": {
+      "sha256": "9c17e374d0b07e9841d06c51c81a8ecb727f82c3fa808a91fcc7b3e2d0015af1",
+      "size": 1777
+    },
+    "manual.md": {
+      "sha256": "67f5852d849d749c38f119469c0bd3545e6451fc4291159c76a199f6d5529730",
+      "size": 147
+    }
+  }
+}

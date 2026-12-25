@@ -1,0 +1,350 @@
+/* Matrix surfaces inherit materials, type and motion from the desktop. */
+.pc-window{container:pc / inline-size;overflow:hidden}
+.pc-window .pc-frame{position:relative;flex:1 1 0;display:flex;flex-direction:column;min-height:0;width:min(96%,980px);align-self:center;color:var(--ui-text);font-size:14px;gap:14px;padding:10px 0 12px}
+.pc-frame :is(button,select,input){box-sizing:border-box;min-height:36px;border:1px solid var(--ui-edge);background:var(--ui-glass-soft);color:inherit;outline-offset:2px;border-radius:var(--ui-radius-control,5px);cursor:pointer;padding:7px 14px;font:inherit;max-width:100%}
+.pc-frame option{background:#151d2b;color:#f4f6ff}
+.pc-frame button:hover:enabled,.pc-frame select:hover:enabled{background:var(--ui-control-hover);border-color:var(--ui-edge-hi)}
+.pc-frame button:disabled{opacity:.4;cursor:default}
+.pc-frame button.pc-primary{background:var(--ui-accent,#a3c8ff);color:#101827;border-color:transparent;font-weight:600}
+.pc-frame button.pc-primary:hover:enabled{background:color-mix(in srgb,var(--ui-accent),white 20%)}
+.pc-frame :is(.pc-head,.pc-summary,.pc-actions,.pc-wait){display:flex;align-items:center;gap:10px}
+.pc-frame .pc-title{font-size:13px;font-weight:520;margin:0 4px;color:var(--ui-text-2)}
+.pc-frame .pc-head{gap:7px;flex-wrap:wrap}
+.pc-frame svg{width:18px;height:18px;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;fill:none}
+.pc-frame button.glass-select{display:inline-flex;align-items:center;min-width:0;justify-content:space-between;gap:12px;text-align:start}
+.pc-frame .glass-select-value{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pc-frame .glass-select::after{content:'';flex:0 0 6px;height:6px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:translateY(-2px) rotate(45deg);opacity:.7}
+.pc-frame .glass-select[aria-expanded=true]::after{transform:translateY(2px) rotate(225deg)}
+.pc-frame .pc-head :is(select,button.glass-select){max-width:min(38%,245px)}
+.pc-frame .pc-summary button.glass-select{margin-left:auto}
+.pc-frame .pc-share-time{color:var(--ui-text-2);font:inherit;font-size:12px;font-variant-numeric:tabular-nums}
+.pc-frame .pc-share-time::before{content:'';display:inline-block;width:6px;height:6px;margin:0 7px 2px 0;border-radius:50%;background:var(--ui-accent,currentColor)}
+.pc-frame .pc-add{font-size:18px;padding:3px 9px}
+.pc-frame .pc-main{border-radius:var(--ui-radius,9px);flex:1;min-height:0;overflow:auto;padding:clamp(16px,4cqw,38px);display:flex;flex-direction:column;gap:clamp(15px,3cqw,26px);background:var(--ui-glass);border:1px solid var(--ui-edge);backdrop-filter:blur(24px)}
+.pc-frame .pc-summary{gap:20px;flex-wrap:wrap}
+.pc-symbol{display:grid;place-items:center;width:74px;height:74px;border:1px solid #b7a6f74a;background:#ad95ff14;border-radius:var(--ui-radius-menu,7px);color:#bca9ff}
+.pc-frame .pc-symbol svg{width:43px;height:43px;stroke-width:1.65}
+.pc-frame .pc-summary select{margin-left:auto}
+.pc-frame :is(h2,h3,p){margin:0;color:inherit}
+.pc-frame h2{font-size:clamp(22px,3.1cqw,31px);font-weight:560;line-height:1.45}
+.pc-frame small{display:block;font-size:13px;color:var(--ui-text-2);line-height:1.6}
+.pc-stats,.pc-details{display:grid;grid-template-columns:repeat(4,1fr);gap:20px}
+.pc-frame .pc-stats{padding-block:20px;border-block:1px solid var(--ui-edge)}
+.pc-metric{min-width:0}
+.pc-metric b{display:block;font-size:16px;font-weight:540;font-variant-numeric:tabular-nums;margin-top:4px;overflow-wrap:anywhere;white-space:pre-wrap}
+.pc-frame .pc-actions{flex-wrap:wrap}
+.pc-detail summary{cursor:pointer;color:var(--ui-text-2)}
+.pc-details{grid-template-columns:1fr 1fr;margin:18px 0}
+.pc-details b{font-size:13px}
+/* The picker already names the project. Keep the caption's flexible spacer
+   so maximize and close stay pinned to the outer corner. */
+#system-windows :is([data-window=terminal],[data-window=environment]) .os-caption-project{
+ visibility:hidden;inline-size:0;padding:0;border:0
+}
+/* 终端与程序标题共用窗口底色。最大化时底色由外层窗口承载。 */
+#system-windows .os-float[data-window=terminal][data-spatial-card]>.os-card-surface{
+ --pc-rail:42px;--pc-left:calc(var(--launch-size,72px) / 2 + 74px);--pc-right:112px
+}
+#system-windows .os-float[data-window=terminal][data-card-variant=half-embed]>.os-card-surface{
+ --pc-left:calc(var(--launch-size,72px) + 72px)
+}
+#system-windows .os-float[data-window=terminal][data-maximized=true]>.os-card-surface{--pc-left:96px}
+#system-windows .os-float[data-window=terminal][data-spatial-card] .os-caption{
+ flex-basis:var(--pc-rail);min-height:var(--pc-rail);background:none;border:0
+}
+/* Share the caption's row without moving controls into the draggable header.
+   Blank pixels, including gaps between fields, reach the actual OS caption. */
+#system-windows #system-terminal-view{margin-block-start:calc(0px - var(--pc-rail));pointer-events:none}
+#system-terminal-view .pc-pty-bar :is(button,select,.pc-pty-tabs),
+#system-terminal-view :is(.pc-empty,.pc-terminal,.pc-message,.pc-activity,.pc-confirm,.pc-wait){pointer-events:auto}
+#system-terminal-view :is(.pc-message,.pc-activity){order:1}
+#system-terminal-view :is(.pc-confirm,.pc-wait){inset-block-start:var(--pc-rail)}
+#system-windows #system-terminal-view .pc-frame{
+ --pc-mint:#98efd0;--pc-muted:#d4dfef;--pc-inset:clamp(10px,2cqw,24px);
+ padding:0;gap:0;width:auto;color:#f2f6ff
+}
+#system-terminal-view .pc-message:not([hidden]){padding:5px var(--pc-inset)}
+#system-terminal-view .pc-main[data-page=terminal]{
+ padding:0;gap:0;min-width:0;border:0;border-radius:0;background:none;backdrop-filter:none;
+ overflow-x:hidden;overscroll-behavior:contain
+}
+.pc-pty-bar{
+ --pc-tab:82px;
+ display:grid;align-items:center;flex:none;min-width:0;min-height:var(--pc-rail);box-sizing:border-box;
+ grid-template-areas:"project system sessions status tools";
+ grid-template-columns:fit-content(clamp(128px,18cqw,240px)) auto minmax(0,1fr) auto auto;
+ gap:0 clamp(3px,.66cqw,10px);font-size:13px;
+ padding:4px var(--pc-right) 4px var(--pc-left);border-bottom:1px solid #d1e7ff26
+}
+#system-windows .pc-frame .pc-pty-bar .pc-head{
+ grid-area:project;align-self:center;gap:1px;min-width:0;flex-wrap:nowrap
+}
+.pc-pty-bar .pc-title{position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden}
+#system-windows .pc-frame .pc-pty-bar .pc-head :is(select,button.glass-select){
+ max-width:calc(100% - 31px);min-width:0
+}
+.pc-pty-bar .pc-head .glass-select::before{
+ content:"";background:var(--pc-mint);width:15px;height:13px;flex:none;
+ clip-path:polygon(0 0,40% 0,53% 18%,100% 18%,100% 31%,0 31%,0 40%,100% 40%,100% 100%,0 100%)
+}
+.pc-pty-bar .pc-pty-target{grid-area:system;display:flex;align-items:center;min-width:0}
+.pc-pty-bar .pc-pty-target::before{content:"";background:#cad8ee36;width:1px;height:14px;margin-right:5px}
+.pc-frame .pc-pty-bar :is(button,select){
+ min-height:32px;padding:4px 8px;white-space:nowrap;border:0;border-radius:6px;
+ color:inherit;background:transparent;font-size:13px;line-height:1.35
+}
+.pc-frame .pc-pty-bar button.glass-select{gap:8px}
+.pc-frame .pc-pty-bar .glass-select::after{flex-basis:5px;height:5px;opacity:.65}
+.pc-frame .pc-pty-bar .pc-add{font-size:18px;width:30px;flex:none;padding:0;color:var(--pc-muted)}
+.pc-frame .pc-pty-bar button:is(:hover,[aria-expanded=true]):enabled{background:#e7f3ff17;color:#fff}
+.pc-frame :is(.pc-pty-bar,.pc-empty) button:focus-visible{outline:2px solid var(--pc-mint);outline-offset:-2px}
+.pc-pty-sessions{
+ grid-area:sessions;display:grid;align-items:center;grid-template-columns:minmax(0,1fr) auto;
+ min-width:0;gap:4px
+}
+/* The scroll port ends on a whole tab. Snap only the horizontal tab strip,
+   leaving PTY scrollback, Ctrl+wheel and the desktop camera untouched. */
+.pc-pty-tabs{
+ display:flex;position:relative;align-items:center;justify-self:start;overflow-x:auto;overflow-y:hidden;
+ min-width:min(var(--pc-tab),100%);max-width:100%;max-width:round(down,100%,var(--pc-tab));
+ overscroll-behavior-inline:contain;scroll-snap-type:x mandatory;scrollbar-width:none
+}
+.pc-frame .pc-pty-bar .pc-pty-tab{
+ display:flex;flex:0 0 var(--pc-tab);position:relative;align-items:center;justify-content:center;gap:6px;
+ padding-inline:3px;scroll-snap-align:start;font:12px/1.2 "Cascadia Mono",Consolas,monospace;color:var(--pc-muted)
+}
+.pc-pty-number{font-weight:600;color:inherit}
+.pc-pty-time{opacity:.86}
+.pc-pty-tab::after{
+ content:"";position:absolute;inset:auto 9px 0;height:2px;border-radius:2px;background:var(--pc-mint);transform:scaleX(0)
+}
+.pc-frame .pc-pty-tab[aria-selected=true]{color:var(--pc-mint);background:#8be8d009}
+.pc-pty-tab[aria-selected=true]::after{transform:scaleX(1)}
+.pc-pty-tab:is([data-state=live],[data-state=starting]) .pc-pty-number::before{
+ content:"";display:inline-block;width:5px;height:5px;margin:0 6px 2px 0;border-radius:50%;background:var(--pc-mint)
+}
+.pc-pty-history{flex:none}
+.pc-pty-history .glass-select-value{position:absolute;width:1px;height:1px;clip-path:inset(50%)}
+.pc-pty-history .glass-select::before{content:"历史";color:var(--pc-muted);font-size:12px}
+.pc-live{
+ grid-area:status;display:flex;align-items:center;gap:7px;justify-self:end;min-width:0;
+ font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap;color:var(--pc-muted)
+}
+.pc-live::before{content:"";flex:none;width:6px;height:6px;border-radius:50%;background:currentColor;opacity:.85}
+.pc-live[data-state=live]{color:var(--pc-mint)}
+.pc-live[data-state=starting]{color:#ffe0a0}
+.pc-live[data-state=ended]{color:#ffb5b6}
+.pc-pty-tools{grid-area:tools;display:flex;align-items:center;justify-self:end;gap:3px}
+.pc-pty-tools button[hidden],.pc-pty-history[hidden]{display:none!important}
+.pc-pty-tools :is(#pc-start,#pc-stop){
+ display:inline-flex;align-items:center;justify-content:center;min-width:32px;gap:7px;border:0
+}
+.pc-pty-tools :is(#pc-start,#pc-stop)::before{content:"";flex:none;background:currentColor;width:9px;height:9px;border-radius:2px}
+.pc-pty-tools #pc-start::before{height:11px;border-radius:0;clip-path:polygon(0 0,100% 50%,0 100%)}
+.pc-pty-bar #pc-start:enabled,.pc-frame .pc-pty-bar button.pc-go-environment{color:var(--pc-mint)}
+.pc-pty-bar #pc-stop:enabled{color:#ffb2b3}
+.pc-pty-bar #pc-start:enabled:hover{background:#77ecb727}
+.pc-pty-bar #pc-stop:enabled:hover{background:#ff829128}
+.pc-terminal{
+ flex:1 1 0;min-height:76px;min-width:0;padding:clamp(10px,1.6cqw,22px) var(--pc-inset) 10px;
+ line-height:normal;overflow:hidden;user-select:text;cursor:text
+}
+.pc-terminal :is(.xterm,.xterm-viewport){background:transparent!important}
+.pc-terminal .xterm-rows{text-shadow:0 1px 2px #010712ba}
+.pc-terminal .xterm-viewport{scrollbar-width:thin;scrollbar-color:#d9e8ff42 transparent}
+.pc-empty{
+ flex:1 0 auto;display:flex;flex-direction:column;justify-content:center;align-items:center;text-align:center;
+ gap:8px;padding:20px var(--pc-inset) clamp(24px,6cqw,66px);
+ background:radial-gradient(ellipse 290px 170px at 50% 43%,#5fd5c014,transparent)
+}
+.pc-prompt{
+ position:relative;width:54px;height:36px;margin:0 0 6px;color:var(--pc-mint);
+ filter:drop-shadow(0 0 14px #82f7d352)
+}
+.pc-prompt::before,.pc-prompt::after{content:"";position:absolute;bottom:2px;border-radius:2px}
+.pc-prompt::before{
+ left:0;bottom:6px;width:23px;height:23px;box-sizing:border-box;transform:rotate(45deg);
+ border:solid currentColor;border-width:4px 4px 0 0
+}
+.pc-prompt::after{right:0;width:23px;height:4px;background:#b2d7ff;transform-origin:left}
+.pc-frame .pc-empty h2{font:540 clamp(20px,3.1cqw,27px)/1.25 "Cascadia Mono",Consolas,monospace;letter-spacing:-.03em}
+.pc-frame .pc-empty small{color:var(--pc-muted);max-width:36em;text-wrap:pretty}
+.pc-empty .pc-pty-tools{margin-top:11px}
+.pc-frame .pc-empty .pc-pty-tools button:enabled{
+ background:var(--pc-mint);color:#09231f;min-height:36px;padding:7px 22px;font-weight:600;border:0;border-radius:8px
+}
+.pc-frame .pc-empty .pc-pty-tools button:enabled:hover{background:#b5f9e3}
+.pc-frame .pc-empty .pc-pty-tools button:focus-visible{outline-offset:3px}
+@container pc (width<980px){
+ .pc-pty-bar{column-gap:3px;font-size:12px}
+ .pc-pty-bar :is(#pc-start,#pc-stop) span{display:none}
+ .pc-frame .pc-pty-bar :is(button,select){padding-inline:6px;font-size:12px}
+ .pc-pty-bar .pc-pty-target::before{margin-right:2px}
+ .pc-pty-bar .pc-head .glass-select::before{display:none}
+}
+@container pc (width<790px){
+ .pc-pty-bar{
+  grid-template-areas:". project system system ." "sessions sessions sessions status tools";
+  grid-template-columns:calc(var(--pc-left) - var(--pc-inset)) minmax(0,1fr) auto auto calc(var(--pc-right) - var(--pc-inset));
+  gap:4px;padding:5px var(--pc-inset) 4px
+ }
+ .pc-pty-bar[data-empty]{grid-template-areas:". project system .";grid-template-columns:calc(var(--pc-left) - var(--pc-inset)) minmax(0,1fr) auto calc(var(--pc-right) - var(--pc-inset))}
+ .pc-pty-bar[data-empty] .pc-live{position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden}
+ .pc-frame .pc-pty-bar .pc-pty-tools{justify-self:end}
+ .pc-frame .pc-pty-bar .pc-pty-tools .pc-go-environment{padding-inline:4px}
+ .pc-pty-bar .pc-pty-target{justify-self:end}
+ .pc-empty{padding-block:12px 18px;gap:6px}
+}
+@container system-program (width<590px){
+ #system-windows .os-float[data-window=terminal] .os-caption strong{display:none}
+ #system-terminal-view{--pc-left:54px;--pc-right:108px}
+}
+@container pc (width<440px) or (790px<=width<830px){
+ .pc-pty-bar{--pc-tab:42px}
+ .pc-pty-bar .pc-pty-time,.pc-pty-bar .pc-pty-target::before{display:none}
+ .pc-pty-bar .pc-live{display:block;text-align:end;white-space:normal;overflow-wrap:anywhere;max-width:10ch}
+ .pc-pty-bar .pc-live::before{display:none}
+ .pc-frame .pc-pty-bar button.glass-select{gap:6px}
+}
+@media(prefers-reduced-motion:no-preference){
+ body:not(.reduce-motion) .pc-prompt::after{animation:pc-prompt-ready 420ms var(--ui-ease,ease) both}
+ body:not(.reduce-motion) .pc-pty-tab::after{transition:transform var(--ui-fast,160ms)}
+}
+@keyframes pc-prompt-ready{from{opacity:0;transform:scaleX(.15)}to{opacity:1;transform:scaleX(1)}}
+.pc-frame .pc-message[data-tone=success]{color:var(--ui-text-2)}
+.pc-frame .pc-message{color:var(--ui-error);overflow:auto;max-height:92px;user-select:text;overflow-wrap:anywhere}
+.pc-confirm,.pc-wait{position:absolute;inset:0;background:#0c12214f;display:grid;place-items:center;justify-content:center;z-index:5;border-radius:var(--ui-radius,9px);backdrop-filter:blur(12px)}
+.pc-frame .pc-confirm form{padding:26px;max-width:min(90cqw,440px);background:var(--ui-glass);border:1px solid var(--ui-edge);border-radius:var(--ui-radius,9px);box-shadow:var(--ui-shadow);line-height:1.6}
+.pc-confirm p{padding-block:12px;font-size:14px}
+.pc-confirm input{display:block;width:100%;margin-bottom:14px;cursor:text}
+.pc-confirm button+button{margin-left:10px}
+.pc-frame .pc-wait{color:white;background:#091122b5}
+@container pc (width<740px){
+ .pc-frame .pc-head{row-gap:9px}
+ .pc-frame .pc-stats{grid-template-columns:1fr 1fr;gap:14px}
+ .pc-frame .pc-summary{gap:12px}
+ .pc-frame .pc-symbol{width:56px;height:56px;border-radius:var(--ui-radius-menu,7px)}
+}
+@container pc (width<500px){
+ .pc-frame .pc-head :is(select,button.glass-select){flex:1;max-width:none}
+ .pc-frame .pc-summary :is(select,button.glass-select){width:100%}
+ .pc-frame .pc-details{grid-template-columns:1fr}
+}
+@media(prefers-reduced-motion:no-preference){
+ body:not(.reduce-motion) .pc-frame .glass-select::after{transition:transform var(--ui-fast)}
+ body:not(.reduce-motion) .pc-frame :is(button,select){transition:background var(--ui-fast),border-color var(--ui-fast)}
+ body:not(.reduce-motion) .pc-frame .pc-main:not([data-page=terminal])>:is(.pc-summary,.pc-stats,.pc-actions){animation:desktop-enter var(--ui-enter,220ms) var(--ui-ease,ease)}
+}
+
+.pc-main summary::after{content:"＋";margin-left:12px}
+.pc-main details[open]>summary::after{content:"−"}
+
+.pc-frame .pc-activity{position:relative;z-index:6;padding:7px 14px;border-radius:var(--ui-radius-menu,7px);background:var(--ui-glass);justify-content:space-between}
+.pc-frame .pc-activity[hidden]{display:none!important}
+
+/* Reuse the task row on roomy screens. The centre belongs to the four
+   running shortcuts, so long project names can only grow out to the edge. */
+@media(min-width:1040px){
+ body[data-system-program]:not([data-system-program=servers]):not(.session-drawer-open) #view-surface{padding-block-start:0}
+ body:not(.session-drawer-open) .pc-window .pc-head{height:45px;justify-content:flex-end;flex-wrap:nowrap;align-self:flex-end;width:min(25vw,268px);flex:none}
+ body:not(.session-drawer-open) .pc-window .pc-head :is(button.glass-select,select){max-width:calc(100% - 96px)}
+}
+.pc-frame .pc-head .glass-select-value{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+.pc-frame .pc-main[data-page=environment]{padding:0 3px 0 0;gap:10px;background:none;border:0;backdrop-filter:none;border-radius:0}
+.pc-tier,.pc-project-system{flex:none;display:flex;gap:8px 12px;align-items:center;flex-wrap:wrap;min-width:0;padding:12px clamp(4px,1cqw,14px)}
+.pc-tier-text{flex:1 0 160px;overflow-wrap:anywhere}
+.pc-tier strong,.pc-project-system strong{font-size:15px;font-weight:560;display:block}
+.pc-tier small,.pc-project-system small{display:block;margin-top:4px;color:var(--ui-text-2);font-size:12px}
+.pc-project-system{display:grid;grid-template-columns:minmax(0,1fr);align-items:stretch}
+.pc-frame .pc-project-system .pc-summary{display:grid;gap:12px;grid-template-columns:42px minmax(118px,1fr) minmax(130px,max-content) auto;min-width:0}
+.pc-frame .pc-project-system .pc-summary>div:nth-child(2){overflow-wrap:anywhere}
+.pc-frame .pc-project-system .pc-stats{padding:8px 0}
+.pc-frame .pc-stats small{margin:0;font-size:12px;line-height:1.4}
+.pc-frame .pc-stats b{margin-top:2px;font-size:14px;line-height:1.4}
+.pc-frame :is(.pc-tier,.pc-project-system) .pc-symbol{width:42px;height:42px;min-width:42px;border-radius:50%;flex:none}
+.pc-frame :is(.pc-tier,.pc-project-system) .pc-symbol svg{width:23px;height:23px}
+.pc-frame .pc-wait:has(.pc-steps){flex-direction:column;background:#111d2ef2}
+.pc-steps{display:flex;gap:6px;align-items:flex-start;list-style:none;width:min(92%,520px);padding:0}
+.pc-steps li{flex:1;font-size:12px;color:#bdcadc;padding-top:10px;text-align:center;border-top:3px solid #42516b}
+.pc-steps li[data-step=active]{color:#fff;border-color:#9cc5fb}
+.pc-steps li[data-step=done]{border-color:#78d6b7}
+@container pc (max-width:570px){
+ .pc-frame .pc-tier{gap:8px}
+ .pc-debian .pc-tier-text{flex-basis:calc(100% - 58px)}
+ .pc-native .pc-tier-text{flex:1 1 102px}
+ .pc-frame .pc-project-system .pc-summary :is(select,button.glass-select){max-width:160px}
+}
+
+/* Three separate scopes, even when a user opens Environment in a small
+   desktop window. Details expand in place without an extra layer of glass. */
+.pc-window .pc-main[data-page=environment]{scrollbar-gutter:stable}
+.pc-native{--pc-tier-color:#89dfc3}
+.pc-debian{--pc-tier-color:#bdb0ff}
+.pc-project-system{--pc-tier-color:#93c8ff}
+.pc-main[data-page=environment] .pc-symbol{
+ color:var(--pc-tier-color);border:0;background:none
+}
+/* The project folder is a 32-unit drawing mounted in the shared 24-unit
+   icon. Scale the path inside the SVG so the bottom and right strokes fit. */
+.pc-frame .pc-project-system .pc-symbol svg>path{
+ transform-box:view-box;transform-origin:0 0;transform:scale(.75);vector-effect:non-scaling-stroke
+}
+/* --ui-edge is an inset shadow, not a border colour. */
+#system-windows .pc-main[data-page=environment] .pc-tier+.pc-tier,
+#system-windows .pc-main[data-page=environment] .pc-tier+.pc-project-system{
+ border-top:1px solid color-mix(in srgb,var(--pc-tier-color) 22%,transparent)
+}
+.pc-frame .pc-main[data-page=environment] .pc-project-system .pc-stats{border:0}
+.pc-frame .pc-main[data-page=environment] button:not(.pc-primary){
+ background:transparent;border-color:transparent;min-height:32px;padding:5px 10px
+}
+.pc-frame .pc-main[data-page=environment] button:not(.pc-primary):enabled:is(:hover,[aria-expanded=true]){
+ background:var(--ui-control-hover,#ffffff17)
+}
+.pc-frame .pc-main[data-page=environment] button:focus-visible{outline:2px solid var(--ui-accent,#98efd0)}
+.pc-frame .pc-main[data-page=environment] .pc-tier-name .pc-stage::before{
+ content:"";display:inline-block;width:5px;height:5px;margin:0 6px 2px 0;border-radius:50%;background:currentColor
+}
+.pc-tier-name,.pc-tier-actions,.pc-capacity-note{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.pc-frame .pc-tier .pc-tier-text{min-width:0}
+.pc-tier .pc-stage{font-size:12px;line-height:1.65;color:var(--ui-text-2)}
+.pc-tier .pc-stage[data-ready=true]{color:#99e2cb}
+.pc-tier-actions{margin-inline-start:auto;max-width:100%}
+.pc-guest{display:inline-flex;align-items:center;gap:7px;font-size:13px;color:var(--ui-text-2)}
+.pc-guest::before{content:"";width:6px;height:6px;border-radius:50%;background:#85d6bd}
+.pc-installed{flex-basis:100%;min-width:0}
+.pc-frame .pc-installed,.pc-frame .pc-detail{font-size:12px;color:var(--ui-text-2)}
+.pc-installed summary,.pc-detail summary{line-height:1.6;width:max-content;max-width:100%;padding:4px 0;border-radius:var(--ui-radius-control,5px);cursor:pointer}
+.pc-installed summary:focus-visible,.pc-detail summary:focus-visible{outline:1px solid var(--ui-accent);outline-offset:3px}
+.pc-frame .pc-installed .pc-details{margin-block:10px;gap:12px 20px}
+.pc-installed b{color:var(--ui-text);overflow-wrap:anywhere;user-select:text}
+.pc-capacity-note small{flex:1 1 200px}
+.pc-frame .pc-installed [data-checked=false],.pc-frame .pc-tier [data-checked=false]{color:var(--ui-error)}
+#system-windows .pc-frame .pc-project-system .pc-head{align-self:center;min-width:0;max-width:min(100%,275px);flex-wrap:nowrap;gap:5px}
+#system-windows .pc-project-system .pc-title{position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden}
+#system-windows .pc-frame .pc-project-system .pc-head :is(button.glass-select,select){
+ margin:0;max-width:calc(100% - 40px)
+}
+.pc-project-system .pc-summary .glass-select{max-width:100%;margin-left:0}
+.pc-frame .pc-project-system .pc-stats{gap:10px}
+.pc-frame .pc-project-system .pc-metric b{font-size:14px;overflow-wrap:anywhere}
+.pc-frame .pc-project-system .pc-details .pc-metric b{font-size:12px}
+.pc-frame .pc-project-system .pc-summary>.pc-head .pc-add{margin-left:0}
+@container pc (width>=570px){
+ .pc-frame .pc-debian .pc-installed{margin-left:54px}
+ .pc-frame .pc-debian .pc-tier-text{flex-basis:190px}
+}
+@container pc (width<650px){
+ .pc-frame .pc-project-system .pc-summary{grid-template-columns:42px 1fr minmax(128px,auto);gap:8px 10px}
+ .pc-frame .pc-project-system .pc-summary .pc-head{grid-column:1/3;grid-row:2}
+ .pc-frame .pc-project-system .pc-summary>.glass-select{grid-row:2;grid-column:3;justify-self:end;min-width:0;margin:0}
+ .pc-frame .pc-project-system .pc-summary>div:nth-child(2){grid-column:2/4}
+ .pc-frame .pc-project-system .pc-stats{grid-template-columns:1fr 1fr}
+}
+@container pc (width<434px){
+ .pc-frame .pc-project-system .pc-summary{grid-template-columns:42px minmax(0,1fr) auto}
+ .pc-frame .pc-main[data-page=environment] :is(.pc-tier,.pc-project-system){padding:10px 2px}
+ .pc-frame .pc-main[data-page=environment] :is(.pc-tier-actions,.pc-actions){gap:5px}
+ .pc-frame .pc-main[data-page=environment] button{font-size:12px;padding-inline:8px}
+}

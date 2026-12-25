@@ -1,0 +1,9 @@
+{
+  "name": "aieyra-link",
+  "productName": "Aieyra Link",
+  "version": "0.2.20",
+  "private": true,
+  "main": "product/desktop/link.cjs",
+  "scripts": {"postinstall": "install-electron", "start": "electron ."},
+  "devDependencies": {"electron": "44.4.5"}
+}

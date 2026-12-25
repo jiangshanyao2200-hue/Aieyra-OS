@@ -1,0 +1,9 @@
+{
+  "name": "local-desktop-suite",
+  "productName": "Aieyra OS",
+  "private": true,
+  "scripts": {
+    "start": "cmd.exe /d /c Start-Aieyra-OS.cmd",
+    "prepare:desktop": "npm --prefix \"核心/OS/Client/Desktop\" ci"
+  }
+}

@@ -1,0 +1,220 @@
+/* <AI-CHAIN v1>
+ * Map: CODEMAP.md
+ * Owner: Client/Desktop/ui/AGENTS.md | ring 1
+ * Chains: module-local; query impact before editing
+ * Regions: #settings-view; #settings-surface; body.settings-extension[data-placement=attached] #status-anchor; body.settings-extension[data-placement=attached] :is(#minimize-window,#maximize-window,#settings-extension-home,#brand-title); body.settings-extension[data-placement=attached]; body.settings-extension; body.settings-extension #status-anchor; body.settings-extension #view-surface; body.settings-extension #view-content; body.settings-extension #view-content > #onboarding; body.settings-extension #onboarding #settings-body; body.settings-extension #onboarding #settings-body:has(#prompt-settings:not([hidden])); body.settings-extension #onboarding #prompt-settings:not([hidden]); body.settings-extension #onboarding #prompt-settings .settings-head,body.settings-extension #onboarding #prompt-layers,body.settings-extension #onboarding .prompt-actions; body.settings-extension #onboarding #prompt-settings .prompt-area; body.settings-extension #onboarding #prompt-settings #prompt-editor; body.settings-extension #onboarding #prompt-settings #prompt-editor:focus; body.settings-extension #onboarding .prompt-actions; body.settings-extension #close-onboarding; body.settings-extension #close-window; body.settings-extension #settings-extension-actions; body.settings-extension #status-anchor .window-controls; body.settings-extension #settings-extension-actions button; body.settings-extension #settings-extension-position; #settings-extension-status:empty; #settings-extension-status[data-error=true]; body.settings-extension[data-visible=false] *; body.settings-extension[data-placement=attached][data-overlay-wide=true] #view-content > #onboarding; @media(max-width:760px); body.settings-extension #view-content > #onboarding; body.settings-extension[data-placement=attached] #view-content > #onboarding; body.settings-extension #onboarding .settings-tabs; body.settings-extension #onboarding .settings-tabs button[aria-selected=true]::before; body.settings-extension #onboarding #settings-body; body.settings-extension #onboarding .profile-card + .profile-card; body.settings-extension #settings-extension-position; body.settings-extension #onboarding .settings-actions [role=status]; @media(max-height:560px) and (min-width:560px) and (max-width:860px); body.settings-extension #onboarding .profile-card + .profile-card; @media(max-height:340px); body.settings-extension #view-content > #onboarding; body.settings-extension #onboarding #settings-body; body.settings-extension #onboarding .settings-tabs button; body.settings-extension #onboarding .settings-head; body.settings-extension #onboarding .settings-head h2; body.settings-extension #onboarding #prompt-layers; body.settings-extension #onboarding #prompt-layers button; body.settings-extension #onboarding #prompt-settings .prompt-area; body.settings-extension #onboarding #prompt-settings #prompt-editor; body.settings-extension #onboarding #settings-body .prompt-actions; .update-actions; body.settings-extension[data-placement=attached] #onboarding :is(.settings-area,.catalog-panel,.appearance-preview)
+ * Impact: python -B scripts/code-atlas.py show Client/Desktop/ui/settings-extension.css
+ * Rules: follow the linked map and nearest AGENTS; retain semantic/why comments.
+ * </AI-CHAIN>
+ */
+
+@import url("../../../Program/settings/settings-canvas.css");
+/* The editor owns content only; the native container owns its titlebar. */
+#settings-view { height:100%;min-height:0;padding:0; }
+/* The native settings surface fills its page, including in a retained OS renderer. */
+#settings-surface { width:100%;height:100%;min-height:100%; }
+body.settings-extension[data-placement=attached] #status-anchor { -webkit-app-region:no-drag; }
+body.settings-extension[data-placement=attached] :is(#minimize-window,#maximize-window,#settings-extension-home,#brand-title) { display:none!important; }
+/* Both the OS and the detached shell paint the wallpaper across the entire window. */
+html:has(> body.settings-extension[data-placement]),
+body.settings-extension[data-placement] { background:transparent; }
+body.settings-extension[data-placement]::before,
+body.settings-extension[data-placement]::after { content:none; }
+/* The attached editor covers the retiring page while matching the OS wallpaper
+   crop. Its origin is the owner's top-left, including the space above this view. */
+body.settings-extension .settings-workspace-backdrop {
+  display:none;inset:var(--workspace-backdrop-top) 0 0 var(--workspace-backdrop-left);z-index:0;
+}
+body.settings-extension[data-placement=attached] .settings-workspace-backdrop:not([hidden]) { display:block; }
+body.settings-extension .settings-workspace-backdrop::before { position:absolute; }
+body.settings-extension { --rail-width:0px; grid-template-columns:minmax(0,1fr); grid-template-rows:54px minmax(0,1fr); }
+body.settings-extension #status-anchor { display:none!important; }
+body.settings-extension #view-surface { position:fixed;inset:0;height:100%;padding:0; }
+body.settings-extension #view-content { width:100%; overflow:hidden; }
+body.settings-extension:not(.has-space-background) #view-surface::before {
+  content:""; position:absolute; inset:0; z-index:-1; pointer-events:none;
+  background:linear-gradient(180deg,rgb(10 13 17 / .59),rgb(10 13 17 / .61) 64%,rgb(10 13 17 / .39));
+}
+body.settings-extension #view-content > #onboarding { width:100%; max-width:1060px; padding:24px 24px 0; grid-template-columns:156px minmax(0,1fr); gap:0 28px; }
+body.settings-extension #onboarding #settings-body { padding-bottom:16px; }
+/* Use the actual editor container, including detached and narrow layouts. */
+body.settings-extension #onboarding #settings-body:has(#prompt-settings:not([hidden])) {
+ display:flex;flex-direction:column;box-sizing:border-box;min-height:0;padding-bottom:8px;scroll-padding-bottom:0;overflow:auto;
+}
+body.settings-extension #onboarding #prompt-settings:not([hidden]) { flex:1 0 0;min-height:min-content;height:auto; }
+body.settings-extension #onboarding #prompt-settings .settings-head,body.settings-extension #onboarding #prompt-layers,body.settings-extension #onboarding .prompt-actions { flex-shrink:0; }
+body.settings-extension #onboarding #prompt-settings .prompt-area { flex:1 1 auto;margin-bottom:0;padding-bottom:0;min-height:0; }
+/* 编辑区按剩余高度铺满，不靠固定扣减：标题、分层页签变化后仍贴到底边。 */
+body.settings-extension #onboarding #prompt-settings #prompt-editor { scroll-padding-block:.5lh; }
+/* Chromium reveals the caret rather than the whole line box. Never fade the
+   focused editor's glyphs when its automatic scroll stops above the padding. */
+body.settings-extension #onboarding #prompt-settings #prompt-editor:focus { mask-image:none;-webkit-mask-image:none; }
+body.settings-extension #onboarding .prompt-actions { position:static;flex:none;margin-block:8px 0; }
+body.settings-extension #close-onboarding { display:none!important; }
+/* The shared close control is the titlebar close target in this surface. */
+body.settings-extension #close-window { visibility:hidden; }
+body.settings-extension #settings-extension-actions { display:flex; align-items:center; gap:10px; margin-left:auto; app-region:no-drag; }
+body.settings-extension #status-anchor .window-controls { margin-left:0; }
+body.settings-extension #settings-extension-actions button { padding:4px 10px; min-height:28px; border-radius:var(--ui-radius-control); background:#ffffff08; color:var(--text-2); font-size:12px; }
+body.settings-extension #settings-extension-position { color:var(--text-3); font-size:11px; }
+#settings-extension-status:empty { display:none; }
+#settings-extension-status[data-error=true] { color:var(--ui-error); }
+body.settings-extension[data-visible=false] * { animation-play-state:paused!important; }
+/* With a wide work summary, or horizontal tabs, keep the scrolling content
+   above the actual native Eyra layer. The native viewport stays unchanged. */
+/* The floating native view never changes the page's painted viewport. Extra
+   scroll range lets the final left-aligned control move past the avatar. */
+/* Only the scrollport and its spacer consume clearance during a window drag. */
+@property --settings-overlay-space {syntax:"<length>";inherits:false;initial-value:0px;}
+body.settings-extension[data-overlay-wide=true] #onboarding #settings-body:not(:has(#prompt-settings:not([hidden]))) {scroll-padding-bottom:var(--settings-overlay-space);}
+body.settings-extension[data-overlay-wide=true] #onboarding #settings-body:not(:has(#prompt-settings:not([hidden])))::after {--settings-overlay-space:inherit;content:"";display:block;flex:none;height:var(--settings-overlay-space);pointer-events:none;}
+
+@media(min-width:761px){
+ body.settings-extension[data-overlay-nav=true] #onboarding .onboard-header {min-height:0;overflow-y:auto;scroll-padding-bottom:var(--settings-overlay-space);}
+}
+@media(max-width:760px) {
+ body.settings-extension #view-content > #onboarding { grid-template-columns:minmax(0,1fr); grid-template-rows:auto minmax(0,1fr); gap:16px; padding:16px 18px 0; }
+ body.settings-extension #onboarding .settings-tabs { max-width:100%; overflow-x:auto; }
+ body.settings-extension #onboarding .onboard-header .settings-tabs {
+   display:grid; grid-template-columns:repeat(8,minmax(0,1fr)); gap:3px; overflow:visible;
+ }
+ body.settings-extension #onboarding .onboard-header .settings-tabs button {
+   width:100%; min-width:0; min-height:34px; justify-content:center; gap:6px; padding:3px 2px; grid-column:span 2;
+ }
+}
+@media(max-width:500px) {
+ body.settings-extension #onboarding .onboard-header .settings-tabs button {font-size:12px; flex-direction:column; min-height:39px; gap:1px;}
+}
+@media(max-width:760px) {
+ /* Horizontal tabs: the vertical-rail marker becomes a short underline. */
+ body.settings-extension #onboarding #prompt-settings:not([hidden]),
+ body.settings-extension #onboarding #prompt-settings .prompt-panel:not([hidden]) {
+   flex:1 0 0; min-height:min-content;
+ }
+ body.settings-extension #onboarding .settings-tabs button[aria-selected=true]::before { left:14px; right:14px; top:auto; bottom:2px; width:auto; height:2px; }
+ body.settings-extension #onboarding #settings-body { grid-area:2 / 1; }
+
+ body.settings-extension #onboarding .profile-card + .profile-card { border-left:0; border-top:1px solid var(--s-line); }
+ body.settings-extension #settings-extension-position { display:none; }
+ body.settings-extension #onboarding .settings-actions [role=status] { min-width:0;overflow-wrap:anywhere; }
+}
+@media(max-height:560px) and (min-width:560px) and (max-width:860px) {
+ body.settings-extension #onboarding .profile-card + .profile-card { border:0; }
+}
+/* The attached editor can become short when the native input reserves space.
+   Compact chrome first; keep a few editable lines; the page scrolls to the actions. */
+@media(max-height:340px) {
+ body.settings-extension #view-content > #onboarding { padding-top:6px;gap:6px 16px; }
+ body.settings-extension #onboarding #settings-body { padding-bottom:6px; }
+ body.settings-extension #onboarding .settings-tabs button { min-height:28px;padding:2px 10px; }
+ body.settings-extension #onboarding .settings-head { margin-bottom:6px;gap:10px; }
+ body.settings-extension #onboarding .settings-head h2 { font-size:18px; }
+ body.settings-extension #onboarding #prompt-layers { gap:4px;margin-bottom:6px; }
+ body.settings-extension #onboarding #prompt-layers button { height:28px;min-height:28px;padding:0 10px; }
+ body.settings-extension #onboarding #prompt-settings .prompt-area { padding:4px 8px 0; }
+ body.settings-extension #onboarding #prompt-settings #prompt-editor { min-height:88px; }
+ body.settings-extension #onboarding #settings-body .prompt-actions { margin-top:4px; }
+}
+
+.update-actions { flex-wrap:wrap; }
+
+/* A transparent native renderer cannot sample the wallpaper in its parent
+   WebContents. Use the existing alpha surfaces, without cross-view backdrop
+   textures that can retain dark tiles after scroll or hover. */
+body.settings-extension[data-placement=attached] #onboarding :is(.settings-area,.catalog-panel,.appearance-preview) { backdrop-filter:none; }
+body.settings-extension #onboarding #prompt-settings .settings-head { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; }
+
+body.settings-extension #onboarding #prompt-settings .prompt-panel:not([hidden]) { display:flex; flex:1 0 0; flex-direction:column; min-width:0;min-height:min-content; }
+body.settings-extension #onboarding #prompt-settings .prompt-panel[hidden] { display:none; }
+body.settings-extension #onboarding #prompt-settings .prompt-panel textarea {
+  box-sizing:border-box; display:block; flex:1 1 0; width:100%; height:0; min-height:4lh; max-height:none;
+  padding:14px 16px; margin:0; border:1px solid var(--ui-edge); border-radius:8px; background:var(--ui-glass);
+  color:var(--ui-text); font:inherit; font-size:14px; line-height:1.75; resize:none; overflow:auto; outline-offset:-2px;
+}
+body.settings-extension #onboarding #prompt-settings .prompt-panel textarea:focus-visible { outline:1px solid var(--ui-accent); }
+body.settings-extension #onboarding .prompt-actions { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
+body.settings-extension #onboarding #prompt-latest { white-space:pre-wrap; overflow-wrap:anywhere; max-height:12rem; overflow:auto; }
+
+/* Paint transmitted light inside the material; the wallpaper is in a sibling native view. */
+body.settings-extension #view-content #onboarding {--settings-surface:var(--s-glass-face);--settings-edge:var(--s-glass-edge);--settings-shadow:var(--s-glass-depth);}
+body.settings-extension #onboarding .prompt-panel textarea,
+body.settings-extension #onboarding :is(input:not([type]),input[type=text],input[type=password],input[type=url],input[type=search]):not(.range-number,.identity-controls input),
+body.settings-extension #onboarding .glass-select,
+body.settings-extension #onboarding #look-fields .glass-select {
+ border:0;border-radius:var(--ui-radius-control);background:var(--s-glass-face);box-shadow:var(--s-glass-edge),var(--s-glass-depth);
+}
+/* Boxed fields use the same gutter for placeholders, typed text and the caret. */
+body.settings-extension #onboarding :is(input:not([type]),input[type=text],input[type=password],input[type=url],input[type=email],input[type=search],input[type=tel]):not(.range-number,.identity-controls input,.picker-search input) {
+ box-sizing:border-box;min-width:0;padding-inline:12px;
+}
+body.settings-extension #onboarding #provider-add-area .provider-add {
+ margin:0 0 16px;padding:0;background:none;border:0;box-shadow:none;backdrop-filter:none;
+}
+body.settings-extension #onboarding #provider-add-area :is(.glass-select,input:not(.glass-select-native)) {
+ min-height:38px;background:var(--ui-control-fill);background-clip:padding-box;box-shadow:none;border:1px solid var(--s-line-2,color-mix(in srgb,var(--ui-text) 20%,transparent));border-radius:var(--ui-radius-control);
+}
+body.settings-extension #onboarding #provider-add-area :is(.glass-select,input):hover:not(:disabled) {
+ border-color:color-mix(in srgb,var(--ui-text) 36%,transparent);background:var(--ui-control-hover);
+}
+body.settings-extension #onboarding #provider-add-area :is(.glass-select,input):is(:focus-visible,[aria-expanded=true]) {
+ border-color:var(--ui-accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--ui-accent) 24%,transparent);outline:none;
+}
+body.settings-extension #onboarding #provider-add-area .add-line { gap:10px; }
+body.settings-extension #onboarding #provider-add-submit { min-height:38px; }
+body.settings-extension #onboarding .glass-select,body.settings-extension #onboarding #look-fields .glass-select {padding-inline:10px;min-height:34px;}
+body.settings-extension #onboarding .role-box .glass-select { box-sizing:border-box;height:36px;min-height:36px;padding:0 12px;border:1px solid var(--s-line-2,color-mix(in srgb,var(--ui-text) 22%,transparent));border-radius:var(--ui-radius-control);background:var(--ui-control-fill);background-clip:padding-box;box-shadow:none;font-size:13px;line-height:1.4;outline:none;transition:border-color 150ms var(--ui-ease),background-color 150ms var(--ui-ease),box-shadow 150ms var(--ui-ease),color 150ms var(--ui-ease); }
+body.settings-extension #onboarding .role-box .glass-select:hover:not(:disabled){border-color:color-mix(in srgb,var(--ui-text) 40%,transparent);background:var(--ui-control-hover)}
+body.settings-extension #onboarding .role-box .glass-select:is(:focus-visible,[aria-expanded=true]) { border-color:var(--ui-accent);background:var(--ui-control-hover);box-shadow:0 0 0 2px color-mix(in srgb,var(--ui-accent) 24%,transparent);outline:none; }
+body.settings-extension #onboarding #prompt-settings .prompt-panel textarea[id$=prompt-editor] {
+ box-sizing:border-box;width:100%;padding:clamp(14px,2vw,24px);border:0;border-radius:var(--ui-radius-menu);
+ background:var(--s-glass-face);box-shadow:var(--s-glass-edge),var(--s-glass-depth);
+ font-family:var(--os-interface-font,inherit);font-size:15px;line-height:1.65;caret-color:var(--ui-accent);
+}
+body.settings-extension .glass-select-option{background-clip:padding-box;}
+body.settings-extension .glass-select-option[aria-selected=true]{background:color-mix(in srgb,var(--ui-accent) 15%,transparent);box-shadow:inset 0 0 0 var(--ui-hairline,1px) color-mix(in srgb,var(--ui-accent) 48%,transparent);border-radius:var(--ui-radius-control);}
+@media(prefers-reduced-motion:reduce){body.settings-extension #onboarding .settings-head .ui-tabs button{transition:none;}}
+
+body.settings-extension #onboarding .settings-tabs {scrollbar-width:thin;min-height:0;overflow-y:auto;}
+body.settings-extension #updates-tab[data-available=true] span::after{content:'';display:inline-block;vertical-align:middle;width:5px;height:5px;margin-left:5px;border-radius:50%;background:var(--ui-accent);}
+body.settings-extension #onboarding #updates-settings .settings-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;}
+@media(max-width:370px){
+ body.settings-extension #onboarding .onboard-header .settings-tabs button{font-size:11px;white-space:normal;line-height:1.2;}
+ body.settings-extension #onboarding .onboard-header .settings-tabs button span{max-width:100%;overflow-wrap:anywhere;}
+}
+body.settings-extension #onboarding .settings-head :is(#look-tabs,#prompt-modes) {display:flex;flex-wrap:wrap;gap:8px;padding:0;border:0;box-shadow:none;background:none;}
+body.settings-extension #onboarding .add-line>label:not([hidden]){display:grid;align-content:end;gap:5px}
+body.settings-extension #onboarding .add-line :is(input:not([type=hidden]),button.glass-select,#provider-add-submit){box-sizing:border-box;height:36px;min-height:36px;margin-block:0}
+/* AI-SPEC: ui.model-context-input | 上下文长度右侧数值默认无框内联排版，仅聚焦显轻玻璃编辑框，避免突兀方框 | 知识库/02-中枢下钻知识路标与缺陷治本执行计划.md */
+body.settings-extension #onboarding .model-editor input[type=text].me-length,
+body #onboarding .model-editor input[type=text].me-length{
+ width:7.5ch;min-width:5.5em;min-height:26px;margin-inline-start:auto;padding:2px 8px;
+ text-align:end;font-variant-numeric:tabular-nums;font-size:13px;font-weight:550;color:var(--ui-text);
+ border:1px solid transparent;border-radius:8px;background:transparent;box-shadow:none;outline:none;
+ transition:background-color 140ms var(--ui-ease),border-color 140ms var(--ui-ease),box-shadow 140ms var(--ui-ease);
+}
+body.settings-extension #onboarding .model-editor input[type=text].me-length:hover:not(:focus),
+body #onboarding .model-editor input[type=text].me-length:hover:not(:focus){
+ background:color-mix(in srgb,var(--ui-text) 7%,transparent);
+ border-color:color-mix(in srgb,var(--ui-text) 14%,transparent);
+}
+body.settings-extension #onboarding .model-editor input[type=text].me-length:focus,
+body #onboarding .model-editor input[type=text].me-length:focus{
+ background:var(--ui-control-fill,rgb(255 255 255 / .06));
+ border-color:color-mix(in srgb,var(--ui-accent) 62%,transparent);
+ box-shadow:0 0 0 2px color-mix(in srgb,var(--ui-accent) 20%,transparent);
+}
+body.settings-extension #onboarding #links-body[data-busy=true]{cursor:progress}
+body.settings-extension #onboarding [data-loading=true] #request-rows,
+body.settings-extension #onboarding [data-loading=true] #request-summary{opacity:.72;transition:opacity 120ms ease-out}
+body.settings-extension #onboarding .me-detail-body{display:grid;gap:12px;padding:8px 0 16px}
+body.settings-extension #onboarding .me-facts{grid-template-columns:minmax(6em,max-content) minmax(0,1fr);gap:6px 16px}
+body.settings-extension #onboarding .me-facts dd{min-width:0;overflow-wrap:anywhere}
+body.settings-extension #onboarding .me-foot button{min-height:32px;padding:4px 13px}
+body.settings-extension #onboarding .glass-select:not(.role-box .glass-select):not(:hover):not(:focus-visible):not([aria-expanded=true]){border-bottom-color:transparent;box-shadow:none}
+body.settings-extension #onboarding :is(.media-source,.primary-pill,.glass-pill,.role-tab,.look-tab,.settings-save){transition:background-color 150ms ease-out,box-shadow 150ms ease-out,border-color 150ms ease-out,scale 120ms ease-out,color 150ms ease-out}
+@media(prefers-reduced-motion:no-preference){
+ body.settings-extension:not(.reduce-motion) #onboarding :is(.media-source,.primary-pill,.glass-pill,.role-tab,.look-tab,.settings-save):active:not(:disabled){scale:.98}
+ body.settings-extension:not(.reduce-motion) .me-details[open] .me-detail-body{animation:settings-reveal 160ms ease-out}
+}
+@keyframes settings-reveal{from{opacity:0;translate:0 -3px}to{opacity:1;translate:0 0}}
+

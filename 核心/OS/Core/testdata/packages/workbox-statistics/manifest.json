@@ -1,0 +1,81 @@
+{
+  "schema": "aieyra.mod/1",
+  "id": "example.statistics-workflow",
+  "kind": "workbox",
+  "name": "Reviewed statistics",
+  "summary": "Calculate statistics, await explicit review and write the accepted report once.",
+  "version": "1.0.0",
+  "publisher": "example",
+  "license": "MIT",
+  "contracts": {
+    "core": "^1.0.0",
+    "workbox": "^1.0.0"
+  },
+  "capabilities": [],
+  "clients": [
+    "desktop"
+  ],
+  "platforms": [
+    "any"
+  ],
+  "dependencies": [
+    {
+      "id": "example.statistics",
+      "version": "^1.0.0"
+    },
+    {
+      "id": "example.report",
+      "version": "^1.0.0"
+    }
+  ],
+  "entrypoints": {
+    "workflow": "workflow.json",
+    "manual": "manual.md"
+  },
+  "permissions": [
+    {
+      "capability": "package.invoke",
+      "scope": "example.statistics",
+      "reason": "Run the declared statistics workflow."
+    },
+    {
+      "capability": "package.invoke",
+      "scope": "example.report",
+      "reason": "Run the declared statistics workflow."
+    }
+  ],
+  "presentation": {
+    "desktop": {
+      "renderer": "aieyra.workbox",
+      "contract": "1.0.0",
+      "entry": "desktop.json"
+    },
+    "cli": {
+      "renderer": "aieyra.text",
+      "contract": "1.0.0",
+      "entry": "cli.json"
+    }
+  },
+  "data": {
+    "schema": 1,
+    "uninstall": "retain"
+  },
+  "files": {
+    "desktop.json": {
+      "sha256": "3bf0e620a5d265df9d49598748742104083e14c33fe6d5a5cc010ba766af302d",
+      "size": 98
+    },
+    "cli.json": {
+      "sha256": "bafbc514b53234ebab4635d878861ec054ea836b88a1259732752360101c6f34",
+      "size": 84
+    },
+    "workflow.json": {
+      "sha256": "44f886067287096ed370412e5d9db54eb66c66beb3849d94b15008781b96c273",
+      "size": 1905
+    },
+    "manual.md": {
+      "sha256": "30997ebb153b44934b259794a1a784874009006ee5eb076809fad1d65b8ceb21",
+      "size": 146
+    }
+  }
+}

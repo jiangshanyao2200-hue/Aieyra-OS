@@ -1,0 +1,27 @@
+/* <AI-CHAIN v1>
+ * Map: CODEMAP.md
+ * Owner: Client/Desktop/ui/AGENTS.md | ring 1
+ * Chains: module-local; query impact before editing
+ * Regions: module initialization / declarations
+ * Impact: python -B scripts/code-atlas.py show Client/Desktop/ui/appearance.css
+ * Rules: follow the linked map and nearest AGENTS; retain semantic/why comments.
+ * </AI-CHAIN>
+ */
+
+@import url("../../../Theme/official/default/appearance.css");
+
+/* Desktop and independent program windows load this sheet. */
+@keyframes st-in { from { opacity:0; transform:translateY(70%); filter:blur(4px); letter-spacing:.24em; } to { opacity:1; transform:none; filter:none; letter-spacing:.02em; } }
+@keyframes st-out { to { opacity:0; transform:translateY(-65%); filter:blur(4px); letter-spacing:.16em; } }
+@keyframes link-state-breathe { 0%,100% { opacity:.6; transform:scale(.97); } 50% { opacity:1; transform:scale(1); } }
+@keyframes link-state-in { from { opacity:0; translate:0 6px; } }
+
+/* Native drags belong to the surface. Keep editing and each chat passage
+   selectable, without re-enabling names, toolbars or navigation labels. */
+@layer selection {
+ body, body * { user-select:none!important }
+ body :is(input:not([type=button],[type=submit],[type=range],[type=checkbox],[type=radio]),textarea,[contenteditable]:not([contenteditable=false]),.chat-text,.chat-entry .work-transcript-text,.hx-message .raw-receipt pre),
+ body :is([contenteditable]:not([contenteditable=false]),.chat-text,.chat-entry .work-transcript-text,.hx-message .raw-receipt pre) * { user-select:text!important }
+ body :is(button,[role=button],nav,[role=toolbar],.chat-name,.markdown-code-caption),
+ body :is(button,[role=button],.markdown-code-caption) * { user-select:none!important }
+}

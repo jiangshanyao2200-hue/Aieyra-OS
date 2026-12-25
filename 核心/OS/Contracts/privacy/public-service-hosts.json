@@ -1,0 +1,10 @@
+{
+  "public_service_hosts": [
+    "aieyra.cn",
+    "api.aieyra.cn",
+    "fast.aieyra.cn",
+    "os.aieyra.cn",
+    "osupdate.aieyra.cn",
+    "ctrlupdate.aieyra.cn"
+  ]
+}

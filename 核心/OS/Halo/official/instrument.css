@@ -1,0 +1,205 @@
+/* <AI-CHAIN v1>
+ * Map: CODEMAP.md
+ * Owner: Halo/official/AGENTS.md | ring 3
+ * Chains: module-local; query impact before editing
+ * Regions: .halo; .halo-soft; .halo-edge; body .halo-surface[data-state] .halo; body .halo-surface .halo-edge; .halo-wave, .halo-orbit, .halo-cursor; .halo-code; body .halo-surface[data-state="thinking"] .halo-wave, body .halo-surface[data-state="compacting"] .halo-wave; body .halo-surface[data-state="compacting"] .halo-wave; body .halo-surface[data-state="waiting"] .halo-orbit, body .halo-surface[data-state="connecting"] .halo-orbit, body .halo-surface[data-state="preparing"] .halo-orbit; body .halo-surface[data-long-wait="true"] .halo-orbit; body .halo-surface[data-state="tool"] .halo-orbit; body .halo-surface[data-state="preparing"] .halo-orbit; body .halo-surface[data-state="tool"][data-effect="search"] .halo-orbit; body .halo-surface[data-state="tool"][data-effect="terminal"] .halo-code; body .halo-surface[data-state="tool"][data-effect="terminal"] .halo-orbit; body .halo-surface[data-state="waiting_user"] .halo-wave; body .halo-surface[data-state="error"] .halo-cursor, body .halo-surface[data-state="offline"] .halo-cursor; body .halo-surface[data-state="cancelling"] .halo-orbit; @keyframes eyra-ripple; 0%; 18%; 78%; 100%; @keyframes halo-wait-breathe; 0%, 100%; 50%; @keyframes eyra-code; 0%; 50%; 100%; @keyframes eyra-caret; 50%; body .halo-surface .halo-reader, body .halo-surface .halo-long; body .halo-surface .halo-wait; body .halo-surface[data-state="waiting"] .halo-orbit, body .halo-surface[data-state="connecting"] .halo-orbit; body .halo-surface[data-state="waiting"] .halo-wait, body .halo-surface[data-state="connecting"] .halo-wait; body .halo-surface[data-long-wait="true"] .halo-wait; body .halo-surface[data-long-wait="true"] .halo-long; body .halo-surface[data-state="tool"][data-effect="reader"] .halo-reader, body .halo-surface[data-state="tool"][data-effect="browser"] .halo-reader; body .halo-surface[data-state="tool"][data-effect="reader"] .halo-wave, body .halo-surface[data-state="tool"][data-effect="browser"] .halo-wave; .halo-scan; body .halo-surface[data-state="tool"]:is([data-effect="reader"],[data-effect="browser"]) .halo-scan; .halo-surface; .halo-surface > .halo; .halo-surface .halo :is(circle,path,polygon,polyline); body .halo-surface .halo-edge; .halo-surface::before,.halo-surface::after; .halo-surface::before; .halo-surface::after; .halo-surface:not([data-state=idle]); .halo-surface .halo-flow; .halo-surface[data-state=idle] .halo-flow; .halo-surface[data-state=idle] .halo-edge; .halo-surface[data-state=waiting_user]; .halo-surface:is([data-state=error],[data-state=offline]); .halo-surface:is([data-state=queued],[data-state=confirming],[data-state=boot]) .halo-wait; .halo-surface:is([data-state=error],[data-state=offline])::before; .halo-surface:is([data-state=error],[data-state=offline])::after; [data-inner-animation=pulse]; [data-inner-animation=orbit]; [data-inner-animation=wave]; [data-inner-animation=spark]; [data-inner-animation=vernier]; .halo-surface[data-state=idle] .halo-flow; .halo-surface .halo-edge; .halo-surface::before; .halo-surface[data-state=idle][data-halo-live=false] *, .halo-surface[data-state=idle][data-halo-live=false]::before,.halo-surface[data-state=idle][data-halo-live=false]::after; .halo-surface[data-state=idle][data-halo-live=false] .halo-flow; .halo-surface[data-state=idle][data-halo-live=false]::after; @keyframes halo-flow; @keyframes halo-spin; @keyframes halo-idle; @keyframes pulsar-beat; @keyframes pulsar-wave; body.reduce-motion .halo-surface *,body.reduce-motion .halo-surface::before,body.reduce-motion .halo-surface::after; @media(prefers-reduced-motion:reduce); [data-spread-animation=ripple]; [data-spread-animation=echo]; [data-spread-animation=tide]; [data-spread-animation=step]; [data-spread-animation=ellipse]; @keyframes halo-tide; @keyframes halo-step; @keyframes halo-ellipse; [data-spread-animation=none]; .halo-surface:not([data-halo-custom]):not([data-state=error],[data-state=offline],[data-halo-live=false])::after; @keyframes halo-echo; [data-work-animation=signal]; [data-work-animation=scan]; [data-work-animation=index]; [data-work-animation=pivot]; [data-work-animation=press]; [data-work-animation=still]; body .halo-surface[data-state=tool]:not([data-halo-custom]) :is(.halo-code,.halo-orbit,.halo-cursor,.halo-scan); body .halo-surface[data-state=tool]:not([data-halo-custom])>.halo; @keyframes halo-tool-scan; @keyframes halo-tool-index; @keyframes halo-tool-pivot; @keyframes halo-tool-press; .pulsar-layer; .pulsar-layer .pulsar-dot; .pulsar-layer .pulsar-ring; body.reduce-motion .halo-surface:is([data-state=thinking],[data-state=compacting],[data-state=waiting_user]) .halo-wave; @media(prefers-reduced-motion:reduce); body .received .halo-surface:not([data-halo-custom])::before,body .halo-surface.received:not([data-halo-custom])::before; @keyframes halo-received; body.reduce-motion .received .halo-surface::before; @media(prefers-reduced-motion:reduce)
+ * Impact: python -B scripts/code-atlas.py show Halo/official/instrument.css
+ * Rules: follow the linked map and nearest AGENTS; retain semantic/why comments.
+ * </AI-CHAIN>
+ */
+
+.halo { position: absolute; inset: 0px; width: 100%; height: 100%; fill: none; overflow: visible; transform-origin: center center; }
+.halo-soft { stroke: rgb(255, 255, 255); stroke-width: 1.7; opacity: 1; }
+.halo-edge { stroke: var(--eyra-light,currentColor); stroke-width: 2.5; opacity: 0.9; }
+body .halo-surface[data-state] .halo { opacity: 1; transform: none; animation: auto ease 0s 1 normal none running none; filter: none; stroke-dasharray: none; transition: none; }
+body .halo-surface .halo-edge { stroke: var(--eyra-light,currentColor); opacity: 1; fill: none; }
+.halo-wave, .halo-orbit, .halo-cursor { stroke: var(--eyra-light,currentColor); stroke-width: 1.35; fill: none; opacity: 0; transform-origin: 20px 20px; }
+.halo-code { stroke: none; fill: var(--eyra-light,currentColor); font: 8px monospace; opacity: 0; }
+body .halo-surface[data-state="thinking"] .halo-wave, body .halo-surface[data-state="compacting"] .halo-wave { animation: 3.4s ease-out 0s infinite normal none running eyra-ripple; }
+body .halo-surface[data-state="compacting"] .halo-wave { animation-duration: 2.8s; }
+body .halo-surface[data-state="waiting"] .halo-orbit, body .halo-surface[data-state="connecting"] .halo-orbit, body .halo-surface[data-state="preparing"] .halo-orbit { opacity: 0.75; stroke-dasharray: 10, 53; animation: 2.4s ease-in-out 0s infinite normal none running halo-wait-breathe; }
+body .halo-surface[data-long-wait="true"] .halo-orbit { stroke-dasharray: 3, 8; animation-duration: 4s; }
+body .halo-surface[data-state="tool"] .halo-orbit { opacity: 0.75; stroke-dasharray: 5, 10; animation: 2.4s ease-in-out 0s infinite normal none running halo-wait-breathe; }
+body .halo-surface[data-state="preparing"] .halo-orbit { stroke-dasharray: 4, 8; }
+body .halo-surface[data-state="tool"][data-effect="search"] .halo-orbit { stroke-dasharray: 2, 5; }
+body .halo-surface[data-state="tool"][data-effect="terminal"] .halo-code { opacity: 1; animation: 2s ease-in-out 0s infinite normal none running eyra-code; }
+body .halo-surface[data-state="tool"][data-effect="terminal"] .halo-orbit { opacity: 0; animation: auto ease 0s 1 normal none running none; }
+body .halo-surface[data-state="tool"][data-effect="typing"] .halo-cursor, body .halo-surface[data-state="tool"][data-effect="editor"] .halo-cursor, body .halo-surface[data-state="body"] .halo-cursor { opacity: 1; animation: 1.8s ease-in-out 0s infinite normal none running eyra-caret; }
+body .halo-surface[data-state="waiting_user"] .halo-wave { animation: 3.2s ease-out 0s infinite normal none running eyra-ripple; }
+body .halo-surface[data-state="error"] .halo-cursor, body .halo-surface[data-state="offline"] .halo-cursor { opacity: 0.7; animation: auto ease 0s 1 normal none running none; }
+body .halo-surface[data-state="cancelling"] .halo-orbit { opacity: 0.8; stroke-dasharray: 3, 6; }
+@keyframes eyra-ripple { 
+  0% { opacity: 0; transform: scale(0.7); }
+  18% { opacity: 0.42; }
+  78% { opacity: 0; transform: scale(1.1); }
+  100% { opacity: 0; transform: scale(1.1); }
+}
+@keyframes halo-wait-breathe { 
+  0%, 100% { opacity: 0.28; transform: scale(0.94); }
+  50% { opacity: 0.85; transform: scale(1.04); }
+}
+@keyframes eyra-code { 
+  0% { opacity: 0.5; }
+  50% { opacity: 1; }
+  100% { opacity: 0.65; }
+}
+@keyframes eyra-caret { 
+  50% { opacity: 0.25; }
+}
+body .halo-surface .halo-reader, body .halo-surface .halo-long { fill: none; stroke: var(--eyra-light,currentColor); stroke-width: 0.65; opacity: 0; }
+body .halo-surface .halo-wait { fill: var(--eyra-light,currentColor); opacity: 0; transform-origin: 20px 20px; }
+body .halo-surface[data-state="waiting"] .halo-orbit, body .halo-surface[data-state="connecting"] .halo-orbit { animation: auto ease 0s 1 normal none running none; opacity: 0; }
+body .halo-surface[data-state="waiting"] .halo-wait, body .halo-surface[data-state="connecting"] .halo-wait { opacity: 0.8; animation: 3s ease-in-out 0s infinite normal none running halo-wait-breathe; }
+body .halo-surface[data-long-wait="true"] .halo-wait { opacity: 0; animation: auto ease 0s 1 normal none running none; }
+body .halo-surface[data-long-wait="true"] .halo-long { opacity: 0.45; }
+body .halo-surface[data-state="tool"][data-effect="reader"] .halo-reader, body .halo-surface[data-state="tool"][data-effect="browser"] .halo-reader { opacity: 0.8; }
+body .halo-surface[data-state="tool"][data-effect="reader"] .halo-wave, body .halo-surface[data-state="tool"][data-effect="browser"] .halo-wave { opacity: 0; animation: auto ease 0s 1 normal none running none; }
+.halo-scan { stroke-width: 1; }
+/* The reader group is transparent outside these states; no invisible scan loop. */
+body .halo-surface[data-state="tool"]:is([data-effect="reader"],[data-effect="browser"]) .halo-scan { animation: 1.8s ease-in-out 0s infinite normal none running eyra-caret; }
+
+/* One complete classic theme: geometry, inner signals, outer rhythm and variants. */
+.halo-surface { --eyra-light:var(--ui-text,#e6e9f0); --pulse:2.8s; isolation:isolate; }
+.halo-surface > .halo { z-index:2; pointer-events:none; }
+.halo-surface .halo :is(circle,path,polygon,polyline) { vector-effect:non-scaling-stroke; }
+/* Personal colour belongs to the inner rim. Warnings and the outer
+   signal keep their semantic colour. Retain device-scaled SVG smoothing. */
+body .halo-surface .halo-edge { stroke-width:2.25;shape-rendering:geometricPrecision; }
+body .halo-surface:not(:is([data-state=waiting_user],[data-state=error],[data-state=offline])) .halo-edge {
+ stroke:var(--eyra-inner-color,var(--eyra-light,currentColor));
+}
+.halo-surface::before,.halo-surface::after { content:''; position:absolute; inset:7%; border-radius:50%; pointer-events:none; box-shadow:inset 0 0 0 1px currentColor; color:var(--eyra-light); }
+.halo-surface::before { opacity:.55; animation:pulsar-beat var(--pulse) cubic-bezier(.3,.7,.4,1) infinite; }
+.halo-surface::after { opacity:0; animation:pulsar-wave var(--pulse) cubic-bezier(.2,.6,.3,1) infinite; }
+.halo-surface:not([data-state=idle]) { --pulse:1.25s; }
+.halo-surface .halo-flow { fill:none;stroke:var(--eyra-light);stroke-width:2.6;stroke-linecap:round;stroke-dasharray:6 94;opacity:0; }
+.halo-surface[data-state=idle] .halo-flow { opacity:.8;animation:halo-flow 9s linear infinite; }
+.halo-surface[data-state=idle] .halo-edge { animation:halo-idle 5.2s ease-in-out infinite; }
+.halo-surface[data-state=waiting_user] { --eyra-light:var(--ui-warn,#e0c37f);--pulse:1.8s; }
+.halo-surface:is([data-state=error],[data-state=offline]) { --eyra-light:var(--ui-error,#e6b4ac); }
+.halo-surface:is([data-state=queued],[data-state=confirming],[data-state=boot]) .halo-wait { opacity:.8;animation:halo-wait-breathe 3s ease-in-out infinite; }
+.halo-surface:is([data-state=error],[data-state=offline])::before { animation:none;opacity:.4; }
+.halo-surface:is([data-state=error],[data-state=offline])::after { animation:none;opacity:0; }
+/* 六套精雕内圈与工作态可见微光，确保每个选项在待机与工作态均有清晰辨识度 */
+[data-inner-animation=pulse]{--eyra-flow:10 90;--eyra-period:6.2s;--eyra-edge:none;--eyra-beat:var(--pulse);--eyra-flow-op:.82;--eyra-inner-play:running}
+[data-inner-animation=orbit]{--eyra-flow:22 78;--eyra-period:2.4s;--eyra-edge:none;--eyra-beat:var(--pulse);--eyra-flow-op:.94;--eyra-inner-play:running}
+[data-inner-animation=wave]{--eyra-flow:14 36 14 36;--eyra-period:4.6s;--eyra-edge:none;--eyra-beat:1.65s;--eyra-flow-op:.88;--eyra-inner-play:running}
+[data-inner-animation=spark]{--eyra-flow:3 9 3 9 6 70;--eyra-period:5.2s;--eyra-edge:1.5 4.5;--eyra-beat:var(--pulse);--eyra-flow-op:.92;--eyra-inner-play:running}
+[data-inner-animation=vernier]{--eyra-flow:1 4 1 4 12 78;--eyra-period:3.8s;--eyra-edge:1 8;--eyra-beat:3.2s;--eyra-flow-op:.95;--eyra-inner-play:running}
+[data-inner-animation=still]{--eyra-flow:100 0;--eyra-period:0s;--eyra-edge:none;--eyra-beat:0s;--eyra-flow-op:0;--eyra-inner-play:paused}
+.halo-surface[data-state=idle] .halo-flow,
+.halo-surface:is([data-state=thinking],[data-state=body],[data-state=waiting],[data-state=tool]) .halo-flow {
+ opacity:var(--eyra-flow-op,.8);
+ stroke-dasharray:var(--eyra-flow,10 90);
+ animation:halo-flow var(--eyra-period,6.2s) linear infinite;
+ animation-play-state:var(--eyra-inner-play,running);
+}
+.halo-surface:not([data-state=idle]) .halo-flow { animation-duration:calc(var(--eyra-period,6.2s) * .58); }
+.halo-surface .halo-edge{stroke-dasharray:var(--eyra-edge,none)}
+.halo-surface::before{animation-duration:var(--eyra-beat,var(--pulse));animation-play-state:var(--eyra-inner-play,running)}
+[data-inner-animation=still] .halo-surface::before,[data-inner-animation=still] .halo-edge{animation:none}
+.halo-surface[data-state=idle][data-halo-live=false] *, .halo-surface[data-state=idle][data-halo-live=false]::before,.halo-surface[data-state=idle][data-halo-live=false]::after { animation:none; }
+.halo-surface[data-state=idle][data-halo-live=false] .halo-flow { opacity:0; }
+.halo-surface[data-state=idle][data-halo-live=false]::after { opacity:0; }
+@keyframes halo-flow { to { stroke-dashoffset:-100; } }
+/* The 40-unit viewBox has a 100-unit pathLength. With a non-scaling
+   stroke, Chromium also repeats the dashes at the original pixel scale.
+   Rotate the painted arc instead. Compensate only its width so a 2.6px
+   line stays 2.6px and every preset still wraps exactly once. The work
+   symbols change geometry with streaming updates. Keep their original
+   offset animation to avoid relayout of the active message column. */
+@supports (container-type:size) and (stroke-width:calc(2.6px * (40px / 100cqmin))) {
+ .halo-surface[data-state=idle]:not([data-halo-live=false]) > svg.halo { container-type:size; }
+ .halo-surface[data-state=idle]:not([data-halo-live=false]) > svg.halo .halo-flow {
+  vector-effect:none;
+  stroke-width:calc(2.6px * (40px / max(1px,100cqmin)));
+  transform-origin:center;
+  animation-name:halo-flow-orbit;
+ }
+ @keyframes halo-flow-orbit { to { transform:rotate(1turn); } }
+}
+@keyframes halo-spin { to { transform:rotate(360deg); } }
+@keyframes halo-idle { 0%,100% { opacity:.72; } 50% { opacity:1; } }
+@keyframes pulsar-beat { 0% { scale:1;opacity:.55; } 12% { scale:1.036;opacity:1; } 24% { scale:.996;opacity:.72; } 36% { scale:1.018;opacity:.92; } 52%,100% { scale:1;opacity:.55; } }
+@keyframes pulsar-wave { 0%,4% { scale:1;opacity:0; } 14% { scale:1.04;opacity:.76; } 72%,100% { scale:1.36;opacity:0; } }
+body.reduce-motion .halo-surface *,body.reduce-motion .halo-surface::before,body.reduce-motion .halo-surface::after { animation:none!important;transition:none!important; }
+@media(prefers-reduced-motion:reduce) { .halo-surface *,.halo-surface::before,.halo-surface::after { animation:none!important;transition:none!important; } }
+/* 六套精雕外圈扩散动效 */
+[data-spread-animation=ripple]{--halo-spread:pulsar-wave}
+[data-spread-animation=echo]{--halo-spread:halo-echo}
+[data-spread-animation=tide]{--halo-spread:halo-tide}
+[data-spread-animation=step]{--halo-spread:halo-step}
+[data-spread-animation=ellipse]{--halo-spread:halo-ellipse}
+[data-spread-animation=none]{--halo-spread:none}
+@keyframes halo-tide{0%{scale:.96;opacity:0}26%{scale:1.10;opacity:.58}62%{scale:1.24;opacity:.26}100%{scale:1.02;opacity:0}}
+@keyframes halo-step{0%{scale:1;opacity:0}16%,28%{scale:1.09;opacity:.62}46%,58%{scale:1.20;opacity:.38}76%,88%{scale:1.32;opacity:.14}100%{scale:1.36;opacity:0}}
+@keyframes halo-ellipse{0%{scale:.92 1.02;opacity:0;rotate:0deg}22%{scale:1.08 .98;opacity:.62}76%{scale:1.34 1.14;opacity:.14;rotate:24deg}100%{scale:1.38 1.18;opacity:0;rotate:32deg}}
+@keyframes halo-echo{0%{scale:1;opacity:0}12%{scale:1.08;opacity:.68}38%{scale:1.34;opacity:0}44%{scale:1.02;opacity:0}58%{scale:1.14;opacity:.48}92%,100%{scale:1.38;opacity:0}}
+.halo-surface:not([data-halo-custom]):not([data-state=error],[data-state=offline],[data-halo-live=false])::after{animation-name:var(--halo-spread,pulsar-wave)}
+/* 六套强化工作态动效（每个非 still 变体显式恢复 --tool-play:running，兼具轮廓节奏与工具线条律动） */
+[data-work-animation=signal]{--tool-period:1.45s;--tool-easing:cubic-bezier(.34,1.2,.4,1);--tool-play:running;--tool-wrap-fx:halo-work-signal}
+[data-work-animation=scan]{--tool-period:1.35s;--tool-easing:linear;--tool-play:running;--tool-wrap-fx:halo-work-scan}
+[data-work-animation=index]{--tool-period:1.6s;--tool-easing:steps(4,end);--tool-play:running;--tool-wrap-fx:halo-work-index}
+[data-work-animation=pivot]{--tool-period:1.75s;--tool-easing:cubic-bezier(.55,0,.35,1);--tool-play:running;--tool-wrap-fx:halo-work-pivot}
+[data-work-animation=press]{--tool-period:1.15s;--tool-easing:cubic-bezier(.16,.88,.26,1);--tool-play:running;--tool-wrap-fx:halo-work-press}
+[data-work-animation=still]{--tool-play:paused;--tool-wrap-fx:none}
+.halo-tool {--visible-tool-ink:none;display:none;fill:none;stroke:var(--eyra-light,currentColor);stroke-width:1.4;stroke-linecap:round;stroke-linejoin:round;filter:drop-shadow(0 1px 1.5px #050b16);transform-box:fill-box;transform-origin:center;animation:var(--tool-wrap-fx,none) var(--tool-period,1.45s) var(--tool-easing,ease-in-out) infinite;animation-play-state:var(--tool-play,running);}
+@keyframes halo-work-signal{0%,100%{opacity:.74;transform:scale(.94)}42%{opacity:1;transform:scale(1.10)}70%{opacity:.88;transform:scale(.99)}}
+@keyframes halo-work-scan{0%{opacity:.55;transform:translateY(-2.2px)}50%{opacity:1;transform:translateY(2.2px)}100%{opacity:.55;transform:translateY(-2.2px)}}
+@keyframes halo-work-index{0%{opacity:.68;transform:scale(.9) rotate(-6deg)}25%{opacity:1;transform:scale(1.06) rotate(0deg)}50%{opacity:.86;transform:scale(.96) rotate(6deg)}75%{opacity:1;transform:scale(1.08) rotate(0deg)}100%{opacity:.68;transform:scale(.9) rotate(-6deg)}}
+@keyframes halo-work-pivot{0%,100%{transform:rotate(-11deg) scale(.96)}50%{transform:rotate(11deg) scale(1.06)}}
+@keyframes halo-work-press{0%,100%{transform:scale(1) translateY(0)}20%{transform:scale(.84) translateY(2px)}44%{transform:scale(1.10) translateY(-1.5px)}68%{transform:scale(.97) translateY(0)}}
+body .halo-surface[data-state=tool]:not([data-halo-custom]) :is(.halo-code,.halo-orbit,.halo-reader,.halo-cursor,.halo-wave){display:none;animation:none}
+.halo-surface:is([data-state=tool][data-effect=terminal],[data-tool-mark=terminal]) .halo-tool[data-mark=terminal],
+.halo-surface:is([data-state=tool][data-effect=reader],[data-tool-mark=reader]) .halo-tool[data-mark=reader],
+.halo-surface:is([data-state=tool][data-effect=search],[data-tool-mark=search]) .halo-tool[data-mark=search],
+.halo-surface:is([data-state=tool][data-effect=editor],[data-tool-mark=editor]) .halo-tool[data-mark=editor],
+.halo-surface:is([data-state=tool][data-effect=typing],[data-tool-mark=typing]) .halo-tool[data-mark=typing],
+.halo-surface:is([data-state=tool][data-effect=browser],[data-tool-mark=browser]) .halo-tool[data-mark=browser],
+.halo-surface:is([data-state=tool][data-effect=map],[data-tool-mark=map]) .halo-tool[data-mark=map],
+.halo-surface[data-state=tool]:not([data-effect=terminal],[data-effect=reader],[data-effect=search],[data-effect=editor],[data-effect=typing],[data-effect=browser],[data-effect=map]) .halo-tool[data-mark=generic]{display:inline;--visible-tool-ink:var(--tool-ink,halo-ink)}
+.halo-tool .tool-ink{stroke-width:1.55;stroke-dasharray:100;animation:var(--visible-tool-ink,none) var(--tool-period,1.8s) var(--tool-easing,ease-in-out) infinite;animation-play-state:var(--tool-play,running)}
+@keyframes halo-ink{0%{stroke-dashoffset:82;opacity:.68}55%,84%{stroke-dashoffset:0;opacity:1}100%{stroke-dashoffset:0;opacity:.68}}
+/* Animate the active part inside each tool. The avatar and badge keep their centres. */
+.halo-tool[data-mark=terminal]{--tool-ink:tool-command}
+.halo-tool[data-mark=reader]{--tool-ink:tool-read}
+.halo-tool[data-mark=search]{--tool-ink:tool-search}
+.halo-tool[data-mark=editor]{--tool-ink:tool-write}
+.halo-tool[data-mark=typing]{--tool-ink:tool-keys}
+.halo-tool[data-mark=browser]{--tool-ink:tool-scroll}
+.halo-tool[data-mark=map]{--tool-ink:tool-tree}
+[data-work-animation=still] .halo-tool .tool-ink{animation:none}
+@keyframes tool-command{0%,100%{stroke-dashoffset:76}26%{stroke-dashoffset:52}52%,82%{stroke-dashoffset:0}}
+@keyframes tool-read{0%,100%{stroke-dashoffset:76;opacity:.6}34%{stroke-dashoffset:45}68%,86%{stroke-dashoffset:0;opacity:1}}
+@keyframes tool-search{0%,100%{transform:translate(-2px,-1px)}50%{transform:translate(1px,1.5px)}}
+@keyframes tool-write{0%,100%{stroke-dashoffset:88;transform:translate(-1px,1px)}64%,82%{stroke-dashoffset:0;transform:none}}
+@keyframes tool-keys{0%,100%{stroke-dashoffset:76}23%{stroke-dashoffset:55}46%{stroke-dashoffset:34}69%,86%{stroke-dashoffset:0}}
+@keyframes tool-scroll{0%,100%{transform:translateY(1.5px);opacity:.75}65%{transform:translateY(-1.5px);opacity:1}}
+@keyframes tool-tree{0%,100%{stroke-dashoffset:68}36%{stroke-dashoffset:46}68%,88%{stroke-dashoffset:0}}
+/* The same live phase controls the face in inline, native and program chat.
+   A photo may be a child of the ring or its adjacent sibling in the home shell.
+   工作态保留低不透明度的柔和头像身影，不完全隐身，让 Eyra 身份与工作动效自然共存。 */
+.halo-surface { --halo-portrait-opacity:1; }
+.halo-surface:is([data-state=thinking],[data-state=compacting],[data-state=body],[data-state=waiting],[data-state=connecting],[data-state=preparing],[data-state=cancelling]) {
+ --halo-portrait-opacity:.52;
+ & ~ :is(#presence-avatar,.role-instrument-avatar,.role-instrument-glyph) { --halo-portrait-opacity:.52; }
+}
+.halo-surface[data-state=tool] {
+ --halo-portrait-opacity:.34;
+ & ~ :is(#presence-avatar,.role-instrument-avatar,.role-instrument-glyph) { --halo-portrait-opacity:.34; }
+}
+body.reduce-motion :is(#presence-avatar,.role-instrument-avatar,.role-instrument-glyph) { transition:none!important; }
+@media(prefers-reduced-motion:reduce) { body :is(#presence-avatar,.role-instrument-avatar,.role-instrument-glyph) { transition:none!important; } }
+.halo-tool[data-mark=search] path:first-child,.halo-tool[data-mark=map] path:first-child,.halo-tool[data-mark=editor] path:first-child {stroke-linecap:round;}
+/* Shape-change particles use the same theme and are released by transition.mjs. */
+.pulsar-layer { position:fixed;inset:0;z-index:2147482000;pointer-events:none;overflow:hidden; }
+.pulsar-layer .pulsar-dot { position:absolute;border-radius:50%;background:var(--ui-text,#eef1f7);will-change:transform,opacity; }
+.pulsar-layer .pulsar-ring { position:absolute;border-radius:50%;box-shadow:inset 0 0 0 1.2px currentColor;color:var(--ui-text,#e6e9f0);will-change:transform,opacity; }
+/* Reduced motion keeps a readable state marker instead of an empty working ring. */
+body.reduce-motion .halo-surface:is([data-state=thinking],[data-state=compacting],[data-state=waiting_user]) .halo-wave { opacity:.42;transform:scale(.9); }
+@media(prefers-reduced-motion:reduce) { .halo-surface:is([data-state=thinking],[data-state=compacting],[data-state=waiting_user]) .halo-wave { opacity:.42;transform:scale(.9); } }
+/* Existing host receipt pulses use this same theme-owned transition. */
+body .received .halo-surface:not([data-halo-custom])::before,body .halo-surface.received:not([data-halo-custom])::before { animation:halo-received 620ms var(--ui-ease,ease); }
+@keyframes halo-received { from { scale:1;opacity:.9; } to { scale:1.1;opacity:0; } }
+body.reduce-motion .received .halo-surface::before { animation:none; }
+@media(prefers-reduced-motion:reduce) { body .received .halo-surface::before { animation:none; } }

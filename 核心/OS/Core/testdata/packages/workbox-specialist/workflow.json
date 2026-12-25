@@ -1,0 +1,95 @@
+{
+  "schema": "aieyra.workbox/1",
+  "name": "statistics",
+  "description": "Calculate statistics, await explicit review and write the accepted report once.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "values": {
+        "type": "array",
+        "items": {
+          "type": "number"
+        }
+      },
+      "workdir": {
+        "type": "string"
+      },
+      "file": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "values",
+      "workdir",
+      "file"
+    ],
+    "additionalProperties": false
+  },
+  "tools": {
+    "statistics": {
+      "package": "example.statistics"
+    },
+    "report": {
+      "package": "example.report"
+    }
+  },
+  "steps": [
+    {
+      "id": "calculate",
+      "title": "Calculate",
+      "kind": "call",
+      "needs": [],
+      "tool": "statistics",
+      "arguments": {
+        "values": {
+          "$input": "/values"
+        }
+      },
+      "effect": "read"
+    },
+    {
+      "id": "review",
+      "title": "Review the computed statistics",
+      "kind": "checkpoint",
+      "needs": [
+        "calculate"
+      ]
+    },
+    {
+      "id": "export",
+      "title": "Write approved report",
+      "kind": "call",
+      "needs": [
+        "calculate",
+        "review"
+      ],
+      "tool": "report",
+      "arguments": {
+        "values": {
+          "$input": "/values"
+        },
+        "workdir": {
+          "$input": "/workdir"
+        },
+        "file": {
+          "$input": "/file"
+        }
+      },
+      "effect": "external"
+    }
+  ],
+  "outputs": {
+    "statistics": {
+      "$step": "calculate",
+      "path": ""
+    },
+    "report": {
+      "$step": "export",
+      "path": ""
+    }
+  },
+  "agentTemplate": {
+    "package": "example.workflow-manager",
+    "retention": "retained"
+  }
+}

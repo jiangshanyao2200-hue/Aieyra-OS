@@ -1,0 +1,69 @@
+{
+  "schema": "aieyra.default-profile/1",
+  "note": "Recommended profile for a fresh install. Images are filled by the random rotation from the bundled library (signed out) or the official library (signed in).",
+  "profile": {
+    "name": "User",
+    "eyraName": "Eyra",
+    "userRingColor": "#e6e9f0",
+    "roles": {
+      "project": {
+        "name": "",
+        "ring": "pulse"
+      },
+      "execution": {
+        "name": "",
+        "ring": "pulse"
+      },
+      "subconscious": {
+        "name": "",
+        "ring": "wave"
+      }
+    },
+    "backgroundBlur": 6.5,
+    "backgroundOpacity": 0.2,
+    "chatLayout": {
+      "eyraIdentityGap": 16,
+      "eyraTextGap": 4,
+      "userIdentityGap": 16,
+      "userTextGap": 4,
+      "eyraAvatar": 100,
+      "eyraName": 25,
+      "userAvatar": 100,
+      "userName": 25,
+      "textSize": 15.5,
+      "lineHeight": 1.72,
+      "top": 20,
+      "left": 60,
+      "right": 80,
+      "maxWidth": 800,
+      "position": 25,
+      "gap": 5,
+      "panelClear": 100,
+      "ring": 100
+    },
+    "mediaRotation": {
+      "avatar": {
+        "mode": "random",
+        "intervalSeconds": 86400
+      },
+      "background": {
+        "mode": "random",
+        "intervalSeconds": 600
+      },
+      "eyraAvatar": {
+        "mode": "random",
+        "intervalSeconds": 86400
+      },
+      "cotaAvatar": {
+        "mode": "random",
+        "intervalSeconds": 86400
+      },
+      "vayaAvatar": {
+        "mode": "random",
+        "intervalSeconds": 86400
+      }
+    },
+    "chatBlur": 10,
+    "chatOpacity": 0.1
+  }
+}

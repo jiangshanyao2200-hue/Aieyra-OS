@@ -1,0 +1,26 @@
+{
+  "schema": "aieyra.center.eval-cases/1",
+  "version": "3.0.0",
+  "cases": [
+    { "id": "C01", "group": "doctor", "name": "Doctor summary enforces <= 3800 byte cap and tool_ok vs severity separation" },
+    { "id": "C02", "group": "doctor", "name": "Doctor supports progressive views: summary, alerts, config, blindspots, hygiene" },
+    { "id": "C03", "group": "doctor", "name": "Doctor exposes online != disk build_gap and recommends restart" },
+    { "id": "C04", "group": "board_hint", "name": "buildBoardHint produces valid aieyra.hub.board-hint/1 with respect_user_camera_ms and pulse_duration_ms" },
+    { "id": "C05", "group": "security", "name": "cockpit source_preview blocks path traversal, absolute paths, and secret files; enforces <= 80 lines" },
+    { "id": "C06", "group": "sanitizer", "name": "config-sanitizer replaces all real api_keys with dummy sk-sandbox-sanitized-* and rewrites base_url to loopback gateway" },
+    { "id": "C07", "group": "sanitizer", "name": "config-sanitizer preserves dirty provider parameters (temperature/thinking/malformed extras) for faithful repro" },
+    { "id": "C08", "group": "sanitizer", "name": "config-sanitizer secondary zero-leak assertion throws SANITIZER_LEAK_DETECTED when secret survives" },
+    { "id": "C09", "group": "isolation", "name": "center-bridge _center channel strictly rejects Vex sandbox tools (CENTER_CAPABILITY_DENIED)" },
+    { "id": "C10", "group": "isolation", "name": "center-bridge _center_lab channel enforces strict center_lab running session ownership (SESSION_CONFLICT)" },
+    { "id": "C11", "group": "isolation", "name": "center-bridge rejects all calls when edition lacks hub.rpc (EDITION_NOT_ENABLED)" },
+    { "id": "C12", "group": "link", "name": "center_link_report defaults to draft_issue and refuses relay unless confirmed=true" },
+    { "id": "C13", "group": "knowledge", "name": "knowledge_propose enforces 中枢/AIDEBUG/知识库/ path fence and optimistic base_revision conflict detection" },
+    { "id": "C14", "group": "board_hint", "name": "center_board_view emits aieyra.hub.board-hint/1 through sendBoardHint" },
+    { "id": "C15", "group": "partners", "name": "program-partners.cjs and partner-chat.mjs declare center -> center_lab and support center partner dispatch" },
+    { "id": "C16", "group": "partners", "name": "program-agent-overlay.cjs programShellCall authorizes both center and center_lab on detached Hub while blocking unrelated sessions" },
+    { "id": "C17", "group": "mcp", "name": "mcp-server initialize & tools/list expose 7 Nova read-only tools with MCP annotations & outputSchema; --enable-sandbox exposes 13" },
+    { "id": "C18", "group": "mcp", "name": "mcp-server tools/call returns structuredContent + content and emits notifications/progress for progressToken" },
+    { "id": "C19", "group": "mcp", "name": "mcp-server resources/list & resources/read serve manifest (<2KB), doctor/summary, and subsystems" },
+    { "id": "C20", "group": "ui", "name": "chat-tool-stream.mjs classifies all 14 Center tools to 6 dedicated glyphs and eco manifest stays < 2048 bytes" }
+  ]
+}

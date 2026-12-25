@@ -1,0 +1,5 @@
+服务器地址簿属于 Link。用 toolbox 的 name=link、section=servers 打开手册和调用工具。目标字段放在 arguments 中。
+{"action":"list"} 查看已登记地址和现有状态。
+{"action":"add","name":"名称","host":"主机地址","port":22,"user":"用户名","confirmed":true} 在用户确认后登记地址。通过本次对话或 human 工具取得决定。
+{"action":"rename","id":"从列表取得的编号","name":"新名称"} 修改显示名称。
+每次改动后，用 list 核对同一编号。连接、终端、凭据和探测由用户在服务器页面操作。

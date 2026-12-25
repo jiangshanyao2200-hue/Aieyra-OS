@@ -1,0 +1,1022 @@
+/* <AI-CHAIN v1>
+ * Owner: 中枢/UI (style partner for ui.chat-stream)
+ * Impact: node 中枢/AIDEBUG/hub.mjs impact ui.chat-stream
+ * Rules: 全 OS（Eyra 首页 + 任意新建/联系人智能体会话）统一复用本样式，严格遵循《07-Aieyra-OS-风格审美与动效协约.md》：
+ *        1) 自顶向下真实物理累积（有空位不拱走，满屏后平滑上挤，最高顶边踩实锁位）；
+ *        2) 思考流锁高零抖动、2.2px 纤细发光纯白流式光标；
+ *        3) 唯一活体光圈两步交接（旧行光圈收缩+状态收起，新行光圈萌生+名字出现+状态展开）；
+ *        4) 纯白高光 34px 工具微环、彻底零框零横线零竖线、统一继承用户设置的正文字体（--os-assistant-font）、多行 4 行智能截断。
+ * </AI-CHAIN>
+ */
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   1. 首页由共用聊天层管理折叠；独立会话始终保持展开。
+   ═══════════════════════════════════════════════════════════════════════════ */
+body.conversation-agent[data-chat-layer="true"] :is(.chat-layer-fold,.chat-layer-mini) {
+  display:none!important;
+  pointer-events:none!important;
+}
+body[data-shell-work="true"] #screen > .chat-layer-veil {
+  pointer-events: none !important;
+  z-index: 0 !important;
+}
+body[data-shell-work="true"][data-shell-pty="fullscreen"] #status-rail,
+body[data-shell-work="true"][data-shell-pty="fullscreen"] #conversation {
+  pointer-events: none !important;
+  visibility: hidden !important;
+}
+body[data-shell-work="true"][data-shell-pty="fullscreen"] #shell-work-stage.shell-work-stage {
+  z-index: 80 !important;
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   2. 首页和联系人共用 chat-bottom-flow。短内容从输入区上方向上累积。
+   ═══════════════════════════════════════════════════════════════════════════ */
+body[data-view="home"] #screen #conversation,
+body[data-view="home"][data-chat-layer="true"] #screen #conversation.layered-chat-content,
+body.conversation-agent #conversation-scroll,
+body.conversation-agent[data-chat-layer="true"] #conversation-scroll.layered-chat-content {
+  display: flex !important;
+  flex-direction: column !important;
+  padding-top: 4px !important;
+  padding-bottom: 14px !important;
+  overflow-x: hidden !important;
+  overflow-y: auto !important;
+  scroll-behavior: auto !important;
+}
+
+body[data-view="home"] #screen #conversation #conversation-content,
+body.conversation-agent #conversation-scroll #conversation-messages {
+  flex: 0 0 auto !important;
+}
+body[data-view="home"] #screen #conversation #conversation-content:empty {
+  display: none !important;
+}
+
+body[data-view="home"] #screen #conversation #emergence,
+body[data-view="home"][data-chat-layer="true"] #screen #conversation #emergence {
+  flex: 0 0 auto !important;
+  grid-template-rows: auto !important;
+  margin-top: var(--chat-safe-gap, 24px) !important;
+  margin-bottom: 0 !important;
+  min-height: 0 !important;
+  will-change: transform;
+}
+body[data-view="home"] #screen #conversation #conversation-content:empty + #emergence,
+body[data-view="home"][data-chat-layer="true"] #screen #conversation #conversation-content:empty + #emergence {
+  margin-top: 0 !important;
+}
+body[data-view="home"] #screen #conversation #emergence .presence-header {
+  grid-row: 1 !important;
+  top: 0 !important;
+}
+body[data-view="home"] #screen #conversation #emergence #presence-caption:empty,
+body[data-view="home"] #screen #conversation #emergence #voice-tabs[hidden],
+body[data-view="home"] #screen #conversation #emergence #live-details[hidden] {
+  display: none !important;
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   3. 根治「正在思考疯狂抖动」& 修复「纤细纯白流式正文光标」
+   ═══════════════════════════════════════════════════════════════════════════ */
+body :is(#answer-stage[data-kind="thinking"] #voice, .chat-entry[data-thought="true"] .chat-text, .work-transcript-block[data-kind="thinking"] .work-transcript-text) {
+  contain: layout style;
+  font-family: var(--os-assistant-font, var(--os-thinking-font, inherit)) !important;
+}
+body[data-view="home"] #screen #conversation #answer-stage[data-kind="thinking"] #voice {
+  height: var(--thought-height, 96px) !important;
+  min-height: var(--thought-height, 96px) !important;
+  max-height: var(--thought-height, 96px) !important;
+  overflow: hidden !important;
+}
+body .thought-view {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  overflow: hidden;
+}
+body .thought-view .tv-titles {
+  flex: none;
+  min-height: 1.5em;
+  overflow: hidden;
+  font-family: var(--os-assistant-font, inherit) !important;
+}
+body .thought-view .tv-flow {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+}
+body .thought-view .tv-text {
+  font-family: var(--os-assistant-font, inherit) !important;
+  will-change: auto !important;
+}
+/* 严禁 .tv-new 使用 inline-block + transform/scale，彻底杜绝中文流式思考断行抖动 */
+body .thought-view .tv-new {
+  display: inline !important;
+  transform: none !important;
+  will-change: opacity !important;
+  animation: aieyraThoughtCalmIn 260ms ease-out both;
+}
+@keyframes aieyraThoughtCalmIn {
+  0%   { opacity: 0.16; filter: blur(1.5px); }
+  100% { opacity: 1; filter: none; }
+}
+
+/* 纤细纯白发光流式光标（替代原生发蓝过宽渐变块，并取消继承描边） */
+body .typing > :is(p,h1,h2,h3,h4,blockquote):last-child::after,
+body .typing > [data-content-schema="aieyra.content.quote/1"]:last-child > blockquote::after,
+body .typing > [data-content-schema="aieyra.content.code/1"]:last-child > pre > code::after,
+body .typing > :is(ul,ol):last-child > li:last-child::after {
+  content: '' !important;
+  display: inline-block !important;
+  width: 2.2px !important;
+  height: 1.05em !important;
+  margin-left: 5px !important;
+  vertical-align: -0.14em !important;
+  border-radius: 1.5px !important;
+  -webkit-text-stroke: 0 transparent !important;
+  background: #ffffff !important;
+  box-shadow: 0 0 8px rgba(255, 255, 255, 0.92), 0 0 2px #ffffff !important;
+  animation: aieyraStreamCaret 820ms ease-in-out infinite;
+}
+body #voice.streaming::after {
+  display: none !important;
+  content: none !important;
+}
+@keyframes aieyraStreamCaret {
+  0%, 100% { opacity: 1; }
+  50%      { opacity: 0.22; }
+}
+
+/* 聊完天「说完了」静谧状态 */
+:is(#eyra-work-status, .chat-work-status)[data-settled-label="true"] {
+  display: inline-block !important;
+  color: rgba(240, 245, 255, 0.76) !important;
+  opacity: 1 !important;
+}
+
+/* 唯一活体交接：旧行纯白细环收缩 + 状态收起；新行萌生 */
+#conversation-content .chat-entry.eyra .role-ring,
+#conversation-messages .chat-entry.eyra .role-ring {
+  --eyra-light: #ffffff;
+}
+#conversation-content .chat-entry.eyra .role-ring .halo-edge,
+#conversation-messages .chat-entry.eyra .role-ring .halo-edge {
+  stroke: rgba(255, 255, 255, 0.92);
+  filter: drop-shadow(0 0 4px rgba(255, 255, 255, 0.35));
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   5. 最高顶边锁位工作态（样式/光圈/字号 100% 统一，零横线零竖线）
+   ═══════════════════════════════════════════════════════════════════════════ */
+/* Use the existing full conversation veil. White glyphs and status text need
+   contrast even when the page behind a transparent program is almost white. */
+body[data-program-agent=true][data-program-expanded=true]:has(.program-recent .aieyra-tool-stream:not([hidden])) .chat-layer-veil {
+  background-color: rgb(5 6 10 / max(.74, var(--chat-veil, .18)));
+}
+.aieyra-tool-stream {
+  /* Reuse the user's body face at two scales. One tool batch used to
+     introduce a different size and weight for almost every fragment. */
+  --tool-detail-size:max(12px,calc(var(--os-assistant-size,var(--chat-text,16px)) * .82));
+  --tool-title-size:var(--os-assistant-size,var(--chat-text,16px));
+  --tool-title-weight:var(--os-assistant-weight,600);
+  width: 100%;
+  flex: 0 0 auto;
+  margin-top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  position: relative;
+  contain: layout style;
+  overflow-anchor: none;
+  font-family: var(--os-assistant-font, var(--os-user-font, inherit)) !important;
+}
+.aieyra-tool-stream[hidden] {
+  display: none !important;
+}
+
+/* 首页与智能体会话共用：触顶锁位后，当前对话主体固定在顶栏下 4px，下方工具流独立滚动 */
+body[data-aieyra-ceiling="locked"] :is(#conversation,#conversation-scroll).chat-bottom-flow::before {
+  display: none;
+}
+body[data-view="home"][data-aieyra-ceiling="locked"] #screen #conversation,
+body[data-view="home"][data-chat-layer="true"][data-aieyra-ceiling="locked"] #screen #conversation.layered-chat-content,
+body.conversation-agent[data-aieyra-ceiling="locked"] #conversation-scroll,
+body.conversation-agent[data-chat-layer="true"][data-aieyra-ceiling="locked"] #conversation-scroll.layered-chat-content {
+  display: flex !important;
+  flex-direction: column !important;
+  justify-content: flex-start !important;
+  overflow: hidden !important;
+  padding-top: 4px !important;
+  padding-bottom: 10px !important;
+  mask-image: none !important;
+}
+body[data-view="home"][data-aieyra-ceiling="locked"] #screen #conversation #conversation-content,
+body[data-view="home"][data-aieyra-ceiling="locked"] #screen #conversation #context-load-more {
+  display: none !important;
+}
+body[data-view="home"][data-aieyra-ceiling="locked"] #screen #conversation #emergence,
+body[data-view="home"][data-chat-layer="true"][data-aieyra-ceiling="locked"] #screen #conversation #emergence {
+  flex: 0 0 auto !important;
+  margin-top: 0 !important;
+  margin-bottom: 0 !important;
+  padding-bottom: 8px !important;
+  position: relative !important;
+  z-index: 8;
+}
+body[data-view="home"][data-aieyra-ceiling="locked"] #screen #conversation #emergence::after {
+  content: none !important;
+  display: none !important;
+}
+body[data-view="home"][data-aieyra-ceiling="locked"] #screen #conversation #emergence #voice {
+  max-height: calc(var(--os-assistant-size, var(--chat-text, 16px)) * 1.55 * 3.2);
+  overflow: hidden;
+}
+body.conversation-agent[data-aieyra-ceiling="locked"] #conversation-messages > .chat-entry:not(:last-child),
+body.conversation-agent[data-aieyra-ceiling="locked"] #conversation-older {
+  display: none !important;
+}
+/* 程序 Agent（Orin/Sera/Navi/Nova/Lino/Workspace）与 Eyra 母体共用同一触顶锁位机制：
+   活动执行者头像与当前消息固定在顶部，工具流独立滚动，绝不把头像挤出可视区。 */
+body[data-program-agent="true"][data-aieyra-ceiling="locked"] .program-recent,
+body[data-program-agent="true"][data-chat-layer="true"][data-aieyra-ceiling="locked"] .program-recent.layered-chat-content {
+  display: flex !important;
+  flex-direction: column !important;
+  justify-content: flex-start !important;
+  overflow: hidden !important;
+  mask-image: none !important;
+}
+body[data-program-agent="true"][data-aieyra-ceiling="locked"] .program-recent > .program-messages {
+  flex: 0 0 auto !important;
+  min-height: 0 !important;
+}
+body[data-program-agent="true"][data-aieyra-ceiling="locked"] .program-recent > .program-messages > .chat-entry:not([data-ceiling-anchor="true"]),
+body[data-program-agent="true"][data-aieyra-ceiling="locked"] .program-recent > .program-status {
+  display: none !important;
+}
+body[data-program-agent="true"][data-aieyra-ceiling="locked"] .program-recent > .program-messages > .chat-entry[data-ceiling-anchor="true"] .chat-text {
+  max-height: calc(var(--os-assistant-size, var(--chat-text, 16px)) * 1.55 * 3.2);
+  overflow: auto;
+  scrollbar-width: thin;
+}
+body[data-program-agent="true"][data-aieyra-ceiling="locked"] .program-recent > .aieyra-tool-stream {
+  flex: 1 1 auto !important;
+  min-height: 72px !important;
+  overflow-y: auto !important;
+  overflow-x: hidden !important;
+}
+body[data-aieyra-ceiling="locked"] .aieyra-tool-stream {
+  flex: 1 1 auto !important;
+  min-height: 0 !important;
+  margin-top: 6px !important;
+  overflow-y: auto !important;
+  overflow-x: hidden !important;
+  scrollbar-width: none;
+  padding: 6px 0 18px !important;
+  mask-image: linear-gradient(to bottom, transparent 0, #000 14px, #000 calc(100% - 16px), transparent 100%);
+}
+body[data-aieyra-ceiling="locked"] .aieyra-tool-stream::-webkit-scrollbar {
+  display: none;
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   6. 纯白通透工具微环 + 统一正文字体 + 零线零框 + 多行 4 行智能截断
+   ═══════════════════════════════════════════════════════════════════════════ */
+.aieyra-t-row {
+  display: grid;
+  grid-template-columns: var(--chat-axis, 80px) minmax(0, 1fr);
+  column-gap: var(--eyra-identity-gap, var(--eyra-byline-gap, 16px));
+  align-items: start;
+  width: 100%;
+  border: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  font-family: var(--os-assistant-font, var(--os-user-font, inherit)) !important;
+  animation: aieyraToolIn 340ms cubic-bezier(0.2, 0.94, 0.28, 1) backwards;
+}
+@keyframes aieyraToolIn {
+  0%   { opacity: 0; transform: translateY(12px); }
+  100% { opacity: 1; transform: translateY(0); }
+}
+
+.aieyra-t-icon {
+  justify-self: center;
+  position: relative;
+  width: 34px;
+  height: 34px;
+  margin-top: -1px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  color: #ffffff;
+  background: transparent;
+  box-shadow: none;
+  z-index: 1;
+}
+.aieyra-t-icon svg.t-ring {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+.aieyra-t-icon .t-edge {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.94);
+  stroke-width: 1.65;
+  transition:stroke 240ms ease;
+}
+.aieyra-t-icon .t-flow {
+  fill: none;
+  stroke: #ffffff;
+  stroke-width: 2.35;
+  stroke-linecap: round;
+  stroke-dasharray: 28 72;
+  transform-origin: center;
+  transition: opacity 280ms ease;
+}
+.aieyra-t-icon::after {
+  content: '';
+  position: absolute;
+  inset: 2px;
+  border-radius: 50%;
+  border: 1.1px solid rgba(255, 255, 255, 0.78);
+  opacity: 0;
+  pointer-events: none;
+}
+.aieyra-t-icon svg.t-glyph {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: #ffffff;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.aieyra-t-row[data-state="running"] .aieyra-t-icon .t-edge {
+  stroke:rgba(255,255,255,.56);
+}
+.aieyra-t-row[data-state="running"] .aieyra-t-icon .t-flow {
+  opacity: 1;
+  animation: aieyraWhiteFlow 1.45s linear infinite;
+}
+.aieyra-t-row[data-state="running"] .aieyra-t-icon::after {
+  animation: aieyraWhitePulse 1.9s cubic-bezier(0.2, 0.72, 0.3, 1) infinite;
+}
+.aieyra-t-row[data-state="running"] .aieyra-t-icon svg.t-glyph {
+  animation: aieyraGlyphAlive 1.55s ease-in-out infinite;
+}
+.aieyra-t-row[data-state="running"][data-kind="search"] .aieyra-t-icon svg.t-glyph {
+  animation: aieyraGlyphSearch 1.6s ease-in-out infinite;
+}
+.aieyra-t-row[data-state="running"][data-kind="patch"] .aieyra-t-icon svg.t-glyph {
+  animation: aieyraGlyphPatch 1.2s ease-in-out infinite;
+}
+.aieyra-t-row[data-state="running"][data-kind="plan"] .aieyra-t-icon svg.t-glyph {
+  animation: aieyraGlyphPlan 1.5s ease-in-out infinite;
+}
+.aieyra-t-row[data-state="running"][data-kind="web"] .aieyra-t-icon svg.t-glyph {
+  animation: aieyraWhiteFlow 3.2s linear infinite;
+}
+.aieyra-t-row[data-state="running"][data-kind="batch"] .aieyra-t-icon svg.t-glyph {
+  animation: aieyraGlyphBatch 1.3s ease-in-out infinite;
+}
+@keyframes aieyraGlyphSearch {
+  0%, 100% { transform: translate(0, 0) scale(0.96); }
+  35%      { transform: translate(1.2px, -1.2px) scale(1.06); }
+  70%      { transform: translate(-1px, 1px) scale(1.02); }
+}
+@keyframes aieyraGlyphPatch {
+  0%, 100% { transform: rotate(0deg) scale(0.96); }
+  50%      { transform: rotate(-7deg) scale(1.08); }
+}
+@keyframes aieyraGlyphPlan {
+  0%, 100% { opacity: 0.82; transform: translateY(0); }
+  50%      { opacity: 1; transform: translateY(-1.2px); }
+}
+@keyframes aieyraGlyphBatch {
+  0%, 100% { transform: scale(0.94) rotate(0deg); }
+  50%      { transform: scale(1.08) rotate(8deg); }
+}
+.aieyra-t-row[data-state="done"] .aieyra-t-icon .t-edge {
+  stroke: rgba(255, 255, 255, 0.84);
+}
+.aieyra-t-row:not([data-state="running"]) .aieyra-t-icon .t-flow,
+.aieyra-t-row[data-state="done"] .aieyra-t-icon::after {
+  opacity: 0;
+  animation: none;
+}
+.aieyra-t-row[data-state="done"] .aieyra-t-icon svg.t-glyph {
+  opacity: 0.96;
+  animation: none;
+}
+.aieyra-t-row[data-state="failed"] .aieyra-t-icon .t-edge {
+  stroke: var(--ui-error, #f2b4ac);
+}
+/* 诊断工具本身成功 (tool_ok:true) 但检出致命/降级异常时的克制外环着色 */
+.aieyra-t-row[data-severity="critical"] .aieyra-t-icon .t-edge {
+  stroke: #f28482;
+}
+.aieyra-t-row[data-severity="degraded"] .aieyra-t-icon .t-edge {
+  stroke: #f2c97d;
+}
+/* 可点击中枢节点微胶囊（零卡片零粗框，纯白细线悬浮定位画板） */
+.aieyra-t-node-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+}
+.aieyra-t-node-pill {
+  appearance: none;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(246, 250, 255, 0.92);
+  font-family: inherit;
+  font-size: calc(var(--tool-detail-size, 12px) * 0.94);
+  line-height: 1.3;
+  padding: 2px 8px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background 160ms ease, border-color 160ms ease;
+}
+.aieyra-t-node-pill:hover,
+.aieyra-t-node-pill:focus-visible {
+  background: rgba(255, 255, 255, 0.16);
+  border-color: rgba(255, 255, 255, 0.56);
+}
+.aieyra-t-node-pill:focus-visible {
+  outline: 1.5px solid var(--ui-accent, #a9c0ec);
+  outline-offset: 1px;
+}
+.aieyra-t-node-pill:active {
+  opacity: 0.78;
+}
+.aieyra-t-node-pill[data-severity="critical"] {
+  border-color: rgba(242, 132, 130, 0.52);
+  color: #ffd5d4;
+}
+.aieyra-t-node-pill[data-severity="degraded"] {
+  border-color: rgba(242, 201, 125, 0.48);
+  color: #ffedc8;
+}
+/* 程序浮层（中枢 Nova / Vex 侧栏）紧凑挂载 */
+body[data-program-page="center"] .aieyra-tool-stream {
+  --chat-axis: 44px;
+  margin: 6px 0 10px;
+  padding: 0 2px;
+}
+@keyframes aieyraWhiteFlow { to { transform: rotate(360deg); } }
+@keyframes aieyraWhitePulse {
+  0%   { opacity: 0; transform: scale(0.96); }
+  22%  { opacity: 0.55; transform: scale(1.06); }
+  100% { opacity: 0; transform: scale(1.36); }
+}
+@keyframes aieyraGlyphAlive {
+  0%, 100% { opacity: 0.84; transform: scale(0.95); }
+  50%      { opacity: 1; transform: scale(1.06); }
+}
+
+.aieyra-t-main {
+  min-width: 0;
+  padding-top: 3px;
+  border: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  font-family: var(--os-assistant-font, var(--os-user-font, inherit)) !important;
+  text-shadow:var(--os-assistant-shadow,0 1px 1px rgba(0,0,0,.38));
+}
+.aieyra-t-brief-line {
+  display: flex;
+  align-items: baseline;
+  min-width:0;
+  gap:clamp(6px,1.1vw,12px);
+  min-height: 28px;
+  cursor: pointer;
+  user-select: none;
+}
+.aieyra-t-brief-line[aria-disabled=true] { cursor:default; }
+.aieyra-t-brief-line[role=button]:focus-visible { outline:1px solid var(--ui-accent,currentColor);outline-offset:3px;border-radius:3px; }
+.aieyra-t-brief-text {
+  min-width:0;
+  overflow-wrap:anywhere;
+  font-family: var(--os-assistant-font, var(--os-user-font, inherit)) !important;
+  font-size:var(--tool-title-size);
+  font-weight:var(--tool-title-weight);
+  line-height: 1.45;
+  letter-spacing: clamp(0px, calc(var(--os-assistant-letter, 0.4px) * 0.55), 1.1px);
+  color: rgba(255, 255, 255, 0.96);
+}
+.aieyra-t-row[data-state="done"] .aieyra-t-brief-text {
+  color: rgba(242, 246, 255, 0.84);
+}
+.aieyra-t-reaction {
+  display: inline-flex;
+  flex:none;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: var(--ui-radius-small,3px);
+  background: rgba(255, 255, 255, 0.08);
+  font-size:var(--tool-detail-size);
+  font-weight:400;
+  color: var(--ui-text-2,#eff7ff);
+  white-space: nowrap;
+  animation: aieyraToolIn 240ms ease-out both;
+}
+.aieyra-t-reaction[hidden] { display: none !important; }
+.aieyra-t-meta {
+  margin-left: auto;
+  flex: none;
+  font-family: var(--os-assistant-font, inherit) !important;
+  font-size:var(--tool-detail-size);
+  font-weight:400;
+  font-variant-numeric: tabular-nums;
+  color: rgba(236, 242, 255, 0.76);
+}
+.aieyra-t-row[data-state="running"] .aieyra-t-reaction {
+  color: var(--ui-accent,#a9c0ec);
+  background: rgba(155, 193, 248, 0.12);
+}
+.aieyra-t-row[data-state="done"] .aieyra-t-reaction { color: var(--ui-ok,#9fd8b4); }
+.aieyra-t-row[data-state="failed"] .aieyra-t-reaction {
+  background: rgba(242, 180, 172, 0.14);
+  color: #ffd0c9;
+}
+.aieyra-t-row[data-state="failed"] .aieyra-t-meta { color: var(--ui-error,#f2b4ac); }
+
+.aieyra-t-detail {
+  margin-top: 3px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-family: var(--os-assistant-font, var(--os-user-font, inherit)) !important;
+  font-size:var(--tool-detail-size);
+  font-weight:400;
+  line-height: 1.5;
+  letter-spacing: clamp(0px, calc(var(--os-assistant-letter, 0.4px) * 0.35), 0.7px);
+  color: rgba(238, 244, 255, 0.86);
+  max-height: 160px;
+  opacity: 1;
+  overflow: hidden;
+  transition: max-height 280ms cubic-bezier(0.22, 0.84, 0.28, 1), opacity 220ms ease, margin-top 240ms ease;
+}
+.aieyra-t-row[data-detail-state="collapsed"] .aieyra-t-detail {
+  max-height: 0 !important;
+  opacity: 0 !important;
+  margin-top: 0 !important;
+  contain: layout style paint;
+  pointer-events: none;
+}
+.aieyra-t-row[data-detail-state="open"] .aieyra-t-detail,
+.aieyra-t-row[data-expanded="true"] .aieyra-t-detail {
+  max-height: 360px;
+  overflow:auto;
+  overscroll-behavior:contain;
+  scrollbar-width:thin;
+  opacity: 1;
+}
+.aieyra-t-fact {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr);
+  column-gap: 10px;
+  align-items: baseline;
+}
+.aieyra-t-verb {
+  font-family: var(--os-assistant-font, inherit) !important;
+  color: rgba(255, 255, 255, 0.62);
+  font-weight:400;
+  white-space: nowrap;
+}
+.aieyra-t-fact-body {
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 3px 9px;
+}
+.aieyra-t-code {
+  font-family: var(--os-assistant-font, var(--os-user-font, inherit)) !important;
+  font-weight:400;
+  color: rgba(255, 255, 255, 0.96);
+  word-break: break-word;
+  display: -webkit-box;
+  -webkit-line-clamp: 1;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.aieyra-t-row[data-expanded="true"] .aieyra-t-code {
+  -webkit-line-clamp: unset;
+}
+.aieyra-t-dim {
+  font-family: var(--os-assistant-font, inherit) !important;
+  color: rgba(226, 234, 248, 0.70);
+  font-size:var(--tool-detail-size);
+}
+
+/* 多行 3 行紧凑滚过 + 点击展开 */
+.aieyra-t-stream-wrap {
+  margin-left: 50px;
+  margin-top: 3px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.aieyra-t-stream {
+  font-family: var(--os-assistant-font, var(--os-user-font, inherit)) !important;
+  font-size:var(--tool-detail-size);
+  line-height: 1.52;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: rgba(236, 242, 252, 0.86);
+  max-height: calc(1.52em * 3 + 4px);
+  overflow: hidden;
+  transition: max-height 240ms cubic-bezier(0.22, 0.84, 0.28, 1);
+}
+.aieyra-t-stream[data-clipped="true"] {
+  mask-image: linear-gradient(to bottom, #000 0%, #000 68%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 68%, transparent 100%);
+}
+.aieyra-t-row[data-expanded="true"] .aieyra-t-stream {
+  max-height: 260px;
+  overflow-y: auto;
+  scrollbar-width: none;
+  mask-image: none;
+  -webkit-mask-image: none;
+}
+.aieyra-t-row[data-expanded="true"] .aieyra-t-stream::-webkit-scrollbar { display: none; }
+.aieyra-t-clip-hint {
+  appearance: none;
+  border: 0;
+  padding: 2px 0;
+  margin: 0;
+  background: transparent;
+  align-self: flex-start;
+  font-family: var(--os-assistant-font, inherit) !important;
+  font-size:var(--tool-detail-size);
+  font-weight:400;
+  color: rgba(255, 255, 255, 0.62);
+  cursor: pointer;
+}
+.aieyra-t-clip-hint:is(:hover,:focus-visible) { color: #ffffff; }
+.aieyra-t-clip-hint:focus-visible { outline: 1px solid var(--ui-accent, currentColor); outline-offset: 2px; border-radius: 3px; }
+.aieyra-t-clip-hint:active { opacity: 0.76; }
+.aieyra-t-clip-hint[hidden] { display: none !important; }
+.aieyra-t-line,
+.aieyra-t-diff-line {
+  font-family: var(--os-assistant-font, var(--os-user-font, inherit)) !important;
+  line-height: 1.52;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.aieyra-t-diff-line.add { color: #b6f8c9; }
+.aieyra-t-diff-line.del { color: #ffc0c0; }
+.aieyra-t-diff-line.hunk { color: rgba(220, 234, 255, 0.68); }
+
+/* Web Search 结果 */
+.aieyra-t-web-list {
+  margin-left: 50px;
+  margin-top: 3px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.aieyra-t-web-hit { display: flex; flex-direction: column; gap: 1px; }
+.aieyra-t-web-title { display: flex; align-items: baseline; gap: 8px; color: rgba(255, 255, 255, 0.95); font-weight:var(--tool-title-weight); }
+.aieyra-t-web-site { color: rgba(255, 255, 255, 0.56); font-size:inherit; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.aieyra-t-web-snippet {
+  color: rgba(226, 234, 248, 0.74);
+  font-size:var(--tool-detail-size);
+  display: -webkit-box;
+  -webkit-line-clamp: 1;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.aieyra-t-row[data-expanded="true"] .aieyra-t-web-snippet { -webkit-line-clamp: unset; }
+
+/* View Image */
+.aieyra-t-img-row { margin-left: 50px; display: flex; align-items: center; gap: 12px; margin-top: 3px; }
+.aieyra-t-thumb {
+  position: relative; width: 108px; height: 62px; border-radius: var(--ui-radius-control,5px);
+  overflow: hidden; flex: none; background: rgba(255, 255, 255, 0.05);
+}
+.aieyra-t-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.aieyra-t-thumb-scan {
+  position: absolute; left: 0; right: 0; height: 2px;
+  background: linear-gradient(90deg, transparent, #ffffff, transparent);
+  box-shadow: 0 0 10px rgba(255, 255, 255, 0.9);
+  animation: aieyraScan 1.7s ease-in-out infinite;
+}
+.aieyra-t-row[data-state="done"] .aieyra-t-thumb-scan { display: none; }
+@keyframes aieyraScan {
+  0% { top: 10%; opacity: 0.25; }
+  50% { top: 88%; opacity: 1; }
+  100% { top: 10%; opacity: 0.25; }
+}
+
+.aieyra-t-row[data-kind="patch"] .aieyra-t-detail,
+.aieyra-t-row[data-kind="plan"] .aieyra-t-detail {
+  max-height: 290px;
+}
+.aieyra-t-row[data-kind="patch"] .aieyra-t-stream {
+  max-height: calc(1.52em * 9 + 6px);
+}
+.aieyra-t-row[data-kind="thought"] .aieyra-t-brief-line,
+.aieyra-t-row[data-kind="prose"] .aieyra-t-brief-line {
+  cursor: default;
+}
+.aieyra-t-row[data-kind="thought"] .aieyra-t-icon {
+  width: 28px;
+  height: 28px;
+  opacity: 0.72;
+}
+.aieyra-t-row[data-kind="thought"] .aieyra-t-brief-text {
+  font-size:var(--tool-detail-size);
+  color: rgba(220, 232, 252, 0.72);
+  font-weight:400;
+}
+.aieyra-t-row[data-kind="prose"] .aieyra-t-icon {
+  width: 28px;
+  height: 28px;
+  opacity: 0.82;
+}
+.aieyra-t-row[data-kind="prose"] .aieyra-t-brief-text {
+  color: rgba(245, 249, 255, 0.92);
+  font-weight:400;
+  white-space: normal;
+}
+
+/* 并行工具批处理扫过明细 */
+.aieyra-t-batch-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-left: 2px;
+  margin-top: 2px;
+}
+.aieyra-t-row[data-expanded="true"] .aieyra-t-batch-list {
+  max-height: min(260px, 38vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.aieyra-t-batch-item {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size:var(--tool-detail-size);
+  color: rgba(232, 240, 255, 0.84);
+  animation: aieyraToolIn 220ms ease-out both;
+}
+.aieyra-t-batch-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+  background: rgba(255, 255, 255, 0.52);
+}
+.aieyra-t-batch-item[data-state="running"] .aieyra-t-batch-dot {
+  background: #ffffff;
+  animation: aieyraGlyphAlive 1.1s ease-in-out infinite;
+}
+.aieyra-t-batch-item[data-state="done"] .aieyra-t-batch-dot {
+  background: #b6f8c9;
+}
+.aieyra-t-batch-item[data-state="failed"] .aieyra-t-batch-dot {
+  background: #f2b4ac;
+}
+.aieyra-t-batch-label {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.aieyra-t-batch-meta {
+  flex: none;
+  font-variant-numeric:tabular-nums;
+  font-size:var(--tool-detail-size);
+  color: rgba(220, 232, 252, 0.62);
+}
+
+/* Plan 3 模式（GOAL LOOP / PLAN / TODO）+ 变更特效 */
+.aieyra-t-plan-banner {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 2px 0 4px;
+}
+.aieyra-t-plan-mode {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: var(--ui-radius-small,3px);
+  font-size:var(--tool-detail-size);
+  font-weight:400;
+  letter-spacing: 0.06em;
+  background: rgba(180, 210, 255, 0.16);
+  color: #e6f0ff;
+  box-shadow: inset 0 0 0 1px rgba(200, 224, 255, 0.34);
+}
+.aieyra-t-plan-mode[data-mode="goal"] {
+  background: linear-gradient(135deg, rgba(164, 214, 255, 0.28), rgba(196, 178, 255, 0.22));
+  color: #ffffff;
+  box-shadow:inset 0 0 0 1px rgba(226,238,255,.46);
+}
+.aieyra-t-plan-bar {
+  position: relative;
+  width: 84px;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+}
+.aieyra-t-plan-bar > i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, rgba(255, 255, 255, 0.72), #ffffff);
+  transition: width 320ms cubic-bezier(0.22, 0.84, 0.28, 1);
+}
+.aieyra-t-plan-pct {
+  font-size:var(--tool-detail-size);
+  font-variant-numeric: tabular-nums;
+  color: rgba(230, 238, 255, 0.76);
+}
+.aieyra-t-plan-doc {
+  font-size:var(--tool-detail-size);
+  padding: 1px 7px;
+  border-radius: var(--ui-radius-control,5px);
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(228, 238, 255, 0.86);
+}
+.aieyra-t-plan-changes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 2px 0 4px;
+}
+.aieyra-t-plan-change-tag {
+  padding: 1px 8px;
+  border-radius: var(--ui-radius-small,3px);
+  font-size:var(--tool-detail-size);
+  background: rgba(255, 224, 152, 0.16);
+  color: #ffe8b0;
+  box-shadow: inset 0 0 0 1px rgba(255, 224, 152, 0.34);
+  animation: aieyraPlanFlash 900ms ease-out both;
+}
+.aieyra-t-plan-phase {
+  margin: 4px 0 1px 50px;
+  font-size:var(--tool-detail-size);
+  font-weight:400;
+  letter-spacing: 0.04em;
+  color: rgba(212, 228, 255, 0.82);
+}
+.aieyra-t-plan-step[data-changed="true"] {
+  color: #fff6db;
+  animation: aieyraPlanFlash 1100ms ease-out both;
+}
+@keyframes aieyraPlanFlash {
+  0%   { opacity:.7; transform:translateX(-3px); }
+  100% { opacity:1; transform:translateX(0); }
+}
+
+/* Plan 步骤 */
+.aieyra-t-plan-list { display: flex; flex-direction: column; gap: 4px; margin-top: 2px; }
+.aieyra-t-plan-step {
+  display: grid; grid-template-columns: 40px minmax(0, 1fr); column-gap: 10px;
+  align-items: center; color: rgba(232, 240, 252, 0.72);
+}
+.aieyra-t-plan-step[data-step-state="running"],
+.aieyra-t-plan-step[data-step-state="in_progress"] { color: #ffffff; font-weight:var(--tool-title-weight); }
+.aieyra-t-plan-step[data-step-state="done"],
+.aieyra-t-plan-step[data-step-state="completed"] { color: rgba(214, 224, 240, 0.54); }
+.aieyra-t-plan-idx { display: inline-flex; align-items: center; gap: 6px; font-size:inherit; font-variant-numeric: tabular-nums; color: rgba(236, 244, 255, 0.68); }
+.aieyra-t-plan-dot { width: 5.5px; height: 5.5px; border-radius: 50%; flex: none; box-shadow: inset 0 0 0 1.2px rgba(255, 255, 255, 0.48); }
+.aieyra-t-plan-step:is([data-step-state="done"],[data-step-state="completed"]) .aieyra-t-plan-dot { background: rgba(255, 255, 255, 0.85); box-shadow: none; }
+.aieyra-t-plan-step:is([data-step-state="running"],[data-step-state="in_progress"]) .aieyra-t-plan-dot { background: #ffffff; box-shadow:none; }
+
+/* 思考结束后的轻量折叠态（绝不展成正文） */
+.work-transcript-block[data-kind="thinking"][data-thought-settled="true"] {
+  margin: 2px 0;
+}
+.work-transcript-block[data-kind="thinking"][data-thought-settled="true"] .work-transcript-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px !important;
+  line-height: 1.4 !important;
+  color: rgba(218, 230, 252, 0.64) !important;
+  letter-spacing: 0.02em;
+}
+
+/* 降动效与后台节能 */
+@media (prefers-reduced-motion:reduce) {
+  .aieyra-tool-stream,.aieyra-tool-stream *,.aieyra-tool-stream *::after,.aieyra-tool-stream *::before,
+  body .thought-view .tv-new,
+  body .typing > :is(p,h1,h2,h3,h4,blockquote):last-child::after,
+  body .typing > [data-content-schema="aieyra.content.quote/1"]:last-child > blockquote::after,
+  body .typing > [data-content-schema="aieyra.content.code/1"]:last-child > pre > code::after,
+  body .typing > :is(ul,ol):last-child > li:last-child::after { animation:none!important;transition:none!important;filter:none!important; }
+}
+body.reduce-motion .aieyra-tool-stream,body.reduce-motion .aieyra-tool-stream *,
+body.reduce-motion .aieyra-tool-stream *::before,body.reduce-motion .aieyra-tool-stream *::after,
+body.reduce-motion .thought-view .tv-new,
+body.reduce-motion .typing > :is(p,h1,h2,h3,h4,blockquote):last-child::after,
+body.reduce-motion .typing > [data-content-schema="aieyra.content.quote/1"]:last-child > blockquote::after,
+body.reduce-motion .typing > [data-content-schema="aieyra.content.code/1"]:last-child > pre > code::after,
+body.reduce-motion .typing > :is(ul,ol):last-child > li:last-child::after { animation:none!important;transition:none!important;filter:none!important; }
+body:is([data-visible="false"],[data-ui-hidden="true"]) .aieyra-tool-stream *,
+body:is([data-visible="false"],[data-ui-hidden="true"]) .aieyra-tool-stream *::before,
+body:is([data-visible="false"],[data-ui-hidden="true"]) .aieyra-tool-stream *::after,
+body:is([data-visible="false"],[data-ui-hidden="true"]) .thought-view .tv-new,
+body:is([data-visible="false"],[data-ui-hidden="true"]) .typing > :is(p,h1,h2,h3,h4,blockquote):last-child::after,
+body:is([data-visible="false"],[data-ui-hidden="true"]) .typing > [data-content-schema="aieyra.content.quote/1"]:last-child > blockquote::after,
+body:is([data-visible="false"],[data-ui-hidden="true"]) .typing > [data-content-schema="aieyra.content.code/1"]:last-child > pre > code::after,
+body:is([data-visible="false"],[data-ui-hidden="true"]) .typing > :is(ul,ol):last-child > li:last-child::after {
+  animation-play-state:paused!important;
+  transition:none!important;
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   7. The tool line belongs to the same caption column as live prose.
+   ═══════════════════════════════════════════════════════════════════════════ */
+.chat-layer-details > .chat-layer-tool-ticker {
+ display:flex;align-items:center;flex:none;min-width:0;max-width:100%;
+ height:var(--chat-tool-ticker-height,24px);margin-top:var(--chat-tool-ticker-gap,4px);
+ overflow:hidden;pointer-events:none;
+}
+.chat-layer-details:has(> .chat-layer-tool-ticker:not([hidden])) .chat-layer-live {flex:0 1 auto}
+.chat-layer-tool-copy {display:block;width:max-content}
+.chat-layer-mini .chat-layer-tool-ticker[hidden],
+body[data-chat-expanded="true"] .chat-layer-mini .chat-layer-tool-ticker,
+.chat-layer-mini[data-flight] .chat-layer-tool-ticker {
+  display: none !important;
+}
+.chat-layer-tool-ticker-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-width: 0;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--panel, #141a26) 78%, transparent);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.16), 0 4px 12px rgba(4, 10, 22, 0.28);
+  color: var(--ui-text, #f4f8ff);
+  font-family: var(--os-assistant-font, var(--ui-font, inherit));
+  font-size: max(12px, calc(var(--os-assistant-size, 15px) * 0.78));
+  line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: auto;
+  cursor: default;
+  user-select: none;
+}
+.chat-layer-tool-ticker-line:focus-visible {
+  outline: 1.5px solid var(--ui-accent, #a9c0ec);
+  outline-offset: 2px;
+}
+.chat-layer-tool-ticker-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+  background: rgba(255, 255, 255, 0.84);
+}
+.chat-layer-tool-ticker[data-state="running"] .chat-layer-tool-ticker-dot {
+  background: var(--ui-accent, #a9c0ec);
+  animation: aieyraGlyphAlive 1.3s ease-in-out infinite;
+}
+.chat-layer-tool-ticker[data-state="done"] .chat-layer-tool-ticker-dot {
+  background: var(--ui-ok, #9fd8b4);
+}
+.chat-layer-tool-ticker[data-state="failed"] .chat-layer-tool-ticker-dot {
+  background: var(--ui-error, #f2b4ac);
+}
+.chat-layer-tool-ticker[data-state="failed"] .chat-layer-tool-ticker-line {
+  color: #ffd5d0;
+  box-shadow: inset 0 0 0 1px rgba(242, 180, 172, 0.48), 0 4px 12px rgba(4, 10, 22, 0.32);
+}
+.chat-layer-tool-ticker-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (prefers-reduced-motion: reduce) {
+  .chat-layer-tool-ticker *, .chat-layer-tool-ticker-line { animation: none !important; transition: none !important; }
+}
+body.reduce-motion .chat-layer-tool-ticker *,
+body:is([data-visible="false"],[data-ui-hidden="true"]) .chat-layer-tool-ticker * {
+  animation-play-state: paused !important;
+  transition: none !important;
+}

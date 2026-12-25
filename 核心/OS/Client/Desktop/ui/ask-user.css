@@ -1,0 +1,86 @@
+/* <AI-CHAIN v1>
+ * Map: CODEMAP.md
+ * Owner: Client/Desktop/ui/AGENTS.md | ring 1
+ * Chains: module-local; query impact before editing
+ * Regions: body #input-dock:has(>#ask-user); body #input-dock:has(>#ask-user)>.ask-editor-layout; body #input-dock:has(>#ask-user)>.ask-editor-layout>#composer; body #input-dock.decision-composer; body #input-dock.decision-composer #composer; body #ask-user; .ask-layout; .ask-user[hidden],.ask-orb[hidden],.pending-supplements[hidden],#attachment-drop-hint[hidden]; .ask-head,.ask-pages; .ask-content; body #ask-user button; .ask-head button; .ask-question; .ask-recommendation; .ask-options; body #ask-user .ask-option; .ask-option strong; body #ask-user .ask-option:hover; body #ask-user .ask-option[aria-pressed=true]; .ask-context; .ask-foot; .ask-error; body #ask-user button:disabled; #ask-user button:focus-visible,.ask-orb:focus-visible; body[data-decision-active=true] #composer-attachments,body[data-decision-active=true] #add-attachment; @media(max-width:600px); .ask-orb; .ask-orb::after; .pending-supplements; body #pending-supplements; body #pending-supplements .supplement-toggle; .attachment-cards; #attachment-drop-hint; @media(max-height:480px); body #bottom-bar; body #bottom-bar>#pending-supplements; body #bottom-bar #input-dock; body #pending-supplements .supplement-title; body #pending-supplements .supplement-toggle; body #pending-supplements .supplement-list; body #pending-supplements[data-expanded=false] .supplement-list; body #composer; @keyframes supplement-delivered; @media(prefers-reduced-motion:reduce); .reduce-motion .pending-supplement.delivered
+ * Impact: python -B scripts/code-atlas.py show Client/Desktop/ui/ask-user.css
+ * Rules: follow the linked map and nearest AGENTS; retain semantic/why comments.
+ * </AI-CHAIN>
+ */
+
+/* Questions present as a centered Aieyra glass modal dialog, completely decoupled from #composer
+   so answered questions or drafts can never collide with or resurface in the chat input bar. */
+body #ask-user.ask-modal-backdrop{position:fixed;inset:0;z-index:260;display:grid;place-items:center;padding:24px;box-sizing:border-box;background:rgba(5,8,14,.56);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);pointer-events:auto}
+body #ask-user.ask-inline-panel{position:relative;display:flex;flex-direction:column;width:100%;max-height:min(42vh,380px);pointer-events:auto}
+.ask-user[hidden],.ask-orb[hidden],.pending-supplements[hidden],#attachment-drop-hint[hidden]{display:none!important}
+
+body #ask-user .ask-modal-card{display:flex;flex-direction:column;width:min(560px,calc(100vw - 40px));max-height:min(78vh,640px);box-sizing:border-box;border-radius:var(--ui-radius);background:var(--glass-surface,rgba(16,20,30,.90));box-shadow:var(--glass-edge,inset 0 0 0 1px rgba(255,255,255,.16)),0 24px 64px rgba(0,0,0,.48);backdrop-filter:var(--glass-filter,blur(24px));-webkit-backdrop-filter:var(--glass-filter,blur(24px));color:var(--ui-text,var(--text,#f4f7ff));overflow:hidden}
+body #ask-user.ask-inline-panel .ask-modal-card{width:100%;max-height:100%;box-shadow:var(--glass-edge,inset 0 0 0 1px rgba(255,255,255,.14)),0 12px 28px rgba(0,0,0,.28)}
+
+.ask-head{flex:none;display:flex;align-items:center;gap:10px;padding:16px 20px 10px;border-bottom:1px solid rgba(255,255,255,.07)}
+.ask-badge{font-size:11.5px;font-weight:580;letter-spacing:.04em;color:rgba(216,230,255,.86);padding:3px 10px;border-radius:var(--ui-radius-small);background:rgba(169,192,236,.14);box-shadow:inset 0 0 0 1px rgba(186,208,248,.24)}
+.ask-pages{display:inline-flex;align-items:center;gap:6px;margin-left:auto;font-size:12px;color:var(--ui-text-2,rgba(220,230,248,.76));font-variant-numeric:tabular-nums}
+.ask-pages[hidden]{display:none!important}
+.ask-head .ask-later-btn{margin-left:auto}
+.ask-pages:not([hidden]) + .ask-later-btn{margin-left:4px}
+
+.ask-content{flex:1 1 auto;min-height:0;overflow:auto;overscroll-behavior:contain;padding:16px 20px 12px;scrollbar-width:thin;scrollbar-color:#ffffff24 transparent;white-space:normal}
+.ask-question{margin:0 0 10px;font-size:16px;line-height:1.5;font-weight:600;color:var(--ui-text,#f5f8ff);overflow-wrap:anywhere}
+.ask-recommendation{margin:0 0 12px;padding:8px 12px;border-radius:var(--ui-radius-menu);background:rgba(169,192,236,.09);box-shadow:inset 0 0 0 1px rgba(169,192,236,.20);font-size:12.5px;line-height:1.55;color:rgba(226,236,255,.90);white-space:pre-wrap;overflow-wrap:anywhere}
+.ask-recommendation[hidden],.ask-options[hidden],.ask-context[hidden],.ask-error[hidden]{display:none!important}
+
+.ask-options{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;margin:0 0 10px}
+body #ask-user .ask-option{display:flex;flex-direction:column;align-items:flex-start;gap:4px;width:100%;padding:11px 14px;border:0;border-radius:var(--ui-radius-control);background:rgba(255,255,255,.045);box-shadow:inset 0 0 0 1px rgba(255,255,255,.11);color:var(--ui-text,#eef2fb);text-align:left;white-space:normal;cursor:pointer;transition:background-color 150ms ease,box-shadow 150ms ease,transform 120ms ease}
+body #ask-user .ask-option:hover:not(:disabled){background:rgba(255,255,255,.09);box-shadow:inset 0 0 0 1px rgba(255,255,255,.26)}
+body #ask-user .ask-option:active:not(:disabled){transform:scale(.99)}
+body #ask-user .ask-option[aria-pressed=true]{background:rgba(169,192,236,.18);box-shadow:inset 0 0 0 1.5px rgba(226,238,255,.84),0 0 16px rgba(169,192,236,.20)}
+.ask-option-head{display:flex;align-items:center;gap:8px;width:100%;font-size:13.5px;line-height:1.4}
+.ask-option-key{flex:none;display:grid;place-items:center;width:20px;height:20px;border-radius:6px;background:rgba(255,255,255,.10);font-size:11px;font-weight:600;color:rgba(235,242,255,.88)}
+body #ask-user .ask-option[aria-pressed=true] .ask-option-key{background:#eef3ff;color:#0e121a}
+.ask-option-rec{margin-left:auto;padding:1px 7px;border-radius:var(--ui-radius-small);background:rgba(155,235,190,.16);color:#b8f5cf;font-size:10.5px;font-weight:550}
+.ask-option-detail{padding-left:28px;font-size:12px;line-height:1.5;color:var(--ui-text-2,rgba(218,228,246,.76));overflow-wrap:anywhere}
+
+.ask-context{margin:6px 0 0;font-size:12px;line-height:1.55;color:var(--ui-text-2,rgba(216,226,244,.72));white-space:pre-wrap;overflow-wrap:anywhere}
+.ask-error{font-size:12px;line-height:1.55;color:#f29ca3;margin:8px 0 0;overflow-wrap:anywhere}
+
+.ask-foot{flex:none;display:flex;flex-direction:column;gap:10px;padding:12px 20px 16px;border-top:1px solid rgba(255,255,255,.08);background:rgba(255,255,255,.02)}
+.ask-custom-input{width:100%;min-height:48px;max-height:140px;box-sizing:border-box;padding:10px 12px;border:0;border-radius:var(--ui-radius-control);background:rgba(255,255,255,.06);box-shadow:inset 0 0 0 1px rgba(255,255,255,.12);color:var(--ui-text,#f4f7ff);font:inherit;font-size:13.5px;line-height:1.5;resize:vertical;outline:none;transition:box-shadow 150ms ease,background-color 150ms ease}
+.ask-custom-input::placeholder{color:var(--ui-text-3,rgba(210,220,240,.46))}
+.ask-custom-input:focus{background:rgba(255,255,255,.09);box-shadow:inset 0 0 0 1.5px rgba(214,228,255,.54)}
+.ask-foot-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px}
+
+body #ask-user button{color:var(--ui-text,var(--text,inherit));white-space:nowrap;word-break:normal;font:inherit;font-size:12.5px;cursor:pointer}
+.ask-head button,.ask-skip-btn{flex:none;min-width:28px;min-height:28px;padding:0 12px;border:0;border-radius:var(--ui-radius-control);background:rgba(255,255,255,.06);box-shadow:inset 0 0 0 1px rgba(255,255,255,.11);color:var(--ui-text-2,rgba(226,234,248,.86));transition:background-color 140ms ease,color 140ms ease}
+.ask-head button:hover:not(:disabled),.ask-skip-btn:hover:not(:disabled){background:rgba(255,255,255,.13);color:#ffffff}
+.ask-send-btn{flex:none;height:32px;padding:0 18px;border:0;border-radius:var(--ui-radius-control);background:#eef3ff!important;color:#0c1018!important;font-weight:580;transition:background-color 140ms ease,opacity 140ms ease,transform 120ms ease}
+.ask-send-btn:hover:not(:disabled){background:#ffffff!important}
+.ask-send-btn:active:not(:disabled){transform:scale(.97)}
+body #ask-user button:disabled{opacity:.42;cursor:default}
+#ask-user button:focus-visible,.ask-orb:focus-visible{outline:2px solid var(--ui-accent,#7cb5ff);outline-offset:2px}
+@media(max-width:600px){body #ask-user.ask-modal-backdrop{padding:12px}body #ask-user .ask-modal-card{width:calc(100vw - 24px);max-height:84vh}.ask-head,.ask-content,.ask-foot{padding-inline:14px}}
+.ask-orb{position:relative;flex:none;display:grid;place-items:center;width:32px;height:32px;padding:0;border:0;border-radius:50%;background:var(--ui-control-bg);color:var(--ui-text);font:inherit;cursor:pointer}
+.ask-orb::after{content:attr(data-count);position:absolute;right:-3px;top:-4px;min-width:14px;border-radius:50%;background:var(--glass-surface);font-size:10px}
+
+.pending-supplements{width:100%;max-width:100%;margin-inline:auto;box-sizing:border-box;max-height:140px;overflow:auto;padding:8px 12px;border-radius:var(--ui-radius-menu);background:var(--glass-surface,rgba(20,25,36,.78));box-shadow:var(--glass-edge,inset 0 0 0 1px rgba(128,144,172,.26)),0 6px 18px rgba(0,0,0,.14);backdrop-filter:var(--ui-blur,blur(16px))}.supplement-title{display:block;font-size:11px;font-weight:500;line-height:1.6;color:var(--ui-text-2,rgba(230,235,249,.72));margin-bottom:4px}.pending-supplement{display:flex;align-items:center;gap:8px;min-height:28px;padding:3px 8px;font-size:12px;color:var(--ui-text,rgba(241,246,255,.92));border-radius:var(--ui-radius-menu);background:rgba(128,144,172,.12)}.supplement-text{flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.supplement-dot{flex-shrink:0;width:6px;height:6px;border-radius:50%;background:var(--ui-accent,#d4a45a);box-shadow:0 0 7px rgba(224,180,113,.38)}.pending-supplement button{flex-shrink:0;width:24px;height:24px;padding:0;border:0;border-radius:50%;background:transparent;color:var(--ui-text-2,rgba(234,240,253,.72));cursor:pointer}.pending-supplement button:hover{background:rgba(128,144,172,.18);color:var(--ui-text,inherit)}.pending-supplement.delivered .supplement-dot{background:#52c48a}.pending-supplement.delivered{animation:supplement-delivered 1100ms ease forwards}
+body #pending-supplements{margin-bottom:8px;flex:none}
+body #pending-supplements .supplement-toggle{display:none;width:auto;min-height:28px;padding:0 12px;border-radius:var(--ui-radius-control);background:var(--glass-surface,rgba(24,27,34,.7));box-shadow:var(--glass-edge,inset 0 0 0 1px rgba(128,144,172,.24));font:inherit;font-size:11px;color:var(--ui-text,rgba(241,246,255,.88))}
+.attachment-cards{display:flex!important;flex-wrap:wrap;gap:8px;margin-top:8px!important}.attachment-card{display:flex;flex-direction:column;gap:3px;box-sizing:border-box;min-width:0;max-width:min(100%,220px);align-items:stretch;text-align:left;padding:9px 13px;border-radius:var(--ui-radius-menu);border:1px solid rgba(241,246,255,.1);background:linear-gradient(135deg,rgba(230,244,255,.055),transparent);backdrop-filter:blur(10px);color:rgba(236,244,255,.84);font-size:12px}.attachment-card .attachment-card-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.attachment-card .attachment-card-meta,.attachment-meta{display:flex;flex-wrap:wrap;gap:2px 8px;font-variant-numeric:tabular-nums;line-height:1.45}.attachment-card .attachment-card-meta{font-size:11px;color:var(--text-2,rgba(235,243,255,.68))}
+.attachment-card .attachment-card-meta>span,.attachment-meta>span{min-width:0;overflow-wrap:anywhere}
+button.attachment-card{cursor:pointer}button.attachment-card:is(:hover,:focus-visible){border-color:rgba(241,246,255,.3);background-color:#ffffff0d}
+.attachment-card[data-kind=image]{border-color:rgba(240,248,255,.2)}
+#attachment-drop-hint{position:fixed;z-index:90;inset:12px;pointer-events:none;display:flex;align-items:center;justify-content:center;border-radius:var(--ui-radius);border:1px solid rgba(239,247,255,.16);background:rgba(232,243,255,.045);backdrop-filter:blur(3px);color:rgba(244,249,255,.86);text-shadow:0 1px 9px #171d27;font-size:17px}
+@media(max-height:480px){
+ /* The queue and composer share one row. Expanding a queue scrolls its
+    list instead of consuming the last usable question and tool height. */
+ body #bottom-bar{display:flex;align-items:flex-end;gap:10px}
+ body #bottom-bar>#pending-supplements{flex:0 0 clamp(100px,26vw,180px);width:auto;padding:0;margin-bottom:0;max-height:68px;overflow:hidden}
+ body #bottom-bar #input-dock{flex:1;min-width:0;width:0}
+ body #pending-supplements .supplement-title{display:none}
+ body #pending-supplements .supplement-toggle{display:block}
+ body #pending-supplements .supplement-list{max-height:40px;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#ffffff24 transparent}
+ body #pending-supplements[data-expanded=false] .supplement-list{display:none}
+ body #composer{min-height:44px;padding:6px 10px 6px 14px}
+}
+@keyframes supplement-delivered{0%,55%{opacity:1}100%{opacity:0}}
+@media(prefers-reduced-motion:reduce){.pending-supplement.delivered{animation:none}}
+.reduce-motion .pending-supplement.delivered{animation:none}

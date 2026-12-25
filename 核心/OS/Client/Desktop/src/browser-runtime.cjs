@@ -1,0 +1,94 @@
+// <AI-CHAIN v1>
+// Map: CODEMAP.md
+// Owner: Client/Desktop/src/AGENTS.md | ring 2
+// Chains: module-local; query impact before editing
+// Regions: runtime; fs; electron; dpapiPrefix; credentialStorage
+// Impact: python -B scripts/code-atlas.py show Client/Desktop/src/browser-runtime.cjs
+// Rules: follow the linked map and nearest AGENTS; retain semantic/why comments.
+// </AI-CHAIN>
+
+'use strict';
+// Client assembly: the Program owns browsing; Desktop supplies platform services.
+const fs=require('node:fs'),path=require('node:path'),{spawnSync}=require('node:child_process');
+const browserRuntimePath=path.resolve(__dirname,'../../../Program/official/browser/service/browser-runtime.cjs');
+const runtime=fs.existsSync(browserRuntimePath)?require(browserRuntimePath):{createBrowserRuntime(){throw Error('当前研发版未包含浏览器运行时');}};
+const officialServices=require('../../../Contracts/official-services.json');
+const electron=require('electron');
+const dpapiPrefix=Buffer.from('AieyraDPAPI1\0');
+function credentialStorage(executable){
+ if(process.platform!=='win32')return electron.safeStorage;
+ const worker=executable||path.join(__dirname,'../../../Aieyra OS.exe');
+ const available=()=>path.isAbsolute(worker)&&fs.existsSync(worker);
+ const transform=(flag,input)=>{
+  const result=spawnSync(worker,[flag],{input,timeout:3500,maxBuffer:128*1024,windowsHide:true,stdio:['pipe','pipe','ignore']});
+  if(result.error||result.status!==0||!result.stdout?.length)throw Error('Windows credential storage failed');
+  return result.stdout;
+ };
+ return {
+  isEncryptionAvailable:available,
+  encryptString:text=>Buffer.concat([dpapiPrefix,transform('-browser-secret-seal',Buffer.from(text,'utf8'))]),
+  decryptString:bytes=>bytes.subarray(0,dpapiPrefix.length).equals(dpapiPrefix)?
+   transform('-browser-secret-open',bytes.subarray(dpapiPrefix.length)).toString('utf8'):electron.safeStorage.decryptString(bytes),
+ };
+}
+// Guard remote http(s) loadURL against infinite hangs when the default homepage
+// or a remote host stalls with 0 bytes received. Loopback test/local URLs and
+// already-committed navigations are never interrupted.
+const REMOTE_LOAD_TIMEOUT_MS=10000;
+function isRemoteHttp(target){
+ try{
+  const u=new URL(String(target||''));
+  if(u.protocol!=='http:'&&u.protocol!=='https:')return false;
+  const h=u.hostname.toLowerCase();
+  return h!=='localhost'&&h!=='127.0.0.1'&&h!=='[::1]'&&h!=='::1';
+ }catch{return false;}
+}
+function wrapBrowserElectron(rawElectron){
+ const BaseView=rawElectron.WebContentsView;
+ class GuardedWebContentsView extends BaseView{
+  constructor(...args){
+   super(...args);
+   const wc=this.webContents;
+   if(wc&&typeof wc.loadURL==='function'){
+    const origLoadURL=wc.loadURL.bind(wc);
+    wc.loadURL=(target,options)=>{
+     if(!isRemoteHttp(target))return origLoadURL(target,options);
+     return new Promise((resolve,reject)=>{
+      let settled=false,committed=false;
+      const done=(fn,val)=>{
+       if(settled)return;
+       settled=true;clearTimeout(timer);
+       wc.removeListener('did-navigate',onCommit);
+       wc.removeListener('dom-ready',onCommit);
+       wc.removeListener('did-finish-load',onCommit);
+       wc.removeListener('did-fail-load',onCommit);
+       wc.session?.removeListener?.('will-download',onDownload);
+       fn(val);
+      };
+      const onCommit=()=>{committed=true;clearTimeout(timer);};
+      const onDownload=(_e,item)=>{if(item?.getURL?.()===target){committed=true;clearTimeout(timer);}};
+      wc.on('did-navigate',onCommit);
+      wc.on('dom-ready',onCommit);
+      wc.on('did-finish-load',onCommit);
+      wc.on('did-fail-load',onCommit);
+      wc.session?.on?.('will-download',onDownload);
+      const timer=setTimeout(()=>{
+       if(settled||committed||wc.isDestroyed())return;
+       try{wc.stop();}catch{}
+       done(reject,Object.assign(Error('ERR_TIMED_OUT (-118) loading \''+target+'\''),{code:'ERR_TIMED_OUT',errno:-118}));
+      },REMOTE_LOAD_TIMEOUT_MS);
+      timer.unref?.();
+      Promise.resolve(origLoadURL(target,options)).then(v=>done(resolve,v),e=>done(reject,e));
+     });
+    };
+   }
+  }
+ }
+ return new Proxy(rawElectron,{get(target,prop,receiver){return prop==='WebContentsView'?GuardedWebContentsView:Reflect.get(target,prop,receiver);}});
+}
+module.exports={createBrowserRuntime:options=>runtime.createBrowserRuntime({...options,
+ electron:wrapBrowserElectron(electron),credentialStorage:credentialStorage(options.secretExecutable),presentation:require('./window-presentation.cjs'),
+ connectSocks:options=>require('socks').SocksClient.createConnection(options),
+ zoomService:require('./interface-zoom.cjs'),atomicWriteJson:require('../host/json-storage.cjs').atomicWriteJson,
+ preloadDir:__dirname,defaultSite:officialServices.site,legacyHomepage:officialServices.os,
+})};

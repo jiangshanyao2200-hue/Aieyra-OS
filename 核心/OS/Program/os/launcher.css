@@ -1,0 +1,235 @@
+/* Keep the clock and program controls in screen space, including with a drawer open. */
+body #os-home{
+ --launch-size:clamp(48px,min(4.7vw,8vh),60px);
+ overflow:clip;outline:none
+}
+body #os-home .os-viewport{position:absolute;inset:70px 0 0 var(--workspace-x,0px);pointer-events:none}
+body #os-home .os-world{position:absolute;inset:0;transform-origin:0 0;color:var(--ui-text);isolation:isolate}
+#os-home[data-desktop-visible=false]>*{visibility:hidden;opacity:0;pointer-events:none}
+#os-tasks{
+ position:fixed;z-index:14;top:calc(var(--titlebar-height) + 10px);left:var(--workspace-x,0px);right:0;
+ display:flex;align-items:center;justify-content:space-between;gap:6px;box-sizing:border-box;
+ padding:0 clamp(10px,1.65vw,28px);color:var(--ui-text,#fff);pointer-events:none;
+ container-type:inline-size;user-select:none
+}
+#os-tasks[hidden],#os-home .os-clock[hidden]{display:none!important}
+#os-tasks button{
+ all:unset;display:grid;box-sizing:border-box;place-items:center;position:relative;pointer-events:auto;
+ cursor:pointer;touch-action:manipulation;app-region:no-drag;-webkit-app-region:no-drag;color:inherit
+}
+#os-tasks button:focus-visible,.task-confirm button:focus-visible,#os-home .os-clock:focus-visible{
+ outline:2px solid var(--ui-accent,currentColor);outline-offset:3px
+}
+#os-tasks #os-time{
+ justify-items:start;gap:2px;padding:4px 10px;border-radius:13px;min-height:54px;white-space:nowrap;
+ font:550 clamp(28px,3cqw,33px)/1 var(--ui-font,system-ui);letter-spacing:-.035em;font-variant-numeric:tabular-nums;
+ text-shadow:0 1px 3px #091025ab
+}
+#os-tasks #os-time,#os-home .os-clock{
+ background:none;backdrop-filter:none;box-shadow:none;border:0
+}
+#os-time span+span{font-size:12px;line-height:1.25;letter-spacing:.04em;color:var(--ui-text-2,#eff7ff)}
+#os-launcher{display:flex;gap:clamp(5px,1.1cqw,15px);align-items:center}
+/* A single feathered rim keeps the glass and its edge concentric at fractional zoom. */
+#os-launcher button span,#system-windows .os-caption-icon{
+ display:grid;place-items:center;box-sizing:border-box;
+ width:var(--launch-size);height:var(--launch-size);border-radius:50%;color:var(--ui-text);
+ background:var(--os-window-glass);backdrop-filter:var(--glass-filter,blur(20px) saturate(1.5));
+ --icon-rim:rgb(255 255 255 / .4);
+ box-shadow:none;outline:none
+}
+#os-launcher button span{position:relative}
+/* Leave one pixel outside the glass for antialiasing. A second mask on
+   the filtered layer clips the far side when the camera scales the card. */
+#os-launcher button span::after,#system-windows .os-caption-icon::after{
+ content:"";position:absolute;inset:-1px;pointer-events:none;
+ background:radial-gradient(circle closest-side,
+   transparent calc(100% - 2.6px),var(--icon-rim) calc(100% - 1.6px),
+   var(--icon-rim) calc(100% - 1.25px),transparent calc(100% - .15px))
+}
+#os-tasks #os-launcher button{
+ --launch-size:clamp(42px,5cqw,50px);
+ border-radius:50%
+}
+#os-launcher svg,#system-windows .os-caption-icon svg{
+ width:50%!important;height:50%!important;stroke:currentColor;fill:none;
+ stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round
+}
+#os-launcher button:is(:hover,:focus-visible) span,#system-windows .os-caption-icon:is(:hover,:focus-visible){
+ --icon-rim:rgb(255 255 255 / .7)
+}
+#system-windows .os-caption-icon:focus-visible{--icon-rim:var(--ui-accent,currentColor)}
+#os-launcher button[aria-expanded=true] span{
+ --icon-rim:var(--launch-color)
+}
+#os-launcher button[aria-pressed=true] span{color:var(--launch-color)}
+#os-launcher button::after{
+ content:"";position:absolute;bottom:-6px;left:50%;translate:-50% 0;width:5px;height:3px;border-radius:4px;
+ background:var(--launch-color);opacity:0;box-shadow:0 1px 4px #08132880
+}
+#os-launcher button[data-running]::after{opacity:1}
+#os-launcher button[aria-pressed=true]::after{width:16px}
+#os-launcher button[data-busy]::after{background:#67f2c9;height:5px}
+#os-launcher button::before{
+ content:attr(data-label);position:absolute;top:calc(100% + 12px);left:50%;translate:-50% -3px;pointer-events:none;
+ padding:5px 10px;border-radius:10px;background:#131c2ee8;color:#fff;white-space:nowrap;
+ font:500 12px/1.4 var(--ui-font,system-ui);opacity:0
+}
+#os-launcher button:last-child::before{left:auto;right:0;translate:0 -3px}
+#os-launcher button:is(:hover,:focus-visible)::before{opacity:1}
+#os-launcher button:active span{scale:.93}
+#os-home .os-clock{
+ position:absolute;display:grid;justify-items:center;gap:5px;line-height:1;white-space:nowrap;
+ color:#fff;text-shadow:0 2px 12px #07152c66;cursor:grab;pointer-events:auto;touch-action:none;
+ padding:10px 18px 14px;border-radius:20px;user-select:none;font-variant-numeric:tabular-nums
+}
+#os-home .os-clock[data-raised]{z-index:14}
+#os-home .os-clock[data-moving]{cursor:grabbing}
+.os-clock span:first-child{font-size:clamp(58px,min(10vw,15vh),116px);font-weight:340;letter-spacing:-.05em}
+.os-clock span+span{font-size:clamp(14px,1.6vw,19px);letter-spacing:.08em}
+@container (max-width:360px){
+ #os-tasks #os-time{font-size:23px;min-height:44px;padding-inline:5px}
+ #os-time span+span{display:none}
+ #os-tasks #os-launcher button{--launch-size:clamp(32px,13.6cqw,42px)}
+ #os-launcher{gap:4px}
+}
+@container (max-width:240px){
+ #os-tasks #os-launcher button{--launch-size:clamp(24px,15cqw,34px)}
+ #os-tasks #os-time{font-size:18px;padding-inline:3px}
+ #os-launcher{gap:2px}
+}
+@media(prefers-reduced-motion:no-preference){
+ body:not(.reduce-motion) :is(#os-launcher button span,#os-time,#system-windows .os-caption-icon){
+  transition:background-color .16s,box-shadow .16s,scale .16s,color .16s
+ }
+ body:not(.reduce-motion) #os-launcher button::before{transition:opacity .12s}
+ body:not(.reduce-motion) #os-launcher button:is(:hover,:focus-visible)::before{transition-delay:.38s}
+ body:not(.reduce-motion) #os-launcher button::after{transition:opacity .18s,width .2s}
+ body:not(.reduce-motion) .task-confirm[open]{animation:desktop-enter .19s var(--ui-ease,ease)}
+}
+@keyframes desktop-enter{from{opacity:0;transform:translateY(9px)}to{opacity:1;transform:none}}
+@layer aieyra-workspace{
+ body[data-view=home][data-chat-expanded=false] #screen{pointer-events:none!important}
+ body[data-view=home][data-chat-expanded=false] #screen>.chat-layer-mini{pointer-events:auto!important}
+ body[data-view=home][data-chat-expanded=false] :is(#screen .chat-layer-surface,#bottom-bar,#stage,#shell-work-stage,#home-work-documents),body[data-view=home][data-chat-expanded=false] :is(#screen .chat-layer-surface,#bottom-bar,#stage) *{pointer-events:none!important}
+ body[data-view=home][data-chat-expanded=false]:not([data-chat-closing=true]) :is(#screen .chat-layer-surface,#bottom-bar,#stage,#shell-work-stage,#home-work-documents){visibility:hidden!important}
+ body[data-session-overlay=true] #view-surface{right:var(--workspace-x,0px)!important;max-width:none!important;width:auto!important;justify-self:stretch!important}
+}
+
+.task-confirm{max-width:min(420px,86vw);border:1px solid var(--ui-edge);border-radius:var(--ui-radius,9px);background:#192234;color:var(--ui-text);padding:24px;box-shadow:0 14px 46px #03091646}
+.task-confirm::backdrop{background:#03081568;backdrop-filter:blur(7px)}
+.task-confirm h2{font-size:18px;font-weight:560;margin:0}
+.task-confirm p{color:var(--ui-text-2);font-size:14px;line-height:1.65;margin:12px 0 23px}
+.task-options{display:flex;flex-wrap:wrap;gap:9px;justify-content:flex-end}
+.task-options button{padding:8px 14px;font:inherit;font-size:13px;border:1px solid var(--ui-edge);color:inherit;background:var(--ui-glass-soft);border-radius:var(--ui-radius-control,5px);cursor:pointer}
+.task-options button:last-child{color:#ffafad}
+.task-options button:hover{background:var(--ui-control-hover)}
+#system-windows{position:absolute;inset:0;z-index:13;pointer-events:none;isolation:isolate}
+/* Top-left circular icon + quarter-circle cutout card (Sample A) with thin 36px titlebar.
+   Outer frame stays transparent, hit-transparent AND filter-free so .os-card-surface
+   owns the single glass backdrop-filter without any rectangular halo outside the cutout. */
+#system-windows .os-float[data-spatial-card]:not([data-maximized=true]){
+ --cut-offset:calc(var(--launch-size) / 2);
+ --cut-r:calc(var(--launch-size) / 2 + 4px);
+ background:transparent;border:0;box-shadow:none;overflow:visible;pointer-events:none;
+ backdrop-filter:none;-webkit-backdrop-filter:none;
+ border-radius:0;
+}
+#system-windows .os-float[data-spatial-card]:not([data-maximized=true])>.os-caption-icon{
+ position:absolute;inset:0 auto auto 0;z-index:4;pointer-events:auto;
+}
+#system-windows .os-float[data-spatial-card]:not([data-maximized=true])>.os-card-surface{
+ position:absolute;inset:var(--cut-offset) 0 0 var(--cut-offset);
+ pointer-events:auto;box-sizing:border-box;
+ border-radius:var(--canvas-radius,var(--ui-radius,10px));
+ color:var(--ui-text);
+ background:var(--os-window-glass);
+ background-clip:padding-box;
+ backdrop-filter:var(--glass-filter,blur(24px) saturate(135%));
+ border:1px solid rgba(255,255,255,.18);
+ box-shadow:inset 0 1px 0 rgba(255,255,255,.14),var(--canvas-depth,0 14px 36px rgba(3,9,22,.34));
+ /* Real geometric quarter-circle cutout at top-left: both painting and hit-testing
+    clip cleanly along the concave arc so the transparent gap hits the canvas behind. */
+ clip-path:polygon(
+  var(--cut-r) 0,
+  100% 0,
+  100% 100%,
+  0 100%,
+  0 var(--cut-r),
+  calc(var(--cut-r) * 0.1736) calc(var(--cut-r) * 0.9848),
+  calc(var(--cut-r) * 0.3420) calc(var(--cut-r) * 0.9397),
+  calc(var(--cut-r) * 0.5000) calc(var(--cut-r) * 0.8660),
+  calc(var(--cut-r) * 0.6428) calc(var(--cut-r) * 0.7660),
+  calc(var(--cut-r) * 0.7660) calc(var(--cut-r) * 0.6428),
+  calc(var(--cut-r) * 0.8660) calc(var(--cut-r) * 0.5000),
+  calc(var(--cut-r) * 0.9397) calc(var(--cut-r) * 0.3420),
+  calc(var(--cut-r) * 0.9848) calc(var(--cut-r) * 0.1736)
+ );
+ /* Tangent joins soften both tips. Older renderers retain the polygon. */
+ --shoulder:calc(var(--cut-r) + 7px);
+ --tangent:calc(var(--cut-r) * .982);
+ clip-path:shape(from var(--shoulder) 0, hline to 100%, vline to 100%, hline to 0,
+  vline to var(--shoulder), curve to 5px var(--tangent) with 0 calc(var(--cut-r) + 2px),
+  arc to var(--tangent) 5px of var(--cut-r) ccw,
+  curve to var(--shoulder) 0 with calc(var(--cut-r) + 2px) 0, close);
+}
+#system-windows .os-float[data-spatial-card]:not([data-maximized=true],[data-card-variant=half-embed])>.os-card-surface::after{
+ content:"";position:absolute;inset:-1px auto auto -1px;pointer-events:none;z-index:2;
+ width:var(--shoulder);height:var(--shoulder);
+ background:radial-gradient(circle at 0 0,transparent calc(var(--cut-r) - 1px),#ffffff54 var(--cut-r),transparent calc(var(--cut-r) + 1.5px));
+}
+#system-windows .os-float[data-spatial-card][data-active]:not([data-maximized=true])>.os-caption-icon{
+ --icon-rim:color-mix(in srgb,var(--task-tint,#99d8ff) 62%,white);
+}
+#system-windows .os-float[data-spatial-card][data-active]:not([data-maximized=true])>.os-card-surface{
+ border-color:rgba(255,255,255,.32);
+ box-shadow:inset 0 1px 0 rgba(255,255,255,.20),0 18px 44px rgba(2,8,20,.42);
+}
+#system-windows .os-float[data-spatial-card]>.os-card-surface{text-shadow:0 1px 2px #08102080}
+#system-windows .os-float[data-spatial-card][data-canvas-focus]>.os-card-surface{
+ outline:2px solid var(--task-tint,var(--ui-accent,#8edfff));outline-offset:-2px
+}
+/* Sample B (half-embed) option keeps the circle straddling the top edge without corner cutout. */
+#system-windows .os-float[data-spatial-card][data-card-variant=half-embed]:not([data-maximized=true])>.os-card-surface{
+ inset:var(--cut-offset) 0 0 0;clip-path:none;
+}
+#system-windows .os-float[data-spatial-card][data-card-variant=half-embed]:not([data-maximized=true]) .os-caption{
+ padding-left:calc(var(--launch-size) + 12px);
+}
+#system-windows .os-float[data-spatial-card] .os-caption{
+ position:relative;flex-basis:36px;min-height:36px;
+ padding:0 10px 0 calc(var(--launch-size) / 2 + 16px);
+ gap:10px;background:linear-gradient(95deg,color-mix(in srgb,var(--task-tint) 9%,transparent),transparent 60%)
+}
+#system-windows .os-float[data-spatial-card][data-maximized=true]>.os-caption-icon{
+ position:absolute;inset:4px auto auto 8px;width:28px;height:28px;z-index:4;
+}
+#system-windows .os-float[data-spatial-card][data-maximized=true]>.os-card-surface{
+ position:relative;inset:auto;flex:1;clip-path:none;border-radius:0;border:0;box-shadow:none;
+}
+#system-windows .os-float[data-spatial-card][data-maximized=true] .os-caption{
+ padding-left:44px;
+}
+#system-windows .os-float[data-spatial-card] .os-caption-control{width:26px}
+#system-windows .os-float[data-folding],
+#system-windows .os-float[data-folding]>.os-card-surface{pointer-events:none}
+#system-windows .os-float[data-folding]>.os-caption-icon{pointer-events:auto}
+#system-windows .os-float[data-folding] .os-window-grip{pointer-events:none}
+#system-windows .os-float:is([data-revealing],[data-folding])>.os-card-surface{will-change:opacity}
+#system-windows[data-away]{visibility:hidden}
+#system-windows .os-float .os-card-surface>:is(.pc-window,#servers-view),
+#system-windows .os-float>:is(.pc-window,#servers-view){display:flex;flex-direction:column;flex:1;position:relative;min-height:0;min-width:0;overflow:hidden}
+#system-windows #servers-view .app-main{padding:clamp(12px,2.1cqw,26px);position:relative;min-height:0}
+#system-windows .pc-frame{width:auto;align-self:stretch;min-width:0;gap:10px;padding:12px 16px;box-sizing:border-box;background:transparent;border:0;box-shadow:none}
+#system-windows .pc-frame .pc-head{width:auto;height:auto;align-self:stretch;flex:none;justify-content:flex-start;flex-wrap:wrap}
+#system-windows .pc-frame .pc-head :is(button.glass-select,select){max-width:min(52%,260px)}
+#system-windows .pc-main{padding-bottom:10px}
+#system-windows #system-environment-view .pc-frame{padding-block:9px}
+#system-windows .pc-main[data-page=environment] :is(.pc-tier,.pc-project-system){padding-block:8px;border:0;background:transparent;box-shadow:none}
+#system-windows .pc-main[data-page=environment]{gap:7px}
+@media(prefers-reduced-motion:reduce){#os-launcher button span{transition:none!important}}
+.os-window-menu{position:fixed;inset:auto;margin:0;width:max-content;min-width:min(170px,100vw - 16px);max-width:min(350px,100vw - 16px);overflow:auto;max-height:calc(100dvh - 16px)}
+.os-window-menu .ui-menu-action{max-width:min(338px,100vw - 28px)}
+
+.os-camera.canvas-toolbar{position:fixed;right:14px;bottom:14px;z-index:930}
+.os-camera.canvas-toolbar[hidden]{display:none!important}

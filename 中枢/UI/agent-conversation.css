@@ -1,0 +1,94 @@
+/* The owner assigns a width and height in canvas units. Content growth is
+   bounded by the conversation itself, independent of the desktop viewport. */
+.agent-conversation {
+  position:relative;
+  display:flex;
+  flex-direction:column;
+  flex:none;
+  min-width:0;
+  min-height:0;
+  container:agent-conversation / size;
+  overscroll-behavior:contain;
+  border-radius:inherit;
+}
+.agent-conversation * {box-sizing:border-box}
+.agent-conversation-head,.agent-conversation-actions{display:flex;align-items:center;gap:6px}
+.agent-conversation-head {
+  flex:none;
+  min-height:clamp(56px,14cqh,84px);
+  padding:clamp(3px,1.4cqh,10px) clamp(10px,4cqw,24px);
+}
+.agent-conversation .agent-conversation-collapse {
+  display:grid;place-items:center;flex:none;
+  width:32px;height:32px;padding:0;border:0;border-radius:50%;
+  background:transparent;color:inherit;cursor:pointer;
+  transition:background-color .16s ease,opacity .16s ease;
+}
+.agent-conversation .agent-conversation-collapse:hover:not(:disabled) {
+  background:color-mix(in srgb,currentColor 10%,transparent);
+}
+.agent-conversation .agent-conversation-collapse:active:not(:disabled) {
+  opacity:.72;
+}
+.agent-conversation .agent-conversation-collapse:disabled {
+  opacity:.4;cursor:default;
+}
+.agent-conversation-collapse svg {
+  width:19px;height:19px;stroke:currentColor;fill:none;
+  stroke-linecap:round;stroke-linejoin:round;stroke-width:1.6;
+}
+.agent-conversation-body {position:relative;display:flex;flex:1;min-width:0;min-height:0}
+.agent-conversation-welcome {
+  position:absolute;inset:0;display:grid;place-items:center;
+  pointer-events:none;overflow:hidden;text-align:center;
+}
+.agent-conversation-welcome strong {
+  font-size:clamp(16px,calc(11px + 1.65cqw + .75cqh),26px);
+  font-weight:560;letter-spacing:.035em;line-height:1.48;
+}
+.agent-conversation-composer {
+  position:relative;flex:none;
+  --composer-gap:clamp(10px,4cqw,24px);
+  padding:clamp(7px,1.9cqh,14px) clamp(8px,2.4cqw,16px);
+  margin:clamp(5px,1.8cqh,12px) var(--composer-gap) var(--composer-gap);
+  border:1px solid color-mix(in srgb,currentColor 25%,transparent);
+  border-radius:clamp(15px,5cqw,23px);
+  background:var(--agent-input-fill,#ffffff0b);
+  transition:border-color .16s ease,background-color .16s ease;
+}
+.agent-conversation-composer:focus-within {
+  border-color:color-mix(in srgb,var(--agent-accent,currentColor) 68%,transparent);
+  background:var(--agent-input-focus,#ffffff10);
+}
+.agent-conversation .agent-conversation-input {
+  display:block;
+  width:100%;
+  height:auto;
+  /* Keep the typing area useful at every intermediate size. Extra lines
+     can grow into the log, up to a limit that preserves the action row. */
+  --editor-min:clamp(32px,calc(12cqh + 2cqw),152px);
+  min-height:var(--editor-min);
+  max-height:max(var(--editor-min),min(33cqh,320px));
+  field-sizing:content;
+  line-height:1.56;
+  font-size:clamp(14px,calc(11px + .65cqw + .2cqh),18px);
+  padding:3px 6px 6px;
+  resize:none;outline:none;
+  background:none;border:0;color:inherit;
+  user-select:text;scrollbar-width:thin;overscroll-behavior:contain;
+}
+.agent-conversation-actions {flex:none;margin-top:clamp(4px,1.4cqh,10px);gap:4px}
+@container agent-conversation (max-width:320px) or (max-height:365px){
+  .agent-conversation-head{min-height:50px;padding:3px 8px;gap:3px}
+  .agent-conversation-composer {margin:4px 8px 8px;padding:5px 6px}
+  .agent-conversation-actions{gap:2px}
+  .agent-conversation-welcome strong{font-size:16px}
+}
+@container agent-conversation (max-height:365px){
+  .agent-conversation .agent-conversation-input {
+    --editor-min:clamp(30px,calc(12cqh + 1cqw),52px);
+    max-height:var(--editor-min);
+  }
+}
+@media(prefers-reduced-motion:reduce){.agent-conversation *{transition:none!important}}
+body.reduce-motion .agent-conversation *{transition:none!important}

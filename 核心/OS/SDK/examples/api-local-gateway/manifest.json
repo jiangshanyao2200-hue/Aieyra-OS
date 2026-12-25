@@ -1,0 +1,36 @@
+{
+  "schema": "aieyra.mod/1",
+  "id": "example.api-local-gateway",
+  "kind": "api",
+  "name": "本地网关适配示例",
+  "summary": "演示 Responses 路径、请求头、模型别名和默认参数，仅供本地测试。",
+  "version": "1.0.0",
+  "publisher": "example",
+  "license": "MIT",
+  "contracts": {
+    "core": "^1.0.0",
+    "api": "^1.0.0"
+  },
+  "capabilities": [],
+  "clients": [
+    "desktop"
+  ],
+  "platforms": [
+    "any"
+  ],
+  "dependencies": [],
+  "entrypoints": {
+    "adapter": "adapter.json"
+  },
+  "permissions": [],
+  "data": {
+    "schema": 1,
+    "uninstall": "retain"
+  },
+  "files": {
+    "adapter.json": {
+      "sha256": "a214884e18fdc2387e2b25359501dfe6c9761a1816c34b28033ba6fc6b1cf73f",
+      "size": 484
+    }
+  }
+}

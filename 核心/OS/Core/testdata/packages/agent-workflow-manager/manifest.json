@@ -1,0 +1,72 @@
+{
+  "schema": "aieyra.mod/1",
+  "id": "example.workflow-manager",
+  "kind": "agent",
+  "name": "Workflow manager",
+  "summary": "Inspect and run the assigned workflow through software_api. Leave approval and final review to its owner.",
+  "version": "1.0.0",
+  "publisher": "example",
+  "license": "MIT",
+  "contracts": {
+    "core": "^1.0.0",
+    "agent": "^1.0.0"
+  },
+  "capabilities": [],
+  "clients": [
+    "desktop",
+    "cli"
+  ],
+  "platforms": [
+    "any"
+  ],
+  "dependencies": [],
+  "entrypoints": {
+    "agent": "agent.json",
+    "manual": "manual.md"
+  },
+  "permissions": [
+    {
+      "capability": "tool.invoke",
+      "scope": "software_api",
+      "reason": "Use the assigned workflow port."
+    }
+  ],
+  "presentation": {
+    "desktop": {
+      "renderer": "aieyra.agent",
+      "contract": "1.0.0",
+      "entry": "desktop.json"
+    },
+    "cli": {
+      "renderer": "aieyra.text",
+      "contract": "1.0.0",
+      "entry": "cli.json"
+    }
+  },
+  "data": {
+    "schema": 1,
+    "uninstall": "retain"
+  },
+  "files": {
+    "desktop.json": {
+      "sha256": "fc2f548b7f04db17bef075d393e231d003a2be8a05de7a6db22653e29e47e957",
+      "size": 87
+    },
+    "cli.json": {
+      "sha256": "d63ca46e9c9ec2c45661e73c7d753e2b2c58578e450db1617942679039c55803",
+      "size": 87
+    },
+    "agent.json": {
+      "sha256": "7dce705b2df48304cd122ba8704221910d1d5bf7961b580ca030962f77da61ca",
+      "size": 820
+    },
+    "prompts/identity.txt": {
+      "sha256": "f041c815a97d5cb620a480f5449481c93dd61eb3b9e9bd760cd2c5840909993d",
+      "size": 106
+    },
+    "manual.md": {
+      "sha256": "cd8b6689b1bf9eba290004556b06de7908de7801b28950b4509f44c50296a147",
+      "size": 126
+    }
+  }
+}

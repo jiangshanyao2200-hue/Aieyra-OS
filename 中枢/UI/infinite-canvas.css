@@ -1,0 +1,79 @@
+.canvas-surface {
+  touch-action:none;
+  overscroll-behavior:contain;
+  cursor:grab;
+}
+.canvas-surface[data-dragging=true] { cursor:grabbing; }
+
+/* Screen-space toolbar. Keep a steady hit area and a quiet, legible edge
+   over the wallpaper. Only the control under the pointer gets a fill. */
+.canvas-toolbar {
+  --canvas-hit:34px;--canvas-gap:13px;
+  --canvas-ink:var(--ui-text,#f4f7fd);
+  position:relative;isolation:isolate;display:inline-flex;align-items:center;
+  color:var(--canvas-ink);app-region:no-drag;user-select:none;
+}
+.canvas-toolbar::before {
+  content:"";position:absolute;z-index:-1;inset:2px -4px;pointer-events:none;
+  background:rgb(5 10 20 / 23%);filter:blur(13px);border-radius:var(--ui-radius-menu,7px);
+}
+.canvas-toolbar :is(.canvas-actions,.canvas-zoom) {display:flex;position:relative;align-items:center}
+.canvas-toolbar:not([data-stacked])>.canvas-actions {margin-inline-end:var(--canvas-gap)}
+.canvas-toolbar:not([data-stacked])>.canvas-actions::after {
+  content:"";position:absolute;inset-inline-end:-7px;width:1px;height:13px;background:currentColor;opacity:.26;
+}
+.canvas-toolbar[data-stacked] {
+  display:inline-grid;grid-template-columns:1fr var(--canvas-hit);
+  grid-template-areas:"actions fit" "zoom zoom";justify-items:end;
+}
+.canvas-toolbar[data-stacked]>.canvas-actions {grid-area:actions}
+.canvas-toolbar[data-stacked]>.canvas-fit {grid-area:fit}
+.canvas-toolbar[data-stacked]>.canvas-zoom {grid-area:zoom}
+body .canvas-toolbar button.ui-icon-button {
+  display:inline-grid;place-items:center;box-sizing:border-box;flex:0 0 var(--canvas-hit);
+  width:var(--canvas-hit);min-width:var(--canvas-hit);height:var(--canvas-hit);min-height:var(--canvas-hit);
+  padding:0;border:0;border-radius:var(--ui-radius-control,5px);background:transparent;
+  color:color-mix(in srgb,var(--canvas-ink) 83%,transparent);box-shadow:none;
+  transition:color var(--ui-fast,140ms) ease,background-color var(--ui-fast,140ms) ease;
+}
+body .canvas-toolbar button.ui-icon-button[hidden] {display:none}
+body .canvas-toolbar button.ui-icon-button>:is(svg,[data-icon]) {
+  display:block;width:16px;height:16px;filter:drop-shadow(0 1px 1.5px #000a);
+  transition:transform var(--ui-fast,140ms) var(--ui-ease,ease);
+}
+body .canvas-toolbar button.ui-icon-button:is(:hover,:focus-visible,[aria-pressed=true],[aria-expanded=true]):not(:disabled,[aria-disabled=true]) {
+  color:var(--canvas-ink);background:rgb(255 255 255 / 10%);
+}
+body .canvas-toolbar button.ui-icon-button:focus-visible {outline:1.5px solid currentColor;outline-offset:-2px}
+body .canvas-toolbar button.ui-icon-button:active:not(:disabled,[aria-disabled=true])>:is(svg,[data-icon]) {transform:scale(.88)}
+body .canvas-toolbar button.ui-icon-button:disabled {opacity:.36;cursor:default}
+.canvas-toolbar output {
+  width:44px;flex:none;
+  font-family:inherit;font-size:12px;font-weight:450;line-height:1.25;font-variant-numeric:tabular-nums;
+  text-align:center;white-space:nowrap;text-shadow:0 1px 3px #0009;opacity:.94;
+}
+@container (max-width:390px) {
+  .canvas-toolbar {--canvas-hit:32px}
+}
+body.reduce-motion .canvas-toolbar button.ui-icon-button,
+body.reduce-motion .canvas-toolbar button.ui-icon-button>* {transition:none;transform:none!important}
+@media (prefers-reduced-motion:reduce) {
+  body .canvas-toolbar button.ui-icon-button,body .canvas-toolbar button.ui-icon-button>* {transition:none;transform:none!important}
+}
+/* Contact editor and in-world detail surfaces share a quiet edge and tier. */
+:root{--canvas-radius:var(--ui-radius,9px);--canvas-ease:cubic-bezier(.16,.82,.22,1);--canvas-line:#ffffff4d;--canvas-depth:0 8px 26px #0c14231c,inset 0 1px 0 #ffffff30}
+[data-spatial-card]{box-sizing:border-box;border:1px solid color-mix(in srgb,var(--panel-accent,#fff) 38%,#ffffff20);border-radius:var(--canvas-radius);box-shadow:var(--canvas-depth);background:color-mix(in srgb,var(--panel-accent,#fff) 7%,var(--panel-base,#172030));color:var(--ui-text,#f5f8ff);isolation:isolate}
+body button.canvas-resize{all:unset;display:block;position:absolute;right:0;bottom:0;width:26px;height:26px;cursor:nwse-resize;touch-action:none;pointer-events:auto;z-index:12;color:var(--panel-accent,currentColor);opacity:.65;box-sizing:border-box;border-radius:8px}
+body button.canvas-resize::after{content:"";position:absolute;right:7px;bottom:7px;width:13px;height:13px;background:linear-gradient(135deg,transparent 42%,currentColor 43% 50%,transparent 51% 65%,currentColor 66% 74%,transparent 75%)}
+body button.canvas-resize:is(:hover,:focus-visible,:active){opacity:1;background:#ffffff12}
+body button.canvas-resize:focus-visible{outline:2px solid currentColor;outline-offset:-2px}
+body button.canvas-resize[data-left]{left:0;right:auto;cursor:nesw-resize;transform:scaleX(-1)}
+body button.canvas-resize[data-axis=x]{top:15%;height:70%;width:12px;cursor:ew-resize}
+body button.canvas-resize[data-axis=x]::after{background:currentColor;top:38%;height:24%;width:2px;border-radius:1px;right:5px}
+[data-resizing]{transition:none!important}
+[data-canvas-focus] {
+  outline:2px solid color-mix(in srgb,var(--panel-accent,#8edfff) 82%,white);
+  outline-offset:3px;
+}
+@media(forced-colors:active){[data-canvas-focus]{outline-color:Highlight}}
+@media(prefers-reduced-motion:reduce){[data-spatial-card]{transition:none!important;animation:none!important}}

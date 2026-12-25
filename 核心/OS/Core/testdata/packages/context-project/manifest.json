@@ -1,0 +1,37 @@
+{
+  "schema": "aieyra.mod/1",
+  "id": "example.project-context",
+  "kind": "context",
+  "name": "Project continuity",
+  "summary": "Keep project decisions, corrections, their source and open tasks.",
+  "version": "1.0.0",
+  "publisher": "example",
+  "license": "MIT",
+  "contracts": {
+    "core": "^1.0.0",
+    "context": "^1.0.0"
+  },
+  "capabilities": [],
+  "clients": [
+    "desktop",
+    "cli"
+  ],
+  "platforms": [
+    "any"
+  ],
+  "dependencies": [],
+  "entrypoints": {
+    "context": "context.json"
+  },
+  "permissions": [],
+  "data": {
+    "schema": 1,
+    "uninstall": "retain"
+  },
+  "files": {
+    "context.json": {
+      "sha256": "8ae88f9bffc4e153368e8a210458307232ce05c7fdb4e3300b54b261023e7537",
+      "size": 281
+    }
+  }
+}

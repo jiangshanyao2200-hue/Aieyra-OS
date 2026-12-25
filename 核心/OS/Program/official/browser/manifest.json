@@ -1,0 +1,172 @@
+{
+  "schema": "aieyra.mod/1",
+  "id": "aieyra.browser",
+  "kind": "program",
+  "name": "浏览器",
+  "summary": "打开、观察和操作网页；用户与 Agent 共用标签、身份和控制权。",
+  "version": "1.1.65",
+  "publisher": "aieyra",
+  "license": "SEE LICENSE IN PRODUCT",
+  "contracts": {
+    "core": "^1.0.0",
+    "program": "^1.1.0"
+  },
+  "capabilities": [],
+  "clients": [
+    "desktop"
+  ],
+  "platforms": [
+    "any"
+  ],
+  "dependencies": [],
+  "entrypoints": {
+    "program": "program.json"
+  },
+  "permissions": [],
+  "data": {
+    "schema": 1,
+    "uninstall": "retain"
+  },
+  "files": {
+    "AGENTS.md": {
+      "sha256": "2b8efbed6df07b50da1b3249ddeb30640fc13b2afb28c672a88dac7260cc4df3",
+      "size": 195
+    },
+    "program.json": {
+      "sha256": "04231a8a9c3006d77d5b243e94954078e5869f3144121d58e45700890e25cac6",
+      "size": 2102
+    },
+    "README.md": {
+      "sha256": "ec13db1a0a1ea5428593e6f59be192077b31707ccca6f636acfa42db419f067b",
+      "size": 9297
+    },
+    "service/browser-actions.cjs": {
+      "sha256": "788c43fc2d6dfb9f8ea16e18b5a41305843af6f6e6e78550d813a60ff8c5f092",
+      "size": 9665
+    },
+    "service/browser-artifacts.cjs": {
+      "sha256": "010e14ce1c0d656a7dd83bb065762a3e361e11abe83cf4324284d66843f5ba0e",
+      "size": 4824
+    },
+    "service/browser-bookmarks.cjs": {
+      "sha256": "b6b6aaf9fb6efe180404a842e595920282963e5d31ed3078e71e362c53316ef4",
+      "size": 2425
+    },
+    "service/browser-control.cjs": {
+      "sha256": "d22c06d2e9304ce3be4bc5e15560c3c8d5b1f5cbcef49dd43fc71bddbd410e8c",
+      "size": 1551
+    },
+    "service/browser-development.cjs": {
+      "sha256": "43812764d1896770b31465390227c7774737d95c14130cd646a90e5b8da61a61",
+      "size": 3188
+    },
+    "service/browser-external-access.cjs": {
+      "sha256": "355b3e4ee8eb59b60ea1a8bc4fa63d11143368c8cc05d5b3cad846bec896841c",
+      "size": 8695
+    },
+    "service/browser-library.cjs": {
+      "sha256": "26f785d84f9c1f4edc35e55f2071c4b92678be874435cc2549cf1d91618418b1",
+      "size": 2453
+    },
+    "service/browser-observation.cjs": {
+      "sha256": "8ce4f07dfebec168d27a7fc4cb4fb9ac2c489f44006f4f0ba7641aade1d9b7cd",
+      "size": 6892
+    },
+    "service/browser-passwords.cjs": {
+      "sha256": "731001f03b78e386590c4ab220ccab9eef84c08b1e956535d4b6290fd4e521d9",
+      "size": 4294
+    },
+    "service/browser-permissions.cjs": {
+      "sha256": "709f0d09143226b0a82749fe56129040dcef4d4f4053b115b7b890280e6911ad",
+      "size": 719
+    },
+    "service/browser-plugins.cjs": {
+      "sha256": "726a3659b1ac4648ed3ab05be794070168b0e1d731baaf408ac7d03f7683679e",
+      "size": 10478
+    },
+    "service/browser-preferences.cjs": {
+      "sha256": "17c6e3b70855abc5f7bf41e841d5a68cfe5550c3b689cd8c46cd991de2334b9c",
+      "size": 3963
+    },
+    "service/browser-profiles.cjs": {
+      "sha256": "836b293b26c94aade4bd5c19222402f996cec4fd88f9a0a153a3ccf6bdec0c38",
+      "size": 6593
+    },
+    "service/browser-proxy-reputation.cjs": {
+      "sha256": "ca450f151c92ce8c1779cafaa6ee2cc05fea14f1b5432c4d29a10894d8b54472",
+      "size": 1313
+    },
+    "service/browser-runtime.cjs": {
+      "sha256": "939bab36247616f3b4412cb3765dd4077511c5ba817dc33be16fc59c52f14433",
+      "size": 132999
+    },
+    "service/browser-semantics.cjs": {
+      "sha256": "8c3db30ff4d301855cd4aa66be4b216e0c7c064a0135a1c536a218f21b967af2",
+      "size": 11643
+    },
+    "service/browser-socks-proxy.cjs": {
+      "sha256": "a7d7cd330c703571e6e13b16f2c25528a680036027df798674a96efacfd93e9f",
+      "size": 4885
+    },
+    "service/browser-storage-lease.cjs": {
+      "sha256": "9490075250f46dd8d20ca964a3e55f6781cfadedc55a105be8ce6d3621a308dd",
+      "size": 1445
+    },
+    "service/browser-table.cjs": {
+      "sha256": "4ec0dfcb29b23697cfe36745c3c96cc1805bdb0b54cabcc953dc8d434e1fe848",
+      "size": 3415
+    },
+    "service/browser-toolbar.cjs": {
+      "sha256": "7f6907e31e4c27aa67fc5f95a1111a15878c3bd7517585900f79671d98490ed8",
+      "size": 1048
+    },
+    "ui/browser-guard.css": {
+      "sha256": "480cf870d64d208bf65de3a1cb41b122abed5606d5e885bd075507b2114fc33f",
+      "size": 1941
+    },
+    "ui/browser-guard.html": {
+      "sha256": "1ec540ef57c5126b6584e8341e2ce17865ebe90374f803759102714d72fba02d",
+      "size": 684
+    },
+    "ui/browser-guard.js": {
+      "sha256": "bb0500da55a100169a7e7da55266abde8b2df0d52f50489f38bde8daccae30db",
+      "size": 2683
+    },
+    "ui/browser-navigation.js": {
+      "sha256": "bb33ec33d20c7bba94f8b12425acb5789f326593211269493c8c2b5d32eef416",
+      "size": 3524
+    },
+    "ui/browser-panels.js": {
+      "sha256": "e970d03d20ab683f622e20abd1f1af8a19b6da5341245bb3b0d30482c35fc9aa",
+      "size": 32642
+    },
+    "ui/browser-presence.js": {
+      "sha256": "cdcd7614761834fc2ed2d289f2eb402591284c4825f1c5cb4614999d5d164583",
+      "size": 3196
+    },
+    "ui/browser-proxy-input.js": {
+      "sha256": "f06f3fec95fbf710a0f314ebe2ed90d0d82eb9fc884d573d7469f6cf6dcc936c",
+      "size": 2980
+    },
+    "ui/browser-shell.css": {
+      "sha256": "dd9e8976e4e39bce8a8470ace89894af968548f6b1115baaba9020290ad19e3b",
+      "size": 19053
+    },
+    "ui/browser-shell.html": {
+      "sha256": "6620d0cbc4747fad0a2973b82eda133246e096b933d63ce9bf5190840399a006",
+      "size": 6079
+    },
+    "ui/browser-shell.js": {
+      "sha256": "c031d2b2d24c17544722e6fff6522551de20834f59e4ff97bb47f3c86982682b",
+      "size": 30727
+    },
+    "ui/browser-sizing.css": {
+      "sha256": "0b45902c9564c9feb9bf0d685d24b3e9bb599672888202cab26ecbcef02a013b",
+      "size": 75
+    },
+    "ui/browser-toolbar.js": {
+      "sha256": "fa7b2c3e3e40f38ec7c5142ade659b7dc1b77e83157c1b7ec0bbad638bcd080e",
+      "size": 1403
+    }
+  }
+}

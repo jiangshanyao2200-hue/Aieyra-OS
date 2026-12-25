@@ -1,0 +1,15 @@
+{
+  "home":     {"name":"Aieyra OS",     "accent":"#9aabbf", "legacy":"Aieyra OS"},
+  "code":     {"name":"Aieyra 编程",   "accent":"#618ac7", "legacy":"CODING", "source":"Program/code", "section":"项目画布"},
+  "coding":   {"name":"Aieyra 编程",   "accent":"#618ac7", "owner":"code"},
+  "browser":  {"name":"Aieyra 浏览器", "accent":"#3c9b9d", "legacy":"浏览器", "source":"Program/official/browser", "section":"网页"},
+  "center":   {"name":"Aieyra 中枢",   "accent":"#c27e71", "legacy":"中枢", "source":"Program/official/center", "section":"运行总览"},
+  "hub":      {"name":"Aieyra 中枢",   "accent":"#c27e71", "legacy":"中枢", "owner":"center", "icon":"center"},
+  "operations":{"name":"Aieyra 运营",  "accent":"#7e9eb7", "source":"Program/operations"},
+  "updates":  {"name":"中枢",          "accent":"#c27e71", "icon":"center"},
+  "settings": {"name":"Aieyra 设置",   "accent":"#ad925e", "legacy":"设置", "source":"Program/settings"},
+  "workspace":{"name":"Aieyra Workspace", "accent":"#428d85", "legacy":"Workspace", "source":"Program/workspace", "mount":"完整画布"},
+  "link":     {"name":"Aieyra Link",   "accent":"#8e84bc", "legacy":"LINK", "source":"Program/official/link", "section":"协作工位"},
+  "servers":  {"name":"Aieyra 服务器", "accent":"#659778", "legacy":"服务器", "owner":"link", "source":"Program/official/servers", "section":"服务器"},
+  "contacts": {"name":"Aieyra 联系人", "accent":"#b37e9e", "legacy":"联系人", "source":"Program/contacts"}
+}

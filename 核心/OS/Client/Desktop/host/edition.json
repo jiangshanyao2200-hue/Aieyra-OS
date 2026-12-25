@@ -1,0 +1,90 @@
+{
+  "schema": 1,
+  "id": "research",
+  "title": "Aieyra OS",
+  "product": "Aieyra OS",
+  "brandHtml": "Aieyra <b>OS</b>",
+  "exe": "Aieyra OS.exe",
+  "appId": "Aieyra.OS.PublicSource",
+  "modules": [
+    "core",
+    "shell",
+    "home",
+    "hub-dev",
+    "contacts",
+    "link",
+    "code",
+    "workspace",
+    "operations",
+    "executor",
+    "development",
+    "official-programs",
+    "settings"
+  ],
+  "capabilities": [
+    "core.runtime",
+    "desktop.shell",
+    "runtime.immune",
+    "home",
+    "hub.rpc",
+    "hub.map",
+    "program-agent.center",
+    "program-agent.center_lab",
+    "contacts.drawer",
+    "contacts.page",
+    "program-agent.contacts",
+    "link.office",
+    "program-agent.link",
+    "code.canvas",
+    "program-agent.workspace",
+    "workspace.canvas",
+    "workspace.iris",
+    "operations.canvas",
+    "program-agent.operations",
+    "executor.view",
+    "program-agent.executor",
+    "native-development",
+    "live-reload",
+    "settings-prewarm",
+    "update-integrity",
+    "foreground-demo",
+    "diagnostics",
+    "official-programs",
+    "settings",
+    "program-agent.settings"
+  ],
+  "summaries": {
+    "home": [
+      "主对话",
+      "你和用户说话的地方"
+    ],
+    "hub": [
+      "中枢",
+      "工程地图、更新议程、共创成员与运行感知",
+      "从生长节点查看更新，点选成员查看其议程和文件"
+    ],
+    "contacts": [
+      "联系人与群聊",
+      "OS 左上角会话菜单里的联系人和群聊",
+      "用户在会话菜单中打开私聊、编辑资料。委派给 Nova 时沿用 center 工具的 contacts 分区。"
+    ],
+    "link": [
+      "Link",
+      "协作工位与工单",
+      "工位与共识使用 Link 的 office 分区，调度交给 Eyra"
+    ],
+    "code": [
+      "Code",
+      "编程项目地图与 Mira 项目会话"
+    ],
+    "workspace": [
+      "Workspace",
+      "Iris 绘图、画布与作品"
+    ],
+    "settings": [
+      "设置",
+      "模型、外观、提示词等全部设置",
+      "toolbox 的 system，section=settings"
+    ]
+  }
+}

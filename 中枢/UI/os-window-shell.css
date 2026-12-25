@@ -1,0 +1,80 @@
+/* Real OS windows, image viewing and the isolated UI library share one shell.
+   The host supplies bounds. Specific apps own their content and task lifetimes. */
+.os-window-layer {position:absolute;inset:0;z-index:60;display:grid;place-items:center;app-region:no-drag}
+.os-window-shade {background:rgba(8,10,15,.52)}
+.os-window-frame {box-sizing:border-box;overflow:hidden;display:flex;flex-direction:column}
+/* --glass-surface 同时含渐变和底色。单独调底色，壁纸遮罩越浅，字后面的底色越实。 */
+:is(#os-home,#os-tasks,.os-window-plane){
+ --os-glass-weight:clamp(56%,calc(100% - var(--space-veil,.12) * 64%),100%);
+ --os-window-glass:var(--glass-sheen,none),color-mix(in srgb,var(--ui-glass,rgba(18,23,34,.82)) var(--os-glass-weight),var(--glass-tint,rgba(22,29,40,.32)))
+}
+.os-float-layer[inert] .os-float{pointer-events:none!important}
+.os-float[data-moving] .os-caption,.os-float[data-moving] .os-caption-icon[role=button]{cursor:grabbing}
+:is(#system-windows,.os-window-plane) .os-float-layer{position:absolute;inset:0;display:block;pointer-events:none}
+:is(#system-windows,.os-window-plane) .os-float-layer[hidden],:is(#system-windows,.os-window-plane) .os-float>[hidden]{display:none!important}
+:is(#system-windows,.os-window-plane) .os-float{
+ position:absolute;display:flex;flex-direction:column;pointer-events:auto;transform-origin:0 0;
+ overflow:hidden;box-sizing:border-box;border-radius:var(--canvas-radius,var(--ui-radius,10px));
+ color:var(--ui-text);
+ background:var(--os-window-glass,var(--ui-glass,#0f1826));
+ background-clip:padding-box;
+ backdrop-filter:var(--glass-filter,blur(24px) saturate(135%));
+ border:1px solid rgba(255,255,255,.18);
+ box-shadow:inset 0 1px 0 rgba(255,255,255,.14),var(--canvas-depth,0 14px 36px rgba(3,9,22,.34));
+ outline:0;app-region:no-drag;container:system-program / inline-size
+}
+:is(#system-windows,.os-window-plane) .os-float[data-active]{border-color:rgba(255,255,255,.32);box-shadow:inset 0 1px 0 rgba(255,255,255,.20),0 18px 44px rgba(2,8,20,.42)}
+:is(#system-windows,.os-window-plane) .os-float[data-maximized=true]{border-radius:0;border:0;box-shadow:none}
+.os-caption{display:flex;align-items:center;gap:10px;flex:0 0 50px;min-width:0;box-sizing:border-box;padding:0 12px 0 16px;touch-action:none;user-select:none;cursor:grab;
+ background:linear-gradient(100deg,color-mix(in srgb,var(--task-tint,#d6e1ff) 5%,transparent),transparent);
+ border-bottom:1px solid rgba(255,255,255,.09)}
+.os-caption strong{font-size:15px;font-weight:590;white-space:nowrap;color:var(--ui-text)}
+.os-caption-project{margin-right:auto;font-size:12px;text-overflow:ellipsis;white-space:nowrap;overflow:hidden;color:var(--ui-text-2);min-width:0}
+.os-caption-icon,.os-caption-control{display:grid;place-items:center;flex:none;aspect-ratio:1}
+.os-caption-icon{width:30px;border-radius:50%;color:var(--task-tint);background:color-mix(in srgb,currentColor 11%,transparent);box-shadow:inset 0 0 0 1px color-mix(in srgb,currentColor 19%,transparent)}
+.os-caption-project:not(:empty){padding-inline-start:10px;border-inline-start:1px solid #ffffff24}
+.os-caption-icon[role=button]:hover,.os-caption-icon[role=button]:focus-visible{background:#ffffff1f;outline:1px solid #ffffff38}
+.os-float[data-spatial-card] .os-caption{flex-basis:36px;padding:0 10px 0 12px;gap:8px}
+.os-float[data-spatial-card] .os-caption strong{font-size:14px;letter-spacing:.015em}
+.os-float[data-spatial-card] .os-caption-icon{width:27px}
+.os-float[data-spatial-card] .os-caption-control{width:26px}
+.os-float[data-spatial-card] .os-caption-icon:active{cursor:grabbing}
+.os-float[data-spatial-card]>.os-card-surface{position:relative;display:flex;flex-direction:column;flex:1;min-height:0;min-width:0;overflow:hidden}
+.os-caption svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;pointer-events:none}
+.os-caption-control svg{width:13px;height:13px;stroke-width:1.35}
+.os-caption-control{width:30px;margin-left:-4px;border-radius:50%;border:1px solid #ffffff10;padding:0;background:#ffffff06;color:var(--ui-text-2);cursor:pointer}
+.os-float:not([data-active]) .os-caption:not(:hover,:focus-within) .os-caption-control{opacity:.47}
+.os-caption-control:is(:hover,:focus-visible){color:var(--ui-text);background:var(--ui-control-hover,#ffffff18)}
+.os-caption-control:focus-visible{outline:1.5px solid var(--ui-accent,#a9c0ec);outline-offset:1px}
+.os-caption-control:active{opacity:.76}
+.os-caption-control[data-window-action=close]:is(:hover,:focus-visible){color:#fff;background:#c6495f}
+:is(#system-windows,.os-window-plane) .os-float[data-maximized=true] .os-window-grip{display:none}
+.os-window-grip{position:absolute;z-index:15;touch-action:none}
+.os-window-grip[data-edge=e],.os-window-grip[data-edge=w]{width:5px;top:10px;bottom:10px}
+.os-window-grip[data-edge=s],.os-window-grip[data-edge=n]{height:5px;left:10px;right:10px}
+.os-window-grip[data-edge^=s]{bottom:0}
+.os-window-grip[data-edge^=n]{top:0}
+.os-window-grip[data-edge$=e]{right:0}
+.os-window-grip[data-edge$=w]{left:0}
+.os-window-grip:is([data-edge=se],[data-edge=ne],[data-edge=sw],[data-edge=nw]){width:13px;height:13px}
+.os-window-grip[data-edge=se]{width:21px;height:21px;background:linear-gradient(135deg,transparent 30%,currentColor 32% 36%,transparent 38% 46%,currentColor 48% 52%,transparent 54%) center/13px 13px no-repeat;opacity:.45}
+.os-window-grip[data-edge=se]:hover{opacity:1}
+@media(prefers-reduced-motion:no-preference){
+ body:not(.reduce-motion) .os-caption-control{transition:background-color .14s,color .14s,opacity .14s}
+ body:not(.reduce-motion) .os-float:not([data-moving]){transition:box-shadow .16s,border-color .16s}
+}
+@media(prefers-reduced-motion:reduce){
+ .os-caption-control,.os-float{transition:none!important;animation:none!important}
+}
+body.reduce-motion .os-caption-control,body.reduce-motion .os-float{transition:none!important;animation:none!important}
+/* Shared editor surface. Leave image viewers and full-screen stages to their hosts. */
+body dialog:where(.contact-editor,[aria-labelledby],.os-window-frame):not([data-fullscreen],.image-viewer){
+ border-radius:var(--canvas-radius,var(--ui-radius,9px));
+ border-color:color-mix(in srgb,var(--ui-text,#fff) 22%,transparent);
+ box-shadow:var(--canvas-depth,0 8px 26px #05112824);
+ color:var(--ui-text,#f6f8ff)
+}
+body dialog:where(.contact-editor,[aria-labelledby],.os-window-frame) :where(input,textarea,button,select):focus-visible{
+ outline:1px solid color-mix(in srgb,var(--ui-accent,#acd4ff) 80%,transparent);outline-offset:2px
+}
+body dialog:where(.contact-editor,[aria-labelledby],.os-window-frame)::backdrop{background:rgb(8 14 26 / .32)}
