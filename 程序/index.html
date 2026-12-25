@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; form-action 'none'; base-uri 'none'">
+  <title>Aieyra OS</title>
+  <link rel="stylesheet" href="../中枢/库/ui-foundation.css">
+  <link rel="stylesheet" href="../中枢/库/identity.css">
+  <link rel="stylesheet" href="../中枢/库/station.css">
+  <link rel="stylesheet" href="./desktop.css">
+  <link rel="stylesheet" href="./settings.css">
+  <script type="module" src="./desktop.mjs"></script>
+</head>
+<body data-view="home">
+  <div id="desktop-background" aria-hidden="true"><div></div></div>
+  <header id="status-anchor" class="topbar">
+    <nav id="desktop-dock" aria-label="桌面导航"></nav>
+    <span class="window-caption" aria-hidden="true">Aieyra <b>OS</b> · 研发</span>
+    <span class="window-drag-space"></span>
+    <button id="model-display" class="station-action" type="button" aria-label="模型连接"></button>
+    <nav class="window-controls" aria-label="窗口"></nav>
+  </header>
+  <div id="workspace" class="workspace">
+    <button class="drawer-scrim" id="drawer-scrim" type="button" tabindex="-1" aria-label="收起会话菜单" hidden></button>
+    <aside id="home-inbox" aria-label="会话菜单" inert>
+      <div class="session-drawer-head">
+        <h2 id="drawer-title">会话</h2>
+        <div id="drawer-tabs" aria-label="会话菜单分类"></div>
+      </div>
+      <div id="drawer-content" class="drawer-content"></div>
+    </aside>
+    <main id="screen" aria-label="OS 首页">
+      <header id="conversation-heading" class="conversation-heading" hidden></header>
+      <div id="conversation" tabindex="0" aria-label="聊天记录">
+        <div id="conversation-content"></div>
+      </div>
+      <div id="chat-actions" class="chat-actions"></div>
+      <div id="bottom-bar">
+        <div id="chat-error" class="station-error" role="status" hidden></div>
+        <form id="composer" class="composer" aria-label="写消息">
+          <textarea id="message" class="station-input" aria-label="消息" placeholder="发消息" rows="1"></textarea>
+          <div id="composer-actions"></div>
+        </form>
+      </div>
+      <span class="sr-only" id="chat-announcement" role="status"></span>
+    </main>
+    <main id="onboarding" aria-label="设置" hidden></main>
+  </div>
+  <div id="startup-error" class="station-error" role="alert" hidden></div>
+</body>
+</html>

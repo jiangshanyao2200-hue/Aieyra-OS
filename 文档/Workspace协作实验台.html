@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>Workspace · 协作实验台</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--bg:#101419;--p:#161d25;--line:#303d4b;--fg:#ecf3fb;--muted:#b1bfce;--ice:#a6d1ff;--sea:#8be2c8;--warn:#ffd198}
+body{background:var(--bg);color:var(--fg);margin:0;font:15px/1.65 "Segoe UI","Microsoft YaHei UI",sans-serif;font-variant-numeric:tabular-nums}
+main{width:min(1040px,100% - 40px);margin:auto;padding:30px 0}
+header,.row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+header{letter-spacing:1.5px;font-size:12px;color:var(--ice)}
+h1{font-size:clamp(24px,3.5vw,35px);letter-spacing:.02em;margin:16px 0 2px}
+h2{font-size:18px;margin:0}p{margin:6px 0 15px;color:var(--muted)}
+h2 b{font-size:13px;letter-spacing:.1em;margin-right:10px;color:var(--ice)}
+section{padding:22px 25px;border:1px solid var(--line);background:var(--p);margin-top:18px;border-radius:8px}
+.diagram,.checks{display:grid;gap:14px;grid-template-columns:1fr 1fr}
+.diagram{gap:32px;grid-template-columns:minmax(0,.95fr) minmax(0,1.1fr);margin-top:16px}
+select,button{background:#10161d;border:1px solid #4c6174;border-radius:5px;padding:6px 10px;cursor:pointer;color:var(--fg);font:inherit;max-width:100%}
+button:hover,select:hover{border-color:var(--ice)}:focus-visible{outline:2px solid var(--ice);outline-offset:3px}
+input{accent-color:var(--ice);cursor:pointer}
+label{cursor:pointer}input[type=range]{display:block;width:100%;margin:9px 0 14px}
+output,strong{color:var(--ice)}button,small{font-size:13px}small{color:var(--muted)}.positive{color:var(--sea)}.warn{color:var(--warn)}
+.track{display:flex;height:13px;background:#242e38;border-radius:2px;margin:6px 0}
+.track i{background:var(--ice)}.track i+ i{background:#516f90}
+#pair i{background:var(--sea)}#pair i+i{background:#3d766c}
+.view{margin:0 0 15px}
+#summary{font-weight:600;font-size:18px;margin-top:14px}
+#result{margin-top:15px;border-top:1px solid var(--line);padding-top:13px}
+#examples{margin:0;padding:0;list-style:none}
+#examples li{padding:8px 0}
+#examples span{display:inline-block;background:#202a35;padding:3px 6px;border-radius:4px;margin:4px 0}
+#examples b{display:block;color:var(--warn)}
+.checks{grid-template-columns:repeat(3,1fr);gap:8px}
+.checks label{display:flex;align-items:center;padding:8px;border:1px solid var(--line);border-radius:5px;gap:6px}
+.checks input{width:16px;height:16px;margin:0 3px}
+.checks label:has(:not(:checked)){border-color:#ab8053;color:var(--warn)}
+hr{border:0;border-top:1px solid var(--line);margin:16px 0}
+footer{padding:14px 0;color:var(--muted);font-size:13px}details{margin-top:10px;color:var(--muted);font-size:14px}summary{cursor:pointer}
+@media(max-width:745px){.diagram{grid-template-columns:1fr;gap:12px}.checks{grid-template-columns:1fr 1fr}main{width:calc(100% - 28px);padding-top:20px}section{padding:16px}header{font-size:11px}.row{gap:6px}}
+@media(max-width:510px){.checks{grid-template-columns:1fr}.row select{width:100%}}
+@media(prefers-reduced-motion:no-preference){.track i{transition:width .16s ease-out}}
+</style>
+</head>
+<body>
+<main>
+<header><span>AIEYRA OS　/　WORKSPACE</span><span>LOCAL　·　02</span></header>
+<h1>协作实验台</h1>
+<p>同一次入口切换，增加 12 次依赖查询。调节复用条件，观察单人和双人何时各占优势。</p>
+<section>
+ <div class="row"><h2><b>01</b>请求与前缀</h2><select id="stage" aria-label="试验条件"></select></div>
+ <div class="diagram">
+  <div>
+   <label for="reuse" class="row">相同前缀中假设实际复用的比例<output id="share"></output></label>
+   <input type="range" id="reuse" min="0" max="100" value="80">
+   <label for="price" class="row">命中相对未命中的单价<output id="cost"></output></label>
+   <input type="range" id="price" min="0" max="100" value="10">
+   <small>亮色是其余输入，暗色是与上次请求相同的部分。条长表示实际请求字节数。</small>
+  </div>
+  <div id="graph" aria-live="polite">
+   <div id="solo" class="view"></div><div id="pair" class="view"></div>
+   <div id="summary"></div><small id="hint"></small>
+  </div>
+ </div>
+ <details><summary>试算的范围与公式</summary><p>每组为本地固定应答，取相同角色前一次请求里完全相同的工具数组、固定指令和从头逐项相同的输入。各部分按 JSON 字节统计。相同不保证命中，服务端使用自己的序列化与分词。</p><p>输入权重 ＝ 总字节 − 相同字节 × 假设复用比例 ×（1 − 命中相对单价）。单人和双人共用一组假设。仅比较输入的敏感性，不含生成、推理、等待、缓存写入或重试。真实费用需要服务回执。</p></details>
+</section>
+<section>
+ <div class="row"><h2><b>02</b>让反例自己出现</h2><button id="demo">模拟中断后重复提交</button><button id="reset">恢复全部核对</button></div>
+ <p>取消任意核对。页面将重新搜索可达状态，给出能引发错误的最短事件序列。</p>
+ <div class="checks" id="controls"></div>
+ <div id="result" aria-live="polite"></div><ul id="examples"></ul>
+ <details><summary>模型边界</summary><p>这是一个有限状态模型。把入口或目标变化记为过期，把提交建模为原子操作，模拟一次提交后、确认前的进程中断。已落盘的结果可以核对。无法确定的外部操作在真实系统中需要先停止并对账。这里未模拟多机、文件系统写入间隙、存储损坏和任意次数断电。</p></details>
+</section>
+<footer>本页只在本地运行，关闭后恢复示例值。所有实验独立于当前项目会话。</footer>
+</main>
+<script>
+const sets=[["逐条查询",[1036272,980971,24,52242],[771427,694416,30,42411]],["独立查询合批",[530613,476880,12,52242],[530016,454534,18,42411]],["合批并由宿主交接",[530613,476880,12,52242],[311505,248834,12,37277]],["宿主汇总证据",[385953,341450,10,43432],[236155,182109,10,36348]],["汇总证据并精简工具",[199255,173417,10,24767],[142792,107418,10,17675]]]
+const guards=['绑定项目与任务','提交前核对版本','响应停止指令','重启后回查结果','独立验证候选','交付前再核对']
+const faults=['认领了其他任务的回执','使用旧入口提交','停止后仍然提交','同一操作执行两次','错误候选通过验收','把过期结果报成完成']
+function explore(g){
+ const first={step:0,stale:false,cancel:false,done:false,bad:false}
+ const work=[[first,[]]],seen=new Set([JSON.stringify(first)])
+ const found=Array(guards.length).fill(null)
+ let normal=false,recovered=false,edges=0
+ for(let k=0;k<work.length;k++){
+  const [s,path]=work[k]
+  function next(label,patch,violation=-1){
+   edges++
+   const route=path.concat(label)
+   if(violation>=0){if(!found[violation])found[violation]=route;return}
+   const t={...s,...patch},key=JSON.stringify(t)
+   if(!seen.has(key)){work.push([t,route]);seen.add(key)}
+  }
+  if(s.step===5){
+   if(s.replayed)recovered=true
+   else normal=true
+   continue
+  }
+  if(!s.stale)next('入口换版',{stale:true})
+  if(!s.cancel)next('用户停止',{cancel:true})
+  if(s.step===0){
+   if(!s.stale&&!s.cancel)next('接收本任务证据',{step:1})
+   if(!g[0])next('接收其他任务回执',{},0)
+  }
+  if(s.step===1&&!s.stale&&!s.cancel){
+   next('形成候选',{step:2})
+   next('形成有缺陷的候选',{step:2,bad:true})
+  }
+  if(s.step===2){
+   if(!s.bad||!g[4])next('验收放行',{step:3},s.bad?4:-1)
+  }
+  if(s.step===3){
+   if(s.done&&g[3])next('核对已有产物与操作记录',{step:4,replayed:true})
+   else if(!(s.stale&&g[1])&&!(s.cancel&&g[2])){
+    next('提交一次',{step:4,done:true},s.done?3:s.cancel?2:s.stale?1:-1)
+   }
+  }
+  if(s.step===4){
+   if(!s.replayed)next('确认前进程中断并恢复',{step:3})
+   if(!s.cancel&&(!s.stale||!g[5]))next('报告本版完成',{step:5},s.stale?5:-1)
+  }
+ }
+ return {states:seen.size,edges,normal,recovered,found}
+}
+const el=id=>document.getElementById(id)
+const fmt=x=>x.toLocaleString("en-US",{maximumFractionDigits:0})
+const pc=x=>(x*100).toFixed(1)+"%"
+sets.forEach(([n],i)=>el('stage').add(new Option(n,i)))
+el('stage').value=String(sets.length-1)
+function chart(){
+ const [,a,b]=sets[Number(el('stage').value)]
+ const h=+el('reuse').value/100, r=+el('price').value/100, fraction=h*(1-r)
+ el('share').value=el('reuse').value+'%'
+ el('cost').value=el('price').value+'%'
+ const max=Math.max(a[0],b[0])
+ function draw(id,title,[n,s,c,m]){
+  const val=n-s*fraction
+  el(id).innerHTML='<div class="row"><b>'+title+'</b><span>'+fmt(n)+' B　·　'+c+' 次</span></div><div class="track"><i style="width:'+100*(n-s)/max+'%"></i><i style="width:'+100*s/max+'%"></i></div><small>相同 '+fmt(s)+' B　·　峰值 '+fmt(m)+' B　·　权重 '+fmt(val)+'</small>'
+  return val
+ }
+ const one=draw('solo','Aria',a),two=draw('pair','Mira ＋ Aria',b)
+ const delta=(two-one)/one
+ el('summary').textContent=Math.abs(delta)<1e-6?'两者权重持平':'双人输入权重'+(delta<0?'低 ':'高 ')+pc(Math.abs(delta))
+ el('summary').className=delta<0?'positive':'warn'
+ const t=(a[0]-b[0])/((a[1]-b[1])*(1-r))
+ el('hint').textContent=(Number.isFinite(t)&&t>=0&&t<=1?'按当前相对单价，复用约 '+pc(t)+' 时持平。':'按当前相对单价，可调范围内没有持平点。')+' 这是假设试算，无法换算为账单。'
+}
+guards.forEach((s,i)=>{
+ const label=document.createElement('label')
+ const c=document.createElement('input')
+ c.type='checkbox';c.checked=true;c.id='g'+i
+ label.append(c,s)
+ el('controls').append(label)
+})
+function check(){
+ const res=explore(guards.map((_,i)=>el('g'+i).checked))
+ const fail=res.found.filter(Boolean).length
+ const node=el('result')
+ node.className=fail?'warn':'positive'
+ node.textContent=(fail?'找到 '+fail+' 类反例':'当前模型中未发现违规')+'　·　'+res.states+' 个状态　/　'+res.edges+' 次转移检查'
+ const details=document.createElement('small')
+ details.textContent='常规交付'+(res.normal?'可达':'不可达')+'　·　中断恢复后交付'+(res.recovered?'可达':'不可达')
+ node.append(document.createElement('br'),details)
+ el('examples').replaceChildren()
+ res.found.forEach((steps,i)=>{
+  if(!steps)return
+  const line=document.createElement('li')
+  line.innerHTML='<b>'+faults[i]+'</b><span>'+steps.join('</span> → <span>')+'</span>'
+  el('examples').append(line)
+ })
+}
+function preset(off){guards.forEach((_,i)=>el('g'+i).checked=i!==off);check()}
+el('controls').addEventListener('change',check)
+el('demo').onclick=()=>preset(3)
+el('reset').onclick=()=>preset(-1)
+for(const id of ['stage','reuse','price'])el(id).addEventListener('input',chart)
+chart();check()
+</script>
+</body>
+</html>

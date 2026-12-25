@@ -30,9 +30,6 @@ func TestOfficialBrowserUpgradePreRecovery104Bindings(t *testing.T) {
 func verifyFrozenBrowserUpgrade(t *testing.T, fixture, version, expectedSHA string) {
 	t.Helper()
 	raw, err := os.ReadFile(fixture)
-	if os.IsNotExist(err) {
-		t.Skip("Historical package snapshot excluded from the public source distribution")
-	}
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -39,9 +39,6 @@ func TestFixedRoleRetainsPreviousOfficialPromptPackage(t *testing.T) {
 				t.Fatal(err)
 			}
 			fixture, err := os.ReadFile("testdata/official-agents-pre87.json")
-			if os.IsNotExist(err) {
-				t.Skip("Historical package snapshot excluded from the public source distribution")
-			}
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -1,5 +1,1166 @@
 {
-  "schema": "aieyra.component/1",
-  "components": [],
-  "categories": []
+  "schema": "aieyra.ui.library/1",
+  "updated_at": "2026-12-19",
+  "categories": [
+    {
+      "id": "tokens",
+      "label": "设计令牌与材质"
+    },
+    {
+      "id": "controls",
+      "label": "基础交互控件"
+    },
+    {
+      "id": "containers",
+      "label": "浮层与容器"
+    },
+    {
+      "id": "identity",
+      "label": "身份、光圈与动效"
+    },
+    {
+      "id": "feedback",
+      "label": "运行免疫与反馈"
+    },
+    {
+      "id": "motion",
+      "label": "动效与过渡"
+    }
+  ],
+  "components": [
+    {
+      "id": "token.glass",
+      "name": "清凉玻璃材质令牌",
+      "category": "tokens",
+      "source": "核心/OS/Theme/official/default/ui-foundation.css",
+      "exports": [
+        "--glass-surface",
+        "--glass-filter",
+        "--glass-edge",
+        "--glass-shadow",
+        "--ui-topbar-surface"
+      ],
+      "states": [
+        "default"
+      ],
+      "consumers": [
+        "中枢/AIDEBUG/map.css",
+        "核心/OS/Client/Desktop/ui/app-shell.css",
+        "核心/OS/Client/Desktop/ui/ask-user.css",
+        "核心/OS/Client/Desktop/ui/contacts.css",
+        "核心/OS/Client/Desktop/ui/desktop-shell.css",
+        "核心/OS/Client/Desktop/ui/extension-overflow.css",
+        "核心/OS/Client/Desktop/ui/folded-overlay.css",
+        "核心/OS/Client/Desktop/ui/forms.css",
+        "核心/OS/Client/Desktop/ui/groups.css",
+        "核心/OS/Client/Desktop/ui/image-gallery.css",
+        "核心/OS/Client/Desktop/ui/layered-chat.css",
+        "核心/OS/Client/Desktop/ui/module-shell.css",
+        "核心/OS/Client/Desktop/ui/program-agents.css",
+        "核心/OS/Client/Desktop/ui/program-menu.css",
+        "核心/OS/Client/Desktop/ui/settings.css",
+        "核心/OS/Client/Desktop/ui/subconscious.css",
+        "核心/OS/Client/Desktop/ui/surface-menu.css",
+        "核心/OS/Client/Desktop/ui/surface-menu.mjs",
+        "核心/OS/Client/Desktop/ui/system.css",
+        "核心/OS/Client/Desktop/ui/theme-library.css",
+        "核心/OS/Client/Desktop/ui/tool-tray.css",
+        "核心/OS/Client/Desktop/ui/ui-foundation.css",
+        "核心/OS/Client/Desktop/ui/ui-system.css",
+        "核心/OS/Client/Desktop/ui/work-surface.css",
+        "核心/OS/Program/contacts/contacts.css"
+      ],
+      "reuse_rule": "所有浮层、卡片与弹窗优先引用 --glass-* / --ui-topbar-* 令牌；自定义壁纸模式下，中枢（#hub-view）与 Link（#canvas）必须透明透出同源壁纸与非首页遮罩，保证与顶栏配色完全一致，禁止再叠死深蓝/色块底板。",
+      "missing_states": []
+    },
+    {
+      "id": "token.motion",
+      "name": "统一动效曲线与 WAAPI 引擎",
+      "category": "motion",
+      "source": "核心/OS/Client/Desktop/ui/motion.mjs",
+      "exports": [
+        "animateUI",
+        "cancelMotion",
+        "motionAllowed",
+        "moveWorkspace"
+      ],
+      "states": [
+        "enter",
+        "leave",
+        "fast",
+        "reduced-motion",
+        "hidden-paused"
+      ],
+      "consumers": [
+        "核心/OS/Client/Desktop/ui/ask-user.mjs",
+        "核心/OS/Client/Desktop/ui/brief-projection.mjs",
+        "核心/OS/Client/Desktop/ui/chat-column.mjs",
+        "核心/OS/Client/Desktop/ui/chat-reading.mjs",
+        "核心/OS/Client/Desktop/ui/companion.mjs",
+        "核心/OS/Client/Desktop/ui/composer-mention.mjs",
+        "核心/OS/Client/Desktop/ui/copy-gesture.mjs",
+        "核心/OS/Client/Desktop/ui/current-work.mjs",
+        "核心/OS/Client/Desktop/ui/folded-overlay.mjs",
+        "核心/OS/Client/Desktop/ui/glass-select.mjs",
+        "核心/OS/Client/Desktop/ui/history.mjs",
+        "核心/OS/Client/Desktop/ui/image-gallery.mjs",
+        "核心/OS/Client/Desktop/ui/paste-blocks.mjs",
+        "核心/OS/Client/Desktop/ui/presence.mjs",
+        "核心/OS/Client/Desktop/ui/scroll-edges.mjs",
+        "核心/OS/Client/Desktop/ui/session-status.mjs",
+        "核心/OS/Client/Desktop/ui/stage-tools.mjs",
+        "核心/OS/Client/Desktop/ui/stage.mjs",
+        "核心/OS/Client/Desktop/ui/surface-menu.mjs",
+        "核心/OS/Client/Desktop/ui/system-notices.mjs",
+        "核心/OS/Client/Desktop/ui/thought-view.mjs",
+        "核心/OS/Client/Desktop/ui/tooltip-window.mjs",
+        "核心/OS/Client/Desktop/ui/tooltip.mjs",
+        "核心/OS/Client/Desktop/ui/typewriter.mjs",
+        "核心/OS/Client/Desktop/ui/work-surface.mjs",
+        "核心/OS/Client/Desktop/ui/workspace-slide.mjs",
+        "核心/OS/Program/contacts/contacts.mjs",
+        "核心/OS/Program/settings/look.mjs"
+      ],
+      "reuse_rule": "JS 驱动动画统一通过 animateUI 发出，自动遵守减少动效与窗口可见性暂停。",
+      "missing_states": []
+    },
+    {
+      "id": "token.severity",
+      "name": "免疫七色严重度色谱",
+      "category": "tokens",
+      "source": "核心/OS/Client/Desktop/ui/runtime-immune.mjs",
+      "exports": [
+        "IMMUNE_SEVERITY",
+        "classifyNotice",
+        "humanizeNotice"
+      ],
+      "states": [
+        "info",
+        "notice",
+        "advisory",
+        "warning",
+        "error",
+        "critical",
+        "fatal"
+      ],
+      "consumers": [
+        "核心/OS/Client/Desktop/ui/system-notices.mjs"
+      ],
+      "reuse_rule": "任何面向用户的运行区健康与异常色标必须复用七色严重度表，禁止随意自造告警色。",
+      "missing_states": []
+    },
+    {
+      "id": "ctrl.capsule-button",
+      "name": "内容操作按钮",
+      "category": "controls",
+      "source": "核心/OS/Theme/official/default/ui-foundation.css",
+      "exports": [
+        ".ui-outline"
+      ],
+      "states": [
+        "default",
+        "hover",
+        "active",
+        "focus-visible",
+        "disabled"
+      ],
+      "consumers": [
+        "核心/OS/Client/Desktop/ui/ask-user.mjs",
+        "核心/OS/Client/Desktop/ui/chat-column.mjs",
+        "核心/OS/Client/Desktop/ui/history-pages.mjs",
+        "核心/OS/Client/Desktop/ui/history-search.mjs",
+        "核心/OS/Client/Desktop/ui/index.html",
+        "核心/OS/Client/Desktop/ui/interaction.mjs",
+        "核心/OS/Client/Desktop/ui/paste-blocks.mjs",
+        "核心/OS/Client/Desktop/ui/program-image-jobs.mjs",
+        "核心/OS/Client/Desktop/ui/request-records.mjs",
+        "核心/OS/Client/Desktop/ui/send-recovery.mjs",
+        "核心/OS/Client/Desktop/ui/theme-library.mjs"
+      ],
+      "reuse_rule": "每组操作最多一个白色主按钮，次操作使用玻璃描边。轮廓沿用 --ui-radius-control，默认 5 像素，保留按压反馈。",
+      "missing_states": []
+    },
+    {
+      "id": "ctrl.round-icon",
+      "name": "圆形图标按钮",
+      "category": "controls",
+      "source": "核心/OS/Theme/official/default/ui-foundation.css",
+      "exports": [
+        ".ui-icon-button"
+      ],
+      "states": [
+        "default",
+        "hover",
+        "active",
+        "focus-visible",
+        "disabled"
+      ],
+      "consumers": [
+        "核心/OS/Client/Desktop/ui/agent-history-page.mjs",
+        "核心/OS/Client/Desktop/ui/companion.mjs",
+        "核心/OS/Client/Desktop/ui/groups.mjs",
+        "核心/OS/Client/Desktop/ui/image-viewer.mjs",
+        "核心/OS/Client/Desktop/ui/index.html",
+        "核心/OS/Client/Desktop/ui/interaction.mjs",
+        "核心/OS/Client/Desktop/ui/layered-chat.mjs",
+        "核心/OS/Client/Desktop/ui/report-surface.mjs",
+        "核心/OS/Client/Desktop/ui/surface-menu.mjs",
+        "核心/OS/Client/Desktop/ui/system-notices.mjs",
+        "核心/OS/Program/contacts/contacts.mjs"
+      ],
+      "reuse_rule": "所有关闭、搜索、翻页、缩放与顶栏小图标复用 32px 正圆按钮与居中 SVG 图标。",
+      "missing_states": []
+    },
+    {
+      "id": "ctrl.tabs",
+      "name": "标签页签",
+      "category": "controls",
+      "source": "核心/OS/Client/Desktop/ui/interaction.mjs",
+      "exports": [
+        "tabKeyboard"
+      ],
+      "states": [
+        "keyboard-focus",
+        "selected"
+      ],
+      "consumers": [
+        "核心/OS/Client/Desktop/ui/prompts.mjs",
+        "核心/OS/Client/Desktop/ui/theme-library.mjs",
+        "核心/OS/Program/contacts/contacts.mjs",
+        "核心/OS/Program/settings/look.mjs",
+        "核心/OS/Program/settings/settings-controller.mjs"
+      ],
+      "reuse_rule": "标签导航复用 tabKeyboard。选中底色与悬停共用控件圆角，脏标识由调用方维护。",
+      "missing_states": []
+    },
+    {
+      "id": "ctrl.glass-select",
+      "name": "玻璃下拉选择（无框/全框变体）",
+      "category": "controls",
+      "source": "核心/OS/Client/Desktop/ui/glass-select.mjs",
+      "exports": [
+        "setupGlassSelects"
+      ],
+      "states": [
+        "default",
+        "hover",
+        "focus-visible",
+        "expanded",
+        "disabled",
+        "selected",
+        "active",
+        "busy"
+      ],
+      "consumers": [
+        "核心/OS/Program/contacts/contacts.mjs",
+        "核心/OS/Program/os/app.mjs",
+        "核心/OS/Program/settings/settings-controller.mjs"
+      ],
+      "reuse_rule": "普通下拉保留无框样式。模型与服务商使用各自的全框样式。将请求状态写到原生 select 的 aria-busy。",
+      "missing_states": []
+    },
+    {
+      "id": "ctrl.switch",
+      "name": "胶囊滑动开关",
+      "category": "controls",
+      "source": "核心/OS/Theme/official/default/ui-foundation.css",
+      "exports": [
+        ".template-toggle",
+        ".key-switch"
+      ],
+      "states": [
+        "unchecked",
+        "checked",
+        "hover",
+        "active",
+        "focus-visible",
+        "disabled",
+        "reduced-motion"
+      ],
+      "consumers": [
+        "核心/OS/Client/Desktop/ui/connection.mjs",
+        "核心/OS/Client/Desktop/ui/model-ui.mjs"
+      ],
+      "reuse_rule": "布尔开关优先复用 .template-toggle / .key-switch 轨道与弹性拇指过渡。",
+      "missing_states": []
+    },
+    {
+      "id": "ctrl.range",
+      "name": "精密磁吸滑条",
+      "category": "controls",
+      "source": "核心/OS/Client/Desktop/ui/tidy-range.mjs",
+      "exports": [
+        "bindTidyRange"
+      ],
+      "states": [
+        "default",
+        "recommended",
+        "disabled"
+      ],
+      "consumers": [
+        "核心/OS/Client/Desktop/ui/chat-layout.mjs",
+        "核心/OS/Client/Desktop/ui/connection.mjs",
+        "核心/OS/Client/Desktop/ui/profile-media.mjs"
+      ],
+      "reuse_rule": "连续参数复用磁吸逻辑。禁用原始滑条时，精确数字框同步停用。",
+      "missing_states": []
+    },
+    {
+      "id": "ctrl.color-picker",
+      "name": "玻璃取色器",
+      "category": "controls",
+      "source": "核心/OS/Client/Desktop/ui/glass-color.mjs",
+      "exports": [
+        "colorField",
+        "validHex"
+      ],
+      "states": [
+        "default",
+        "open",
+        "invalid-hex",
+        "focus-visible",
+        "disabled"
+      ],
+      "consumers": [
+        "核心/OS/Program/settings/look.mjs"
+      ],
+      "reuse_rule": "统一使用 colorField。可传 disabled，后续通过返回按钮的 disabled 更新。",
+      "missing_states": []
+    },
+    {
+      "id": "ctrl.pagination",
+      "name": "滑动窗口分页条",
+      "category": "controls",
+      "source": "中枢/UI/pagination.mjs",
+      "exports": [
+        "PAGE_WINDOW",
+        "pageNumbers",
+        "bindPageNumbers"
+      ],
+      "states": [
+        "empty",
+        "numbered",
+        "busy",
+        "current",
+        "focus-visible"
+      ],
+      "consumers": [
+        "核心/OS/Client/Desktop/ui/history-pages.mjs",
+        "核心/OS/Client/Desktop/ui/request-records.mjs",
+        "核心/OS/Client/Desktop/ui/theme-library.mjs"
+      ],
+      "reuse_rule": "统一至多 10 个连续号码、选中态和忙态，保留仍存在的节点与焦点；各入口拥有本身的查询和选页。",
+      "missing_states": []
+    },
+    {
+      "id": "box.dialog",
+      "name": "模态玻璃弹窗",
+      "category": "containers",
+      "source": "核心/OS/Client/Desktop/ui/interaction.mjs",
+      "exports": [
+        "bindDialog"
+      ],
+      "states": [
+        "open",
+        "close",
+        "escape",
+        "return-focus"
+      ],
+      "consumers": [
+        "核心/OS/Client/Desktop/ui/attachments.mjs",
+        "核心/OS/Client/Desktop/ui/history-selection.mjs",
+        "核心/OS/Client/Desktop/ui/model-editor.mjs",
+        "核心/OS/Client/Desktop/ui/model-ui.mjs",
+        "核心/OS/Client/Desktop/ui/session-status.mjs",
+        "核心/OS/Client/Desktop/ui/theme-library.mjs"
+      ],
+      "reuse_rule": "所有模态窗口统一用原生 <dialog class='ui-dialog'> + bindDialog，保障 Esc 回焦与 IME 安全。",
+      "missing_states": []
+    },
+    {
+      "id": "box.menu",
+      "name": "顶层锚定菜单",
+      "category": "containers",
+      "source": "核心/OS/Client/Desktop/ui/interaction.mjs",
+      "exports": [
+        "positionMenu",
+        "positionTopbarMenu",
+        "bindMenuKeys"
+      ],
+      "states": [
+        "keyboard-focus",
+        "open",
+        "escape"
+      ],
+      "consumers": [
+        "核心/OS/Client/Desktop/ui/glass-color.mjs",
+        "核心/OS/Client/Desktop/ui/groups.mjs",
+        "核心/OS/Client/Desktop/ui/media-options.mjs",
+        "核心/OS/Client/Desktop/ui/session-status.mjs",
+        "核心/OS/Client/Desktop/ui/system-notices.mjs",
+        "核心/OS/Program/contacts/contacts.mjs"
+      ],
+      "reuse_rule": "下拉与右键菜单统一使用 Popover API 与 positionMenu/positionTopbarMenu，禁止手算溢出坐标。",
+      "missing_states": []
+    },
+    {
+      "id": "box.native-tip",
+      "name": "原生悬停预览与信息卡",
+      "category": "containers",
+      "source": "核心/OS/Client/Desktop/ui/tooltip.mjs",
+      "exports": [
+        "setPreviewTooltip",
+        "setTooltipRows",
+        "setModelTooltip",
+        "setupTooltips"
+      ],
+      "states": [
+        "hover-delay",
+        "visible",
+        "pointer-grace",
+        "dismiss",
+        "retired-anchor",
+        "paired-recipient"
+      ],
+      "consumers": [
+        "核心/OS/Client/Desktop/renderer/tips.mjs",
+        "核心/OS/Client/Desktop/ui/model-ui.mjs",
+        "核心/OS/Client/Desktop/ui/module-preview.mjs",
+        "核心/OS/Client/Desktop/ui/session-status.mjs",
+        "核心/OS/Client/Desktop/ui/surface-menu.mjs",
+        "核心/OS/Program/contacts/contacts.mjs"
+      ],
+      "reuse_rule": "跨原生视图沿用同一提示窗。多项指标用 setTooltipRows 分行对齐。普通文案保留自然语序。 收件人浮在操作按钮之上时，预留两者的高度。失效目标不保留淡出动画。",
+      "missing_states": []
+    },
+    {
+      "id": "box.confirm",
+      "name": "轻量确认弹窗",
+      "category": "containers",
+      "source": "核心/OS/Program/contacts/contacts.mjs",
+      "exports": [
+        "confirmDialog"
+      ],
+      "states": [
+        "open",
+        "danger",
+        "cancel-focused",
+        "reduced-motion"
+      ],
+      "consumers": [
+        "核心/OS/Program/contacts/contacts.mjs"
+      ],
+      "reuse_rule": "危险操作复用 confirmDialog。默认焦点在取消按钮上。",
+      "missing_states": []
+    },
+    {
+      "id": "id.role-ring",
+      "name": "统一角色头像光圈（6 效全集）",
+      "category": "identity",
+      "source": "中枢/UI/role-identity.mjs",
+      "exports": [
+        "createRoleRing",
+        "paintRoleRing",
+        "CONTACT_EFFECT_FIELDS",
+        "normalizeContactEffects",
+        "applyContactEffects"
+      ],
+      "states": [
+        "idle",
+        "thinking",
+        "waiting",
+        "tool",
+        "reduced-motion",
+        "hidden-paused"
+      ],
+      "consumers": [
+        "核心/OS/Client/Desktop/ui/chat-column.mjs",
+        "核心/OS/Client/Desktop/ui/conversation.mjs",
+        "核心/OS/Client/Desktop/ui/dock-agents.mjs",
+        "核心/OS/Client/Desktop/ui/folded-overlay.mjs",
+        "核心/OS/Client/Desktop/ui/groups.mjs",
+        "核心/OS/Client/Desktop/ui/history-search.mjs",
+        "核心/OS/Client/Desktop/ui/history.mjs",
+        "核心/OS/Client/Desktop/ui/layered-chat.mjs",
+        "核心/OS/Client/Desktop/ui/program-agent-overlay.mjs",
+        "核心/OS/Client/Desktop/ui/stage.mjs",
+        "核心/OS/Client/Desktop/ui/theme-library.mjs",
+        "核心/OS/Client/Desktop/ui/work-surface.mjs",
+        "核心/OS/Program/contacts/contacts.mjs",
+        "核心/OS/Program/settings/look.mjs"
+      ],
+      "reuse_rule": "全 OS 任意角色光圈与 6 项动效覆盖必须经由 中枢/UI/role-identity.mjs 渲染。",
+      "missing_states": []
+    },
+    {
+      "id": "id.empty-chat",
+      "name": "空会话底部身份呈现",
+      "category": "identity",
+      "source": "中枢/UI/role-identity.mjs",
+      "exports": [
+        "createEmptyChatIdentity"
+      ],
+      "states": [
+        "empty",
+        "hidden"
+      ],
+      "consumers": [
+        "核心/OS/Client/Desktop/ui/conversation.mjs",
+        "核心/OS/Client/Desktop/ui/program-agent-overlay.mjs"
+      ],
+      "reuse_rule": "新建/空会话底部身份展示复用 createEmptyChatIdentity，保持与 Eyra 一致视觉。",
+      "missing_states": []
+    },
+    {
+      "id": "id.thought-view",
+      "name": "思维涌现流组件",
+      "category": "identity",
+      "source": "核心/OS/Client/Desktop/ui/thought-view.mjs",
+      "exports": [
+        "createThoughtView"
+      ],
+      "states": [
+        "idle-shimmer",
+        "streaming",
+        "flow",
+        "fade",
+        "register",
+        "unfold",
+        "reveal"
+      ],
+      "consumers": [
+        "核心/OS/Client/Desktop/ui/chat-column.mjs",
+        "核心/OS/Client/Desktop/ui/companion.mjs",
+        "核心/OS/Client/Desktop/ui/folded-overlay.mjs",
+        "核心/OS/Client/Desktop/ui/work-transcript.mjs",
+        "核心/OS/Program/contacts/contacts.mjs",
+        "核心/OS/Program/settings/look.mjs"
+      ],
+      "reuse_rule": "实时思考展示与动效预览统一复用 createThoughtView，确保预览与真实对话一致。",
+      "missing_states": []
+    },
+    {
+      "id": "id.image-crop",
+      "name": "头像与背景裁切器",
+      "category": "identity",
+      "source": "中枢/UI/image-crop.mjs",
+      "exports": [
+        "cropAvatarFile",
+        "cropImage",
+        "cropBounds"
+      ],
+      "states": [
+        "drag",
+        "zoom",
+        "keyboard",
+        "cancel",
+        "confirm"
+      ],
+      "consumers": [
+        "核心/OS/Client/Desktop/ui/groups.mjs",
+        "核心/OS/Client/Desktop/ui/profile-media.mjs",
+        "核心/OS/Program/contacts/contacts.mjs"
+      ],
+      "reuse_rule": "所有头像与背景裁切直接调用 中枢/UI/image-crop.mjs，不重复实现画布裁切。",
+      "missing_states": []
+    },
+    {
+      "id": "fb.immune-notices",
+      "name": "运行区七色系统信息通知中心",
+      "category": "feedback",
+      "source": "核心/OS/Client/Desktop/ui/system-notices.mjs",
+      "exports": [
+        "setupSystemNotices",
+        "redactNoticeText"
+      ],
+      "states": [
+        "severity-1-to-7",
+        "hover-detail",
+        "unread",
+        "read",
+        "leaving"
+      ],
+      "consumers": [
+        "核心/OS/Client/Desktop/ui/chat-column.mjs",
+        "核心/OS/Client/Desktop/ui/chat-status.mjs",
+        "核心/OS/Client/Desktop/ui/companion.mjs",
+        "核心/OS/Client/Desktop/ui/feedback.mjs",
+        "核心/OS/Client/Desktop/ui/reports.mjs"
+      ],
+      "reuse_rule": "所有系统级报错经由运行区免疫通道进入右上角七色铃铛，用一句话人话 + 悬停详情呈现。",
+      "missing_states": []
+    },
+    {
+      "id": "fb.toast",
+      "name": "顶部轻提示胶囊",
+      "category": "feedback",
+      "source": "核心/OS/Client/Desktop/ui/reports.mjs",
+      "exports": [
+        "setupReports"
+      ],
+      "states": [
+        "enter",
+        "hover-hold",
+        "selection-hold",
+        "away"
+      ],
+      "consumers": [
+        "核心/OS/Client/Desktop/ui/companion.mjs",
+        "核心/OS/Client/Desktop/ui/report-surface.mjs"
+      ],
+      "reuse_rule": "短时通知复用 reports 的队列和交互停留，不用它代替持久通知列表。",
+      "missing_states": []
+    },
+    {
+      "id": "fb.inline-feedback",
+      "name": "表单行内友好反馈条",
+      "category": "feedback",
+      "source": "核心/OS/Client/Desktop/ui/feedback.mjs",
+      "exports": [
+        "feedbackSummary",
+        "feedbackContent",
+        "setFeedback",
+        "reportSystemError"
+      ],
+      "states": [
+        "summary",
+        "details-expanded"
+      ],
+      "consumers": [
+        "核心/OS/Client/Desktop/ui/account.mjs",
+        "核心/OS/Client/Desktop/ui/app-shell.mjs",
+        "核心/OS/Client/Desktop/ui/connection.mjs",
+        "核心/OS/Client/Desktop/ui/conversation.mjs",
+        "核心/OS/Client/Desktop/ui/prompts.mjs",
+        "核心/OS/Client/Desktop/ui/providers-page.mjs",
+        "核心/OS/Client/Desktop/ui/reports.mjs",
+        "核心/OS/Client/Desktop/ui/request-records.mjs",
+        "核心/OS/Program/settings/look.mjs",
+        "核心/OS/Program/settings/settings-controller.mjs"
+      ],
+      "reuse_rule": "局部状态/错误摘要统一走 feedbackSummary 转为自然人话。",
+      "missing_states": []
+    },
+    {
+      "id": "motion.hover-glide",
+      "name": "菜单悬停滑行",
+      "category": "motion",
+      "source": "核心/OS/Client/Desktop/ui/glide.mjs",
+      "exports": [
+        "hoverGlide"
+      ],
+      "states": [
+        "hover",
+        "leave",
+        "focus-visible",
+        "reduced-motion"
+      ],
+      "reuse_rule": "相邻控件共用滑动高亮。关闭动效时直接定位，不改变焦点和选中语义。",
+      "consumers": [
+        "核心/OS/Client/Desktop/ui/composer-mention.mjs",
+        "核心/OS/Client/Desktop/ui/groups.mjs",
+        "核心/OS/Client/Desktop/ui/image-gallery.mjs",
+        "核心/OS/Program/contacts/contacts.mjs"
+      ],
+      "missing_states": []
+    },
+    {
+      "id": "ctrl.soft-scroll",
+      "name": "滚动边缘渐隐",
+      "category": "controls",
+      "source": "核心/OS/Client/Desktop/ui/workspace.css",
+      "exports": [
+        ".soft-scroll"
+      ],
+      "states": [
+        "default",
+        "fade-top",
+        "fade-bottom"
+      ],
+      "reuse_rule": "对话和群聊滚动区复用；边缘更新由 setupScrollEdges 管理，不屏蔽原生滚动。",
+      "consumers": [
+        "核心/OS/Client/Desktop/ui/conversation.mjs",
+        "核心/OS/Client/Desktop/ui/groups.mjs",
+        "核心/OS/Program/contacts/contacts.mjs"
+      ],
+      "missing_states": []
+    },
+    {
+      "id": "ctrl.dialog-input",
+      "name": "弹窗文本输入",
+      "category": "controls",
+      "source": "核心/OS/Theme/official/default/ui-foundation.css",
+      "exports": [
+        ".ui-dialog-input"
+      ],
+      "states": [
+        "default",
+        "focus-visible",
+        "invalid"
+      ],
+      "reuse_rule": "输入无效时设置 aria-invalid 或触发浏览器原生校验，保留可编辑内容。",
+      "consumers": [
+        "核心/OS/Client/Desktop/ui/page-dialog.html"
+      ],
+      "missing_states": []
+    },
+    {
+      "id": "ctrl.control-icon",
+      "name": "图标与无障碍名称",
+      "category": "controls",
+      "source": "核心/OS/Client/Desktop/ui/interaction.mjs",
+      "exports": [
+        "setControlIcon"
+      ],
+      "states": [
+        "default"
+      ],
+      "reuse_rule": "程序化创建翻页、关闭按钮时同步名称和图形，不添加重复说明。",
+      "consumers": [
+        "核心/OS/Client/Desktop/ui/history-pages.mjs",
+        "核心/OS/Client/Desktop/ui/model-editor.mjs",
+        "核心/OS/Client/Desktop/ui/request-records.mjs",
+        "核心/OS/Client/Desktop/ui/theme-library.mjs"
+      ],
+      "missing_states": []
+    },
+    {
+      "id": "box.choice-popover",
+      "name": "选择浮层与焦点",
+      "category": "containers",
+      "source": "核心/OS/Client/Desktop/ui/interaction.mjs",
+      "exports": [
+        "setupChoicePopover"
+      ],
+      "states": [
+        "open",
+        "close",
+        "keyboard-focus"
+      ],
+      "reuse_rule": "有选择行为的原生 popover 共用，关闭时恢复触发语义。",
+      "consumers": [
+        "核心/OS/Client/Desktop/ui/conversation.mjs",
+        "核心/OS/Client/Desktop/ui/groups.mjs",
+        "核心/OS/Client/Desktop/ui/media-options.mjs"
+      ],
+      "missing_states": []
+    },
+    {
+      "id": "fb.save-result",
+      "name": "保存结果反馈",
+      "category": "feedback",
+      "source": "核心/OS/Theme/official/default/ui-foundation.css",
+      "exports": [
+        ".settings-save[data-saved=true]",
+        ".settings-save[data-saved=false]"
+      ],
+      "states": [
+        "success",
+        "failure",
+        "reduced-motion"
+      ],
+      "reuse_rule": "用 saveWithFeedback 等待保存返回，再显示结果。失败时保留可重试状态。",
+      "consumers": [
+        "核心/OS/Client/Desktop/ui/connection.mjs"
+      ],
+      "missing_states": []
+    },
+    {
+      "id": "motion.edge-trim",
+      "name": "滚动边缘更新与移除",
+      "category": "motion",
+      "source": "核心/OS/Client/Desktop/ui/scroll-edges.mjs",
+      "exports": [
+        "setupScrollEdges",
+        "retireNode",
+        "retainNode"
+      ],
+      "states": [
+        "enter",
+        "leave"
+      ],
+      "reuse_rule": "复用边缘监听及退场所有权；离开或移除须释放观察者。",
+      "consumers": [
+        "核心/OS/Client/Desktop/ui/conversation.mjs",
+        "核心/OS/Client/Desktop/ui/settings.mjs",
+        "核心/OS/Client/Desktop/ui/views.mjs",
+        "核心/OS/Program/os/app.mjs"
+      ],
+      "missing_states": []
+    },
+    {
+      "id": "fb.busy-control",
+      "name": "控件忙态",
+      "category": "feedback",
+      "source": "核心/OS/Theme/official/default/ui-foundation.css",
+      "exports": [
+        "[aria-busy=true]"
+      ],
+      "states": [
+        "busy",
+        "error"
+      ],
+      "reuse_rule": "请求开始设 aria-busy，结束后清除。失败原因用独立反馈位说明，按钮显示结果。",
+      "consumers": [
+        "核心/OS/Client/Desktop/ui/account.mjs",
+        "核心/OS/Client/Desktop/ui/connection.mjs",
+        "核心/OS/Client/Desktop/ui/profile-media.mjs"
+      ],
+      "missing_states": []
+    },
+    {
+      "id": "box.infinite-canvas",
+      "name": "无限画布",
+      "category": "containers",
+      "source": "中枢/UI/infinite-canvas.mjs",
+      "exports": [
+        "createCanvasCamera",
+        "bindCanvasPan",
+        "createCanvasToolbar",
+        "project",
+        "unproject",
+        "frameBounds",
+        "containViewport",
+        "levelAt",
+        "wheelPixels"
+      ],
+      "states": [
+        "idle",
+        "wheel-anchored",
+        "toolbar",
+        "stacked",
+        "zoom-limits",
+        "pan",
+        "pinch",
+        "framing",
+        "interrupted",
+        "reduced-motion"
+      ],
+      "consumers": [
+        "中枢/AIDEBUG/map.mjs",
+        "中枢/AIDEBUG/library-preview.mjs",
+        "核心/OS/Program/official/link/product/office/web/link.mjs",
+        "核心/OS/Program/workspace/workspace.mjs",
+        "核心/OS/Program/settings/settings-canvas.mjs",
+        "核心/OS/Program/os/launcher.mjs",
+        "核心/OS/Program/operations/operations.mjs"
+      ],
+      "reuse_rule": "复用镜头、输入和坐标实现，业务层定义焦点与内容。中枢保持固定朝向，左拖平移，WASD 移动。连续滚轮缩放以指针为锚，基于目标比例累积，避免回弹。配套 infinite-canvas.css 以透明画布承接壁纸。",
+      "missing_states": []
+    },
+    {
+      "id": "box.agent-conversation",
+      "name": "子 Agent 对话",
+      "category": "containers",
+      "source": "中枢/UI/agent-conversation.mjs",
+      "exports": [
+        "createAgentConversation"
+      ],
+      "states": [
+        "empty",
+        "editing",
+        "history",
+        "collapsed",
+        "resized",
+        "reduced-motion"
+      ],
+      "consumers": [
+        "核心/OS/Program/workspace/studio.mjs",
+        "中枢/AIDEBUG/library-preview.mjs"
+      ],
+      "reuse_rule": "子 Agent 身份、消息和动作由宿主传入，对话与输入区按画布内实际可用尺寸重排。宿主保留同一输入节点和业务草稿。",
+      "missing_states": []
+    },
+    {
+      "id": "box.session-return",
+      "name": "会话返回与输入恢复",
+      "category": "containers",
+      "source": "中枢/UI/session-return.mjs",
+      "exports": [
+        "createSessionReturn"
+      ],
+      "states": [
+        "hold",
+        "inert",
+        "release",
+        "restore-focus",
+        "dispose"
+      ],
+      "consumers": [
+        "核心/OS/Client/Desktop/ui/navigation.mjs",
+        "中枢/AIDEBUG/library-preview.mjs"
+      ],
+      "reuse_rule": "只记住最初的应用和选区。收起侧栏归还输入权限，主动切到其他应用时丢弃返回目标。样件只操作自身范围。",
+      "missing_states": []
+    },
+    {
+      "id": "box.spatial-domain",
+      "name": "原地展开与让位",
+      "category": "containers",
+      "source": "中枢/UI/spatial-domain.mjs",
+      "exports": [
+        "createSpatialDomain",
+        "yieldOffset",
+        "keepInside",
+        "spreadRects",
+        "spreadAlong",
+        "expansionPlacement",
+        "attachPanelResize"
+      ],
+      "states": [
+        "collapsed",
+        "expanding",
+        "expanded",
+        "collapsing",
+        "interrupted",
+        "reduced-motion",
+        "suspended"
+      ],
+      "consumers": [
+        "中枢/AIDEBUG/map.mjs",
+        "中枢/AIDEBUG/library-preview.mjs",
+        "核心/OS/Program/workspace/artist.mjs",
+        "核心/OS/Program/workspace/gallery.mjs",
+        "核心/OS/Program/workspace/board.mjs",
+        "核心/OS/Program/official/link/product/office/web/partners.mjs"
+      ],
+      "reuse_rule": "世界层与贴边面板共用一次展开。让位偏移只影响显示，不写回坐标。反向操作从当前帧继续，收起或离开时清理释放。",
+      "missing_states": []
+    },
+    {
+      "id": "box.os-window",
+      "name": "系统内窗与焦点恢复",
+      "category": "containers",
+      "source": "中枢/UI/os-window-shell.mjs",
+      "exports": [
+        "OSWindowShell",
+        "floatingWindow",
+        "windowBounds",
+        "moveWindow",
+        "savedWindow"
+      ],
+      "states": [
+        "open",
+        "drag",
+        "resize",
+        "cancel",
+        "minimized",
+        "maximized",
+        "restored",
+        "suspended",
+        "closed"
+      ],
+      "consumers": [
+        "核心/OS/Program/os/system-tasks.mjs",
+        "核心/OS/Program/workspace/viewer.mjs",
+        "中枢/AIDEBUG/board-observer.mjs",
+        "中枢/AIDEBUG/library-preview.mjs"
+      ],
+      "reuse_rule": "浮窗以宿主划定的可用区域为边界。查看器复用内窗焦点管理。窗口外观由 os-window-shell.css 提供，进程生命周期由各程序维护。",
+      "missing_states": []
+    },
+    {
+      "id": "ctrl.composer",
+      "name": "统一纯白底线输入栏与空闲光标",
+      "category": "controls",
+      "source": "核心/OS/Client/Desktop/ui/composer-surface.mjs",
+      "exports": [
+        "mountComposer",
+        "composerLayout",
+        "#composer",
+        ".gv-composer",
+        "#input-caret"
+      ],
+      "states": [
+        "idle-caret",
+        "focused",
+        "has-text",
+        "multiline",
+        "busy-stop",
+        "reduced-motion"
+      ],
+      "consumers": [
+        "核心/OS/Client/Desktop/ui/desktop-shell.css",
+        "核心/OS/Client/Desktop/ui/companion.mjs",
+        "核心/OS/Client/Desktop/ui/conversation.mjs",
+        "核心/OS/Client/Desktop/ui/groups.mjs",
+        "中枢/AIDEBUG/map.mjs",
+        "中枢/AIDEBUG/map.css"
+      ],
+      "reuse_rule": "全 OS 所有输入栏（Eyra 首页、联系人对话、群聊）必须共用纯白底线（2px，rgba(255,255,255,.56) → 聚焦 #ffffff 微发光）、纯白未聚焦闪烁光标与「在这里输入…」占位规范，继承 --os-composer-font，禁止出现灰暗底线或各自乱定占位字号。",
+      "missing_states": []
+    },
+    {
+      "id": "ctrl.paste-chip",
+      "name": "粘贴文本片段与附件纯白玻璃胶囊",
+      "category": "controls",
+      "source": "核心/OS/Client/Desktop/ui/paste-blocks.mjs",
+      "exports": [
+        "PasteDraft",
+        "setupPasteBlocks",
+        ".paste-review",
+        ".paste-block",
+        ".paste-ink .paste-token",
+        ".composer-attachment"
+      ],
+      "states": [
+        "collapsed",
+        "expanded-edit",
+        "hover-linked",
+        "leaving",
+        "attachment-file",
+        "attachment-image"
+      ],
+      "consumers": [
+        "核心/OS/Client/Desktop/ui/desktop-shell.css",
+        "核心/OS/Client/Desktop/ui/companion.mjs",
+        "核心/OS/Client/Desktop/ui/conversation.mjs",
+        "核心/OS/Client/Desktop/host/composer-draft.cjs"
+      ],
+      "reuse_rule": "粘贴长文本片段卡片、行内 ⟦粘贴 N · M 行⟧ 底片胶囊与附件胶囊共用同源 --ui-topbar-surface 纯白磨砂玻璃语言，与 #composer 左缘严格齐平，禁止蓝色发光渐变方块和彩色标签噪点。",
+      "missing_states": []
+    },
+    {
+      "id": "id.chat-column",
+      "name": "全 OS 共用聊天消息列",
+      "category": "identity",
+      "source": "核心/OS/Client/Desktop/ui/chat-column.mjs",
+      "exports": [
+        "setupChatColumn",
+        ".shared-chat-messages",
+        ".chat-entry",
+        ".chat-main",
+        ".chat-text",
+        "paintModelBoundary"
+      ],
+      "states": [
+        "empty",
+        "streaming",
+        "assistant",
+        "user",
+        "tool-receipt",
+        "scaled-compact",
+        "paired",
+        "stopped",
+        "model-change",
+        "reading-pinned"
+      ],
+      "consumers": [
+        "核心/OS/Client/Desktop/ui/companion.mjs",
+        "核心/OS/Client/Desktop/ui/conversation.mjs",
+        "中枢/AIDEBUG/map.mjs",
+        "中枢/AIDEBUG/map.css"
+      ],
+      "reuse_rule": "Eyra 主对话、联系人会话均直接调用 setupChatColumn 渲染头像光圈、名称、正文与用户消息。 同一次输入在两人回复时只显示一次。两个执行编号各自保留行和停止结果。会话分隔线以实际回执为准。",
+      "missing_states": []
+    },
+    {
+      "id": "box.topbar-glass",
+      "name": "顶栏与全页同源壁纸玻璃基底",
+      "category": "containers",
+      "source": "核心/OS/Client/Desktop/ui/desktop-shell.css",
+      "exports": [
+        "#status-anchor.topbar",
+        "body.has-space-background",
+        "--ui-topbar-surface",
+        "--ui-topbar-filter"
+      ],
+      "states": [
+        "default-dark",
+        "space-background",
+        "non-home-veil",
+        "reduced-transparency"
+      ],
+      "consumers": [
+        "核心/OS/Client/Desktop/ui/index.html",
+        "核心/OS/Client/Desktop/ui/hub-window.html",
+        "核心/OS/Theme/official/default/window-theme.css",
+        "中枢/AIDEBUG/map.css",
+        "核心/OS/Program/official/link/product/office/web/link.css"
+      ],
+      "reuse_rule": "同一张壁纸下，顶栏玻璃（--ui-topbar-surface）与下方主视图（首页、设置、中枢、Link）共享底层模糊壁纸与统一遮罩，任何子视图不得再叠加偏色渐变或不透明蓝底造成色差割裂。",
+      "missing_states": []
+    },
+    {
+      "id": "box.ask-user",
+      "name": "极简纯文提问面板",
+      "category": "containers",
+      "source": "核心/OS/Client/Desktop/ui/ask-user.mjs",
+      "exports": [
+        "setupAskUser",
+        "#ask-user",
+        ".ask-layout",
+        ".ask-option"
+      ],
+      "states": [
+        "single-select",
+        "multi-select",
+        "free-text",
+        "paged",
+        "submitted-receipt"
+      ],
+      "consumers": [
+        "核心/OS/Client/Desktop/ui/ask-user.css",
+        "核心/OS/Client/Desktop/ui/companion.mjs",
+        "核心/OS/Client/Desktop/ui/conversation.mjs"
+      ],
+      "reuse_rule": "只显示纯净问题文本与紧凑选项（不显示多余按钮/边框噪点），提交后以工具回执回写聊天流，保持与主输入框无缝衔接。",
+      "missing_states": []
+    },
+    {
+      "id": "ctrl.pty-pill",
+      "name": "终端最小化底部胶囊",
+      "category": "controls",
+      "source": "核心/OS/Client/Desktop/ui/shell-workspace.mjs",
+      "exports": [
+        "setupShellWorkspace",
+        ".pty-minimized-pill",
+        "createPtyController"
+      ],
+      "states": [
+        "minimized",
+        "expanded",
+        "running",
+        "exited"
+      ],
+      "consumers": [
+        "核心/OS/Client/Desktop/ui/work-surface.css",
+        "核心/OS/Client/Desktop/ui/companion.mjs",
+        "核心/OS/Program/os/computer.mjs"
+      ],
+      "reuse_rule": "首页终端与会话终端共用连接、输入、缩放和释放逻辑。会话中的运行提示可收起为胶囊。",
+      "missing_states": []
+    },
+    {
+      "id": "ui.chat-stream",
+      "name": "物理聊天流与纯白零线工具涌现基建",
+      "category": "identity",
+      "source": "中枢/UI/chat-tool-stream.mjs",
+      "exports": [
+        "createChatToolStream",
+        "playAvatarSparkle",
+        "classifyToolKind",
+        "TOOL_ICON_GLYPHS"
+      ],
+      "states": [
+        "top-accumulate",
+        "ceiling-locked",
+        "tool-running",
+        "tool-done",
+        "multiline-clipped",
+        "avatar-sparkle",
+        "center-severity-ring",
+        "node-pills",
+        "reduced-motion"
+      ],
+      "consumers": [
+        "核心/OS/Client/Desktop/ui/companion.mjs",
+        "核心/OS/Client/Desktop/ui/conversation.mjs",
+        "核心/OS/Client/Desktop/ui/desktop-shell.mjs",
+        "核心/OS/Client/Desktop/ui/program-agent-overlay.mjs"
+      ],
+      "reuse_rule": "全 OS（Eyra 首页及所有联系人/新建 Agent 会话）统一复用 中枢/UI/chat-tool-stream.mjs 与 chat-tool-stream.css，禁止重复实现工具流、光圈点击动效与聊天物理累积排版。",
+      "missing_states": []
+    }
+  ]
 }

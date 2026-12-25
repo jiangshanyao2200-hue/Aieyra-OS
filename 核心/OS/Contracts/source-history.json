@@ -1,0 +1,175 @@
+{
+  "schema": "aieyra.source-history/1",
+  "paths": {
+    "../文档/计划/全局重构计划.md": {
+      "state": "historical",
+      "current": "文档/工程审查/05-二次统一与性能.md",
+      "reason": "原计划留存于旧工程。当前项目从本轮实施计划查验收范围。"
+    },
+    "../文档/计划/桌面-执行计划.md": {
+      "state": "historical",
+      "current": "文档/基建计划.md",
+      "reason": "现行桌面入口及验收按基建计划追踪。"
+    },
+    "Client/AGENTS.md": {
+      "state": "moved",
+      "current": "AGENTS.md",
+      "reason": "主工程协约与各桌面子目录协约分工。"
+    },
+    "Program/official/coding/program.json": {
+      "state": "retired",
+      "current": "核心/OS/Core/matrix_agent_runtime.go",
+      "reason": "旧独立编程清单退役，当前任务由工作区执行器接续。"
+    },
+    "Program/official/center/program.json": {
+      "state": "moved",
+      "current": "中枢/Core/editions/modules.json",
+      "reason": "中枢改由统一配方装配。"
+    },
+    "Program/official/servers/program.json": {
+      "state": "moved",
+      "current": "核心/OS/Program/os/servers/app-servers.mjs",
+      "reason": "服务器页已并入 OS。"
+    },
+    "Program/official/workspace/program.json": {
+      "state": "moved",
+      "current": "核心/OS/Program/workspace/workspace.mjs",
+      "reason": "当前画布由 Workspace 入口装配。"
+    },
+    "Program/development/center/quality.py": {
+      "state": "retired",
+      "current": "中枢/AIDEBUG/contract-audit.mjs",
+      "reason": "旧评分器退役。当前只核实来源与可复跑入口，不继承历史通过结论。"
+    },
+    "Program/development/center/subconscious.py": {
+      "state": "moved",
+      "current": "中枢/AIDEBUG/local/subconscious.py",
+      "reason": "转入本机工具，旧训练场景需单独验收。"
+    },
+    "Program/development/center/receipt_calibration_verify.py": {
+      "state": "retired",
+      "current": "中枢/AIDEBUG/local/test_receipts.py",
+      "reason": "历史校准驱动已退役。现行收据回归未覆盖原学习误差统计。"
+    },
+    "Program/development/center/job_receipt.py": {
+      "state": "retired",
+      "current": "中枢/AIDEBUG/evidence.mjs",
+      "reason": "现行回放从构建、场景与收据再核验。"
+    },
+    "Program/development/center/quality_dependencies.py": {
+      "state": "retired",
+      "current": "中枢/AIDEBUG/project-atlas.mjs",
+      "reason": "改用当前装配图及来源边，旧依赖评分不再沿用。"
+    },
+    "Program/development/center/central.py": {
+      "state": "moved",
+      "current": "中枢/AIDEBUG/hub.mjs",
+      "reason": "中枢现行命令入口。"
+    },
+    "Program/development/center/atlas.py": {
+      "state": "moved",
+      "current": "中枢/AIDEBUG/local/atlas.py",
+      "reason": "本机兼容索引，当前工程地图由 hub atlas 输出。"
+    },
+    "Program/development/center/quality_context.py": {
+      "state": "retired",
+      "current": "中枢/AIDEBUG/live-workspace.mjs",
+      "reason": "现行影响面和待验来源从 context 读取。"
+    },
+    "Program/development/center/desktop_worker.py": {
+      "state": "retired",
+      "current": "中枢/AIDEBUG/replays.cjs",
+      "reason": "桌面实窗从隔离回放启动。"
+    },
+    "Program/official/link/cloud/server/federation.py": {
+      "state": "external",
+      "current": null,
+      "reason": "云端服务由站点工程维护，OS 仅登记客户端绑定，离线检查不证明云端行为。"
+    },
+    "Program/official/link/cloud/server/proposal_agents.py": {
+      "state": "external",
+      "current": null,
+      "reason": "云端服务由站点工程维护，OS 仅登记客户端绑定，离线检查不证明云端行为。"
+    },
+    "Program/official/link/cloud/server/elections.py": {
+      "state": "external",
+      "current": null,
+      "reason": "云端服务由站点工程维护，OS 仅登记客户端绑定，离线检查不证明云端行为。"
+    },
+    "Program/official/link/cloud/server/engineering.py": {
+      "state": "external",
+      "current": null,
+      "reason": "云端服务由站点工程维护，OS 仅登记客户端绑定，离线检查不证明云端行为。"
+    },
+    "Theme/showcase": {
+      "state": "legacy-package",
+      "current": null,
+      "reason": "旧版装配允许项，保留原路径供升级识别，不作为当前源码或已安装的证据。"
+    },
+    "runtime/central/center-worker.exe": {
+      "state": "legacy-package",
+      "current": null,
+      "reason": "旧版装配允许项，保留原路径供升级识别，不作为当前源码或已安装的证据。"
+    },
+    "Program/README.md": {
+      "state": "legacy-package",
+      "current": null,
+      "reason": "旧版装配允许项，保留原路径供升级识别，不作为当前源码或已安装的证据。"
+    },
+    "Theme/README.md": {
+      "state": "legacy-package",
+      "current": null,
+      "reason": "旧版装配允许项，保留原路径供升级识别，不作为当前源码或已安装的证据。"
+    },
+    "API/README.md": {
+      "state": "legacy-package",
+      "current": null,
+      "reason": "旧版装配允许项，保留原路径供升级识别，不作为当前源码或已安装的证据。"
+    },
+    "Client/README.md": {
+      "state": "legacy-package",
+      "current": null,
+      "reason": "旧版装配允许项，保留原路径供升级识别，不作为当前源码或已安装的证据。"
+    },
+    "Tool/README.md": {
+      "state": "legacy-package",
+      "current": null,
+      "reason": "旧版装配允许项，保留原路径供升级识别，不作为当前源码或已安装的证据。"
+    },
+    "Agent/README.md": {
+      "state": "legacy-package",
+      "current": null,
+      "reason": "旧版装配允许项，保留原路径供升级识别，不作为当前源码或已安装的证据。"
+    },
+    "Halo/README.md": {
+      "state": "legacy-package",
+      "current": null,
+      "reason": "旧版装配允许项，保留原路径供升级识别，不作为当前源码或已安装的证据。"
+    },
+    "Client/Desktop/README.md": {
+      "state": "legacy-package",
+      "current": null,
+      "reason": "旧版装配允许项，保留原路径供升级识别，不作为当前源码或已安装的证据。"
+    },
+    "Client/Desktop/tools/ensure-electron.cjs": {
+      "state": "legacy-package",
+      "current": null,
+      "reason": "旧版装配允许项，保留原路径供升级识别，不作为当前源码或已安装的证据。"
+    },
+    "Client/Desktop/tools/print-paths.cjs": {
+      "state": "legacy-package",
+      "current": null,
+      "reason": "旧版装配允许项，保留原路径供升级识别，不作为当前源码或已安装的证据。"
+    },
+    "Client/Desktop/tools/computer-use.ps1": {
+      "state": "legacy-package",
+      "current": null,
+      "reason": "旧版装配允许项，保留原路径供升级识别，不作为当前源码或已安装的证据。"
+    },
+    "Client/Desktop/tools/computer-input.cs": {
+      "state": "legacy-package",
+      "current": null,
+      "reason": "旧版装配允许项，保留原路径供升级识别，不作为当前源码或已安装的证据。"
+    }
+  }
+}

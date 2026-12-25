@@ -30,9 +30,6 @@ import (
 func beforeFloatingPackage(t *testing.T, key, digest string) *modules.Package {
 	t.Helper()
 	raw, err := os.ReadFile("testdata/official-before-floating.json")
-	if os.IsNotExist(err) {
-		t.Skip("Historical package snapshot excluded from the public source distribution")
-	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,9 +92,6 @@ func officialCatalogSource(t *testing.T, pkg *modules.Package) string {
 
 func TestOfficialSpecialistsRetainPre114Bindings(t *testing.T) {
 	data, err := os.ReadFile("testdata/official-agents-pre114.json")
-	if os.IsNotExist(err) {
-		t.Skip("Historical package snapshot excluded from the public source distribution")
-	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,9 +119,6 @@ func TestOfficialSpecialistsRetainPre114Bindings(t *testing.T) {
 
 func TestOfficialCotaRetainsBeforeReportBindings(t *testing.T) {
 	data, err := os.ReadFile("testdata/cota-before-report114.json")
-	if os.IsNotExist(err) {
-		t.Skip("Historical package snapshot excluded from the public source distribution")
-	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -259,9 +250,6 @@ func eyraBeforeRetiredNotesCleanup(t *testing.T) *modules.Package {
 	// Frozen public payload from the verified round-103 source backup. Historical
 	// identity must not depend on whichever package happens to be current.
 	raw, err := os.ReadFile("testdata/eyra-before-retired-notes-cleanup.json")
-	if os.IsNotExist(err) {
-		t.Skip("Historical package snapshot excluded from the public source distribution")
-	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -288,9 +276,6 @@ func TestOfficialEyraRetainsPreRetiredNotesCleanupBindings(t *testing.T) {
 func eyraBeforeCodingManual(t *testing.T) *modules.Package {
 	t.Helper()
 	data, err := os.ReadFile("testdata/eyra-before-coding-manual.json")
-	if os.IsNotExist(err) {
-		t.Skip("Historical package snapshot excluded from the public source distribution")
-	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -317,9 +302,6 @@ func TestOfficialEyraRetainsPreWorkspaceManualBindings(t *testing.T) {
 	prior := eyraBeforeCodingManual(t)
 	name := "prompts/tools/软件接口.txt"
 	data, err := os.ReadFile("../testdata/eyra-software-interface-pre107.txt")
-	if os.IsNotExist(err) {
-		t.Skip("Historical package snapshot excluded from the public source distribution")
-	}
 	if err != nil {
 		t.Fatal(err)
 	}

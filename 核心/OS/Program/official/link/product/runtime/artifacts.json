@@ -1,0 +1,151 @@
+{
+  "schema": 1,
+  "python": "3.13.11 (Windows embeddable, x64)",
+  "native_link": "0.3.1",
+  "files": [
+    {
+      "path": "product/runtime/native/aieyra-link-lan.exe",
+      "sha256": "f208a46f1928550af47fc9a7be551743988d2eb079b26c9bcf9de5c2cfea7f1a"
+    },
+    {
+      "path": "product/runtime/native/aieyra-link.exe",
+      "sha256": "f7a9643ec01acc82f0bdc56a4471b0108323280cf6886fcf85c95226df034921"
+    },
+    {
+      "path": "product/runtime/python/_asyncio.pyd",
+      "sha256": "a39fd4fb66de434321843b3c7775f22ec3bf75eb56bec8555d2b30e927a21997"
+    },
+    {
+      "path": "product/runtime/python/_bz2.pyd",
+      "sha256": "b4aa26c44a529de7129733a31b73fd74e474b9069edf02d3151d067ac5d52a5c"
+    },
+    {
+      "path": "product/runtime/python/_ctypes.pyd",
+      "sha256": "69ccbfa336004742c18fba4a2d0d24aba5f5e1578983278137788166ea322a22"
+    },
+    {
+      "path": "product/runtime/python/_decimal.pyd",
+      "sha256": "098b917a449a82050820fd4b36b94cff85b243af5d109fdaefc1dff05efccca2"
+    },
+    {
+      "path": "product/runtime/python/_elementtree.pyd",
+      "sha256": "efa8e1818f8c5139bd8f1a8916dead7455af16886e46bfe09cc2d03cdc2854f6"
+    },
+    {
+      "path": "product/runtime/python/_hashlib.pyd",
+      "sha256": "1ca43d7db5e5b3d8066038ff452b09c1dd525022ad5c4447be94345705caadc8"
+    },
+    {
+      "path": "product/runtime/python/_lzma.pyd",
+      "sha256": "71387e8484088f8291664312d985f42454017e1f556bd4107e2d065f19a799ec"
+    },
+    {
+      "path": "product/runtime/python/_multiprocessing.pyd",
+      "sha256": "571784c49fe61b582713274368cab183136374b4fed34a2fbda621755225580b"
+    },
+    {
+      "path": "product/runtime/python/_overlapped.pyd",
+      "sha256": "4df270d8693d16f34188f98b66b02d18a57bcc703339163d3f0570149caadd3f"
+    },
+    {
+      "path": "product/runtime/python/_queue.pyd",
+      "sha256": "f1be4ad7af2810ca957ce1bb6122ac821bb284633bdabc872e12e699f5067269"
+    },
+    {
+      "path": "product/runtime/python/_socket.pyd",
+      "sha256": "6050e57e93872e3cd86daeca9594362ad256a9bbe00e0549fa5988a9b43c90e3"
+    },
+    {
+      "path": "product/runtime/python/_sqlite3.pyd",
+      "sha256": "183d02f0ce2ad03f3f101682313cd3034f6039acd7e7025f618cc27a053ec609"
+    },
+    {
+      "path": "product/runtime/python/_ssl.pyd",
+      "sha256": "5f113a6b4cc933646ef69aa233da278bd311f7f04135a8ea6e1514944af3f851"
+    },
+    {
+      "path": "product/runtime/python/_uuid.pyd",
+      "sha256": "5a69ec3bc4b082b03f84fdad1d9a67d00575c5b23fdd3776607e4653376611cb"
+    },
+    {
+      "path": "product/runtime/python/_wmi.pyd",
+      "sha256": "440ccba82699e5cca4975ad68fa4338d66295dbf9abf391b924ed1d22fe90857"
+    },
+    {
+      "path": "product/runtime/python/_zoneinfo.pyd",
+      "sha256": "645290b5aedb1d4cda16b6b239b3e91e6d77155c2df0da021b9be5588ccc4d64"
+    },
+    {
+      "path": "product/runtime/python/libcrypto-3.dll",
+      "sha256": "e03dd02fdcfb791981c9962827cfcf495f2a47a514c1526efb57f847a9df514a"
+    },
+    {
+      "path": "product/runtime/python/libffi-8.dll",
+      "sha256": "eff52743773eb550fcc6ce3efc37c85724502233b6b002a35496d828bd7b280a"
+    },
+    {
+      "path": "product/runtime/python/libssl-3.dll",
+      "sha256": "1e4bc0638682bfcbb36f4465d6a2e9944d917a60f05ecc8ddf9e96847e05e13f"
+    },
+    {
+      "path": "product/runtime/python/LICENSE.txt",
+      "sha256": "62bec384df47b0328307db41455ff6ea2559e5546b394ac69148561b21703120"
+    },
+    {
+      "path": "product/runtime/python/pyexpat.pyd",
+      "sha256": "985e29b7adc365f606c594913675288879f3ce2f44d7a7db49595fbc098541df"
+    },
+    {
+      "path": "product/runtime/python/python.exe",
+      "sha256": "29d6486dc5fa86c9d19db9d390fdbb62c4830e2b305761723c0b42e6f3596954"
+    },
+    {
+      "path": "product/runtime/python/python3.dll",
+      "sha256": "f950ce3bf381d5ffae90cf63ec9c9761f1666d9a570e2f203a7f22da6f8e14f3"
+    },
+    {
+      "path": "product/runtime/python/python313._pth",
+      "sha256": "fbdda6985a194427fb7b67ab6dc71cb71ebb4ba284981f7451afc4321d930d26"
+    },
+    {
+      "path": "product/runtime/python/python313.dll",
+      "sha256": "e7119fc5892eab890d44f6df05f44d50cf8c390c35d152e589e0c35781ca8d05"
+    },
+    {
+      "path": "product/runtime/python/python313.zip",
+      "sha256": "4f5a7f95a8a3ae5a937ee5d9f17c696d2db08c5126d9a8b8f74c2ae86168cf30"
+    },
+    {
+      "path": "product/runtime/python/pythonw.exe",
+      "sha256": "f74fe1bd59813ad8f8c913b45e7666094cea1e6ae0f3663f6e8ac743fb73e198"
+    },
+    {
+      "path": "product/runtime/python/select.pyd",
+      "sha256": "0dc63cb35f1776d732cb3fbbbdd9e5912b29a98465d3927a8162e8475c0f6809"
+    },
+    {
+      "path": "product/runtime/python/sqlite3.dll",
+      "sha256": "3f0cb5fb18f1c7eb77fb58eb8497fea1b8974f2c824ac1c7377b363fd9be3485"
+    },
+    {
+      "path": "product/runtime/python/unicodedata.pyd",
+      "sha256": "2b8c8d837e2968751a581e1c6e91447b0db672c2a1496362942df654afddc11d"
+    },
+    {
+      "path": "product/runtime/python/vcruntime140_1.dll",
+      "sha256": "6a99bc0128e0c7d6cbbf615fcc26909565e17d4ca3451b97f8987f9c6acbc6c8"
+    },
+    {
+      "path": "product/runtime/python/vcruntime140.dll",
+      "sha256": "052ad6a20d375957e82aa6a3c441ea548d89be0981516ca7eb306e063d5027f4"
+    },
+    {
+      "path": "product/runtime/python/winsound.pyd",
+      "sha256": "41e099e17de849d82a7871ef6b4738a9eec028d63d2a70d3d18e8a68680f1437"
+    },
+    {
+      "path": "Aieyra Link AIDEBUG.exe",
+      "sha256": "8133ab5a62d3b0924aa36b48b0e87cc9ed27f891b178f92723f3c4e82d921637"
+    }
+  ]
+}

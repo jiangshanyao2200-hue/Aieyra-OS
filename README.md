@@ -10,27 +10,30 @@ Aieyra OS 是一套面向 Windows 的 AI 桌面工作环境。Eyra 在首页承�
 
 开发资料目录为 `%LOCALAPPDATA%\AieyraOS-PublicSource`。首次使用请从空目录克隆，不要将已有安装目录、账号配置、聊天数据库或凭据复制到仓库。模型连接在本机设置中配置。请在了解工具权限后再授权程序使用本机文件和终端。
 
-## 在 Windows 上构建
+## 第一次运行
 
-在项目根目录打开 PowerShell 7。准备 Git、Node.js 24、npm、Go 1.26.8 或更高版本和 Windows 的 .NET Framework 4.x 资源转换工具 `cvtres.exe`。本次构建使用 Go 1.26.12 和 Node.js 24.16.0。
+需要 Windows x64、PowerShell 7、Node.js 24 x64（含 npm）、Go 1.26.8 或更新的兼容工具链，以及 Windows .NET Framework 4.x 的资源转换工具 `cvtres.exe`。本次验证使用 Node.js 24.16.0、Go 1.26.12。建议选择较短的可写目录。
+
+从 GitHub 选择 **Code → Download ZIP** 并完整解压，或按下面的命令克隆仓库。首次构建双击 **Build-Aieyra.cmd** 即可。用命令行操作时，在 PowerShell 7 中执行以下步骤。
 
 ```powershell
 git clone https://github.com/jiangshanyao2200-hue/Aieyra-OS.git
 Set-Location Aieyra-OS
-Push-Location '核心/OS/Client/Desktop'
-npm ci --include=dev
-node ./node_modules/electron/install.js
-node ./tools/check.cjs runtime
-Pop-Location
-pwsh -NoProfile -File ./中枢/Core/build.ps1
-node ./中枢/Core/tools/stage-edition.mjs all check
+pwsh -NoProfile -File ./Build-Aieyra.ps1
 ```
 
-构建脚本在根目录生成 `Aieyra OS.exe` 和 `Aieyra Link.exe`。启动器需要同目录的源码树和运行依赖。桌面入口为 `Start-Aieyra-OS.cmd`，独立 Link 入口为 `Start-Aieyra-Link.cmd`。
+完成后双击 **Start-Aieyra-OS.cmd** 打开桌面。独立启动 Link 用 **Start-Aieyra-Link.cmd**。两个 EXE 都需要保留在工程根目录并使用旁边的源码和依赖。请避免和其他使用相同 Link 本机端口的研发版本同时启动。
+
+[面向用户的使用指南](面向用户的使用指南.md) 介绍模型配置、第一条对话、Workspace 图片连线、Code、联系人、Link 和资料备份。整理本地图片无需购买模型服务。对话需要使用自己的模型连接。
+
+### 依赖与重建
+
+- `Build-Aieyra.ps1` 调用 `Setup-Aieyra.ps1` 按锁文件安装 npm 依赖，获取并核对 Electron 44.4.5 与 Python 3.13.11 嵌入包，再编译两个启动器并校验版本配方。首次安装需要能访问 npm、GitHub Releases、python.org 和 Go 模块源。
+- 排查依赖问题时运行 `pwsh -NoProfile -File ./Setup-Aieyra.ps1 -CheckOnly`。开发时已有依赖可直接运行 `pwsh -NoProfile -File ./中枢/Core/build.ps1`。安装器发现与已有文件冲突时，请保留原目录并换到新的解压目录尝试。
+- 离线构建需要本机已有 Go 工具链、Go 模块及 npm 缓存。用 `-Offline -ElectronZip <Electron压缩包路径> -PythonZip <Python嵌入包路径>` 调用构建脚本，两个 ZIP 同样会校验 SHA-256。
 
 ### Link 与可选组件
 
-- 使用 Link 办公室前，从 [Python 官方发行目录](https://www.python.org/ftp/python/3.13.11/) 获取 Windows x64 的 Python 3.13.11 嵌入式发行包。解压到 `核心/OS/Program/official/link/product/runtime/python/`，保留仓库中的 `python313._pth`。确保 `python.exe` 与它同级。
 - 原生设备和局域网扩展需要另行提供配套运行件。公开快照不分发预编译程序、Python 解释器、Electron 或 Matrix 离线磁盘镜像。参见 [Matrix 环境说明](中枢/依赖/Matrix/README.md)。
 - 本仓库不提供生产服务凭据。部分定制服务地址在此版本中使用保留的示例域名。公开服务地址及更新验签公钥是应用配置的一部分。
 
@@ -46,6 +49,13 @@ node ./中枢/Core/tools/stage-edition.mjs all check
 | [中枢/AIDEBUG](中枢/AIDEBUG/) | 工程地图、诊断与回放 |
 | [核心/OS/SDK](核心/OS/SDK/) | 扩展示例 |
 
+## 其他工程内容
+
+- [程序](程序/)、[中枢共享库](中枢/库/) 和核心目录下独立的 CJS 文件保留早期桌面原型。当前启动器使用 `核心/OS` 下的桌面实现。
+- [中枢素材库](中枢/AIDEBUG/知识库/素材库/) 保留控件索引和设计规范。[维护索引](核心/OS/docs/维护索引.mjs) 与 [工程地图](核心/OS/docs/工程地图.md) 供查阅代码结构。内部开发记录的历史链接可能没有对应页面。
+- 共创客户端、差异提交和审核工具均在仓库中。运行 `node 中枢/Core/tools/os-growth-sync.mjs --dry-run` 仅检查共创导出范围。启动本地服务沙箱需用 `--server-module` 给 `中枢/Core/tools/start-growth-sandbox.mjs` 提供导出 `createCloud(options)` 的兼容模块。运营采集可按[运营说明](中枢/运营/README.md)接入自己的采集器。
+- 部署服务、个人模型连接、登录信息、签名私钥和运行数据由各环境自行管理。仓库中只保留启动所需的通用默认值、参数结构和公开校验材料。
+
 ## 本地检查
 
 ```powershell
@@ -55,7 +65,7 @@ Pop-Location
 node --test "核心/OS/Client/Desktop/test/*update*.test.cjs" "核心/OS/Client/Desktop/test/*contact*.test.cjs" "核心/OS/Client/Desktop/test/link-*.test.cjs" "核心/OS/Client/Desktop/test/growth*.test.cjs" "核心/OS/scripts/workspace-connections.test.mjs" "中枢/AIDEBUG/growth.test.mjs"
 ```
 
-中枢公开索引由源码内的设计标注生成。内部工作记录、旧版包快照、设备资料、生产配置、实窗回执和原始知识库没有随项目发布。依赖旧版包的兼容性测试会在缺少对应样本时跳过。完整开发环境的历史验收和在线服务测试需要额外资料。
+公开版中枢保留组件文档和按源码设计标注生成的知识索引。12 份可分发的历史升级样本已包含在测试目录。另有 5 项升级测试依赖发行演练时外部提供的旧包，未提供时会跳过。线上服务、真实账号、签名发布和部分硬件功能需要独立环境验证。
 
 ## 许可
 

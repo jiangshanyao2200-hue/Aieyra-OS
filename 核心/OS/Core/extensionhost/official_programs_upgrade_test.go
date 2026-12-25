@@ -63,9 +63,6 @@ func TestOfficialBrowserUpgradeFrom1156(t *testing.T) {
 
 func TestOfficialServersUpgradePreLifecycleFixBindings(t *testing.T) {
 	raw, err := os.ReadFile("testdata/servers-before-lifecycle-cleanup.json")
-	if os.IsNotExist(err) {
-		t.Skip("Historical package snapshot excluded from the public source distribution")
-	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,9 +82,6 @@ func TestOfficialServersUpgradePreLifecycleFixBindings(t *testing.T) {
 
 func TestOfficialServersUpgradeSharedShellBindings(t *testing.T) {
 	raw, err := os.ReadFile("testdata/servers-before-shared-shell114.json")
-	if os.IsNotExist(err) {
-		t.Skip("Historical package snapshot excluded from the public source distribution")
-	}
 	if err != nil {
 		t.Fatal(err)
 	}
