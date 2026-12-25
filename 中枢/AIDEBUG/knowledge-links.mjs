@@ -60,6 +60,7 @@ export function consensusMatches(docs,query){
 
 // A handoff reads the two maintained entries and, if requested, the current
 // handbook introduction. Never fill a gap with a keyword hit from history.
+const publicGuide='共识/06-公开开发与证据边界.md';
 const userGuide='共识/06-用户工作画像与证据边界.md';
 const judgment='共识/07-协同记录与执行依据.md';
 function passage(text,heading,end){
@@ -95,7 +96,8 @@ export function queryConsensus(files,read,query=''){
   if(entry)matches.push({file,kind,...entry});
   else gaps.push(file+' 需要一段独立、非空且不超过 600 字的接手说明');
  }
- current(root+userGuide,'user');
+ // The public edition carries contributor guidance and has no personal profile.
+ current(root+(names.has(root+publicGuide)?publicGuide:userGuide),'user');
  if(!subject)current(root+judgment,'judgment');
  let state='available';
  if(subject){

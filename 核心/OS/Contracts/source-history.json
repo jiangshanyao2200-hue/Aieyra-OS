@@ -3,13 +3,13 @@
   "paths": {
     "../文档/计划/全局重构计划.md": {
       "state": "historical",
-      "current": "文档/工程审查/05-二次统一与性能.md",
-      "reason": "原计划留存于旧工程。当前项目从本轮实施计划查验收范围。"
+      "current": "README.md",
+      "reason": "原重构计划和内部审查记录未随公开源码分发。当前构建步骤、代码入口与本地检查范围见仓库首页。"
     },
     "../文档/计划/桌面-执行计划.md": {
       "state": "historical",
-      "current": "文档/基建计划.md",
-      "reason": "现行桌面入口及验收按基建计划追踪。"
+      "current": "核心/OS/Client/Desktop/tools/check.cjs",
+      "reason": "原桌面执行计划未随公开源码分发。现行桌面入口、语法检查及隔离自检范围由此脚本列出。"
     },
     "Client/AGENTS.md": {
       "state": "moved",

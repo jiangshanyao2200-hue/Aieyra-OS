@@ -59,7 +59,7 @@ END
  $oldSource=if(Test-Path -LiteralPath $sourcePath){[IO.File]::ReadAllBytes($sourcePath)}
  [IO.File]::WriteAllText($sourcePath,$source,[Text.UTF8Encoding]::new($false))
  $res=Join-Path $out "$kind.res"
- Push-Location $package
+ Push-Location -LiteralPath $package
  try {
   if ($rc) {
    & $rc.FullName /nologo /fo $res resource.rc

@@ -4,7 +4,10 @@
   "private": true,
   "scripts": {
     "start": "cmd.exe /d /c Start-Aieyra-OS.cmd",
-    "prepare:desktop": "npm --prefix \"核心/OS/Client/Desktop\" ci",
+    "build": "pwsh.exe -NoProfile -File ./Build-Aieyra.ps1",
+    "prepare:desktop": "pwsh.exe -NoProfile -File ./Setup-Aieyra.ps1",
+    "check:desktop": "pwsh.exe -NoProfile -File ./Setup-Aieyra.ps1 -CheckOnly",
+    "test": "pwsh.exe -NoProfile -File ./Test-Aieyra.ps1",
     "prepare:prototype": "node 核心/prepare-runtime.cjs"
   }
 }

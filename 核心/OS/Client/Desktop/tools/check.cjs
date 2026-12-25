@@ -49,11 +49,23 @@ if (mode === 'runtime') {
   const expected = require('../package.json').devDependencies.electron;
   const executable = process.platform === 'darwin' ? 'Electron.app/Contents/MacOS/Electron'
     : process.platform === 'win32' ? 'electron.exe' : 'electron';
-  const regular = file => fs.statSync(file, {throwIfNoEntry:false})?.isFile();
+  const regular = file => {
+    const stat = fs.statSync(file, {throwIfNoEntry:false});
+    return stat?.isFile() && stat.size > 0;
+  };
   const versionFile = path.join(dist, 'version');
   if (!regular(path.join(dist, executable)) || !regular(versionFile) ||
       fs.readFileSync(versionFile, 'utf8').trim() !== expected) {
-    throw Error('需要 Electron ' + expected + '。请在 ' + root + ' 运行 npm ci --include=dev');
+    throw Error('需要 Electron ' + expected + '。请在工程根目录运行 pwsh -NoProfile -File ./Setup-Aieyra.ps1');
+  }
+  if (process.platform === 'win32') {
+    // 保持与独立 Link 启动器的运行库要求一致。
+    for (const asset of ['resources/default_app.asar', 'icudtl.dat', 'resources.pak', 'v8_context_snapshot.bin',
+                         'ffmpeg.dll', 'locales/zh-CN.pak', 'locales/en-US.pak']) {
+      if (!regular(path.join(dist, asset))) {
+        throw Error('Electron 缺少有效文件 ' + asset + '。请备份并移出桌面 node_modules 后重跑 Setup-Aieyra.ps1');
+      }
+    }
   }
   for (const entry of ['host/main.cjs', 'ui/index.html', '../../Program/code/code.mjs', '../../Program/workspace/workspace.mjs']) {
     if (!regular(path.resolve(root, entry))) throw Error('缺少程序入口 ' + entry);

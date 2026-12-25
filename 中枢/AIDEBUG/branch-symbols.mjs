@@ -59,6 +59,8 @@ const guides=new Map([
  ['05-Aieyra-OS-Debug版本与AIDEBUG融合执行计划',['调试融合','ctrl.pty-pill']],
  ['06-Eyra默认状态对话与工具涌现设计规范',['对话与工具','ui.chat-stream']],
  ['07-Aieyra-OS-风格审美与动效协约',['审美与动效','token.motion']],
+ ['08-功能开发路线图',['开发路线图','box.spatial-domain']],
+ ['06-公开开发与证据边界',['公开开发','id.role-ring']],
  ['INDEX',['知识索引','box.menu']],
  ['00-跨版本共识冲突裁决表',['冲突裁决','box.confirm']],
  ['01-全局审美与UI铁律',['界面规范','token.glass']],

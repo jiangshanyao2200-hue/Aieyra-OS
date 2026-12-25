@@ -12,24 +12,32 @@ Aieyra OS 是一套面向 Windows 的 AI 桌面工作环境。Eyra 在首页承�
 
 ## 第一次运行
 
-需要 Windows x64、PowerShell 7、Node.js 24 x64（含 npm）、Go 1.26.8 或更新的兼容工具链，以及 Windows .NET Framework 4.x 的资源转换工具 `cvtres.exe`。本次验证使用 Node.js 24.16.0、Go 1.26.12。建议选择较短的可写目录。
+需要 Windows x64、PowerShell 7、Node.js 24 x64（含 npm）、Go 1.26.8 或更新的兼容工具链，以及 Windows .NET Framework 4.x 的资源转换工具 `cvtres.exe`。本次验证使用 Node.js 24.16.0、Go 1.26.8 与 1.26.12。建议选择较短的可写目录。
 
 从 GitHub 选择 **Code → Download ZIP** 并完整解压，或按下面的命令克隆仓库。首次构建双击 **Build-Aieyra.cmd** 即可。用命令行操作时，在 PowerShell 7 中执行以下步骤。
 
 ```powershell
 git clone https://github.com/jiangshanyao2200-hue/Aieyra-OS.git
 Set-Location Aieyra-OS
-pwsh -NoProfile -File ./Build-Aieyra.ps1
+npm.cmd run build
+npm.cmd test
+.\Start-Aieyra-OS.cmd
 ```
 
-完成后双击 **Start-Aieyra-OS.cmd** 打开桌面。独立启动 Link 用 **Start-Aieyra-Link.cmd**。两个 EXE 都需要保留在工程根目录并使用旁边的源码和依赖。请避免和其他使用相同 Link 本机端口的研发版本同时启动。
+完成后双击 **Start-Aieyra-OS.cmd** 打开桌面。独立启动 Link 用 **Start-Aieyra-Link.cmd**。两个 EXE 都需要保留在工程根目录并使用旁边的源码和依赖。Link 办公室默认使用本机端口 17936。同一用户的公开版克隆共用一份资料目录。切换克隆、移动工程或删除旧目录前，请先保存工作并退出窗口，再按[关闭后台与备份步骤](面向用户的使用指南.md#查找配置和备份)从旧工程停止 Link。
 
 [面向用户的使用指南](面向用户的使用指南.md) 介绍模型配置、第一条对话、Workspace 图片连线、Code、联系人、Link 和资料备份。整理本地图片无需购买模型服务。对话需要使用自己的模型连接。
 
+### 如果首次构建中断
+
+- 先在根目录运行 `go -C ./中枢/Core version`。如果工具链或标准库不可用，请安装可用的 Go 1.26.8 或更新的兼容版本。Go 首次自动获取工具链可能需要一些时间。如果自动选择的工具链缺少标准库，脚本可临时使用本机已有的完整 Go 1.26.12。显式指定的工具链会保留。
+- 如果 Electron 或 Python 下载中断，可自行下载 [Electron 44.4.5 Windows x64](https://github.com/electron/electron/releases/download/v44.4.5/electron-v44.4.5-win32-x64.zip) 和 [Python 3.13.11 Windows x64 嵌入包](https://www.python.org/ftp/python/3.13.11/python-3.13.11-embed-amd64.zip)，通过 `-ElectronZip` 和 `-PythonZip` 传给构建脚本。只准备这两个 ZIP 时请保持联网，以便 npm 和 Go 获取模块。
+- 如果下载的 ZIP 被 Windows 标记，优先使用上面的 Git 克隆方式。请遵循所在设备的脚本执行策略。
+
 ### 依赖与重建
 
-- `Build-Aieyra.ps1` 调用 `Setup-Aieyra.ps1` 按锁文件安装 npm 依赖，获取并核对 Electron 44.4.5 与 Python 3.13.11 嵌入包，再编译两个启动器并校验版本配方。首次安装需要能访问 npm、GitHub Releases、python.org 和 Go 模块源。
-- 排查依赖问题时运行 `pwsh -NoProfile -File ./Setup-Aieyra.ps1 -CheckOnly`。开发时已有依赖可直接运行 `pwsh -NoProfile -File ./中枢/Core/build.ps1`。安装器发现与已有文件冲突时，请保留原目录并换到新的解压目录尝试。
+- `npm.cmd run build` 和 `Build-Aieyra.cmd` 都运行 `Build-Aieyra.ps1`。脚本先确认 Go 目标及依赖，再调用 `Setup-Aieyra.ps1` 按锁文件安装 npm 依赖，获取并核对 Electron 44.4.5 与 Python 3.13.11 嵌入包，再编译两个启动器并校验版本配方。首次安装需要能访问 npm、GitHub Releases、python.org 和 Go 模块源。
+- 排查依赖问题时运行 `pwsh -NoProfile -File ./Setup-Aieyra.ps1 -CheckOnly`。也可在仓库根目录运行 `npm.cmd run check:desktop`。安装器发现与已有文件冲突时，请保留原目录并换到新的解压目录尝试。
 - 离线构建需要本机已有 Go 工具链、Go 模块及 npm 缓存。用 `-Offline -ElectronZip <Electron压缩包路径> -PythonZip <Python嵌入包路径>` 调用构建脚本，两个 ZIP 同样会校验 SHA-256。
 
 ### Link 与可选组件
@@ -56,16 +64,37 @@ pwsh -NoProfile -File ./Build-Aieyra.ps1
 - 共创客户端、差异提交和审核工具均在仓库中。运行 `node 中枢/Core/tools/os-growth-sync.mjs --dry-run` 仅检查共创导出范围。启动本地服务沙箱需用 `--server-module` 给 `中枢/Core/tools/start-growth-sandbox.mjs` 提供导出 `createCloud(options)` 的兼容模块。运营采集可按[运营说明](中枢/运营/README.md)接入自己的采集器。
 - 部署服务、个人模型连接、登录信息、签名私钥和运行数据由各环境自行管理。仓库中只保留启动所需的通用默认值、参数结构和公开校验材料。
 
-## 本地检查
+## 继续开发
+
+从 [12 个模块的开发目录](中枢/AIDEBUG/知识库/INDEX.md) 找到功能入口。每个模块列出源码位置、维护边界和复测步骤。点开[路线图](中枢/AIDEBUG/知识库/08-功能开发路线图.md)可以按功能选一个可独立验证的改动。修改前先创建自己的分支。
 
 ```powershell
-Push-Location '中枢/Core'
-go test -mod=readonly ./...
-Pop-Location
+git switch -c local-change
+npm.cmd run check:desktop
+node ./中枢/AIDEBUG/hub.mjs consensus "接手 Iris"
+```
+
+改动程序后，在根目录重跑 `npm.cmd run build` 和 `npm.cmd test`。检查通过后重新打开对应的程序，走一遍最初的复现步骤。最后用 `git status --short` 查看变化，提交前逐个核对暂存文件。正常构建不会把 EXE、依赖、个人资料或中枢生成图加入 Git。知识库和文档目录默认忽略新增文件，新增公开说明时只选取已审查的具体文件。
+
+## 本地检查
+
+| 命令 | 适用场景 |
+| --- | --- |
+| `npm.cmd run prepare:desktop` | 准备桌面依赖，保留已安装的运行库 |
+| `npm.cmd run check:desktop` | 核对 Electron、嵌入式 Python 和入口文件 |
+| `npm.cmd test` | 构建后核对启动器、资源版本、Go 依赖图，临时启动并重开 Link，运行装配及界面定向测试 |
+| `npm.cmd test -- -Extended` | 追加中枢、桌面全套、核心升级和兼容性测试，耗时更长 |
+| `npm.cmd start` | 打开已经构建的桌面 |
+
+Link 自检用临时目录和动态本机端口。测试无需提供模型密钥。项目包含多个 Go 模块，单独验证时用 `go -C` 指定模块。下面的命令可以分别运行。
+
+```powershell
+go -C ./中枢/Core test -mod=readonly ./...
+go -C ./核心/OS/Core test -mod=readonly ./host -run TestManagedUpdateDualEntryAllowlist
 node --test "核心/OS/Client/Desktop/test/*update*.test.cjs" "核心/OS/Client/Desktop/test/*contact*.test.cjs" "核心/OS/Client/Desktop/test/link-*.test.cjs" "核心/OS/Client/Desktop/test/growth*.test.cjs" "核心/OS/scripts/workspace-connections.test.mjs" "中枢/AIDEBUG/growth.test.mjs"
 ```
 
-公开版中枢保留组件文档和按源码设计标注生成的知识索引。12 份可分发的历史升级样本已包含在测试目录。另有 5 项升级测试依赖发行演练时外部提供的旧包，未提供时会跳过。线上服务、真实账号、签名发布和部分硬件功能需要独立环境验证。
+公开版中枢包含组件文档、模块手册和按源码设计标注整理的索引。12 份可分发的历史升级样本已包含在测试目录。另有 5 项兼容性测试依赖外部提供的旧包，1 项需要冷启动历史回放证据。缺少对应材料时这些测试会跳过。线上服务、真实账号、签名发布和部分硬件功能需要独立环境验证。
 
 ## 许可
 

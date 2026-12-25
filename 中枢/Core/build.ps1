@@ -130,7 +130,9 @@ function Get-SourceDigest {
 $linkBuildTicket = $null
 $linkBuildResult = 'failed'
 $linkBuildQueue = Join-Path $root '中枢/AIDEBUG/link-queue.mjs'
-Push-Location $PSScriptRoot
+$priorGomaxprocs = $env:GOMAXPROCS
+$priorGoFlags = $env:GOFLAGS
+Push-Location -LiteralPath $PSScriptRoot
 try {
     $env:GOMAXPROCS = '1'
     $env:GOFLAGS = '-p=1'
@@ -144,7 +146,7 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'Core assembly tests failed.' }
     }
     if ($Check -or ($Tests -and -not $SkipTests) -or $LiveTests) {
-        Push-Location $engine
+        Push-Location -LiteralPath $engine
         try {
             if ($Check) {
                 go vet -mod=readonly ./...
@@ -165,7 +167,7 @@ try {
         }
     }
     if ($Check -or ($Tests -and -not $SkipTests)) {
-        Push-Location $desktop
+        Push-Location -LiteralPath $desktop
         try {
             if ($Check) {
                 node ./tools/check.cjs syntax
@@ -289,6 +291,8 @@ try {
     $linkBuildResult = 'passed'
 } finally {
     Pop-Location
+    $env:GOMAXPROCS = $priorGomaxprocs
+    $env:GOFLAGS = $priorGoFlags
     if ($linkBuildTicket -match '^[0-9a-f-]{36}$') {
         node --disable-warning=ExperimentalWarning $linkBuildQueue finish $linkBuildTicket $linkBuildResult
         if ($LASTEXITCODE -ne 0) { Write-Warning 'Link build queue did not confirm the release.' }

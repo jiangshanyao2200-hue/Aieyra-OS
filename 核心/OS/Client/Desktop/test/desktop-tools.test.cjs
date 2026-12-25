@@ -49,6 +49,24 @@ test('missing Electron is reported before workspace startup without installing a
   fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({devDependencies:pkg.devDependencies}));
   const result = run(entry, 'runtime');
   assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /npm ci --include=dev/);
+  assert.match(result.stderr, /Setup-Aieyra\.ps1/);
   assert.equal(fs.existsSync(path.join(dir, 'node_modules')), false);
+});
+
+test('Windows runtime checks Link assets even with a matching Electron version', {skip:process.platform !== 'win32'}, t => {
+  const dir = temporary(t);
+  const entry = path.join(dir, 'tools', 'check.cjs');
+  const dist = path.join(dir, 'node_modules', 'electron', 'dist');
+  fs.mkdirSync(path.dirname(entry));
+  fs.copyFileSync(path.join(desktop, 'tools', 'check.cjs'), entry);
+  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({devDependencies:pkg.devDependencies}));
+  fs.mkdirSync(path.join(dist, 'resources'), {recursive:true});
+  fs.writeFileSync(path.join(dist, 'version'), pkg.devDependencies.electron);
+  fs.writeFileSync(path.join(dist, 'electron.exe'), 'mock');
+  for (const empty of [false, true]) {
+    if (empty) fs.writeFileSync(path.join(dist, 'resources', 'default_app.asar'), '');
+    const result = run(entry, 'runtime');
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /default_app\.asar/);
+  }
 });

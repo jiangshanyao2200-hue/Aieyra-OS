@@ -10,56 +10,15 @@ const write=(file,data)=>fs.writeFileSync(file,JSON.stringify(data,null,2)+'\n',
 const fail=message=>{throw Error(message);};
 const id=name=>typeof name==='string'&&/^[a-z0-9][a-z0-9_-]{0,55}$/.test(name)?name:fail('需要有效的工位或批次编号');
 const trees=['核心','中枢','程序'];
-const roots=['AGENTS.md','AIDEBUG.cmd','Start-Aieyra-Link.cmd','Start-Aieyra-OS.cmd','package.json'];
+const roots=['AGENTS.md','AIDEBUG.cmd','Start-Aieyra-Link.cmd','Start-Aieyra-OS.cmd','package.json',
+ 'README.md','面向用户的使用指南.md','Build-Aieyra.cmd','Build-Aieyra.ps1','Setup-Aieyra.ps1','Test-Aieyra.ps1','Test-AieyraSetup.ps1'];
 const ignored=new Set(['.git','.cache','__pycache__']);
 const generated=new Set(['中枢/AIDEBUG/code-city.json','中枢/AIDEBUG/network.json']);
 // Keep reference texts separate from the build digest. Only reviewed project
 // paths are copied. Editing an article cannot silently add a file to a handoff.
 export const references=Object.freeze([
  '文档/AIDEBUG与共用UI执行日志.md',
- '文档/程序Agent双向联测与用户观察计划.md',
- '文档/Aieyra-OS-0.2.97-Matrix项目切换与验收-2026-12-13.md',
- '文档/Aieyra-OS-0.3.2-验收与使用-2026-12-13.md',
- '文档/Aieyra-OS-0.3.3-验收与使用-2026-12-13.md',
- '文档/Aieyra-OS-0.3.4-验收与使用-2026-12-13.md',
- '文档/Aieyra-OS-GPT与Gemini后端全面适配执行计划-2026-12-14.md',
- '文档/Aieyra-OS-Navi浏览器能力与隔离开发计划-2026-12-15.md',
- '文档/Aieyra-OS-Orin运营画布与协作.md',
- '文档/Aieyra-OS-Snow-Sera与设置更新及UI基建.md',
- '文档/Aieyra-OS-丝滑去抖动-极致缓存命中与执行者工作台架构计划-2026-12-10.md',
- '文档/Aieyra-OS-全局长任务总计划与原始需求-2026-12-15.md',
- '文档/Aieyra-OS-单一版本与Matrix工作电脑执行蓝图-2026-12-12.md',
- '文档/Aieyra-OS-程序Agent双模式与工具箱设计.md',
- '文档/Aieyra-OS-系统窗口与Workspace智能无限画布执行蓝图-2026-12-13.md',
- '文档/Aieyra-OS-设置与调参逐项核对表-2026-12-15.md',
- '文档/Aieyra-OS-设置全链路与AIDEBUG调参方案-2026-12-15.md',
- '文档/Aieyra-OS-设计补充-基于0.6.md',
- '文档/Link实时收发与全局交接验收.md',
- '文档/Matrix-Eyra-第一阶段执行计划-1221.md',
- '文档/Workspace-Iris-工具与图片上下文-1221.md',
- '文档/中枢生长-隔离验收.md',
- '文档/中枢观测与单屏体验-1221.md',
- '文档/工程审查/2026-12-21-Link与全局交接/公共交互与工位.md',
- '文档/工程审查/2026-12-21-Link与全局交接/学习评估.md',
- '文档/工程审查/2026-12-21-Link与全局交接/异常感知.md',
- '文档/工程审查/2026-12-21-Link与全局交接/程序联测.md',
- '文档/工程审查/2026-12-21-Workspace复审/验收.md',
- '文档/Workspace编程协作进阶实验与设计-2026-12-15.md',
- '文档/Workspace编程长任务协作与项目记忆设计-2026-12-15.md',
- '文档/Workspace观察者调研工具-实施与验收.md',
- '文档/Workspace角色工具与协作现状-2026-12-15.md',
- '文档/中枢Agent与外部API双向接入强化方案-2026-12-14.md',
- '文档/中枢Agent驾驶舱联调指南.md',
- '文档/中枢全局升级与Agent智能生态改造执行计划-2026-12-15.md',
- '文档/中枢漏检盲区排查与实时日志观测强化报告-2026-12-15.md',
- '文档/共创系统与增量更新实施方案.md',
- '文档/动态壁纸与本地缓存-2026-12-15.md',
  '文档/基建计划.md',
- '文档/工程审查/03-中枢工程地图.md',
- '文档/工程审查/05-二次统一与性能.md',
- '文档/工程审查/06-审查实施与验收.md',
- '文档/工程审查/2026-12-25-共创接手/运行中开发.md',
- '文档/聊天排版与工作状态全局排查-2026-12-15.md',
 ]);
 const skip=s=>ignored.has(s)||s.endsWith('.pyc');
 const canonical=key=>key.normalize('NFC').toLowerCase();
