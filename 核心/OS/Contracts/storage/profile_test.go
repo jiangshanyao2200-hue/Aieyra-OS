@@ -11,7 +11,9 @@ package storage
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -80,5 +82,76 @@ func TestProfileDamageCannotFallBackToLegacy(t *testing.T) {
 		if entries, _ := os.ReadDir(root); len(entries) != 1 {
 			t.Fatal("failure wrote files", entries)
 		}
+	}
+}
+
+func makeRedirectedDir(t *testing.T, link, target string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		out, err := exec.Command("cmd", "/c", "mklink", "/J", link, target).CombinedOutput()
+		if err != nil {
+			t.Fatalf("mklink /J failed: %v (%s)", err, string(out))
+		}
+		return
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatalf("symlink failed: %v", err)
+	}
+}
+
+func TestRedirectedRootRejectedEvenWhenMetadataAbsent(t *testing.T) {
+	base := t.TempDir()
+	target := filepath.Join(base, "real-empty")
+	if err := os.MkdirAll(target, 0700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(base, "redirected-root")
+	makeRedirectedDir(t, link, target)
+
+	// Counterexample: a normal non-existent fresh root and normal empty dir still return (nil, nil) / nil.
+	freshMissing := filepath.Join(base, "fresh-not-yet-created")
+	if m, err := ReadMarker(freshMissing); err != nil || m != nil {
+		t.Fatalf("fresh missing root ReadMarker = (%v, %v), want (nil, nil)", m, err)
+	}
+	if m, err := ReadMigration(freshMissing, MigrationBarrier); err != nil || m != nil {
+		t.Fatalf("fresh missing root ReadMigration = (%v, %v), want (nil, nil)", m, err)
+	}
+	if err := CheckAvailable(freshMissing); err != nil {
+		t.Fatalf("fresh missing root CheckAvailable = %v, want nil", err)
+	}
+	if m, err := ReadMarker(target); err != nil || m != nil {
+		t.Fatalf("normal empty dir ReadMarker = (%v, %v), want (nil, nil)", m, err)
+	}
+	if err := CheckAvailable(target); err != nil {
+		t.Fatalf("normal empty dir CheckAvailable = %v, want nil", err)
+	}
+
+	// Redirected root pointing to an empty directory MUST be rejected before Lstat can return ENOENT.
+	if m, err := ReadMarker(link); err == nil {
+		t.Fatalf("ReadMarker accepted redirected empty root: marker=%v", m)
+	}
+	if m, err := ReadMigration(link, MigrationBarrier); err == nil {
+		t.Fatalf("ReadMigration(barrier) accepted redirected empty root: migration=%v", m)
+	}
+	if m, err := ReadMigration(link, MigrationReceiptFile); err == nil {
+		t.Fatalf("ReadMigration(receipt) accepted redirected empty root: migration=%v", m)
+	}
+	if err := CheckAvailable(link); err == nil {
+		t.Fatalf("CheckAvailable accepted redirected empty root")
+	}
+	if o, err := readOrigins(link, "0123456789abcdef0123456789abcdef"); err == nil {
+		t.Fatalf("readOrigins accepted redirected empty root: origins=%v", o)
+	}
+
+	// Nested path under a redirected ancestor must also be rejected even when nonexistent.
+	nested := filepath.Join(link, "nested-child")
+	if _, err := ReadMarker(nested); err == nil {
+		t.Fatalf("ReadMarker accepted nested path under redirected ancestor")
+	}
+	if _, err := ReadMigration(nested, MigrationBarrier); err == nil {
+		t.Fatalf("ReadMigration accepted nested path under redirected ancestor")
+	}
+	if err := CheckAvailable(nested); err == nil {
+		t.Fatalf("CheckAvailable accepted nested path under redirected ancestor")
 	}
 }

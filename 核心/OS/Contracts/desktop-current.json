@@ -29,8 +29,8 @@
     },
     "Desktop/ui/image-crop.mjs": {
       "path": "中枢/UI/image-crop.mjs",
-      "size": 5695,
-      "sha256": "cd2252e66471a0e9cf46d13338fdf3728abaf798c5ea4dc0006ca4a09527ddbc"
+      "size": 6419,
+      "sha256": "0de7e6d0fd40bdd080f314e1504f4759f66325e36cd2506dff4f381c4e55acbc"
     },
     "Desktop/ui/markdown.mjs": {
       "path": "核心/OS/Client/Desktop/ui/markdown.mjs",
@@ -69,8 +69,8 @@
     },
     "Desktop/ui/tooltip.mjs": {
       "path": "核心/OS/Client/Desktop/ui/tooltip.mjs",
-      "size": 14905,
-      "sha256": "b2479261c6016e1fc2d167bf4398d0bb5c13190573483d97360c46a3140f4128"
+      "size": 15063,
+      "sha256": "a54f1df9e1554a3156fcb23d0094146230fe2d1bcd66a70c78a1ac7b347d7a4a"
     },
     "Desktop/ui/appearance.mjs": {
       "path": "核心/OS/Client/Desktop/ui/appearance.mjs",
@@ -104,8 +104,8 @@
     },
     "Desktop/ui/tidy-range.mjs": {
       "path": "核心/OS/Client/Desktop/ui/tidy-range.mjs",
-      "size": 5634,
-      "sha256": "1cc3fc7c4591effc11b34fda5abbe82810da610066570b3fc18f8ce046e893c9"
+      "size": 6193,
+      "sha256": "5d73441a4f6d6f4559d4d3bf3203ac7257006c7318ac01de7d0155e1f9eac50f"
     }
   }
 }

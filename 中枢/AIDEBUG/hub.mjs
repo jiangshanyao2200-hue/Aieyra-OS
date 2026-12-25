@@ -207,14 +207,93 @@ export function staticImpact(graph,file){
  return {direct:visited.filter(row=>row.to===file),activeEntries:graph.liveRoots.filter(entry=>seen.has(entry)),potential:visited};
 }
 
-function goMap(){
- const target='./cmd/aieyra-os',cwd=project('中枢/Core');
+const goPlatformOf=platform=>platform==='win32'?'windows':platform;
+const goArchOf=arch=>({x64:'amd64',ia32:'386',arm64:'arm64'}[arch]||arch);
+function parseGoVersion(text){
+ const m=String(text||'').match(/(?:^|go)(\d+)\.(\d+)(?:\.(\d+))?/);
+ return m?[Number(m[1]),Number(m[2]),Number(m[3]||0)]:null;
+}
+function compareGoVersion(a,b){
+ for(let i=0;i<3;i++)if((a[i]||0)!==(b[i]||0))return (a[i]||0)-(b[i]||0);
+ return 0;
+}
+function readRequiredGoVersion(modFile){
+ try{
+  const m=fs.readFileSync(modFile,'utf8').match(/^go\s+(\d+\.\d+(?:\.\d+)?)/m);
+  return m?parseGoVersion(m[1]):null;
+ }catch{return null;}
+}
+function goBuildTags(edition='research'){
+ try{
+  const resolved=resolveEdition(editionsDir(),edition);
+  const modules=resolved?.modules||[];
+  if(Array.isArray(modules)&&!modules.includes('official-programs'))return ['-tags=aieyra_no_official_programs'];
+ }catch{}
+ return [];
+}
+export function sanitizeGoError(raw){
+ const first=String(raw||'').split(/\r?\n/).map(line=>line.trim()).find(Boolean)||'无法读取 Go 构建输入';
+ const redacted=first
+  .replace(/[A-Za-z]:[\\/][^\s)"'<>|]+/g,'<local-path>')
+  .replace(/\\\\[^\s)"'<>|]+/g,'<local-path>');
+ return redacted.length>220?redacted.slice(0,217)+'...':redacted;
+}
+export function findHealthyGoToolchain({modCache,platform=process.platform,arch=process.arch,minVersion=null}={}){
+ if(!modCache)return null;
+ const folder=path.join(modCache,'golang.org');
+ if(!fs.existsSync(folder))return null;
+ const goOS=goPlatformOf(platform),goArch=goArchOf(arch),bin=goOS==='windows'?'go.exe':'go';
+ const min=typeof minVersion==='string'?parseGoVersion(minVersion):minVersion;
+ const candidates=[];
+ for(const entry of fs.readdirSync(folder,{withFileTypes:true})){
+  if(!entry.isDirectory())continue;
+  const m=entry.name.match(/^toolchain@v0\.0\.1-go(\d+\.\d+(?:\.\d+)?)\.([^.-]+)-([^.-]+)$/);
+  if(!m||m[2]!==goOS||m[3]!==goArch)continue;
+  const parsed=parseGoVersion(m[1]);
+  if(!parsed||(min&&compareGoVersion(parsed,min)<0))continue;
+  const dir=path.join(folder,entry.name);
+  if(!fs.existsSync(path.join(dir,'VERSION')))continue;
+  if(!fs.existsSync(path.join(dir,'src','bufio')))continue;
+  if(!fs.existsSync(path.join(dir,'bin',bin)))continue;
+  candidates.push({version:'go'+m[1],parsed,dir,bin:path.join(dir,'bin',bin)});
+ }
+ candidates.sort((a,b)=>compareGoVersion(a.parsed,b.parsed));
+ return candidates[0]||null;
+}
+
+export function goMap(options={}){
+ const target='./cmd/aieyra-os',cwd=options.cwd||project('中枢/Core');
+ const spawn=options.spawn||spawnSync,env=options.env||process.env;
+ const platform=options.platform||process.platform,arch=options.arch||process.arch;
+ const tags=options.tags??goBuildTags(options.edition||'research');
  const fields=['Dir','ImportPath','Imports','Module',...goInputs];
- const result=spawnSync('go',['list','-mod=readonly','-trimpath','-deps','-json='+fields.join(','),target],{
+ const listArgs=['list','-mod=readonly','-trimpath',...tags,'-deps','-json='+fields.join(','),target];
+ const baseEnv={...env,GOMAXPROCS:'1',GOFLAGS:'-p=1',GOPROXY:'off'};
+ let result=spawn('go',listArgs,{
   cwd,windowsHide:true,encoding:'utf8',timeout:20000,maxBuffer:8*1024*1024,
-  env:{...process.env,GOMAXPROCS:'1',GOFLAGS:'-p=1',GOPROXY:'off'}
+  env:baseEnv
  });
- if(result.status!==0)return {target,packages:[],error:result.error?.message||result.stderr?.trim()||'无法读取 Go 构建输入'};
+ const brokenToolchain=result.status!==0&&/(?:is not in std|no such tool|cannot find GOROOT|toolchain)/i.test(result.stderr||'');
+ const pinnedToolchain=!!(env.GOTOOLCHAIN&&env.GOTOOLCHAIN!=='auto');
+ if(brokenToolchain&&!pinnedToolchain){
+  let cache=options.modCache||env.GOMODCACHE||'';
+  if(!cache){
+   const envRes=spawn('go',['env','GOMODCACHE'],{
+    cwd,windowsHide:true,encoding:'utf8',timeout:5000,
+    env:{...baseEnv,GOTOOLCHAIN:'local'}
+   });
+   if(envRes.status===0)cache=(envRes.stdout||'').trim();
+  }
+  const minVersion=options.minVersion??readRequiredGoVersion(path.join(cwd,'go.mod'));
+  const fallback=findHealthyGoToolchain({modCache:cache,platform,arch,minVersion});
+  if(fallback){
+   result=spawn(fallback.bin,listArgs,{
+    cwd,windowsHide:true,encoding:'utf8',timeout:20000,maxBuffer:8*1024*1024,
+    env:{...baseEnv,GOROOT:fallback.dir,GOTOOLCHAIN:'local'}
+   });
+  }
+ }
+ if(result.status!==0)return {target,packages:[],error:sanitizeGoError(result.error?.message||result.stderr||'无法读取 Go 构建输入')};
  const packages=[],inputs=new Set(),inside=file=>file&&rel(file)!==''&&!rel(file).startsWith('../')&&!path.isAbsolute(rel(file));
  for(const item of result.stdout.trim().split(/\r?\n(?=\{)/).map(value=>JSON.parse(value))){
   if(!item.Module||!inside(item.Dir))continue;

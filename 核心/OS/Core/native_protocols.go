@@ -13,6 +13,7 @@ import (
 	"context"
 	"github.com/aieyra/aieyra-os/api/codec"
 	"github.com/aieyra/aieyra-os/api/request"
+	"github.com/aieyra/aieyra-os/api/transport"
 	"net/http"
 )
 
@@ -91,6 +92,9 @@ func (c *Client) StreamNative(ctx context.Context, s *Settings, messages []Messa
 						m, usage, err = codec.ReadGoogle(resp.Body, send)
 					} else {
 						m, usage, err = codec.ReadAnthropic(resp.Body, send)
+					}
+					if err == nil {
+						transport.FinishEventStream(resp)
 					}
 				} else {
 					var data []byte

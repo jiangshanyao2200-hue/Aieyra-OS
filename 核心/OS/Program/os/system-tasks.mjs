@@ -236,10 +236,10 @@ export function setupSystemTasks(navigation,apps,report){
  async function dismiss(id,terminate=false,session){
   const t=running.get(id);if(!t||t.closing)return;
   t.closing=true;
+  let approved=false;
   try{
-   if(!await t.app.prepareClose((...args)=>confirmClose(t.label,...args),{terminate,session})){
-    focus(id,true);return;
-   }
+   approved=await t.app.prepareClose((...args)=>confirmClose(t.label,...args),{terminate,session});
+   if(!approved)return;
    if(t.app.busy?.()){
     t.closing=false;
     await minimize(id);
@@ -258,7 +258,13 @@ export function setupSystemTasks(navigation,apps,report){
     layout();
    if(active&&desktop()){if(current())focus(current(),true);else shortcut?.focus({preventScroll:true});}
   }catch(e){report(e.message);}
-  finally{t.closing=false;}
+  finally{
+   t.closing=false;
+   if(!approved&&!signal.aborted&&running.get(id)===t){
+    layout();
+    focus(id,true);
+   }
+  }
  }
  function showDesktop(){
   if(!zOrder.length||navigation.sessionActive)return;

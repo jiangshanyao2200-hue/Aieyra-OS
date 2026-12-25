@@ -2,7 +2,7 @@ import {createCanvasUpdate} from './canvas-update.mjs';
 import {createLinoSteps} from './lino-steps.mjs';
 const linoSteps=createLinoSteps();
 import {showPair,setupPairDetail} from './partners.mjs';
-import {setupProjectBoard} from './project-board.mjs';
+import {setupProjectBoard,officeViewDenied} from './project-board.mjs';
 import {pairEvents} from './station-priority.mjs';
 import {createStationNote, createBriefLines, deskBrief, stationGlance, stationNoteData} from './station-glance.mjs';
 import {clearSpeech, setSpeechVisible, positionSpeech, presentSpeech, speechOffice, refreshSpeech} from './station-speech.mjs';
@@ -393,7 +393,12 @@ function placeTools(){
   zoomTools.style.setProperty('--tools-lift',lift+'px');
   canvas.style.setProperty('--tools-height',(zoomTools.offsetHeight+lift)+'px');
 }
-const toolSize=new ResizeObserver(placeTools);
+let toolSizeFrame=0;
+const schedulePlaceTools=()=>{
+  if(typeof requestAnimationFrame!=='function'){placeTools();return;}
+  if(!toolSizeFrame)toolSizeFrame=requestAnimationFrame(()=>{toolSizeFrame=0;placeTools();});
+};
+const toolSize=new ResizeObserver(schedulePlaceTools);
 for(const group of zoomTools.children)toolSize.observe(group);
 async function syncPortrait(){
   if(!window.linkDesktop?.avatarBounds||document.hidden)return;
@@ -473,7 +478,9 @@ function scaleBy(factor) {
   follow=false;
   camera.zoom(factor,{x:surface.clientWidth/2,y:surface.clientHeight/2},180);
 }
-new ResizeObserver(()=>{
+let surfaceSizeFrame=0;
+const applySurfaceResize=()=>{
+  surfaceSizeFrame=0;
   const previous=cachedSurfaceRect;
   cachedSurfaceRect = surface.getBoundingClientRect();
   const {width,height}=cachedSurfaceRect;
@@ -490,7 +497,12 @@ new ResizeObserver(()=>{
     if(overview)drawGroups();
     note.refresh();
   }
-}).observe(surface);
+};
+const surfaceSize=new ResizeObserver(()=>{
+  if(typeof requestAnimationFrame!=='function'){applySurfaceResize();return;}
+  if(!surfaceSizeFrame)surfaceSizeFrame=requestAnimationFrame(applySurfaceResize);
+});
+surfaceSize.observe(surface);
 surface.addEventListener('keydown', e=>{
 
   if (e.defaultPrevented||e.isComposing||e.altKey||e.target.closest('.pair-detail')) return;
@@ -558,8 +570,11 @@ function arrange(from,buttons){
 // Cut a small hole in the vector routes under each label. World-space
 // geometry is stable during pan and zoom. No solid canvas background,
 // per-frame text measurements or clipping of the stations themselves.
-const routeGaps=new ResizeObserver(()=>{
-  const path=$('route-labels').firstElementChild;
+let routeGapsFrame=0;
+const applyRouteGaps=()=>{
+  routeGapsFrame=0;
+  const path=$('route-labels')?.firstElementChild;
+  if(!path)return;
   let left=0,top=0,right=0,bottom=0;
   for(const {x,y} of positions.values()){
     left=Math.min(left,x);right=Math.max(right,x);top=Math.min(top,y);bottom=Math.max(bottom,y);
@@ -572,6 +587,10 @@ const routeGaps=new ResizeObserver(()=>{
    holes+='M'+(x-r)+' '+(z.top-4)+'h'+(r*2)+'v'+(title.offsetHeight+8)+'h-'+(r*2)+'Z';
   });
   path.setAttribute('d','M'+(left-500)+' '+(top-500)+'H'+(right+500)+'V'+(bottom+500)+'H'+(left-500)+'Z'+holes);
+};
+const routeGaps=new ResizeObserver(()=>{
+  if(typeof requestAnimationFrame!=='function'){applyRouteGaps();return;}
+  if(!routeGapsFrame)routeGapsFrame=requestAnimationFrame(applyRouteGaps);
 });
 function connector(e,points) {
   const coords=points instanceof Map?points:positions;
@@ -911,10 +930,24 @@ function demoTick(){
   }
 }
 
-async function read(path) {
-  const response=await fetch(path,{cache:'no-store',signal:AbortSignal.timeout(10000)});
-  if(!response.ok) throw new Error('本机服务返回 '+response.status);
+async function read(path, {signal}={}) {
+  const timeout=AbortSignal.timeout(10000);
+  const response=await fetch(path,{cache:'no-store',signal:signal?AbortSignal.any([signal,timeout]):timeout});
+  if(!response.ok) throw Object.assign(new Error('本机服务返回 '+response.status),{status:response.status});
   return response.json();
+}
+// An unresponsive desktop sample must not hold up the office or accumulate
+// IPC calls. Discard a late result and start fresh on the next office poll.
+let pendingSeats=false;
+async function readProgramSeats(){
+  if(!window.linkDesktop?.osSeats||pendingSeats)return null;
+  pendingSeats=true;
+  let timer;
+  const sample=Promise.resolve().then(()=>window.linkDesktop.osSeats())
+    .catch(()=>null).finally(()=>{pendingSeats=false;});
+  try{
+    return await Promise.race([sample,new Promise(resolve=>{timer=setTimeout(()=>resolve(null),1500);})]);
+  }finally{clearTimeout(timer);}
 }
 function connection(ok, label = '') {
   const node=$('connection');
@@ -935,11 +968,14 @@ async function refresh() {
   try {
     const [next,osSeats]=await Promise.all([
       read('/api/local-stations?view=canvas'+(documentRevision ? '&revision='+encodeURIComponent(documentRevision) : '')),
-      window.linkDesktop?.osSeats?.().catch(()=>null),
+      readProgramSeats(),
     ]);
+    if(!['seats','projects','tasks','governance'].every(key=>Array.isArray(next?.[key])))
+      throw Error('Link 画布数据不完整');
     online=true;
     if(live.office_id && live.office_id!==next.office_id){
       // Never render another office's snapshot into the previous workspace.
+      projectBoard.disconnect(true);
       location.reload();return;
     }
     const changed=(documentRelease && next.release && next.release!==documentRelease) ||
@@ -984,6 +1020,9 @@ async function refresh() {
     console.error('Link refresh',error.stack||error.message);
     delete canvas.dataset.runtimeId;
     online=false;connection(false);
+    const denied=officeViewDenied(error);
+    if(denied)live={office_id:live.office_id,seats:[],tasks:[],projects:[],governance:[],fixed_stations:[]};
+    projectBoard.disconnect(denied);
     if(!demo) draw();
   } finally {inFlight=false;}
 }
@@ -1054,6 +1093,6 @@ document.addEventListener('visibilitychange',visibilityChanged);
 const stopVisibility=window.linkDesktop?.onVisibility?.(visible=>{
   hostedVisible=visible;visibilityChanged();
 });
-window.addEventListener('pagehide',()=>{updates.close();stopPortraitSync?.();cancelPortraitRead();linoSteps.stop();clearDeliveries();routeGaps.disconnect();clearInterval(refreshTimer);clearInterval(demoTimer);clearTimeout(moveSettleTimer);clearTimeout(activityTimer);stopVisibility?.();},{once:true});
+window.addEventListener('pagehide',()=>{updates.close();stopPortraitSync?.();cancelPortraitRead();linoSteps.stop();clearDeliveries();if(toolSizeFrame){cancelAnimationFrame(toolSizeFrame);toolSizeFrame=0;}if(surfaceSizeFrame){cancelAnimationFrame(surfaceSizeFrame);surfaceSizeFrame=0;}if(routeGapsFrame){cancelAnimationFrame(routeGapsFrame);routeGapsFrame=0;}toolSize.disconnect();surfaceSize.disconnect();routeGaps.disconnect();clearInterval(refreshTimer);clearInterval(demoTimer);clearTimeout(moveSettleTimer);clearTimeout(activityTimer);stopVisibility?.();},{once:true});
 // Mark successful module initialization separately from the first office poll.
 document.documentElement.dataset.linkReady='true';

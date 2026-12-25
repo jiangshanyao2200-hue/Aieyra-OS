@@ -102,9 +102,10 @@ function art(id){
  for(let i=0;i<slots;i++){const y=top+i*13;body+=`<rect x="22" y="${y}" width="36" height="9.5" rx="3"/><circle class="lamp" cx="${lamp(i)?28:52}" cy="${y+4.75}" r="1.4"/><path d="M${lamp(i)?34:28} ${y+4.75}h${8+(h>>>(i+3))%7}"/>`;}
  return `<svg viewBox="0 0 80 80" aria-hidden="true"><g class="sv-art">${body}</g></svg>`;
 }
+const covers=new WeakMap();
 function paintCover(node,s){
  node.dataset.state=s.error?'error':s.connected?'ok':'';
- const key=s.image?s.image.length+':'+s.image.slice(-32):'art:'+s.id;if(node.dataset.key===key)return;node.dataset.key=key;
+ const key=s.image||'art:'+s.id;if(covers.get(node)===key)return;covers.set(node,key);
  if(s.image){const img=el('img');img.alt='';img.src=s.image;node.replaceChildren(img);}else node.innerHTML=art(s.id);
 }
 function remember(id,s){const h=histories.get(id)||{cpu:[],mem:[],rx:[],io:[]};h.cpu.push(s.cpu);h.mem.push(s.mem_used_pct);h.rx.push((s.rx_rate||0)+(s.tx_rate||0));h.io.push((s.read_rate||0)+(s.write_rate||0));for(const k of ['cpu','mem','rx','io'])if(h[k].length>HISTORY)h[k].shift();h.seq=(h.seq||0)+1;histories.set(id,h);}
@@ -196,17 +197,31 @@ function paintDetail(){
 }
 // 换图：和头像同一个裁切弹窗，保存后所有位置立刻换上。
 const imageChoices=new Map();
-const imageChoice=s=>{const ticket=(imageChoices.get(s.id)||0)+1;imageChoices.set(s.id,ticket);return ()=>imageChoices.get(s.id)===ticket&&servers.some(row=>row.id===s.id);};
+let pendingList=null;
+function imageChoice({id}){
+ const ticket=Symbol();imageChoices.set(id,ticket);
+ return ()=>imageChoices.get(id)===ticket&&servers.find(row=>row.id===id);
+}
+// 列表刷新会替换对象。回执只更新原 ID 的现行记录，也不能被在途的旧列表覆盖。
+function applyImage(resolve,image,message){
+ const row=resolve();if(!row)return;
+ row.image=image;pendingList?.set(row.id,image);
+ if(view==='list'){paintRows();return;}
+ if(view!=='detail'||selected!==row.id)return;
+ paintCover($('d-cover'),row);
+ if($('server-manage').open)paintManage();
+ if(message&&visible)say(message);
+}
 async function changeImage(s){
  const current=imageChoice(s);try{
   const picked=await call({action:'image_pick',id:s.id});if(picked.cancelled||!current())return;
   const image=await cropImage(picked.source,{title:'裁切 '+s.name+' 的图',frame:[320,320],round:true,output:[256,256],previews:[{size:72,label:'列表里'},{size:40,label:'小图'}]});
   if(!image||!current())return;
-  const saved=await call({action:'image_data',id:s.id,data:image});s.image=saved.image;paint();if($('server-manage').open)paintManage();say('已换上新图');
- }catch(e){say(e.message,true);}
+  const saved=await call({action:'image_data',id:s.id,data:image});applyImage(current,saved.image,'已换上新图');
+ }catch(e){if(current()&&selected===s.id)say(e.message,true);}
 }
-async function resetImage(s){const current=imageChoice(s);try{await call({action:'image_clear',id:s.id});if(!current())return;s.image='';paint();paintManage();}catch(e){if(current())say(e.message,true);}}
-async function randomImage(s){const current=imageChoice(s);try{const result=await call({action:'image_random',id:s.id});if(!current())return;s.image=result.image;paint();paintManage();say('已随机选择头像');}catch(e){if(current())say(e.message,true);}}
+async function resetImage(s){const current=imageChoice(s);try{await call({action:'image_clear',id:s.id});applyImage(current,'');}catch(e){if(current()&&selected===s.id)say(e.message,true);}}
+async function randomImage(s){const current=imageChoice(s);try{const result=await call({action:'image_random',id:s.id});applyImage(current,result.image,'已随机选择头像');}catch(e){if(current()&&selected===s.id)say(e.message,true);}}
 function armed(button,label,run){
  button.onclick=()=>{
   if(button.dataset.armed!=='true'){button.dataset.armed='true';button.querySelector('span').textContent='确认'+label;setTimeout(()=>{if(button.isConnected){button.dataset.armed='false';button.querySelector('span').textContent=label;}},3000);return;}
@@ -248,16 +263,24 @@ function show(next){
 }
 function openDetail(id){selected=id;charts.clear();show('detail');if(current()?.connected)void sample(current());}
 async function refresh(){
- const ticket=version;
- const r=await call({action:'list'});
- if(ticket!==version)return;
+ const ticket=version,changed=new Map();pendingList=changed;
+ let r;
+ try{
+  r=await call({action:'list'});
+  if(ticket!==version||pendingList!==changed)return;
+ }finally{if(pendingList===changed)pendingList=null;}
  servers=r.servers;
+ for(const row of servers)if(changed.has(row.id))row.image=changed.get(row.id);
+ if(imageChoices.size){
+  const ids=new Set(servers.map(row=>row.id));
+  for(const id of imageChoices.keys())if(!ids.has(id))imageChoices.delete(id);
+ }
  for(const s of servers)if(s.last&&!histories.has(s.id))remember(s.id,s.last);
  if(view==='detail'){
   if(!current())return show('list');
   paintActions(current());if($('server-manage').open)paintManage();
  }
- paint();schedule();
+ paint();schedule();return true;
 }
 function schedule(){
  clearTimeout(timer);
@@ -337,7 +360,10 @@ $('form').onsubmit=async e=>{
  $('secret').value='';$('save').disabled=true;const ticket=version;
  try{
   const r=await call(payload);histories.delete(r.server.id);
-  if(ticket===version&&visible){show('list');await refresh();openDetail(r.server.id);}
+  if(ticket===version&&visible){
+   show('list');const listVersion=version;
+   if(await refresh()&&listVersion===version&&visible&&view==='list'&&servers.some(row=>row.id===r.server.id))openDetail(r.server.id);
+  }
   else dirty=true;
  }catch(e){say(e.message,true);}finally{$('save').disabled=false;}
 };
@@ -418,7 +444,7 @@ return {
  },
  close(){
   syncVisibility();show('list');clearTimeout(timer);clearTimeout(notice);
-  charts.clear();histories.clear();selected='';$('secret').value='';
+  charts.clear();histories.clear();imageChoices.clear();pendingList=null;selected='';$('secret').value='';
  }
 };
 }

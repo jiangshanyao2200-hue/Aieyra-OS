@@ -117,15 +117,26 @@ window.addEventListener('beforeunload',stopDrafts,{once:true});
 function saveDraft(){
  if(!draftReady)return;
  const text=decisions?.normalDraft?.value??$('message').value,files=attachments.values();
- const draft={value:text,pastes:'',attachments:files,outbox:[...submitted.values()].filter(e=>e.delivery!=='accepted').map(e=>({session_id:descriptor.agent_id,request_id:e.id,text:e.text,attachments:e.attachments,delivery:'pending',preserve_draft:attempt?.id!==e.id}))};
+ const draft={value:text,pastes:'',attachments:files,outbox:[...submitted.values()].filter(e=>e.delivery!=='accepted').map(e=>({
+  session_id:descriptor.agent_id,request_id:e.id,text:e.text,attachments:e.attachments,delivery:'pending',
+  preserve_draft:attempt?.legacy===e.id?undefined:attempt?.id!==e.id
+ }))};
  durableDraft.schedule(draft);void durableDraft.flush().catch(e=>error('草稿未保存：'+e.message));syncReferences();
 }
 function syncReferences(receipts=[]){if(!referenceToken)return;void api.attachmentReferences({token:referenceToken,sequence:++referenceSequence,hashes:attachments.values().map(a=>a.sha256),receipts}).then(check).catch(()=>error('附件保留记录暂未同步，快照会继续保留。'));}
 function settleEditor(id){
+ // The first Enter is still a real line break until the shortcut undoes it.
+ // Remember a receipt without erasing that line or re-issuing the request.
+ const prior=attempt?.beforeBreak;
+ if(prior&&(prior.id===id||prior.legacy===id)){prior.confirmed=true;return;}
+ if(attempt?.legacy===id){attempt=null;return;}
  if(attempt?.id!==id)return;
+ // A cancelled picker or a duplicate does not fire onChange. Wait for the
+ // last batch to settle, then verify the same request and exact draft.
+ if(attachments.pending||composing){attempt.confirmed=true;return;}
  const signature=attempt.signature;attempt=null;
  const normal=decisions.normalDraft;
- if(composing||attachments.pending||JSON.stringify([normal?.value??$('message').value,attachments.values()])!==signature)return;
+ if(JSON.stringify([normal?.value??$('message').value,attachments.values()])!==signature)return;
  if(normal)Object.assign(normal,{value:'',pastes:'',selection:[0,0,'none'],scroll:0});
  else $('message').value='';
  attachments.clear();
@@ -141,7 +152,9 @@ async function runConversationCompact(){
  }catch(e){error(e.message);}
  finally{compactingConversation=false;}
 }
-const attachments=setupAttachments($('composer-attachments'),$('add-attachment'),{choose:kind=>api.chooseAttachments({kind}),compact:runConversationCompact,stagePaths:p=>api.stageAttachmentPaths(p),stageBytes:p=>api.stageAttachmentBytes(p),stageFileBytes:p=>api.stageFileBytes(p),thumbnail:a=>api.imageLibrary({action:'attachment',attachment:a,size:128,thumbnail:true}).then(check),preview:(a,all)=>previewAttachments(a,all),onChange:()=>{attempt=null;saveDraft();layout();},onError:error,onSettled:receipt=>syncReferences([receipt])});
+const attachments=setupAttachments($('composer-attachments'),$('add-attachment'),{choose:kind=>api.chooseAttachments({kind}),compact:runConversationCompact,stagePaths:p=>api.stageAttachmentPaths(p),stageBytes:p=>api.stageAttachmentBytes(p),stageFileBytes:p=>api.stageFileBytes(p),thumbnail:a=>api.imageLibrary({action:'attachment',attachment:a,size:128,thumbnail:true}).then(check),preview:(a,all)=>previewAttachments(a,all),onChange:()=>{attempt=null;saveDraft();layout();},onError:error,onSettled:receipt=>syncReferences([receipt]),
+ onIdle:()=>{if(attempt?.confirmed)settleEditor(attempt.id);}
+});
 decisions=setupAskUser({humanReply:p=>call({...p,action:'human_reply'})},{check,onError:error,onReply:poll,away:()=>!visible,
  getEditor:()=>({value:$('message').value,pastes:'',selection:[$('message').selectionStart,$('message').selectionEnd,$('message').selectionDirection],scroll:$('message').scrollTop}),
  setEditor:value=>{const m=$('message');m.value=value.value;const selection=value.selection||[m.value.length,m.value.length,'none'];m.setSelectionRange(...selection);m.scrollTop=value.scroll||0;layout();},
@@ -229,13 +242,51 @@ async function send(options={}){
  const inline=typeof options.text==='string';
  if(!inline&&decisions.active)return decisions.submit();
  if(sending||busy()||composing||attachments.pending||snapshot?.read_only){if(inline)throw Error('当前暂不能发送，编辑内容已保留。');return;}const text=inline?options.text:$('message').value,files=inline?[]:attachments.values();if(!text.trim()&&!files.length)return;
- const signature=JSON.stringify([text,files]),retry=[...submitted.values()].find(e=>JSON.stringify([e.text,e.attachments])===signature);if(!inline&&(!attempt||attempt.signature!==signature))attempt={signature,id:retry?.id||crypto.randomUUID()};const own=inline?{signature,id:options.request_id}:attempt;submitted.set(own.id,{id:own.id,from:'user',text,attachments:files,at:new Date().toISOString(),state:'queued',delivery:'pending'});saveDraft();
+ // Only the current edit can retry its request. Typing or changing attachments
+ // breaks ownership, even when the new text matches an older outbox entry.
+ const signature=JSON.stringify([text,files]);
+ if(!inline&&(!attempt?.id||attempt.signature!==signature)){
+  const retry=attempt?.signature===signature&&attempt.legacy;
+  attempt={signature,id:retry&&submitted.has(retry)?retry:crypto.randomUUID()};
+ }
+ const own=inline?{signature,id:options.request_id}:attempt;
+ submitted.set(own.id,{id:own.id,from:'user',text,attachments:files,at:new Date().toISOString(),state:'queued',delivery:'pending'});saveDraft();
  sending=true;readingIntent.reset();error('');paint();let dispatched=false;
  try{await durableDraft.drain();dispatched=true;const accepted=await call({action:'send',request_id:own.id,message:text,attachments:files,generation:snapshot?.agent?.generation||0});if(submitted.has(own.id))submitted.get(own.id).delivery='accepted';if(snapshot)snapshot.agent={...snapshot.agent,...accepted};if(!inline)settleEditor(own.id);saveDraft();await poll();}
  catch(e){if(!dispatched||e.rejected)submitted.delete(own.id);else if(submitted.has(own.id))submitted.get(own.id).delivery='unknown';saveDraft();error(e.message);if(inline&&(!dispatched||e.rejected))throw e;}finally{sending=false;paint();layout();}
 }
 $('send').onclick=send;$('stop').onclick=async()=>{try{await call({action:'cancel',generation:snapshot.agent.generation});await poll();}catch(e){error(e.message);}};
-const stopKeys=setupComposerKeys($('message'),{send,isComposing:()=>composing}),stopHistory=setupComposerHistory($('message'),{isComposing:()=>composing,entries:()=>(snapshot?.messages||[]).filter(m=>m.from==='user').map(m=>m.text)});$('message').addEventListener('compositionstart',()=>composing=true);$('message').addEventListener('compositionend',()=>{composing=false;layout();});$('message').addEventListener('input',()=>{if(decisions.input())return;attempt=null;saveDraft();layout();});
+function composerInput(change){
+ if(decisions.input())return;
+ // IME preedit can be cancelled. Keep the request until the final value is known.
+ if(composing){saveDraft();layout();return;}
+ const previous=attempt;attempt=null;
+ // A single Enter is a real edit. Only the shortcut's own undo can restore
+ // the prior request, and only for this exact text and attachment set.
+ if(change==='lineBreak'&&previous?.signature){
+  attempt={beforeBreak:previous,session:descriptor.agent_id};
+ }else if(change==='undoLineBreak'&&previous?.beforeBreak&&previous.session===descriptor.agent_id){
+  const prior=previous.beforeBreak;
+  if(prior.signature===JSON.stringify([$('message').value,attachments.values()])){
+   attempt=prior;
+   if(prior.confirmed){
+    // A legacy draft gains ownership only on an explicit retry.
+    if(prior.legacy)attempt={id:prior.legacy,signature:prior.signature,confirmed:true};
+    settleEditor(attempt.id);
+   }
+  }
+ }
+ saveDraft();layout();
+}
+const stopKeys=setupComposerKeys($('message'),{send,onInput:composerInput,isComposing:()=>composing}),stopHistory=setupComposerHistory($('message'),{isComposing:()=>composing,entries:()=>(snapshot?.messages||[]).filter(m=>m.from==='user').map(m=>m.text)});
+$('message').addEventListener('compositionstart',()=>composing=true);
+$('message').addEventListener('compositionend',event=>{
+ composing=false;
+ if(attempt?.signature&&!decisions.active&&(event.data||attempt.signature!==JSON.stringify([$('message').value,attachments.values()]))){
+  attempt=null;saveDraft();
+ }else if(attempt?.confirmed)settleEditor(attempt.id);
+ layout();
+});
 $('conversation-model').onclick=async()=>{if(openingModel||switchingModel)return;if($('conversation-models').matches(':popover-open')){$('conversation-models').hidePopover();return;}openingModel=true;$('conversation-model').setAttribute('aria-busy','true');try{await refreshSettings();if(visible&&!closed)$('conversation-models').showPopover();}catch(e){error(e.message);}finally{openingModel=false;$('conversation-model').removeAttribute('aria-busy');}};
 document.addEventListener('keydown',e=>decisions.escape(e),true);
 $('conversation-older').onclick=async()=>{if(loadingOlder||!snapshot)return;loadingOlder=true;$('conversation-older').disabled=true;readingIntent.reset(false);try{const value=await call({action:'snapshot',before:before||snapshot.before,since:cursor});if(closed)return;const height=scroll.scrollHeight;older=[...value.messages,...older];before=value.before;paint();scroll.scrollTop+=scroll.scrollHeight-height;}catch(e){error(e.message);}finally{loadingOlder=false;$('conversation-older').disabled=false;}};
@@ -252,17 +303,28 @@ const stopVisible=api.onVisibility(value=>{
  if(visible){void poll();layout();}
 });
 const stopSettings=api.onSettingsChanged(event=>{if(event.method==='saveProfile')void refreshSettings().catch(e=>error(e.message));});
-const resize=new ResizeObserver(()=>{layout();follow();});resize.observe(document.body);resize.observe(scroll);resize.observe(root);
-window.addEventListener('beforeunload',()=>{closed=true;readingIntent.reset();agentToolStream.close();projection.close();reports.close();clearTimeout(timer);cancelAnimationFrame(tailFrame);theme.close();stopState();stopVisible();stopSettings();stopKeys();stopHistory();stopScrollEdges();resize.disconnect();column.close();chatSurface.close();historyPage.close();chatLayer.close();participants.close();chatMotion.close();decisions.close();avatars.close();},{once:true});
+let resizeFrame=0;
+const scheduleResize=()=>{
+ if(closed||resizeFrame)return;
+ resizeFrame=requestAnimationFrame(()=>{resizeFrame=0;if(!closed){layout();follow();}});
+};
+const resize=new ResizeObserver(scheduleResize);resize.observe(document.body);resize.observe(scroll);resize.observe(root);
+window.addEventListener('beforeunload',()=>{closed=true;readingIntent.reset();agentToolStream.close();projection.close();reports.close();clearTimeout(timer);cancelAnimationFrame(tailFrame);cancelAnimationFrame(resizeFrame);theme.close();stopState();stopVisible();stopSettings();stopKeys();stopHistory();stopScrollEdges();resize.disconnect();column.close();chatSurface.close();historyPage.close();chatLayer.close();participants.close();chatMotion.close();decisions.close();avatars.close();},{once:true});
 try{
  descriptor=check(await api.describe());visible=descriptor.visible;if(!visible)chatMotion.suspend();document.body.dataset.placement=descriptor.placement;document.body.dataset.visible=String(visible);referenceToken=check(await api.attachmentState()).token;
  let saved;try{saved=await call({action:'draft_load'});durableDraft.initialize(saved);}catch(e){durableDraft.initialize(null,e.message);error('草稿无法读取：'+e.message);}
  if(saved){
   const draft=saved.draft;$('message').value=draft.value||'';attachments.restore(JSON.stringify(draft.attachments||[]));
   const signature=JSON.stringify([draft.value,draft.attachments||[]]);
-  // Older records lack editor ownership. Retain their draft when confirming a send.
-  const pending=draft.outbox?.find(p=>p.session_id===descriptor.agent_id&&p.preserve_draft===false&&JSON.stringify([p.text,p.attachments||[]])===signature);
+  const matches=p=>p.session_id===descriptor.agent_id&&JSON.stringify([p.text,p.attachments||[]])===signature;
+  const pending=draft.outbox?.find(p=>p.preserve_draft===false&&matches(p));
   if(pending)attempt={id:pending.request_id,signature};
+  else{
+   // A legacy record has no editor ownership. Permit an explicit retry until
+   // the first edit, but never clear the text on a passive history receipt.
+   const legacy=draft.outbox?.find(p=>p.preserve_draft===undefined&&matches(p));
+   if(legacy)attempt={legacy:legacy.request_id,signature};
+  }
   for(const entry of draft.outbox||[])if(entry.session_id===descriptor.agent_id)submitted.set(entry.request_id,{id:entry.request_id,from:'user',text:entry.text,attachments:entry.attachments||[],at:new Date().toISOString(),state:'queued',delivery:'unknown'});
  }
  draftReady=true;syncReferences();await theme.refresh();await refreshSettings();await poll();layout();

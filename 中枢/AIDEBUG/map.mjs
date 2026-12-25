@@ -32,6 +32,41 @@ function compactLabel(text,limit){
 }
 const words=new Intl.Segmenter('zh',{granularity:'word'});
 const graphemes=new Intl.Segmenter('zh',{granularity:'grapheme'});
+const zhNumberFormat=new Intl.NumberFormat('zh-CN');
+const formatZh=n=>zhNumberFormat.format(n);
+function buildWrapPathNodes(doc,path){
+ const parts=path.split('/');
+ const nodes=[parts.shift()];
+ for(const part of parts)nodes.push('/',doc.createElement('wbr'),part);
+ return nodes;
+}
+export function buildBankFileList(doc,sites){
+ const list=doc.createElement('ol');
+ const frag=doc.createDocumentFragment();
+ for(const file of sites){
+  const row=doc.createElement('li');
+  row.dataset.bankFile=file.id;row.dataset.path=file.path;
+  const pathEl=doc.createElement('span');pathEl.className='hub-bank-path';
+  const nameEl=doc.createElement('strong');nameEl.textContent=file.name;
+  pathEl.append(nameEl);
+  const prefix=file.path.slice(0,file.path.lastIndexOf('/')+1);
+  if(prefix){
+   const small=doc.createElement('small');
+   small.replaceChildren(...buildWrapPathNodes(doc,prefix));
+   pathEl.append(small);
+  }
+  row.append(pathEl);
+  if(Number.isFinite(file.lines)){
+   row.dataset.lines=String(file.lines);
+   const linesEl=doc.createElement('span');linesEl.className='hub-bank-lines';
+   linesEl.textContent=formatZh(file.lines)+' 行';
+   row.append(linesEl);
+  }
+  frag.append(row);
+ }
+ list.append(frag);
+ return list;
+}
 const leadingPunctuation=/^[、，。！？：；）》〉】」』〕”’·…,.!?;:%)\]}]/u;
 const trailingPunctuation=/[（《〈【「『〔“‘(\[{]$/u;
 const labelUnitCache=new Map(),traceUnitCache=new Map();
@@ -837,6 +872,7 @@ export function setupHubProgram(api,navigation,doc=document){
   briefSize.disconnect();
   if(briefFrame)win.cancelAnimationFrame(briefFrame);
   briefFrame=0;
+  if(pendingPreview){win.clearTimeout(pendingPreview);pendingPreview=0;}
  }
 
  // Metrics are readouts, never actions. The same facts are shown inline.
@@ -914,9 +950,7 @@ export function setupHubProgram(api,navigation,doc=document){
  function closeInsights(){insightsHandle?.close();insightsHandle=null;}
  function componentGuide(id){return '素材库/元件/'+id.replace(/[^a-z0-9._-]/gi,'_')+'.md';}
  function wrapPath(target,path){
-  const parts=path.split('/');
-  target.replaceChildren(parts.shift());
-  for(const part of parts)target.append('/',doc.createElement('wbr'),part);
+  target.replaceChildren(...buildWrapPathNodes(doc,path));
  }
  function renderReading(target,source){
   // The reader never creates a route, external anchor, copy button or a folded block.
@@ -1014,7 +1048,7 @@ export function setupHubProgram(api,navigation,doc=document){
 
 
  // Keep the initial reading path independent of the optional component viewer.
- const docCache=new Map();
+ const docCache=new Map(),bankFileListCache=new Map();
  let visualizerMod=null;
  const getVisualizerMod=()=>visualizerMod??=import('./visualizers.mjs');
  let pendingPreview=0,pendingMarkdown=0,lastSelectionAt=-Infinity,contentMotion=null;
@@ -1025,7 +1059,6 @@ export function setupHubProgram(api,navigation,doc=document){
   const {block,sites}=node.bank;
   const owner=districts.get(block.hubZone)?.root;
   const label=ZONE_META[block.hubZone]?.label||owner?.label;
-  const format=n=>n.toLocaleString('zh-CN');
   const total=key=>sites.every(s=>Number.isFinite(s[key]))?
    sites.reduce((n,s)=>n+s[key],0):null;
   const lines=total('lines'),symbols=total('symbols');
@@ -1035,8 +1068,8 @@ export function setupHubProgram(api,navigation,doc=document){
   const cover=add(box,'div','','hub-scene hub-page-cover');
   symbol(cover,{id:sourceGlyph[block.id]||node.id,zone:block.hubZone});
   add(cover,'strong',label?'所属中心 · '+label:'源码区');
-  add(cover,'span',[format(sites.length)+' 个文件',lines!==null&&format(lines)+' 行',
-   symbols!==null&&format(symbols)+' 处声明'].filter(Boolean).join('  ·  '));
+  add(cover,'span',[formatZh(sites.length)+' 个文件',lines!==null&&formatZh(lines)+' 行',
+   symbols!==null&&formatZh(symbols)+' 处声明'].filter(Boolean).join('  ·  '));
   setFacts(headingEl,block.label,[['源码文件',sites.length],['权限','只读']]);
   const links=inspected.bankLinks;
   if(links?.size){
@@ -1057,19 +1090,12 @@ export function setupHubProgram(api,navigation,doc=document){
   const files=add(box,'section','','hub-bank-files');
   add(files,'h3','源码文件');
   if(!sites.length){add(files,'p','当前索引中没有源码文件');return;}
-  const list=add(files,'ol');
-  for(const file of sites){
-   const row=add(list,'li');
-   row.dataset.bankFile=file.id;row.dataset.path=file.path;
-   const path=add(row,'span','','hub-bank-path');
-   add(path,'strong',file.name);
-   const prefix=file.path.slice(0,file.path.lastIndexOf('/')+1);
-   if(prefix)wrapPath(add(path,'small'),prefix);
-   if(Number.isFinite(file.lines)){
-    row.dataset.lines=String(file.lines);
-    add(row,'span',format(file.lines)+' 行','hub-bank-lines');
-   }
+  let cached=bankFileListCache.get(block.id);
+  if(!cached||cached.sites!==sites){
+   cached={sites,list:buildBankFileList(doc,sites)};
+   bankFileListCache.set(block.id,cached);
   }
+  files.append(cached.list);
  }
  function showBrief(node,rapid){
   const zone=zoneOf(node),guide=zone==='dev.knowledge',catalog=node.region&&(guide||zone==='dev.library');
@@ -1096,7 +1122,7 @@ export function setupHubProgram(api,navigation,doc=document){
    scene.classList.add('hub-page-cover');symbol(scene,node);
    const f=node.codeBuilding;
    add(scene,'strong',f?f.blockLabel:'知识库');
-   if(f)add(scene,'span',[Number.isFinite(f.lines)&&f.lines.toLocaleString('zh-CN')+' 行',Number.isFinite(f.symbols)&&f.symbols+' 处声明'].filter(Boolean).join('  ·  '));
+   if(f)add(scene,'span',[Number.isFinite(f.lines)&&formatZh(f.lines)+' 行',Number.isFinite(f.symbols)&&f.symbols+' 处声明'].filter(Boolean).join('  ·  '));
   }
   const candidates=node.isMacro?node.zoneStats.map(z=>nodesMap.get(REGION_ROOTS[z.id]||z.id)):
    catalog?[...nodesMap.values()].filter(n=>guide?n.kind==='kb-doc':n.kind==='lib-comp'):
@@ -1157,6 +1183,7 @@ export function setupHubProgram(api,navigation,doc=document){
   linesEl.hidden=true;
   headingEl.setAttribute('aria-label',captions[node.id]||node.label);headingEl.title=node.label;
   docViewEl.replaceChildren();
+  if(docViewEl.scrollTop)docViewEl.scrollTop=0;
   growth?.inspect(node.isCode?node.id:'');
   if(node.bank){
    card.dataset.kind='bank';card.dataset.bankId=node.bank.block.id;
@@ -1822,7 +1849,6 @@ export function setupHubProgram(api,navigation,doc=document){
   if(!node||!p)return;
   if(pinnedNodeId===id){unpin();return;}
   if(!inspected||card.hidden)cachedStageRect=stageEl.getBoundingClientRect();
-  if(!card.hidden)docViewEl.scrollTop=0;
   if(closingCard)finishCardClose();
   hover?.cancel();panelDrag.reset();
   inspectionOrigin??=rememberView();
@@ -1891,7 +1917,6 @@ export function setupHubProgram(api,navigation,doc=document){
   };
 
   card.inert=false;card.hidden=false;
-  if(!switching&&docViewEl.firstChild)docViewEl.scrollTop=0;
   // A quick switch only crossfades the new content. Never clone a document
   // or scale its text, and never allow an old animation to hide a new card.
   contentMotion?.cancel();contentMotion=null;
@@ -2379,7 +2404,7 @@ export function setupHubProgram(api,navigation,doc=document){
    if(last?.workspace?.revision!==d.workspace?.revision)docCache.clear();
    if(kbRes)catalogs.kb=kbRes;
    if(libRes)catalogs.lib=libRes;
-   if(city?.ok&&city.data)codeCityData=city.data;
+   if(city?.ok&&city.data){codeCityData=city.data;bankFileListCache.clear();}
    // A retained notice is history. Keep it out of the run's check totals.
    const officeState=({online:'pass',offline:'fail'})[d.link?.office];
    syncActivity({link:d.link||null,ledger:immuneRes?.ok?immuneRes.data:null,

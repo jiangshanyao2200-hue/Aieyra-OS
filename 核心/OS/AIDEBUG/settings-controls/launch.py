@@ -10,6 +10,7 @@ import sys
 import tempfile
 import time
 import uuid
+import msvcrt
 
 import win32api
 import win32con
@@ -17,6 +18,23 @@ import win32event
 import win32job
 import win32process
 import win32service
+
+
+def start_replay(command, env, cwd, info, scratch, isolated):
+    flags = win32con.CREATE_SUSPENDED | win32con.CREATE_NO_WINDOW
+    argv = subprocess.list2cmdline(command)
+    if not isolated:
+        return win32process.CreateProcess(command[0], argv, None, None, False, flags, env, cwd, info)
+    # A GUI launcher without stderr reports a failing child through a blocking
+    # message box. Nobody can dismiss it on a private desktop. Keep diagnostic
+    # output in this run's scratch profile, outside the exported evidence.
+    with open(os.devnull, "r+b") as null, (scratch / "launcher.stderr").open("xb") as errors:
+        for stream in (null, errors):
+            os.set_inheritable(stream.fileno(), True)
+        info.dwFlags |= win32con.STARTF_USESTDHANDLES
+        info.hStdInput = info.hStdOutput = msvcrt.get_osfhandle(null.fileno())
+        info.hStdError = msvcrt.get_osfhandle(errors.fileno())
+        return win32process.CreateProcess(command[0], argv, None, None, True, flags, env, cwd, info)
 
 
 def main():
@@ -96,8 +114,8 @@ def main():
     if args.scene == "shortcuts":
         command = [shutil.which("node"), str(project / "AIDEBUG/shortcut-launch.cjs"), str(scratch / "shortcuts.json")]
     try:
-        proc, thread, _, _ = win32process.CreateProcess(command[0], subprocess.list2cmdline(command),
-            None, None, False, win32con.CREATE_SUSPENDED | win32con.CREATE_NO_WINDOW, env, str(project if args.exe else exe.parent), info)
+        proc, thread, _, _ = start_replay(command, env, str(project if args.exe else exe.parent),
+                                         info, scratch, not args.visible)
         try:
             win32job.AssignProcessToJobObject(job, proc)
             win32process.ResumeThread(thread)
@@ -145,7 +163,8 @@ def main():
         actual = installed if exe.parent == project.parent and exe.name == installed.name and installed.is_file() else exe
         with actual.open("rb") as stream:
             binary_hash = hashlib.file_digest(stream, "sha256").hexdigest()
-        observation = {"scene": args.scene, "part": args.part, "passed": report.get("passed") is True,
+        observation = {"scene": args.scene, "part": args.part, "exitCode": exit_code,
+                       "passed": exit_code == 0 and report.get("passed") is True,
                        "binarySHA256": binary_hash, "files": evidence, "report": report}
         if probe:
             with (output / "trace.jsonl").open("rb") as stream:

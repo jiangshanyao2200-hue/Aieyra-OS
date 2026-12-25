@@ -11,6 +11,8 @@ package codec
 
 import (
 	"bufio"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"github.com/aieyra/aieyra-os/api/transport"
@@ -19,6 +21,16 @@ import (
 	"strconv"
 	"strings"
 )
+
+// compatResponseID generates a unique synthetic response ID for relays that omit
+// response.id or message.id so multi-round tool receipts never collide.
+func compatResponseID(prefix string) (string, error) {
+	var raw [12]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", err
+	}
+	return prefix + hex.EncodeToString(raw[:]), nil
+}
 
 func EmptyGoogleTextPart(p map[string]any) bool {
 	for key, value := range p {
@@ -193,14 +205,24 @@ func NativeMessage(id, finish string, parts []map[string]any, google bool) (Mess
 	if err := ChatIdentity(&m); err != nil {
 		return m, err
 	}
-	if !google && !truncated && len(m.ToolCalls) > 0 {
+	if !truncated && len(m.ToolCalls) > 0 {
 		callIdx := 0
 		for _, p := range parts {
-			if p != nil && p["type"] == "tool_use" && callIdx < len(m.ToolCalls) {
-				if StringValue(p["id"]) == "" && m.ToolCalls[callIdx].ID != "" {
+			if p == nil {
+				continue
+			}
+			if !google && p["type"] == "tool_use" && callIdx < len(m.ToolCalls) {
+				if m.ToolCalls[callIdx].ID != "" {
 					p["id"] = m.ToolCalls[callIdx].ID
 				}
 				callIdx++
+			} else if google {
+				if fn, ok := p["functionCall"].(map[string]any); ok && callIdx < len(m.ToolCalls) {
+					if StringValue(fn["id"]) != "" && m.ToolCalls[callIdx].ID != "" && StringValue(fn["id"]) != m.ToolCalls[callIdx].ID {
+						fn["id"] = m.ToolCalls[callIdx].ID
+					}
+					callIdx++
+				}
 			}
 		}
 	}
@@ -284,12 +306,14 @@ func ReadSSE(reader io.Reader, dispatch func([]byte) error) error {
 	var data []string
 	var rawNonSSE strings.Builder
 	sawData := false
+	dataBytes := 0
 	flush := func() error {
 		if len(data) == 0 {
 			return nil
 		}
 		payload := strings.Join(data, "\n")
 		data = nil
+		dataBytes = 0
 		return dispatch([]byte(payload))
 	}
 	for scanner.Scan() {
@@ -300,7 +324,12 @@ func ReadSSE(reader io.Reader, dispatch func([]byte) error) error {
 			}
 		} else if strings.HasPrefix(line, "data:") {
 			sawData = true
-			data = append(data, strings.TrimSpace(strings.TrimPrefix(line, "data:")))
+			chunk := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+			dataBytes += len(chunk)
+			if dataBytes > maxSSEEventBytes {
+				return fmt.Errorf("SSE 事件超过 16 MiB")
+			}
+			data = append(data, chunk)
 		} else if !sawData && !strings.HasPrefix(strings.TrimSpace(line), ":") && !strings.HasPrefix(line, "event:") && rawNonSSE.Len() < 8192 {
 			rawNonSSE.WriteString(line)
 			rawNonSSE.WriteByte('\n')
@@ -325,7 +354,24 @@ func ReadSSE(reader io.Reader, dispatch func([]byte) error) error {
 func ReadAnthropic(reader io.Reader, send func(Event) error) (Message, *Usage, error) {
 	var id, finish string
 	parts := []map[string]any{}
-	args := map[int]string{}
+	args := map[int]*strings.Builder{}
+	blockFields := map[int]map[string]*strings.Builder{}
+	appendBlockField := func(i int, field, text string) {
+		bm := blockFields[i]
+		if bm == nil {
+			bm = map[string]*strings.Builder{}
+			blockFields[i] = bm
+		}
+		b := bm[field]
+		if b == nil {
+			b = &strings.Builder{}
+			if init := StringValue(parts[i][field]); init != "" {
+				b.WriteString(init)
+			}
+			bm[field] = b
+		}
+		b.WriteString(text)
+	}
 	closed := map[int]bool{}
 	usage := map[string]any{}
 	started, ended, delta := false, false, false
@@ -383,27 +429,32 @@ func ReadAnthropic(reader io.Reader, send func(Event) error) (Message, *Usage, e
 					return fmt.Errorf("Messages 块类型不匹配")
 				}
 				t := StringValue(d["text"])
-				p["text"] = StringValue(p["text"]) + t
+				appendBlockField(i, "text", t)
 				event = Event{Kind: EventDelta, Text: t}
 			case "thinking_delta":
 				if p["type"] != "thinking" {
 					return fmt.Errorf("Messages 块类型不匹配")
 				}
 				t := StringValue(d["thinking"])
-				p["thinking"] = StringValue(p["thinking"]) + t
+				appendBlockField(i, "thinking", t)
 				event = Event{Kind: EventReasoning, Text: t}
 			case "signature_delta":
 				if p["type"] != "thinking" {
 					return fmt.Errorf("Messages 块类型不匹配")
 				}
-				p["signature"] = StringValue(p["signature"]) + StringValue(d["signature"])
+				appendBlockField(i, "signature", StringValue(d["signature"]))
 				return nil
 			case "input_json_delta":
 				if p["type"] != "tool_use" {
 					return fmt.Errorf("Messages 块类型不匹配")
 				}
-				args[i] += StringValue(d["partial_json"])
-				if len(args[i]) > 2<<20 {
+				b := args[i]
+				if b == nil {
+					b = &strings.Builder{}
+					args[i] = b
+				}
+				b.WriteString(StringValue(d["partial_json"]))
+				if b.Len() > 2<<20 {
 					return fmt.Errorf("工具参数过长")
 				}
 				event.Kind = EventToolPreparing
@@ -420,16 +471,26 @@ func ReadAnthropic(reader io.Reader, send func(Event) error) (Message, *Usage, e
 				return fmt.Errorf("Messages 块结束无效")
 			}
 			closed[i] = true
-			if args[i] != "" {
-				var input map[string]any
-				if json.Unmarshal([]byte(args[i]), &input) != nil {
+			if bm := blockFields[i]; bm != nil {
+				for field, b := range bm {
+					parts[i][field] = b.String()
+				}
+				delete(blockFields, i)
+			}
+			if b := args[i]; b != nil && b.Len() > 0 {
+				rawArgs := b.String()
+				// Preserve exact >53-bit integer IDs in streamed tool_use arguments instead of rounding through float64.
+				decoded, ok := decodeJSONPreserveNumbers(rawArgs)
+				input, isObj := decoded.(map[string]any)
+				if !ok || !isObj {
 					// The terminal reason arrives after block_stop. Retain the raw
 					// argument until we know whether this was an output limit.
-					parts[i]["partial_json"] = args[i]
+					parts[i]["partial_json"] = rawArgs
 					parts[i]["input"] = nil
 				} else {
 					parts[i]["input"] = input
 				}
+				delete(args, i)
 			}
 			if parts[i]["type"] == "thinking" {
 				return send(Event{Kind: EventReasoningDone})
@@ -470,7 +531,11 @@ func ReadAnthropic(reader io.Reader, send func(Event) error) (Message, *Usage, e
 		return Message{}, nil, fmt.Errorf("Messages 流提前中断，工具未执行：%w", io.ErrUnexpectedEOF)
 	}
 	if id == "" {
-		id = "msg_compat"
+		var genErr error
+		id, genErr = compatResponseID("msg_compat_")
+		if genErr != nil {
+			return Message{}, nil, genErr
+		}
 	}
 	m, err := NativeMessage(id, finish, parts, false)
 	return m, AnthropicUsage(usage), err
@@ -598,6 +663,21 @@ func ParseGoogle(data []byte, send func(Event) error) (Message, *Usage, error) {
 func ReadGoogle(reader io.Reader, send func(Event) error) (Message, *Usage, error) {
 	var id, finish string
 	parts := []map[string]any{}
+	var activeText strings.Builder
+	activeTextThought := false
+	hasActiveText := false
+	flushActiveText := func() {
+		if !hasActiveText {
+			return
+		}
+		merged := map[string]any{"text": activeText.String()}
+		if activeTextThought {
+			merged["thought"] = true
+		}
+		parts = append(parts, merged)
+		activeText.Reset()
+		hasActiveText = false
+	}
 	var usage map[string]any
 	inReasoning := false
 	finishReasoning := func() error {
@@ -659,12 +739,28 @@ func ReadGoogle(reader io.Reader, send func(Event) error) (Message, *Usage, erro
 				return fmt.Errorf("Google 结束后仍有数据")
 			}
 			for _, p := range c.Content.Parts {
-				parts = appendGooglePart(parts, p)
-				if len(parts) > 4096 {
-					return fmt.Errorf("Google 响应块过多")
-				}
-				if EmptyGoogleTextPart(p) {
+				if p == nil || EmptyGoogleTextPart(p) {
 					continue
+				}
+				if text, thought, ok := isPlainGoogleTextPart(p); ok {
+					if hasActiveText && activeTextThought == thought {
+						activeText.WriteString(text)
+					} else {
+						flushActiveText()
+						hasActiveText = true
+						activeTextThought = thought
+						activeText.WriteString(text)
+					}
+				} else {
+					flushActiveText()
+					parts = appendGooglePart(parts, p)
+				}
+				count := len(parts)
+				if hasActiveText {
+					count++
+				}
+				if count > 4096 {
+					return fmt.Errorf("Google 响应块过多")
 				}
 				if _, ok := p["text"].(string); ok && p["thought"] == true {
 					inReasoning = true
@@ -692,6 +788,7 @@ func ReadGoogle(reader io.Reader, send func(Event) error) (Message, *Usage, erro
 	if err := finishReasoning(); err != nil {
 		return Message{}, nil, err
 	}
+	flushActiveText()
 	m, err := NativeMessage(id, finish, parts, true)
 	return m, GoogleUsage(usage), err
 }

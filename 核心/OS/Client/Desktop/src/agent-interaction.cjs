@@ -16,6 +16,10 @@ function createInteraction(configFile){
  function close(){const previous=child;child=null;ready=null;if(socket){socket.destroy();socket=null;}if(server){server.close();server=null;}if(previous)previous.kill();for(const p of pending.values()){clearTimeout(p.timer);p.reject(Error('Browser closed; interrupted operation outcome unknown'));}pending.clear();}
  async function ensure(){
   if(ready)return ready;
+  const hostEntry=path.join(__dirname,'agent-browser-host.cjs');
+  if(!fs.existsSync(hostEntry)){
+   throw Error('Standalone browser host is retired; use the Desktop embedded browser bridge');
+  }
   ready=new Promise((resolve,reject)=>{
    const runtime=require('./runtime-paths.cjs').electronPath(),env={...process.env};delete env.ELECTRON_RUN_AS_NODE;
    try{env.AIEYRA_BROWSER_LANGUAGE=JSON.parse(fs.readFileSync(configFile,'utf8').replace(/^\uFEFF/,'')).language||'zh-CN';}catch{env.AIEYRA_BROWSER_LANGUAGE='zh-CN';}
@@ -35,7 +39,7 @@ function createInteraction(configFile){
    server.once('error',()=>{clearTimeout(timer);reject(Error('Browser bridge unavailable'));close();});
    server.listen(0,'127.0.0.1',()=>{
     env.AIEYRA_BROWSER_BRIDGE=JSON.stringify({port:server.address().port,token});
-    const processChild=spawn(runtime,[path.join(__dirname,'agent-browser-host.cjs'),storage],{env,stdio:'ignore',windowsHide:false});child=processChild;
+    const processChild=spawn(runtime,[hostEntry,storage],{env,stdio:'ignore',windowsHide:false});child=processChild;
     processChild.once('error',()=>{clearTimeout(timer);reject(Error('Browser runtime unavailable'));if(child===processChild)close();});
     processChild.once('exit',code=>{clearTimeout(timer);reject(Error(code===73?'Browser profile store is in use by another Aieyra window; finish and close its browser service before retrying.':'Browser exited'));if(child===processChild)close();});
    });
@@ -45,13 +49,22 @@ function createInteraction(configFile){
   if(signal?.aborted)throw Error('Browser operation cancelled before dispatch');
   await ensure();if(pending.size>=16)throw Error('Too many browser requests');
   if(signal?.aborted)throw Error('Browser operation cancelled before dispatch');
+  if(!socket||socket.destroyed)throw Error('Browser bridge closed');
   const id=crypto.randomBytes(12).toString('hex');
   return new Promise((resolve,reject)=>{
-   const abort=()=>{if(socket&&!socket.destroyed)socket.write(JSON.stringify({cancel:id,owner})+'\n');};
+   const abort=()=>{if(socket&&!socket.destroyed){try{socket.write(JSON.stringify({cancel:id,owner})+'\n');}catch{}}};
    signal?.addEventListener('abort',abort,{once:true});
    const finish=fn=>value=>{signal?.removeEventListener('abort',abort);fn(value);};
    const timer=setTimeout(()=>{const phase=pending.get(id)?.phase||'dispatch';pending.delete(id);finish(reject)(Error('Browser operation timed out at '+phase+'; outcome unknown. Inspect before retrying.'));close();},45000);
-   pending.set(id,{resolve:finish(resolve),reject:finish(reject),timer});socket.write(JSON.stringify({id,owner,arguments:args})+'\n');
+   pending.set(id,{resolve:finish(resolve),reject:finish(reject),timer});
+   try{
+    if(!socket||socket.destroyed)throw Error('Browser bridge closed');
+    socket.write(JSON.stringify({id,owner,arguments:args})+'\n');
+   }catch(err){
+    clearTimeout(timer);
+    pending.delete(id);
+    finish(reject)(err);
+   }
   });
  }
  return {browser,close};

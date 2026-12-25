@@ -144,3 +144,97 @@ func TestFuzzyEditPreservesPythonIndentation(t *testing.T) {
 		t.Fatalf("syntax check emitted Python bytecode: %v", err)
 	}
 }
+
+func TestEditFileGuardsSizeBinaryDirectoryAndSymlink(t *testing.T) {
+	dir := t.TempDir()
+
+	// 1. Reject binary files containing NUL bytes instead of silently corrupting them as UTF-8.
+	binPath := filepath.Join(dir, "blob.bin")
+	origBin := []byte("header\x00hello\x00footer")
+	if err := os.WriteFile(binPath, origBin, 0644); err != nil {
+		t.Fatal(err)
+	}
+	binRes := Execute(context.Background(), dir, mustCall("edit_file", map[string]any{
+		"path":       "blob.bin",
+		"old_string": "hello",
+		"new_string": "world",
+	}), nil).(EditResult)
+	if binRes.OK || binRes.Error == nil || binRes.Error.Code != "binary_file" {
+		t.Fatalf("expected binary_file rejection, got %+v", binRes)
+	}
+	if after, err := os.ReadFile(binPath); err != nil || string(after) != string(origBin) {
+		t.Fatalf("binary file was modified: %q, %v", after, err)
+	}
+
+	// 2. Reject directories cleanly before attempting to read.
+	subDir := filepath.Join(dir, "subdir")
+	if err := os.Mkdir(subDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	dirRes := Execute(context.Background(), dir, mustCall("edit_file", map[string]any{
+		"path":       "subdir",
+		"old_string": "a",
+		"new_string": "b",
+	}), nil).(EditResult)
+	if dirRes.OK || dirRes.Error == nil || dirRes.Error.Code != "is_directory" {
+		t.Fatalf("expected is_directory rejection, got %+v", dirRes)
+	}
+
+	// 3. Reject oversized files via Lstat before reading into RAM.
+	bigPath := filepath.Join(dir, "huge.txt")
+	f, err := os.Create(bigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(MaxEditableFileSize + 1024); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	_ = f.Close()
+	bigRes := Execute(context.Background(), dir, mustCall("edit_file", map[string]any{
+		"path":       "huge.txt",
+		"old_string": "a",
+		"new_string": "b",
+	}), nil).(EditResult)
+	if bigRes.OK || bigRes.Error == nil || bigRes.Error.Code != "file_too_large" {
+		t.Fatalf("expected file_too_large rejection, got %+v", bigRes)
+	}
+
+	// 4. Reject symlinks so os.Rename cannot unlink the symlink and detach it from its target.
+	targetPath := filepath.Join(dir, "real.txt")
+	if err := os.WriteFile(targetPath, []byte("hello world\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	linkPath := filepath.Join(dir, "link.txt")
+	if symErr := os.Symlink(targetPath, linkPath); symErr == nil {
+		symRes := Execute(context.Background(), dir, mustCall("edit_file", map[string]any{
+			"path":       "link.txt",
+			"old_string": "hello",
+			"new_string": "patched",
+		}), nil).(EditResult)
+		if symRes.OK || symRes.Error == nil || symRes.Error.Code != "symlink_not_allowed" {
+			t.Fatalf("expected symlink_not_allowed rejection, got %+v", symRes)
+		}
+		if st, err := os.Lstat(linkPath); err != nil || st.Mode()&os.ModeSymlink == 0 {
+			t.Fatalf("symlink was destroyed or replaced: st=%v err=%v", st, err)
+		}
+		if got, err := os.ReadFile(targetPath); err != nil || string(got) != "hello world\n" {
+			t.Fatalf("symlink target was modified: %q err=%v", got, err)
+		}
+	} else {
+		t.Logf("skipping file symlink subcheck (host privilege restriction): %v", symErr)
+	}
+
+	// 5. Counterexample: regular text file edits still succeed.
+	okRes := Execute(context.Background(), dir, mustCall("edit_file", map[string]any{
+		"path":       "real.txt",
+		"old_string": "hello world",
+		"new_string": "hello safe edit",
+	}), nil).(EditResult)
+	if !okRes.OK {
+		t.Fatalf("regular file edit failed: %+v", okRes)
+	}
+	if got, err := os.ReadFile(targetPath); err != nil || string(got) != "hello safe edit\n" {
+		t.Fatalf("unexpected edited content: %q err=%v", got, err)
+	}
+}

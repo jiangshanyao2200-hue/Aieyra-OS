@@ -47,7 +47,7 @@ export function setupSubconscious(api,{check=r=>r,notice=()=>{},doc=document}={}
  const win=doc.defaultView,$=id=>doc.getElementById(id);
  const diaryOrb=$('diary-orb'),diaryBall=$('diary-ball'),diaryTitle=$('diary-current');
  const pop=$('diary-pop'),popTitle=$('diary-pop-title'),popMeta=$('diary-pop-meta'),popBody=$('diary-pop-body'),popClose=$('diary-pop-close');
- let taskId='';
+ let taskId='',closed=false,focusFrame=0;
  let diary=null,opened=null,closing=null,pillTimer=0,dissolveTimer=0,loading=false,readRevision=0,layoutFrame=0;
  const dismissed=new Set();
  const reduced=()=>doc.body.classList.contains('reduce-motion')||win.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -55,7 +55,7 @@ export function setupSubconscious(api,{check=r=>r,notice=()=>{},doc=document}={}
  // 用展开内容的宽度判断，收成圆后仍能重新展开；测量合到一帧，不在快照回调里来回改布局。
  function layout(){
   layoutFrame=0;
-  if(diaryOrb.hidden)return;
+  if(diaryOrb.hidden||win.innerWidth<=0||win.innerHeight<=0)return;
   const css=win.getComputedStyle(doc.body),v=name=>parseFloat(css.getPropertyValue(name))||0;
   const textRight=Math.min(win.innerWidth-v('--chat-right'),v('--chat-left')+v('--chat-max'));
   const crowded=(rect,width,height=rect.height)=>{
@@ -68,10 +68,12 @@ export function setupSubconscious(api,{check=r=>r,notice=()=>{},doc=document}={}
    data(diaryOrb,'crowded',crowded(diaryBall.getBoundingClientRect(),width));
   }
  }
- function scheduleLayout(){if(!layoutFrame)layoutFrame=win.requestAnimationFrame(layout);}
+ function scheduleLayout(){if(!closed&&!layoutFrame)layoutFrame=win.requestAnimationFrame(layout);}
  win.addEventListener('resize',scheduleLayout);
- new win.MutationObserver(scheduleLayout).observe(doc.body,{attributes:true,attributeFilter:['style','data-form','data-desktop-page']});
- const rail=$('status-rail');if(win.ResizeObserver){const observer=new win.ResizeObserver(scheduleLayout);for(const e of [rail,$('bottom-bar')])if(e)observer.observe(e);}
+ const bodyObserver=new win.MutationObserver(scheduleLayout);bodyObserver.observe(doc.body,{attributes:true,attributeFilter:['style','data-form','data-desktop-page']});
+ const rail=$('status-rail');
+ let sizeObserver=null;
+ if(win.ResizeObserver){sizeObserver=new win.ResizeObserver(scheduleLayout);for(const e of [rail,$('bottom-bar')])if(e)sizeObserver.observe(e);}
 
  // ---- 日记圆 ----
  function pill(){diaryOrb.dataset.pill='open';win.clearTimeout(pillTimer);pillTimer=win.setTimeout(()=>{diaryOrb.dataset.pill='hover';},SUB_ORB.pillMs);}
@@ -115,7 +117,8 @@ export function setupSubconscious(api,{check=r=>r,notice=()=>{},doc=document}={}
    pop.hidden=false;
    diaryBall.setAttribute('aria-expanded','true');
    opened={...target,task_id:session};
-   win.requestAnimationFrame(()=>{if(current()&&opened?.id===target.id)popClose.focus({preventScroll:true});});
+   if(focusFrame)win.cancelAnimationFrame(focusFrame);
+   focusFrame=win.requestAnimationFrame(()=>{focusFrame=0;if(current()&&opened?.id===target.id)popClose.focus({preventScroll:true});});
   }catch(error){if(current())notice(error.message,true);}
   finally{if(readRevision===revision)loading=false;}
  }
@@ -136,14 +139,34 @@ export function setupSubconscious(api,{check=r=>r,notice=()=>{},doc=document}={}
   win.clearTimeout(pillTimer);win.clearTimeout(dissolveTimer);
   dissolveTimer=win.setTimeout(()=>{if(taskId===session&&readRevision===revision&&diaryOrb.classList.contains('dissolve')){diaryOrb.hidden=true;diaryOrb.classList.remove('dissolve');}},reduced()?0:SUB_ORB.dissolveMs);
  }
- diaryBall.onclick=()=>void openDiary();
- popClose.onclick=()=>void closeDiary();
- $('plan-bubble')?.addEventListener('click',()=>{if(opened)void closeDiary();});
- win.addEventListener('keydown',e=>{if(e.key==='Escape'&&opened&&!e.isComposing){e.preventDefault();e.stopImmediatePropagation();void closeDiary();}},true);
- doc.addEventListener('pointerdown',e=>{if(opened&&!pop.contains(e.target)&&!diaryOrb.contains(e.target))void closeDiary();},true);
+ diaryBall.addEventListener('click',openDiary);
+ popClose.addEventListener('click',closeDiary);
+ const onPlanClick=()=>{if(opened)void closeDiary();};
+ const onKeyDown=e=>{if(e.key==='Escape'&&opened&&!e.isComposing){e.preventDefault();e.stopImmediatePropagation();void closeDiary();}};
+ const onPointerDown=e=>{if(opened&&!pop.contains(e.target)&&!diaryOrb.contains(e.target))void closeDiary();};
+ $('plan-bubble')?.addEventListener('click',onPlanClick);
+ win.addEventListener('keydown',onKeyDown,{capture:true});
+ doc.addEventListener('pointerdown',onPointerDown,{capture:true});
+ const close=()=>{
+  if(closed)return;
+  closed=true;readRevision++;
+  win.removeEventListener('pagehide',close);
+  diaryBall.removeEventListener('click',openDiary);
+  popClose.removeEventListener('click',closeDiary);
+  if(focusFrame)win.cancelAnimationFrame(focusFrame);
+  win.clearTimeout(pillTimer);win.clearTimeout(dissolveTimer);
+  if(layoutFrame){win.cancelAnimationFrame(layoutFrame);layoutFrame=0;}
+  win.removeEventListener('resize',scheduleLayout);
+  bodyObserver.disconnect();sizeObserver?.disconnect();
+  $('plan-bubble')?.removeEventListener('click',onPlanClick);
+  win.removeEventListener('keydown',onKeyDown,{capture:true});
+  doc.removeEventListener('pointerdown',onPointerDown,{capture:true});
+ };
+ win.addEventListener('pagehide',close,{once:true});
 
  return {
   update(snapshot){
+   if(closed)return;
    if(snapshot?.session_id&&snapshot.session_id!==taskId){
     // 换了任务视图：各自的潜意识各自显示。
     readRevision++;loading=false;opened=null;closing=null;pop.hidden=true;
@@ -154,5 +177,6 @@ export function setupSubconscious(api,{check=r=>r,notice=()=>{},doc=document}={}
    const view=snapshot?.subconscious;
    paintDiary(view?.retired?null:view?.diary||null);
   },
+  close,
  };
 }

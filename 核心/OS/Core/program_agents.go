@@ -587,16 +587,17 @@ func (h *WorkspaceHost) programAgentCall(ctx context.Context, m *AgentManager, r
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return nil, err
 	}
-	if p.Action != "programs" && p.Program != "" && !programagent.AllowsProgram(p.Program) {
+	owner := programagent.Owner(p.Program)
+	if p.Action != "programs" && p.Program != "" && (!programagent.AllowsProgram(p.Program) || !programagent.AllowsProgram(owner)) {
 		return nil, fmt.Errorf("此版本未启用该程序")
 	}
-	if CurrentReleaseStage().FirstRingOnly() && p.Action != "programs" && !chatProgram(p.Program) {
+	if CurrentReleaseStage().FirstRingOnly() && p.Action != "programs" && !chatProgram(owner) {
 		return nil, fmt.Errorf("此版本未启用该程序")
 	}
 	if p.Program == "coding" {
 		return h.codingProgram(ctx, m, p.Action == "program_open")
 	}
-	key, scopeErr := h.partnerKey(ctx, programagent.Owner(p.Program), p.partnerScope)
+	key, scopeErr := h.partnerKey(ctx, owner, p.partnerScope)
 	if scopeErr != nil {
 		return nil, scopeErr
 	}

@@ -97,8 +97,63 @@ function status(){
  return {groups:[...groups.values()],count:tabs.size,faults};
 }
 const downloadFile=path.join(storage,'download-history.json');
-function saveDownloads(){const rows=[...downloads.values()].map(({item,...d})=>d);fs.mkdirSync(storage,{recursive:true});fs.writeFileSync(downloadFile+'.tmp',JSON.stringify(rows));fs.renameSync(downloadFile+'.tmp',downloadFile);}
-try{for(const d of JSON.parse(fs.readFileSync(downloadFile,'utf8'))){if(!d||!/^([a-f0-9]{16})$/.test(d.id)||typeof d.owner!=='string')continue;const folder=path.join(storage,'downloads',d.id)+path.sep;if(typeof d.path!=='string'||!path.resolve(d.path).startsWith(folder))continue;if(d.state==='progressing')d.state='interrupted';downloads.set(d.id,d);}}catch(e){if(e.code!=='ENOENT')downloads.clear();}
+const TRANSIENT_DL_CODES=new Set(['EBUSY','EPERM','EACCES','ETXTBSY']);
+function isTransientDl(error){return TRANSIENT_DL_CODES.has(String(error?.code||'').toUpperCase());}
+function waitTransientDl(attempt){
+ const delayMs=Math.min(160,20*(2**Math.max(0,attempt)));
+ try{
+  if(typeof Atomics?.wait==='function'){Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,delayMs);return;}
+ }catch{}
+ const deadline=Date.now()+delayMs;
+ while(Date.now()<deadline){}
+}
+function snapshotDownloadOnce(file){
+ try{
+  const info=fs.lstatSync(file);
+  if(info.isSymbolicLink()||!info.isFile())throw Error('Download history path is not a regular file');
+  const raw=fs.readFileSync(file);
+  return {exists:true,raw,sha256:crypto.createHash('sha256').update(raw).digest('hex')};
+ }catch(error){
+  if(error?.code==='ENOENT')return {exists:false,raw:null,sha256:''};
+  throw error;
+ }
+}
+function snapshotDownload(file){
+ let lastError=null;
+ for(let attempt=0;attempt<5;attempt++){
+  try{return snapshotDownloadOnce(file);}
+  catch(error){
+   lastError=error;
+   if(!isTransientDl(error)||attempt>=4)throw error;
+   waitTransientDl(attempt);
+  }
+ }
+ throw lastError;
+}
+function writeDownloadFallback(file,rows){
+ fs.mkdirSync(path.dirname(file),{recursive:true});
+ const before=snapshotDownload(file);
+ const tmp=path.join(path.dirname(file),'.download-history.json.'+process.pid+'.'+crypto.randomBytes(8).toString('hex')+'.tmp');
+ let renamed=false;
+ try{
+  const fd=fs.openSync(tmp,'wx',0o600);
+  try{fs.writeFileSync(fd,Buffer.from(JSON.stringify(rows),'utf8'));fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
+  let lastError=null;
+  for(let attempt=0;attempt<5;attempt++){
+   if(attempt>0){
+    let current;
+    try{current=snapshotDownloadOnce(file);}
+    catch(error){lastError=error;if(!isTransientDl(error)||attempt>=4)throw error;waitTransientDl(attempt);continue;}
+    if(current.exists!==before.exists||current.sha256!==before.sha256)throw Error('Download history changed concurrently during save');
+   }
+   try{fs.renameSync(tmp,file);renamed=true;return;}
+   catch(error){lastError=error;if(!isTransientDl(error)||attempt>=4)throw error;waitTransientDl(attempt);}
+  }
+  throw lastError;
+ }finally{if(!renamed)try{fs.rmSync(tmp,{force:true});}catch{}}
+}
+function saveDownloads(){const rows=[...downloads.values()].map(({item,...d})=>d);if(typeof atomicWriteJson==='function'){atomicWriteJson(downloadFile,rows);return;}writeDownloadFallback(downloadFile,rows);}
+try{const snap=snapshotDownload(downloadFile);if(snap.exists)for(const d of JSON.parse(snap.raw.toString('utf8'))){if(!d||!/^([a-f0-9]{16})$/.test(d.id)||typeof d.owner!=='string')continue;const folder=path.join(storage,'downloads',d.id)+path.sep;if(typeof d.path!=='string'||!path.resolve(d.path).startsWith(folder))continue;if(d.state==='progressing')d.state='interrupted';downloads.set(d.id,d);}}catch{downloads.clear();}
 const pause=ms=>new Promise(r=>setTimeout(r,ms)),newId=()=>crypto.randomBytes(8).toString('hex');
 const tabInfo=t=>({tab_id:t.id,group_id:t.group.id,profile:t.profile,title:t.wc.getTitle(),url:t.wc.getURL(),navigation_sequence:t.navigationSequence||0,opener_tab_id:t.opener||null,active:t.group.active===t.id,loading:t.wc.isLoadingMainFrame(),dialog:t.dialog?{type:t.dialog.type,message:t.dialog.message}:null,error:t.loadError||t.error||null,control:t.group.control,can_go_back:t.wc.navigationHistory.canGoBack(),can_go_forward:t.wc.navigationHistory.canGoForward(),fingerprint:t.fp});
 function isLiveTab(tab){return !closed&&!!tab&&tabs.get(tab.id)===tab&&!tab.group.closed&&!tab.win.isDestroyed()&&!tab.group.shell.isDestroyed()&&!tab.wc.isDestroyed();}
@@ -255,7 +310,8 @@ function setControl(group,human){
  if(human)for(const t of tabs.values())if(t.group===group){stopTimeline(t);clearProjection(t);}
  if(human)control.take(group);else control.release(group);group.switchingControl=true;
  const members=[...tabs.values()].filter(t=>t.group===group);for(const t of members)t.revision=null;
- group.controlReady=(group.controlReady||Promise.resolve()).catch(()=>{}).then(async()=>{for(const t of members){if(t.wc.isDestroyed()||!t.wc.debugger.isAttached())continue;for(const id of [undefined,...t.targets.keys()])await t.wc.debugger.sendCommand('Page.setInterceptFileChooserDialog',{enabled:group.control!=='human'},id);}}).catch(e=>{const active=tabs.get(group.active);if(active)active.error=String(e.message);}).finally(()=>{group.switchingControl=false;const tab=tabs.get(group.active);if(tab){publish(tab);}});
+ const pending=(group.controlReady||Promise.resolve()).catch(()=>{}).then(async()=>{for(const t of members){if(t.wc.isDestroyed()||!t.wc.debugger.isAttached())continue;for(const id of [undefined,...t.targets.keys()])await t.wc.debugger.sendCommand('Page.setInterceptFileChooserDialog',{enabled:group.control!=='human'},id);}}).catch(e=>{const active=tabs.get(group.active);if(active)active.error=String(e.message);}).finally(()=>{if(group.controlReady===pending){group.switchingControl=false;const tab=tabs.get(group.active);if(tab){publish(tab);}}});
+ group.controlReady=pending;
  const tab=tabs.get(group.active);if(tab)publish(tab);return group.controlReady;
 }
 function finishPermission(tab,accept){const pending=tab.permission;if(!pending)return;clearTimeout(pending.timer);tab.permission=null;if(accept)for(const key of pending.keys)permissionGrants.set(key,true);pending.respond(!!accept);publish(tab);}
@@ -1208,7 +1264,7 @@ listen('agent-browser:command',(event,a)=>{
   // Chromium also rejects loadURL when navigation is stopped or replaced.
   // Match did-fail-load: keep the failed operation, without a stale error banner.
   publish(tab,e.code==='ERR_ABORTED'||e.errno===-3||e.code==='browser_navigation_cancelled'||e.code==='browser_operation_cancelled'?'':e.message);
- }finally{if(switching)group.switchingInstance=false;group.humanPending--;if(!group.humanPending&&group.releasePending&&isLiveTab(tab))setControl(group,false);}}));
+ }finally{if(switching)group.switchingInstance=false;group.humanPending--;if(!group.humanPending&&group.releasePending&&!closed&&!group.closed&&isLiveTab(tabs.get(group.active)))setControl(group,false);}}));
 });
 listen('agent-browser:takeover',event=>{const tab=[...tabs.values()].find(t=>t.group.guard?.webContents===event.sender);if(tab&&mode(tab.group)==='interactive'&&(!tab.group.embedded||visible(tab.group))&&event.senderFrame===event.sender.mainFrame)setControl(tab.group,true);});
 listen('agent-browser:programIcon',event=>{
@@ -1611,14 +1667,17 @@ async function applySettings(tab,a){
 function close(){
  electron.app.removeListener('login',proxyLogin);
  if(closed)return closePromise;closed=true;for(const op of operations.values())op.cancelled=true;
+ const pending=[...queues.entries()].filter(([key])=>key.startsWith('settings:')).map(([,task])=>task);
  for(const t of [...tabs.values()])closeTab(t);
+ for(const route of socksProxies.values())route.bridge.close();socksProxies.clear();
  for(const [ses,handler] of configuredSessions){ses.removeListener('will-download',handler);ses.setPermissionCheckHandler(null);ses.setPermissionRequestHandler(null);}configuredSessions.clear();permissionGrants.clear();
  for(const d of downloads.values())if(d.item){detachDownload(d.item);if(['progressing','interrupted'].includes(d.state)){d.item.cancel();d.state='cancelled';d.finished=new Date().toISOString();}d.item=null;}
- for(const [name,fn] of listeners)ipcMain.removeListener(name,fn);
- try{artifactOrigins.close();saveDownloads();}catch(error){releaseStorage();throw error;}
- const pending=[...queues.entries()].filter(([key])=>key.startsWith('settings:')).map(([,task])=>task);
- if(!pending.length){releaseStorage();return;}
- closePromise=Promise.allSettled(pending).finally(releaseStorage);
+ for(const [name,fn] of listeners)ipcMain.removeListener(name,fn);listeners.length=0;
+ let closeError=null;
+ try{artifactOrigins.close();}catch(error){closeError=error;}
+ try{saveDownloads();}catch(error){if(!closeError)closeError=error;}
+ if(!pending.length){releaseStorage();if(closeError)throw closeError;return;}
+ closePromise=Promise.allSettled(pending).finally(releaseStorage).then(()=>{if(closeError)throw closeError;});
  return closePromise;
 }
 async function user(owner,a){

@@ -24,7 +24,8 @@ function snapshot(doc){
  const active=doc.activeElement,selection=doc.getSelection(),ranges=[];
  for(let i=0;selection&&i<selection.rangeCount;i++){const r=selection.getRangeAt(i);ranges.push([r.startContainer,r.startOffset,r.endContainer,r.endOffset]);}
  const direction=selection?.anchorNode?[selection.anchorNode,selection.anchorOffset,selection.focusNode,selection.focusOffset]:null;
- const scroll=[...doc.querySelectorAll('*')].map(n=>[n,n.scrollTop,n.scrollLeft]);
+ const scroll=[];
+ for(const n of doc.querySelectorAll('*'))if(n.scrollTop||n.scrollLeft)scroll.push([n,n.scrollTop,n.scrollLeft]);
  const input=active&&typeof active.selectionStart==='number'?[active.selectionStart,active.selectionEnd,active.selectionDirection]:null;
  return ()=>{
   if(ranges.length&&selection){selection.removeAllRanges();for(const [start,a,end,b]of ranges)if(start.isConnected&&end.isConnected){const r=doc.createRange();r.setStart(start,a);r.setEnd(end,b);selection.addRange(r);}if(direction?.[0].isConnected&&direction[2].isConnected)selection.setBaseAndExtent?.(...direction);}
@@ -32,7 +33,7 @@ function snapshot(doc){
   // their native range last: restoring the document range can reset the caret,
   // even when the same input has retained focus throughout the move.
   if(active?.isConnected){if(doc.activeElement!==active)active.focus?.({preventScroll:true});if(input)active.setSelectionRange?.(...input);}
-  for(const [n,top,left]of scroll){n.scrollTop=top;n.scrollLeft=left;}
+  for(const [n,top,left]of scroll)if(n.isConnected){if(n.scrollTop!==top)n.scrollTop=top;if(n.scrollLeft!==left)n.scrollLeft=left;}
  };
 }
 // A greeting has identity and answer, while the current Home surface may also

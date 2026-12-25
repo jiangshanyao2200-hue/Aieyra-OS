@@ -332,3 +332,84 @@ test('a struggling player drops sharpening first and reports sustained 48 fps ov
  sample(2);assert.equal(video.style.filter,'none');assert.equal(signals,0);
  sample(2);sample(2);assert.equal(signals,1);stop();
 });
+
+// NetworkInformation can dispatch change for bandwidth or RTT alone. Drive
+// only the wallpaper timer so accidental rescheduling is observable.
+async function motionFixture(t,{limited=false,request}={}){
+ const {setupWallpaperMotion}=await import('../ui/wallpaper-motion.mjs');
+ const connection=Object.assign(new EventTarget(),{effectiveType:limited?'3g':'4g',downlink:7});
+ const win=new EventTarget(),doc=new EventTarget(),calls=[],plays=[];
+ let clock=0,job,visibility,stops=0;
+ Object.assign(win,{navigator:{connection,onLine:true},MutationObserver:class{observe(){}disconnect(){}},
+  setTimeout(fn,delay){assert(!job);return job={fn,at:clock+delay};},
+  clearTimeout(id){if(job===id)job=null;}
+ });
+ Object.assign(doc,{defaultView:win,body:{dataset:{desktopPage:'home',view:'home'},
+  classList:{contains:k=>k==='has-space-background'}},querySelectorAll:()=>[]});
+ const controller=setupWallpaperMotion({
+  onSurfaceVisibility(fn){visibility=fn;},
+  themeLibrary(p){calls.push({...p,at:clock});if(p.action==='motion')return request?.(p)??clip(p);}
+ },doc,{random:()=>.4,now:()=>clock,play(_doc,payload,started){
+  plays.push(payload.key);started();return ()=>stops++;
+ }});
+ function clip(p){return {ok:true,key:p.key,token:'receipt',bytes:new Uint8Array(8)};}
+ function choose(id){controller.update({background:'still',mediaRotation:{background:{
+  mode:'theme',id:'official.bg-'+id,digest:'a'.repeat(64)}}});}
+ choose('one');
+ t.after(()=>{controller.close();win.dispatchEvent(new Event('pagehide'));});
+ async function advance(ms){
+  const end=clock+ms;
+  while(job&&job.at<=end){clock=job.at;const {fn}=job;job=null;fn();await new Promise(setImmediate);}
+  clock=end;
+ }
+ function change(patch){Object.assign(connection,patch);connection.dispatchEvent(new Event('change'));}
+ return {calls,plays,advance,change,choose,visibility,clip,stops:()=>stops};
+}
+
+test('bandwidth updates within the same policy neither starve the first film nor bypass host retry',async t=>{
+ const f=await motionFixture(t,{request:()=>({ok:true,retry:90000})});
+ for(let i=0;i<10;i++){await f.advance(1000);f.change({downlink:5+i/10});}
+ assert.deepEqual(f.calls.map(c=>c.at),[3000]);
+ for(let i=0;i<5;i++){await f.advance(6000);f.change({rtt:100+i*10});}
+ assert.equal(f.calls.length,1);
+ await f.advance(53000);assert.deepEqual(f.calls.map(c=>c.at),[3000,93000]);
+});
+
+test('restricted network fluctuations preserve a cache-only wallpaper read and its first frame',async t=>{
+ let finish;
+ const f=await motionFixture(t,{limited:true,request:p=>new Promise(resolve=>{finish=()=>resolve(f.clip(p));})});
+ await f.advance(3000);assert.equal(f.calls[0].cacheOnly,true);
+ f.change({effectiveType:'2g'});f.change({saveData:true});finish();await new Promise(setImmediate);
+ assert.deepEqual(f.calls.map(c=>c.action),['motion','motion_started']);
+ assert.equal(f.plays.length,1);
+ f.visibility(false);assert.equal(f.stops(),1);
+ await f.advance(100000);assert.equal(f.calls.length,2);
+});
+
+test('a cache miss after reconnect uses the normal idle delay, a late hit still plays once',async t=>{
+ for(const hit of [true,false]){
+  let finish;
+  const f=await motionFixture(t,{limited:true,request:p=>p.cacheOnly?new Promise(resolve=>{
+   finish=()=>resolve(hit?f.clip(p):{ok:true,retry:30000});
+  }):undefined});
+  await f.advance(3000);f.change({effectiveType:'4g'});finish();await new Promise(setImmediate);
+  await f.advance(2999);assert.equal(f.calls.filter(c=>c.action==='motion').length,1);
+  await f.advance(1);
+  assert.deepEqual(f.calls.filter(c=>c.action==='motion').map(c=>c.cacheOnly),hit?[true]:[true,false]);
+  assert.equal(f.plays.length,1);
+ }
+});
+
+test('a real network downgrade cancels once; stale bytes cannot start after changing wallpaper or hiding',async t=>{
+ const releases=[];
+ const f=await motionFixture(t,{request:p=>new Promise(resolve=>releases.push(()=>resolve(f.clip(p))))});
+ await f.advance(3000);f.change({saveData:true});f.change({effectiveType:'3g'});
+ assert.deepEqual(f.calls.map(c=>c.action),['motion','motion_cancel']);
+ await f.advance(3000);assert.equal(f.calls.at(-1).cacheOnly,true);
+ f.choose('two');await f.advance(3000);f.visibility(false);
+ for(const release of releases.reverse())release();
+ await new Promise(setImmediate);await f.advance(60000);
+ assert.equal(f.plays.length,0);assert.equal(f.calls.filter(c=>c.action==='motion_cancel').length,3);
+ f.visibility(true);await f.advance(3000);releases.at(-1)();await new Promise(setImmediate);
+ assert.equal(f.plays.length,1);assert.match(f.plays[0],/^official\.bg-two\//);
+});

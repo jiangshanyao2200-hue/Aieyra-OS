@@ -107,6 +107,7 @@ func shellFailure(code, message string) ShellResult {
 type shellJob struct {
 	mu               sync.Mutex
 	inputMu          sync.Mutex
+	inputWG          sync.WaitGroup
 	result           ShellResult
 	process          platform.Process
 	log              *os.File
@@ -747,6 +748,15 @@ func (m *ShellManager) Close() {
 	for _, j := range jobs {
 		select {
 		case <-j.done:
+		case <-time.After(3 * time.Second):
+		}
+		inputsDone := make(chan struct{})
+		go func(job *shellJob) {
+			job.inputWG.Wait()
+			close(inputsDone)
+		}(j)
+		select {
+		case <-inputsDone:
 		case <-time.After(3 * time.Second):
 		}
 	}

@@ -311,7 +311,7 @@ function reconcileOperations(rows){
   if(!op||op.hidden||isCompactionOperation(op))continue;
   const id=op.call_id||op.id;
   if(!id){out.push(op);continue;}
-  const key=JSON.stringify([op.member||op.member_id||op.agent||op.actor_id||'',op.generation,id]);
+  const key=JSON.stringify([op.session_id||op.session||'',op.member||op.member_id||op.agent||op.actor_id||'',op.generation,id]);
   const slot=seen.get(key);
   if(slot===undefined){seen.set(key,out.length);out.push(op);continue;}
   const previous=out[slot],a=Number(previous.receipt_version),b=Number(op.receipt_version);
@@ -1268,7 +1268,7 @@ export function createChatToolStream({
     if (scrollRaf) { win.cancelAnimationFrame(scrollRaf); scrollRaf = 0; }
     cancelCeilingMotions();
     for (const entry of rowMap.values()) {
-      if (entry.glanceRaf) { win.cancelAnimationFrame(entry.glanceRaf); entry.glanceRaf = 0; }
+      clearEntryTimers(entry);
     }
     if (fadeTimer) { win.clearTimeout(fadeTimer); fadeTimer = 0; clear(); }
   }
@@ -1315,7 +1315,7 @@ export function createChatToolStream({
     let startTs = 0;
     const tick = (ts) => {
       entry.glanceRaf = 0;
-      if (!entry.row.isConnected || entry.row.dataset.detailState !== 'glance'||!motion()||!following()) return;
+      if (closed || hidden() || !entry.row.isConnected || entry.row.dataset.detailState !== 'glance'||!motion()||!following()) return;
       if (!startTs) startTs = ts;
       const p = Math.min(1, (ts - startTs) / duration);
       const eased = 1 - Math.pow(1 - p, 2);
@@ -1522,11 +1522,13 @@ export function createChatToolStream({
     if (!active || (!visibleOps.length && !visibleNotes.length)) {
       if(!motion()){if(!viewport.hidden)clear();return false;}
       if (!viewport.hidden && !fadeTimer) {
+        const fadeScope = lastScope;
         viewport.style.transition = 'opacity 260ms ease, transform 260ms ease';
         viewport.style.opacity = '0';
         viewport.style.transform = 'translateY(6px)';
         fadeTimer = win.setTimeout(() => {
           fadeTimer = 0;
+          if (closed || lastScope !== fadeScope) return;
           clear();
         }, 280);
       }

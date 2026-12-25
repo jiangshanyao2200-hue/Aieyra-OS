@@ -2,7 +2,7 @@
 // Map: CODEMAP.md
 // Owner: Core/AGENTS.md | ring 0
 // Chains: module-local; query impact before editing
-// Regions: eyraContextSession; contextStatistics; eyraContextBook; SessionIdentity; contextCleaning; contextDirectory; contextSessionLocked; loadContextBookLocked; contextArchivePath; saveContextBookLocked; persistContextChatLocked; contextArchiveLocked; contextIdleLocked; contextSourceLocked; contextEditableText; contextViewLocked; activateContextLocked; beginContextBookLocked; contextMutateLocked; contextCall; startContextCleaningLocked; compactionViewLocked
+// Regions: eyraContextSession; contextStatistics; eyraContextBook; SessionIdentity; contextCleaning; contextDirectory; contextSessionLocked; loadContextBookLocked; contextArchivePath; saveContextBookLocked; persistContextChatLocked; contextArchiveLocked; contextIdleLocked; contextSourceLocked; contextEditableText; contextViewLocked; activateContextLocked; beginContextBookLocked; contextMutateLocked; contextCall; startContextCleaningLocked; compactionViewLocked; startManualCompactLocked; manualPACPrefix; manualCheckpoint
 // Impact: python -B scripts/code-atlas.py show Core/workspace_context.go
 // Rules: follow the linked map and nearest AGENTS; retain semantic/why comments.
 // </AI-CHAIN>
@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/aieyra/aieyra-os/CORE/sessionservice"
+	contextprovider "github.com/aieyra/aieyra-os/agent/context/contract"
 	contextport "github.com/aieyra/aieyra-os/contracts/context"
 	"os"
 	"path/filepath"
@@ -617,6 +618,9 @@ func (w *Workspace) startContextCleaningLocked(source, instructions string) (any
 	if w.closed || w.updateFrozen {
 		return nil, fmt.Errorf("主窗口正在关闭或升级")
 	}
+	if w.manualCompactID != "" {
+		return nil, fmt.Errorf("上下文压缩正在进行中")
+	}
 	if w.contextClean != nil && w.contextClean.State == "running" {
 		return nil, fmt.Errorf("上下文清洗正在运行")
 	}
@@ -673,7 +677,7 @@ func (w *Workspace) startContextCleaningLocked(source, instructions string) (any
 		}
 		if e == nil {
 			requested = true
-			answer, usage, e = completeAgent(ctx, New(snapshot), snapshot, input, nil)
+			answer, usage, e = completeAgent(ctx, newModelClient(snapshot, w.manager.providerHTTP), snapshot, input, nil)
 		}
 		w.mu.Lock()
 		defer w.mu.Unlock()
@@ -717,8 +721,8 @@ func (w *Workspace) compactionViewLocked() *CompactionState {
 
 // AI-NODE: core.compact | 聊天加号一键 Compact 压缩上下文 | workspace.context(compact) | eyra.chat
 // AI-CHAIN: core.rpc -> core.compact | workspace.context(compact) 触发当前模型压缩 | eyra | eyra.chat
-// startManualCompactLocked immediately compresses the current Home Eyra session archive
-// using the session's currently selected model and commits a clean structured Checkpoint.
+// One manual request covers at most one complete prefix. Only the committed
+// range advances the archive cursor, so the remaining tail stays readable.
 func (w *Workspace) startManualCompactLocked() (any, error) {
 	if err := w.contextIdleLocked(); err != nil {
 		return nil, err
@@ -729,6 +733,9 @@ func (w *Workspace) startManualCompactLocked() (any, error) {
 	if w.contextClean != nil && w.contextClean.State == "running" {
 		return nil, fmt.Errorf("上下文清洗正在进行中")
 	}
+	if err := w.manager.admitFixedRole(context.Background(), WorkspaceMatrix); err != nil {
+		return nil, err
+	}
 	a, err := w.contextArchiveLocked()
 	if err != nil {
 		return nil, err
@@ -736,6 +743,9 @@ func (w *Workspace) startManualCompactLocked() (any, error) {
 	r, err := a.read()
 	if err != nil {
 		return nil, err
+	}
+	if r.Truncated || r.RecoveredTool != nil {
+		return nil, fmt.Errorf("会话尚有待恢复记录，请先完成恢复再压缩")
 	}
 	start := 0
 	if r.Checkpoint != nil {
@@ -748,11 +758,41 @@ func (w *Workspace) startManualCompactLocked() (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	memory := w.fastMemoryOn(settings, WorkspaceMatrix)
+	ref := legacyContextProvider(memory)
+	if r.ContextProvider != nil {
+		ref = r.ContextProvider.Provider
+	}
+	strategy, err := resolveContextProvider(ref, w.config)
+	if err != nil {
+		return nil, err
+	}
+	pac := strategy.Describe().Storage == "memory"
+	agent := w.state.Roles[WorkspaceMatrix]
+	if pac && (!memory || agent == "") {
+		return nil, fmt.Errorf("当前会话的记忆服务尚未就绪，原上下文已保留")
+	}
+	if prev := r.Checkpoint; prev != nil && !pac && len(prev.Imported) == 0 &&
+		(prev.Packet != "" || prev.Segment != 0 && len(prev.Summary.Goals) == 0) {
+		return nil, fmt.Errorf("旧记忆尚未迁移，无法用普通摘要覆盖，请先恢复记忆服务")
+	}
 	snapshot := compactionSettings(settings)
 	batch := r.Messages[start:]
-	beforeTokens := EstimateMessages(batch)
-	if r.Checkpoint != nil {
-		beforeTokens += EstimateMessages([]Message{r.Checkpoint.Message()})
+	if !pacCompleteRange(batch) {
+		return nil, fmt.Errorf("会话中的工具批次不完整，原上下文已保留")
+	}
+	window := summaryWindow{provider: strategy, history: batch, cut: len(batch), keep: 1}
+	var cut int
+	if pac {
+		snapshot = fastCompactSettings(settings)
+		cut = window.fit(context.Background(), func(n int) bool {
+			return EstimateMessages(fastCompactRequest(manualPACPrefix(r.Checkpoint, batch[:n]))) <= snapshot.ContextBudget().InputLimit()
+		})
+	} else {
+		cut = window.structured(context.Background(), snapshot.ContextBudget().InputLimit(), r.Checkpoint)
+	}
+	if cut <= 0 {
+		return nil, fmt.Errorf("历史中的单条消息或工具批次超出压缩窗口，原上下文已保留")
 	}
 	if w.compaction == nil {
 		w.compaction = &contextCompaction{}
@@ -763,7 +803,7 @@ func (w *Workspace) startManualCompactLocked() (any, error) {
 		Trigger:   "manual",
 		State:     "running",
 		First:     start,
-		Covered:   len(r.Messages),
+		Covered:   start + cut,
 		Updated:   time.Now().UTC().Format(time.RFC3339Nano),
 	}
 	if err := a.Append("compaction_state", state); err != nil {
@@ -772,52 +812,117 @@ func (w *Workspace) startManualCompactLocked() (any, error) {
 	w.compaction.set(state)
 	w.manualCompactID = reqID
 	usageScope := w.backgroundUsageScopeLocked()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	w.manualCompactCancel = cancel
 	w.greetingWG.Add(1)
 	go func() {
 		defer w.greetingWG.Done()
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 		defer cancel()
 		ctx = WithProviderSession(ctx, workspaceID())
 		started := time.Now()
 		var lastUsage *Usage
 		complete := func(cctx context.Context, input []Message) (Message, string, error) {
-			ans, u, e := completeAgent(cctx, New(snapshot), snapshot, input, nil)
+			if EstimateMessages(input) > snapshot.ContextBudget().InputLimit() {
+				return Message{}, "", fmt.Errorf("压缩输入超出模型窗口，原上下文已保留")
+			}
+			ans, u, e := completeAgent(cctx, newModelClient(snapshot, w.manager.providerHTTP), snapshot, input, nil)
 			if u != nil {
 				lastUsage = u
 			}
 			return ans, ans.FinishReason, e
 		}
-		cp, compErr := Compact(ctx, r.Checkpoint, batch, complete)
+		cp, compErr := w.manualCheckpoint(ctx, strategy, agent, r, start, start+cut, complete)
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		if w.manualCompactID != reqID {
 			return
 		}
 		w.manualCompactID = ""
+		w.manualCompactCancel = nil
 		if w.closed {
+			_ = w.compaction.record(a, "cancelled", "WORKSPACE_CLOSED")
 			return
 		}
 		if lastUsage != nil {
-			w.recordBackgroundUsageLocked(usageScope, snapshot, estimateUsage(agentUsage(len(w.greetingUsage)+1, "compact", time.Since(started), lastUsage), batch, Message{}))
+			w.recordBackgroundUsageLocked(usageScope, snapshot, agentUsage(len(w.greetingUsage)+1, "compact", time.Since(started), lastUsage))
+		}
+		if compErr == nil {
+			compErr = ctx.Err()
+		}
+		if compErr == nil && cp == nil {
+			compErr = w.compaction.record(a, "skipped", "NOT_SMALLER")
+			if compErr == nil {
+				w.feed.publish(WorkspaceMatrix, "context_changed", map[string]any{"session_id": w.state.ID, "action": "compact_skipped", "reason": "NOT_SMALLER"})
+				return
+			}
+		}
+		if compErr == nil {
+			cp.Compaction = w.compaction.completed(cp, "manual")
+			compErr = a.Append("checkpoint", cp)
 		}
 		if compErr != nil {
 			_ = w.compaction.record(a, "failed", w.manager.redact(compErr.Error()))
 			w.feed.publish(WorkspaceMatrix, "context_changed", map[string]any{"session_id": w.state.ID, "action": "compact_failed", "error": w.manager.redact(compErr.Error())})
 			return
 		}
-		afterTokens := EstimateMessages([]Message{cp.Message()})
-		cp.Compression = &ContextCompression{
-			BeforeTokens: beforeTokens,
-			AfterTokens:  afterTokens,
-		}
-		cp.Compaction = w.compaction.completed(cp, "manual")
-		if appendErr := a.Append("checkpoint", cp); appendErr != nil {
-			_ = w.compaction.record(a, "failed", w.manager.redact(appendErr.Error()))
-			return
-		}
 		w.compaction.set(cp.Compaction)
 		w.state.Revision++
-		w.feed.publish(WorkspaceMatrix, "context_changed", map[string]any{"session_id": w.state.ID, "action": "compact", "before_tokens": beforeTokens, "after_tokens": afterTokens})
+		w.feed.publish(WorkspaceMatrix, "context_changed", map[string]any{"session_id": w.state.ID, "action": "compact", "before_tokens": cp.Compression.BeforeTokens, "after_tokens": cp.Compression.AfterTokens})
 	}()
 	return map[string]any{"ok": true, "started": true, "compaction": cloneCompaction(state), "model": settings.Model}, nil
+}
+
+// An archive-only summary has no packet in the memory service. Carry its
+// decisions across the first seal. Do not assign it a new transcript position.
+// Window sizing and the submitted prefix must always include the same data.
+func manualPACPrefix(previous *Checkpoint, batch []Message) []Message {
+	if previous == nil || previous.Packet != "" || len(previous.Summary.Goals) == 0 {
+		return pacSummaryPrefix(batch)
+	}
+	prefix := pacSummaryPrefix([]Message{previous.summaryProjection().Message()})
+	return append(prefix, batch...)
+}
+
+// Run without w.mu: the memory service re-enters the workspace. A nil result
+// without an error means the summary did not save space. Keep the originals.
+func (w *Workspace) manualCheckpoint(ctx context.Context, strategy contextprovider.Provider, agent string, r *RestoredSession, start, end int, complete CompletionFunc) (*Checkpoint, error) {
+	batch := r.Messages[start:end]
+	if strategy.Describe().Storage != "memory" {
+		cp, err := compactWithProvider(ctx, strategy, r.Checkpoint, batch, complete)
+		if err != nil {
+			return nil, err
+		}
+		cp.Plan = ClonePlan(r.Plan.State)
+		before := compactSourceTokens(r.Checkpoint, batch)
+		after := EstimateMessages([]Message{cp.Message()})
+		if after >= before {
+			return nil, nil
+		}
+		cp.Compression = &ContextCompression{BeforeTokens: before, AfterTokens: after}
+		return cp, nil
+	}
+
+	// A seal can reach the memory service before a crash prevents the session
+	// checkpoint from being appended. Reuse that exact seal without a new call.
+	cp, err := w.recoverPAC(ctx, agent, r.Messages, r.Checkpoint, r.Plan.State)
+	if err != nil || cp != nil {
+		return cp, err
+	}
+	candidate, err := strategy.Compact(ctx, contextprovider.Input{
+		Prefix: manualPACPrefix(r.Checkpoint, batch), Instruction: fastCompactInstruction(),
+	}, complete)
+	if err != nil {
+		return nil, err
+	}
+	// Use the same conservative reference size as automatic PAC maintenance.
+	body := candidate.PacketText
+	cost := pacCheckpoint(r.Checkpoint, r.Messages, start, end, strings.Repeat("p", 80), body, r.Plan.State).Compression
+	if cost.AfterTokens >= cost.BeforeTokens {
+		return nil, nil
+	}
+	id, err := w.sealPAC(ctx, agent, r.Messages, start, end, "工作上下文检查点", body, "工作进度 决策 文件 未完成事项")
+	if err != nil {
+		return nil, err
+	}
+	return pacCheckpoint(r.Checkpoint, r.Messages, start, end, id, body, r.Plan.State), nil
 }

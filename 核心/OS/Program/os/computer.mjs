@@ -75,12 +75,20 @@ function terminalTabs(rows,selected,host,choose){
  });
  tabs.append(...buttons);
  // A restored or resized window can now be narrower than the selected tab's
- // previous offset. Observe the strip only, not each button or the canvas.
- const sizing=new window.ResizeObserver(()=>{
+ // previous offset. Defer reveal to the next animation frame so observing the
+ // strip never forces synchronous layout reads inside ResizeObserver delivery.
+ let sizingFrame=0;
+ const flushSizing=()=>{
+  sizingFrame=0;
   if(tabs.clientWidth)reveal(tabs.contains(document.activeElement)?document.activeElement:active);
- });
+ };
+ const scheduleSizing=()=>{
+  if(typeof window.requestAnimationFrame!=='function'){flushSizing();return;}
+  if(!sizingFrame)sizingFrame=window.requestAnimationFrame(flushSizing);
+ };
+ const sizing=new window.ResizeObserver(scheduleSizing);
  sizing.observe(tabs);
- return {group,active,close:()=>sizing.disconnect()};
+ return {group,active,close:()=>{if(sizingFrame){window.cancelAnimationFrame?.(sizingFrame);sizingFrame=0;}sizing.disconnect();}};
 }
 
 // Each system program owns its renderer and pending work. Only Core owns

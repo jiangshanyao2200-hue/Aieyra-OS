@@ -2,7 +2,7 @@
 export function setupMemoryPreferences(api,doc){
  const toggle=doc.getElementById('memory-enabled'),budget=doc.getElementById('memory-budget');
  const status=doc.getElementById('memory-state');
- let snapshot,visible=false,saving=false,epoch=0,disposed=false;
+ let snapshot,visible=false,saving=false,resyncNeeded=false,epoch=0,disposed=false;
  function render(message){
   const value=snapshot?.settings,on=value?.memory_enabled===true;
   toggle.disabled=!snapshot||saving;
@@ -25,8 +25,9 @@ export function setupMemoryPreferences(api,doc){
   if(disposed||!visible||saving||patch&&!snapshot)return;
   const mine=++epoch;
   saving=!!patch;
-  if(!patch)snapshot=undefined;
+  if(!patch){snapshot=undefined;resyncNeeded=false;}
   render(patch?'正在保存':'正在读取');
+  let needResyncAfter=false;
   try{
    const r=await api.onboard({action:'onboarding_preferences',...(patch?{patch,expected_version:snapshot.version}:{})});
    if(disposed||mine!==epoch)return;
@@ -34,13 +35,23 @@ export function setupMemoryPreferences(api,doc){
     throw new Error('preferences');
    }
    snapshot=r;
+   saving=false;
    render();
+   needResyncAfter=resyncNeeded&&visible;
   }catch{
    if(disposed||mine!==epoch)return;
+   saving=false;
    if(patch){
-    saving=false;
-    await load();
-    if(!disposed&&visible&&snapshot)render('设置已变化，请核对当前值后重试。');
+    if(!visible){
+     resyncNeeded=true;
+     render('设置已变化，请核对当前值后重试。');
+     return;
+    }
+    resyncNeeded=false;
+    const reloadPromise=load();
+    const reloadEpoch=epoch;
+    await reloadPromise;
+    if(!disposed&&visible&&epoch===reloadEpoch&&snapshot)render('设置已变化，请核对当前值后重试。');
     return;
    }
    render('未能读取记忆设置，请重新打开个人设置。');
@@ -50,6 +61,10 @@ export function setupMemoryPreferences(api,doc){
     toggle.disabled=!snapshot;budget.disabled=!snapshot?.settings.memory_enabled;
    }
   }
+  if(needResyncAfter&&!disposed&&visible&&mine===epoch){
+   resyncNeeded=false;
+   await load();
+  }
  }
  toggle.onclick=()=>snapshot&&load({memory_enabled:!snapshot.settings.memory_enabled});
  budget.onchange=()=>snapshot?.settings.memory_enabled&&load({memory_surface_tokens:Number(budget.value)});
@@ -57,9 +72,11 @@ export function setupMemoryPreferences(api,doc){
   visibility(next){
    if(visible===next||disposed)return;
    visible=next;
-   if(visible)void load();
-   else if(!saving)epoch++;
+   if(visible){
+    if(saving)resyncNeeded=true;
+    else void load();
+   }else if(!saving)epoch++;
   },
-  close(){disposed=true;epoch++;toggle.onclick=budget.onchange=null;}
+  close(){disposed=true;resyncNeeded=false;epoch++;toggle.onclick=budget.onchange=null;}
  };
 }

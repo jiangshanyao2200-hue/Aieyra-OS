@@ -54,7 +54,10 @@ function createManagedUpdates({root,fetchImpl=fetch,origin=ORIGIN,publicKey,noti
  }
  refreshReceipt();
  // 重启后重新核对磁盘内容；临时事务不形成另一个运行版本。
- if(['waiting_idle','handoff'].includes(state.phase)){state.phase='prepared';state.reason='上次替换未完成，需重新核对临时文件后继续更新';state.candidateDigest='';state.evidence=null;persist();}
+ if(['waiting_idle','handoff'].includes(state.phase)){
+  renewReview();
+  state.phase='prepared';state.reason='上次替换未完成，需重新核对临时文件后继续更新';state.candidateDigest='';state.evidence=null;persist();
+ }
  const editable=()=>['reviewed','needs_build','prepared','validated'].includes(state.phase);
  const activeReview=()=>editable()||state.phase==='waiting_idle'||state.phase==='handoff';
  // The same merged bytes may belong to two distinct releases. Approve only
@@ -83,6 +86,10 @@ function createManagedUpdates({root,fetchImpl=fetch,origin=ORIGIN,publicKey,noti
   if(!activeReview()&&state.rows?.some(row=>row.choice==='conflict'))return '';
   return state.reviewDigest||'';
  }
+ // A pending offer already has a defer button, before a file comparison
+ // exists. Bind that decision to its own round without showing a review.
+ if(state.phase==='available'&&!state.reviewRound){renewReview();persist();}
+ const decisionRound=()=>state.phase==='available'||visibleReview()?state.reviewRound||'':'';
  const impact=()=>{
   if(!state.reviewDigest||!state.rows)return null;
   const counts={config:0,extensions:0,source:0,compiled:0},conflicts=[];
@@ -103,7 +110,7 @@ function createManagedUpdates({root,fetchImpl=fetch,origin=ORIGIN,publicKey,noti
    fullBytes:full?.size??null,baseSequence:state.baseSequence??null,requiresBaseline:!state.baseSequence};
   return {id,version,sequence,sourceCommit,download};
  }
- const status=()=>{refreshReceipt();return !signedIn()?({ok:true,phase:'login_required',release:null,notified:true,reason:'登录后接收更新'}):({ok:true,operation:operation?{...operation}:null,checkedAt:state.checkedAt||'',lastResult:state.lastResult||null,platform,arch,manual:platform!=='win32',downloadUrl:platform!=='win32'?OFFICIAL.download:'',phase:state.phase,impact:impact(),release:publication(state.release),nextRelease:publication(state.nextRelease?.release),notified:state.notified===state.release?.id,reason:state.reason||'',conflicts:state.rows?.filter(r=>r.choice==='conflict'&&!state.resolutions?.[r.name]).length||0,localChanges:state.rows?.filter(r=>!f.same(r.base,r.local)).length||0,reviewDigest:visibleReview(),candidateDigest:activeReview()?state.candidateDigest||'':'',evidence:activeReview()?state.evidence||null:null});};
+ const status=()=>{refreshReceipt();return !signedIn()?({ok:true,phase:'login_required',release:null,notified:true,reason:'登录后接收更新'}):({ok:true,operation:operation?{...operation}:null,checkedAt:state.checkedAt||'',lastResult:state.lastResult||null,platform,arch,manual:platform!=='win32',downloadUrl:platform!=='win32'?OFFICIAL.download:'',phase:state.phase,impact:impact(),release:publication(state.release),nextRelease:publication(state.nextRelease?.release),notified:state.notified===state.release?.id,reason:state.reason||'',conflicts:state.rows?.filter(r=>r.choice==='conflict'&&!state.resolutions?.[r.name]).length||0,localChanges:state.rows?.filter(r=>!f.same(r.base,r.local)).length||0,reviewDigest:visibleReview(),reviewRound:decisionRound(),candidateDigest:activeReview()?state.candidateDigest||'':'',evidence:activeReview()?state.evidence||null:null});};
  function baseline(){
   let envelope;
   try{envelope=JSON.parse(f.read(path.join(root,'Config/official-baseline.json')).toString());}
@@ -140,10 +147,10 @@ function createManagedUpdates({root,fetchImpl=fetch,origin=ORIGIN,publicKey,noti
    // release; it becomes current after this transaction is completed/deferred.
    if(state.release&&['reviewed','needs_build','prepared','validated','waiting_idle','handoff'].includes(state.phase)){
     state.nextRelease={release,envelope};state.sequence=release.sequence;
-   }else {const lastResult=state.release&&['committed','rolled_back','deferred','rejected'].includes(state.phase)?lastOutcome(state.phase,state.reason||''):state.lastResult;state={schema:1,phase:'available',sequence:release.sequence,release,envelope,lastResult,reason:platform==='win32'?'发现新版，可在设置中请 Sera 核对':'发现新版，请从官网下载与此 Mac 匹配的应用包；保留用户配置与历史'};}
+   }else {const lastResult=state.release&&['committed','rolled_back','deferred','rejected'].includes(state.phase)?lastOutcome(state.phase,state.reason||''):state.lastResult;state={schema:1,phase:'available',reviewRound:crypto.randomUUID(),sequence:release.sequence,release,envelope,lastResult,reason:platform==='win32'?'发现新版，可在设置中请 Sera 核对':'发现新版，请从官网下载与此 Mac 匹配的应用包；保留用户配置与历史'};}
   }
   state.baseSequence=baseSequence;
-  if(state.phase==='deferred'&&now()>=(state.reconsiderAt||0)){state.phase='available';state.notified='';state.reason='暂缓期已到，可重新核对';persist();}
+  if(state.phase==='deferred'&&now()>=(state.reconsiderAt||0)){state.phase='available';renewReview();state.notified='';state.reason='暂缓期已到，可重新核对';persist();}
   state.checkedAt=new Date(now()).toISOString();persist();await notifyPending();requireLogin();return status();
  }
  async function download(artifact,dest){
@@ -316,6 +323,7 @@ function createManagedUpdates({root,fetchImpl=fetch,origin=ORIGIN,publicKey,noti
   state.reason=reason;state.candidateDigest='';state.evidence=null;
   delete state.candidateFiles;
   if(local){state.reviewDigest='';delete state.rows;}
+  else renewReview(); // Rebuilding identical bytes must not revive withdrawn approval.
   persist();
  }
  function ensureReview(edit=false){
@@ -402,6 +410,11 @@ function createManagedUpdates({root,fetchImpl=fetch,origin=ORIGIN,publicKey,noti
   state.transfer={kind,bytes:artifact.size,sparse:delta};
   return {next,local};
  }
+ // Reuse only the choice for the same signed release, baseline and three
+ // inputs at this path. A change elsewhere still retires the whole approval.
+ function resolutionDigest(row,baseSequence){
+  return f.hash(JSON.stringify([state.release.id,state.release.sequence,baseSequence,row]));
+ }
  async function review(expected=state.release?.id){
   await check();
   if(expected&&state.release?.id!==expected)throw Object.assign(Error('待更新版本已变化，请重新查看发布内容'),{code:'update_changed'});
@@ -438,7 +451,14 @@ function createManagedUpdates({root,fetchImpl=fetch,origin=ORIGIN,publicKey,noti
   const {next,local}=received,rows=f.compare(base.files,local,next.files);
   const localDigest=f.hash(JSON.stringify(local));
   const reviewBase=f.hash(JSON.stringify({id:state.release.id,base:base.sequence,next:next.sequence,local:localDigest,rows}));
-  if(state.reviewBase!==reviewBase)state.resolutions={};
+  if(state.reviewBase!==reviewBase){
+   const previous=state.resolutions;
+   state.resolutions={};
+   if(previous)for(const row of rows){
+    const saved=previous[row.name];
+    if(row.choice==='conflict'&&saved?.inputDigest&&saved.inputDigest===resolutionDigest(row,base.sequence))state.resolutions[row.name]=saved;
+   }
+  }
   Object.assign(state,{rows,localDigest,reviewBase,reviewDigest:reviewBase});
   renewReview();
   state.phase='reviewed';state.reason='三方变化已核对';state.candidateDigest='';state.evidence=null;
@@ -451,9 +471,14 @@ function createManagedUpdates({root,fetchImpl=fetch,origin=ORIGIN,publicKey,noti
    ensureReview(true);
    if(!p.review_digest||p.review_digest!==state.reviewDigest)throw Error('核对修订已失效');
   };
-  check();await verifyLocal();check();
+  check();const {base}=await verifyLocal();check();
   const row=state.rows.find(r=>r.name===p.path);if(!row||row.choice!=='conflict')throw Error('路径不是待解决冲突');if(!['local','incoming','merged','delete'].includes(p.choice)||typeof p.reason!=='string'||!p.reason.trim())throw Error('需要选择与合并理由');const resolution={choice:p.choice,reason:p.reason.slice(0,2000)};if(p.choice==='merged'){if(typeof p.text!=='string'||Buffer.byteLength(p.text)>1024*1024||p.text.includes('\0'))throw Error('合并内容无效');resolution.text=p.text;}
-  state.resolutions[row.name]=resolution;state.candidateDigest='';state.evidence=null;state.phase='reviewed';persist();return status();
+  // Each saved choice advances the review, including a return to earlier
+  // text. Other files keep their choices, but old edits and approvals expire.
+  resolution.inputDigest=resolutionDigest(row,base.sequence);
+  state.resolutions[row.name]=resolution;
+  invalidateCandidate('已保存合并选择，完成核对后请重新准备候选');
+  return status();
  }
  async function prepare(){
   ensureReview(true);const {next}=await verifyLocal();ensureReview(true);if(status().conflicts)throw Error('仍有未解决冲突');const {candidate,incoming}=paths();
@@ -525,16 +550,28 @@ function createManagedUpdates({root,fetchImpl=fetch,origin=ORIGIN,publicKey,noti
   if(state.phase==='waiting_idle'){state.phase='validated';state.reason=reason;persist();}
   throw Object.assign(Error(reason),{code:'update_pending'});
  }
- async function decide(p){if(!['defer','reject','apply'].includes(p.decision))throw Error('需要明确更新操作');if(p.decision==='apply'){
+ async function decide(p){
+  if(!['defer','reject','apply'].includes(p.decision))throw Error('需要明确更新操作');
+  const checkTarget=()=>{
+   requireLogin();refreshReceipt();
+   // Older callers omit optional fields. An explicit empty digest means
+   // the caller saw no review or candidate and must not retire a later one.
+   if(Object.hasOwn(p,'release_id')&&p.release_id!==state.release?.id||
+      Object.hasOwn(p,'review_digest')&&p.review_digest!==visibleReview()||
+      Object.hasOwn(p,'review_round')&&p.review_round!==decisionRound()||
+      p.decision!=='apply'&&Object.hasOwn(p,'candidate_digest')&&p.candidate_digest!==(activeReview()?state.candidateDigest||'':''))
+    throw Object.assign(Error('待更新版本或核对结果已变化，请重新确认'),{code:'update_changed'});
+  };
+  if(p.decision==='apply'){
    const check=()=>{
-    requireLogin();refreshReceipt();
+    checkTarget();
     if(state.phase!=='validated'||!state.reviewRound||!state.candidateDigest||p.candidate_digest!==state.candidateDigest)throw Error('需要当前已验证的文件摘要');
    };
    check();await verifyLocal();check();
    await approvedInventory();check();
    requireSettledUpdate();state.phase='waiting_idle';if(typeof p.evidence==='string'&&p.evidence.trim())state.evidence.functional=p.evidence.slice(0,6000);
   }else{
-   refreshReceipt();
+   checkTarget();
    if(!editable()&&!['available','waiting_idle'].includes(state.phase))throw Error('更新状态已变化，请重新核对');
    state.phase=p.decision==='defer'?'deferred':'rejected';state.reconsiderAt=now()+24*3600000;state.candidateDigest='';}state.reason=typeof p.reason==='string'?p.reason.slice(0,2000):({apply:'等待空闲后替换当前安装',defer:'本次暂缓更新',reject:'本次不采用此更新'})[p.decision];persist();return status();}
  async function handoff(p){
@@ -575,6 +612,11 @@ function createManagedUpdates({root,fetchImpl=fetch,origin=ORIGIN,publicKey,noti
  async function watch(){if(closed||!signedIn())return;const controller=new AbortController();eventController=controller;const current=()=>eventController===controller&&!controller.signal.aborted&&!closed&&signedIn();try{const r=await fetchImpl(origin+'/api/v1/releases/events',{redirect:'error',credentials:'omit',signal:controller.signal});if(!r.ok)throw Error();let buffer='';for await(const chunk of r.body){if(!current())break;buffer+=Buffer.from(chunk).toString();if(buffer.length>16384)throw Error('事件过大');let separator;while((separator=/\r?\n\r?\n/.exec(buffer))){const event=buffer.slice(0,separator.index);buffer=buffer.slice(separator.index+separator[0].length);if(/^event:[ \t]*release[ \t\r]*$/m.test(event))requestCheck();}}}catch{}finally{if(current()){eventTimer=setTimeout(()=>{eventTimer=null;if(current())void watch();},15000+Math.random()*15000);eventTimer.unref();}}}
  function pause(){lifecycle++;pendingCheck=false;operationController?.abort();eventController?.abort();eventController=null;clearInterval(pollTimer);clearTimeout(eventTimer);pollTimer=null;eventTimer=null;
   refreshReceipt();
+  // Terminal clean reviews also expose a retry button. A different login
+  // must not inherit a delayed click on that button.
+  if(!closed&&!activeReview()&&(state.phase==='available'||visibleReview())){
+   renewReview();persist();
+  }
   if(state.reviewDigest&&activeReview()&&(!closed||!editable())){
    renewReview();
    // The local candidate remains verified. Reissue its approval reference so

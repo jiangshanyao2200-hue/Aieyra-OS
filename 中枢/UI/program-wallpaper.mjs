@@ -85,9 +85,15 @@ export function mountWallpaper({doc=document,api,kind='',project=null,native=fal
   range.max=f.max;range.value=String(n);range.setAttribute('aria-valuetext',value.textContent);
   range.style.setProperty('--filled',n/f.max*100+'%');
  }
- let right=14,bottom=14,placement=0,keyboard=false,bar=null;
+ let right=14,bottom=14,placement=0,keyboard=false,bar=null,layoutFrame=0,lastCornerRight='',lastCornerBottom='';
  let anchor={},avoided=null;
- const observerSize=obstacle&&new win.ResizeObserver(layout);
+ // Defer ResizeObserver deliveries to the next frame so reparenting and CSS
+ // var writes at shallower DOM depth never trigger ResizeObserver loop errors.
+ const scheduleLayout=()=>{
+  if(layoutFrame||signal.aborted)return;
+  layoutFrame=win.requestAnimationFrame(()=>{layoutFrame=0;if(!signal.aborted)layout();});
+ };
+ const observerSize=obstacle&&new win.ResizeObserver(scheduleLayout);
  const container=()=>bar||root;
  // Keep the hit state on the two controls themselves. Relational selectors
  // above a universal descendant made unrelated streaming text trigger layout.
@@ -99,7 +105,7 @@ export function mountWallpaper({doc=document,api,kind='',project=null,native=fal
   const next=bars[program]&&doc.querySelector(bars[program]+':not([hidden])')||null;
   if(next===bar&&root.isConnected)return;
   if(bar){delete bar.dataset.corner;bar.style.removeProperty('--corner-bottom');bar.style.removeProperty('--corner-right');}
-  bar=next;
+  bar=next;lastCornerRight='';lastCornerBottom='';
   if(bar){
    bar.dataset.corner=root.dataset.shown?'shown':'idle';bar.prepend(root);
    bar.setAttribute('aria-label','画布与背景');
@@ -116,7 +122,9 @@ export function mountWallpaper({doc=document,api,kind='',project=null,native=fal
   const rect=el?.checkVisibility({visibilityProperty:true})?el.getBoundingClientRect():null;
   ({right,bottom}=wallpaperCorner(anchor,rect,win.innerWidth,win.innerHeight));
   const parent=container();
-  parent.style.setProperty('--corner-right',right+'px');parent.style.setProperty('--corner-bottom',bottom+'px');
+  const rVal=right+'px',bVal=bottom+'px';
+  if(rVal!==lastCornerRight){lastCornerRight=rVal;parent.style.setProperty('--corner-right',rVal);}
+  if(bVal!==lastCornerBottom){lastCornerBottom=bVal;parent.style.setProperty('--corner-bottom',bVal);}
  }
  const dropped=e=>{if(avoided?.contains(e.target))layout();};
  if(obstacle){
@@ -150,14 +158,15 @@ export function mountWallpaper({doc=document,api,kind='',project=null,native=fal
  });
  function conceal(ms=260){
   win.clearTimeout(timer);
-  if(root.hidden||inside||edit||held()||keyboard&&container().contains(doc.activeElement))return;
+  if(signal.aborted||root.hidden||inside||edit||held()||keyboard&&container().contains(doc.activeElement))return;
   timer=win.setTimeout(()=>{
-   if(inside||edit||held()||keyboard&&container().contains(doc.activeElement))return;
+   if(signal.aborted||inside||edit||held()||keyboard&&container().contains(doc.activeElement))return;
    if(field)close(false,false);
    shown(false);
   },Math.max(ms,enteredUntil-win.performance.now()));
  }
  function showError(e){
+  if(signal.aborted)return;
   notice.textContent=e.message||'背景未能保存';reveal();conceal(3000);
  }
  async function invoke(q){
@@ -171,7 +180,7 @@ export function mountWallpaper({doc=document,api,kind='',project=null,native=fal
    const r=await invoke({program:id,action:'read'});
    if(signal.aborted||ticket!==request||id!==program)return;
    setValues(id,r.values,r.defaults);ready=true;render();
-  }catch(e){if(ticket===request)showError(e);}
+  }catch(e){if(!signal.aborted&&ticket===request)showError(e);}
  }
  function preview(){
   edit={program,key:field,value:Math.round(Number(range.value)*100)/(100*fields[field].factor)};
@@ -202,6 +211,7 @@ export function mountWallpaper({doc=document,api,kind='',project=null,native=fal
    if(signal.aborted||ticket!==serial||id!==program)return;
    setValues(id,r.values,r.defaults);render();
   }catch(e){
+   if(signal.aborted)return;
    if(native)void invoke({program:id,action:'cancel'}).catch(()=>{});
    if(id===program&&ticket===serial){await read();showError(e);}
   }
@@ -303,7 +313,8 @@ export function mountWallpaper({doc=document,api,kind='',project=null,native=fal
  if(!project&&api.onSettingsChanged)off.push(api.onSettingsChanged(()=>{if(!root.hidden)void read();}));
  function destroy(){
   if(signal.aborted)return;
-  cancel();abort.abort();win.clearTimeout(timer);observer.disconnect();observerSize?.disconnect();
+  request++;serial++;
+  cancel();abort.abort();win.clearTimeout(timer);win.cancelAnimationFrame(layoutFrame);layoutFrame=0;observer.disconnect();observerSize?.disconnect();
   if(bar)delete bar.dataset.corner;
   for(const stop of off)stop?.();root.remove();
  }

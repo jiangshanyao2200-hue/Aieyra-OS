@@ -20,6 +20,7 @@ export function createGrowthRoom(api,doc,{navigation=null,profile=()=>({}),onBac
  let seat=0,busy=false,reading=false,again=false,queuedHistory=false,last=0,first=0,failures=0;
  let messages=[],account=0,personId=0;
  let revision=0,dirty=false,saving=null,conflict=null,elsewhere=false;
+ let draftSession='',waitingDraft=null,waitingSelection=null;
 
  const page=doc.createElement('section');
  page.id='growth-room-view';
@@ -126,13 +127,14 @@ export function createGrowthRoom(api,doc,{navigation=null,profile=()=>({}),onBac
   input.readOnly=busy||elsewhere;
   send.disabled=input.readOnly||!seat||!!conflict||!input.value.trim();
   conflictBar.hidden=!conflict;
+  paintStatus();
  }
  // A successful read only resolves the connection warning. An unconfirmed
  // send belongs to its draft until a new edit or an explicit retry takes over.
  let draftNotice='';
  function paintStatus(notice=draftNotice){
   draftNotice=notice;
-  const text=[seat&&failures?'连接中断，正在重试…':'',notice].filter(Boolean).join(' ');
+  const text=[seat&&failures?'连接中断，正在重试…':seat&&elsewhere?'另一窗口正在发送…':'',notice].filter(Boolean).join(' ');
   if(status.textContent!==text)status.textContent=text;
  }
  function receiveDraft(draft){
@@ -143,11 +145,49 @@ export function createGrowthRoom(api,doc,{navigation=null,profile=()=>({}),onBac
   if(input.value!==draft.text){input.value=draft.text;syncComposerHeight();}
   syncControls();
  }
+ // The shared draft can differ from an unsaved edit in this window. Remove
+ // that edit from the DOM on an identity event and never send it on renewal.
+ function captureEditor(){
+  if(!draftSession||!seat)return null;
+  return {session:draftSession,seat,text:input.value,
+   selection:[input.selectionStart,input.selectionEnd,input.selectionDirection]};
+ }
+ function resumeLocalEdit(draft){
+  const held=waitingDraft;
+  waitingDraft=null;
+  if(!held||!draft||held.session!==draftSession||held.seat!==seat)return;
+  if(held.text!==draft.text){
+   input.value=held.text;dirty=true;conflict=draft;elsewhere=false;
+   syncControls();
+  }
+  input.setSelectionRange?.(...held.selection);
+ }
+ // A saved selection owns neither text nor a close veto. Even if focus later
+ // falls back to the body, an intervening edit or focus change takes priority.
+ function cancelSelection(){
+  if(waitingSelection)waitingSelection.position=null;
+ }
+ function focusComposer(draft){
+  const pending=waitingSelection,position=pending?.position;
+  waitingSelection=null;
+  if(!visible()||!drawer.hidden)return;
+  if(pending){
+   if(!position||![input,doc.body].includes(doc.activeElement))return;
+   if(!dirty&&!input.readOnly&&position.session===draftSession&&position.seat===seat&&
+      position.text===draft?.text&&position.text===input.value)input.setSelectionRange?.(...position.selection);
+  }
+  input.focus({preventScroll:true});
+ }
  // Only the notice that belongs to this unresolved draft may retire.
  let dismissConflict=null;
  function clearConflictNotice(){dismissConflict?.();dismissConflict=null;}
  function saveFailure(error){
   if(error.code==='ROOM_DRAFT_CONFLICT'&&error.draft){
+   // Two panes can submit one saved edit before the next room poll. A peer
+   // claim of this exact revision is a lock, not another unsaved draft.
+   if(!dirty&&error.draft.sending&&error.draft.revision===revision&&error.draft.text===input.value){
+    elsewhere=true;syncControls();return;
+   }
    conflict=error.draft;dirty=true;syncControls();
   }else paintStatus(error.message);
  }
@@ -160,7 +200,15 @@ export function createGrowthRoom(api,doc,{navigation=null,profile=()=>({}),onBac
   saving=(async()=>{
    while(!dead&&account===stamp&&dirty&&!conflict){
     const text=input.value;
-    const result=await call({action:'draft_save',seat,text,revision});
+    let result;
+    try{result=await call({action:'draft_save',seat,text,revision});}
+    catch(error){
+     if(dead||account!==stamp)return;
+     // Only a newer queued edit can supersede a failed write. A seat change
+     // or a conflicting revision always needs the original response.
+     if(text!==input.value&&!error.roomState&&error.code!=='ROOM_CHANGED'&&error.code!=='ROOM_DRAFT_CONFLICT')continue;
+     throw error;
+    }
     if(dead||account!==stamp)return;
     revision=result.draft.revision;dirty=text!==input.value;
     if(!dirty){clearConflictNotice();paintStatus('');}
@@ -327,15 +375,19 @@ export function createGrowthRoom(api,doc,{navigation=null,profile=()=>({}),onBac
   try{
    const data=await call({action:'room',...(earlier?{before:first}:{last})});
    if(!isActive()||stamp!==epoch)return;
-   if(seat&&data.seat!==seat){resetData();present('loading');void load();return;}
+   if(seat&&(data.seat!==seat||draftSession&&data.draftSession!==draftSession)){
+    resetData();present('loading');void load();return;
+   }
    const firstLoad=!seat;
    seat=data.seat;
+   draftSession=data.draftSession||'';
    present('live');
    receiveDraft(data.draft);
    if(firstLoad){
+    resumeLocalEdit(data.draft);
     void directory.refresh();
     syncComposerHeight();
-    if(drawer.hidden)input.focus({preventScroll:true});
+    focusComposer(data.draft);
    }
    if(failures){failures=0;paintStatus();}
    if(!data.unchanged){
@@ -384,6 +436,7 @@ export function createGrowthRoom(api,doc,{navigation=null,profile=()=>({}),onBac
  }
 
  input.oninput=()=>{
+  cancelSelection();
   dirty=true;syncComposerHeight();syncControls();persist();
  };
  form.onsubmit=async event=>{
@@ -417,6 +470,7 @@ export function createGrowthRoom(api,doc,{navigation=null,profile=()=>({}),onBac
  }
  function resetData(){
   stop();account++;seat=0;last=0;first=0;failures=0;
+  draftSession='';waitingDraft=null;waitingSelection=null;
   messages=[];speakers.clear();column.clear();historyBtn.hidden=true;
   revision=0;dirty=elsewhere=busy=false;saving=conflict=null;clearConflictNotice();
   input.value='';paintStatus('');syncControls();
@@ -427,7 +481,7 @@ export function createGrowthRoom(api,doc,{navigation=null,profile=()=>({}),onBac
   // A declined standalone close leaves the same editable room on screen.
   // Its visibility observer suspends it once it is actually hidden.
   if(embedded&&onBack&&doc.body.dataset.roomWindow==='growth'){onBack();return;}
-  opened=false;stop();setDrawer(false);
+  opened=false;waitingSelection=null;stop();setDrawer(false);
   if(embedded){
    if(navigation.is('growth-room-view')){
     if(onBack)onBack();
@@ -456,7 +510,7 @@ export function createGrowthRoom(api,doc,{navigation=null,profile=()=>({}),onBac
    column.visibility(true);chatSurface.refresh();
    if(!opened){opened=true;present(seat?'live':'loading');void load();}
   }else if(opened){
-   opened=false;stop();setDrawer(false);
+   opened=false;waitingSelection=null;stop();setDrawer(false);
   }
  };
  const onVisible=()=>{
@@ -467,12 +521,18 @@ export function createGrowthRoom(api,doc,{navigation=null,profile=()=>({}),onBac
  visibilityWatcher.observe(doc.body,{attributes:true,attributeFilter:['data-visible']});
  const onProfileChanged=()=>{void directory.refresh();if(visible()){chatSurface.refresh();refreshMessages();}};
  const offGrowth=api.onGrowthChanged?.(()=>{
-  const wasOpen=isActive();
+  const wasOpen=isActive(),held=waitingDraft||(dirty?captureEditor():null);
+  const saved=waitingSelection||(!dirty&&seat?{
+   position:visible()&&doc.activeElement===input&&!input.readOnly?captureEditor():null
+  }:null);
   resetData();
+  waitingDraft=held;
+  waitingSelection=saved;
   if(wasOpen&&!dead){present('loading');void load();}
  });
 
  if(embedded)doc.addEventListener('workspace-view-change',onViewChange);
+ doc.addEventListener('focusin',cancelSelection);
  doc.addEventListener('visibilitychange',onVisible);
  doc.addEventListener('chat-profile-changed',onProfileChanged);
 
@@ -482,18 +542,24 @@ export function createGrowthRoom(api,doc,{navigation=null,profile=()=>({}),onBac
   directory,openPerson,
   trackDraftNotice(error,dismiss){
    if(error?.code!=='ROOM_DRAFT_CONFLICT'||typeof dismiss!=='function')return;
-   if(dirty||conflict)dismissConflict=dismiss;
+   if(dirty||conflict||waitingDraft)dismissConflict=dismiss;
    else dismiss();
   },
   async flushDraft(){
    // A conflict still owns unsaved text even after the IPC write has settled.
    await flushDraft();
-   if(conflict||dirty)throw Object.assign(Error('共创群草稿尚未保存，请返回共创群选择保留的内容。'),{code:'ROOM_DRAFT_CONFLICT'});
+   if(waitingDraft){
+    const held=waitingDraft;
+    const local=await call({action:'draft_session'});
+    if(held===waitingDraft&&local.draftSession!==held.session){waitingDraft=null;clearConflictNotice();}
+   }
+   if(conflict||dirty||waitingDraft)throw Object.assign(Error('共创群草稿尚未保存，请返回共创群选择保留的内容。'),{code:'ROOM_DRAFT_CONFLICT'});
   },
   get isOpen(){return isActive();},
   destroy(){
    dead=true;opened=false;stop();resized.disconnect();visibilityWatcher.disconnect();column.close();chatSurface.close();directory.dispose();offGrowth?.();
    if(embedded)doc.removeEventListener('workspace-view-change',onViewChange);
+   doc.removeEventListener('focusin',cancelSelection);
    doc.removeEventListener('visibilitychange',onVisible);
    doc.removeEventListener('chat-profile-changed',onProfileChanged);
    page.remove();

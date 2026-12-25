@@ -202,3 +202,49 @@ test('sign out, different user, different seat, disabled and invalid membership 
   assert.equal(f.posts.length,0);
  }
 });
+
+for(const response of ['other-seat','invalid','disabled','signedOut','same-seat'])test('an old '+response+' read cannot retire a newer room edit',async()=>{
+ const f=renewalRoom();
+ await f.room();f.renew();
+ let resolve;
+ f.read(()=>new Promise(done=>{resolve=done;}));
+ const stale=f.room();
+ f.read(null);
+ const latest=await f.room(),saved=await f.save(latest.draft,'较新的已保存输入');
+ assert(saved.ok);
+ resolve(['disabled','signedOut'].includes(response)?{ok:false,state:response}:
+  {ok:true,seat:response==='invalid'?0:response==='same-seat'?7:9,messages:[]});
+ const old=await stale;
+ assert.equal(!!old.ok,response==='same-seat');
+ const current=await f.room();
+ assert.deepEqual(current.draft,saved.draft);
+ assert.equal(current.draftSession,latest.draftSession);
+});
+test('a late first read must not revive a room disabled before it had an owner',async()=>{
+ const f=renewalRoom();
+ let resolve;
+ f.read(()=>new Promise(done=>{resolve=done;}));
+ const stale=f.room();
+ f.read(async()=>({ok:false,state:'disabled'}));
+ assert(!(await f.room()).ok);
+ resolve({ok:true,seat:7,messages:[]});
+ assert.equal((await stale).code,'ROOM_CHANGED');
+});
+test('only continuous room membership can reclaim a local unsaved editor',async()=>{
+ const f=renewalRoom(),start=await f.room(),session=start.draftSession;
+ assert.equal(typeof session,'string');assert(session);
+ const saved=await f.save(start.draft,'第一份');
+ f.renew();f.renew();
+ const next=await f.room();
+ assert.equal(next.draftSession,session);
+ assert(next.draft.revision>saved.draft.revision);
+ await f.send(next.draft);
+ assert.equal((await f.room()).draftSession,session);
+ assert.deepEqual(Object.keys(f.posts[0]).sort(),['action','content','request','seat']);
+ for(const change of [()=>f.renew('B',7),()=>f.renew('B',9),()=>{f.renew('');f.renew('B',9);}]){
+  const prior=(await f.room()).draftSession;
+  change();
+  const after=await f.room();
+  assert.notEqual(after.draftSession,prior);
+ }
+});

@@ -25,8 +25,8 @@ export function zoomView(view,scale,x,y,width,height,contentWidth=width,contentH
 }
 
 export function createThemeViewport(viewport){
- const doc=viewport.ownerDocument,content=doc.createElement('div');content.className='theme-pan-content';viewport.replaceChildren(content);
- let state={scale:1,x:0,y:0},drag=null,image=null;
+ const doc=viewport.ownerDocument,win=doc.defaultView,content=doc.createElement('div');content.className='theme-pan-content';viewport.replaceChildren(content);
+ let state={scale:1,x:0,y:0},drag=null,image=null,resizeFrame=0;
  // Cover is the initial framing, not a crop of the source. The complete image
  // stays in the pan layer so even its initially offscreen edges remain reachable.
  function geometry(){
@@ -41,7 +41,15 @@ export function createThemeViewport(viewport){
  const pannable=g=>g.contentWidth*state.scale>g.width+.5||g.contentHeight*state.scale>g.height+.5;
  const paint=g=>{content.style.transform=`translate(${state.x}px,${state.y}px) scale(${state.scale})`;viewport.dataset.zoomed=String(state.scale>1);viewport.dataset.pannable=String(pannable(g));};
  const release=()=>{if(drag&&viewport.hasPointerCapture?.(drag.id))viewport.releasePointerCapture(drag.id);drag=null;delete viewport.dataset.dragging;};
- const refresh=()=>{const g=geometry();state=clampView(state,g.width,g.height,g.contentWidth,g.contentHeight);paint(g);};
+ // Preserve pan/zoom state across transient 0x0 minimize/hidden frames.
+ const refresh=()=>{
+  if(!viewport.clientWidth||!viewport.clientHeight)return;
+  const g=geometry();state=clampView(state,g.width,g.height,g.contentWidth,g.contentHeight);paint(g);
+ };
+ const scheduleRefresh=()=>{
+  if(typeof win?.requestAnimationFrame!=='function'){refresh();return;}
+  if(!resizeFrame)resizeFrame=win.requestAnimationFrame(()=>{resizeFrame=0;refresh();});
+ };
  const reset=()=>{release();state={scale:1,x:0,y:0};refresh();};
  function zoom(scale,event){
   const r=viewport.getBoundingClientRect(),g=geometry();
@@ -55,7 +63,7 @@ export function createThemeViewport(viewport){
  const lost=()=>{drag=null;delete viewport.dataset.dragging;};
  viewport.addEventListener('wheel',wheel,{passive:false});viewport.addEventListener('pointerdown',down);viewport.addEventListener('pointermove',move);
  viewport.addEventListener('pointerup',up);viewport.addEventListener('pointercancel',up);viewport.addEventListener('lostpointercapture',lost);viewport.addEventListener('dblclick',double);
- const observer=new ResizeObserver(refresh);observer.observe(viewport);refresh();
+ const observer=new ResizeObserver(scheduleRefresh);observer.observe(viewport);refresh();
  function replace(node){
   release();image?.removeEventListener('load',refresh);content.replaceChildren(...(node?[node]:[]));
   image=node?.tagName==='IMG'?node:null;image?.addEventListener('load',refresh);state={scale:1,x:0,y:0};refresh();
@@ -64,6 +72,6 @@ export function createThemeViewport(viewport){
   replace,reset,
   zoomIn(){zoom(state.scale*1.5);},zoomOut(){zoom(state.scale/1.5);},
   close(){replace(null);},
-  destroy(){release();image?.removeEventListener('load',refresh);observer.disconnect();viewport.removeEventListener('wheel',wheel);viewport.removeEventListener('pointerdown',down);viewport.removeEventListener('pointermove',move);viewport.removeEventListener('pointerup',up);viewport.removeEventListener('pointercancel',up);viewport.removeEventListener('lostpointercapture',lost);viewport.removeEventListener('dblclick',double);content.remove();},
+  destroy(){release();if(resizeFrame){win?.cancelAnimationFrame?.(resizeFrame);resizeFrame=0;}image?.removeEventListener('load',refresh);observer.disconnect();viewport.removeEventListener('wheel',wheel);viewport.removeEventListener('pointerdown',down);viewport.removeEventListener('pointermove',move);viewport.removeEventListener('pointerup',up);viewport.removeEventListener('pointercancel',up);viewport.removeEventListener('lostpointercapture',lost);viewport.removeEventListener('dblclick',double);content.remove();},
  };
 }

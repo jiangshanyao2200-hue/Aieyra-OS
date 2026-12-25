@@ -13,11 +13,24 @@ const {contextBridge,ipcRenderer,webUtils}=require('electron');
 contextBridge.executeInMainWorld({func:()=>{delete window.prompt;}});
 contextBridge.exposeInMainWorld('prompt',(message='',value='')=>ipcRenderer.sendSync('agent-browser:page-prompt',{message:String(message).slice(0,8000),defaultPrompt:String(value).slice(0,4000)}));
 
+function formAttr(form, name) {
+ const proto = typeof HTMLFormElement === 'function' ? HTMLFormElement.prototype : null;
+ const getter = proto ? Object.getOwnPropertyDescriptor(proto, name)?.get : null;
+ if (getter) return String(getter.call(form) ?? '');
+ const value = form?.[name];
+ return typeof value === 'string' ? value : '';
+}
+
 function loginFields(form) {
- if (!(form instanceof HTMLFormElement) || form.method !== 'post' ||
-     (form.target && form.target !== '_self') ||
-     (!form.target && document.querySelector('base[target]:not([target="_self"])')) ||
-     new URL(form.action).origin !== location.origin) return null;
+ if (!(form instanceof HTMLFormElement)) return null;
+ const method = formAttr(form, 'method').toLowerCase();
+ const target = formAttr(form, 'target');
+ const action = formAttr(form, 'action');
+ if (method !== 'post' || (target && target !== '_self') ||
+     (!target && document.querySelector('base[target]:not([target="_self"])'))) return null;
+ let parsed;
+ try { parsed = new URL(action, document.baseURI); } catch { return null; }
+ if (parsed.origin !== location.origin) return null;
  const inputs = [...form.elements].filter(field => field instanceof HTMLInputElement && !field.disabled);
  const passwords = inputs.filter(field => field.type === 'password');
  if (passwords.length !== 1 || passwords[0].autocomplete === 'new-password' ||
@@ -26,7 +39,7 @@ function loginFields(form) {
  const identifiers = inputs.slice(0, inputs.indexOf(password)).filter(field =>
   ['email','text','tel'].includes(field.type) && field.name && field.getClientRects().length);
  const username = identifiers.find(field => field.autocomplete === 'username') || identifiers.at(-1);
- return {username,password};
+ return {username,password,action:parsed.href};
 }
 
 if (process.isMainFrame && isSecureContext && /^https?:$/.test(location.protocol) &&
@@ -47,7 +60,7 @@ if (process.isMainFrame && isSecureContext && /^https?:$/.test(location.protocol
   if (submitter && ['formaction','formtarget','formmethod'].some(name => submitter.hasAttribute(name))) return;
   const username = fields.username?.value || '';
   if (username.length > 320) return;
-  ipcRenderer.sendSync('agent-browser:password-candidate',{username,password:fields.password.value,action:event.target.action});
+  ipcRenderer.sendSync('agent-browser:password-candidate',{username,password:fields.password.value,action:fields.action});
  }, true);
  document.addEventListener('DOMContentLoaded', () => {
   if(!document.querySelector('input[type=password]'))ipcRenderer.send('agent-browser:password-page');
@@ -55,9 +68,16 @@ if (process.isMainFrame && isSecureContext && /^https?:$/.test(location.protocol
  ipcRenderer.on('agent-browser:password-fill', (_event, value) => {
   const done = submitted => ipcRenderer.send('agent-browser:password-fill-complete',{id:value.id,submitted});
   if (value.origin !== location.origin) {done(false);return;}
-  const forms = Array.from(document.forms).filter(candidate => loginFields(candidate));
-  if (forms.length !== 1) {done(false);return;}
-  const form = forms[0], fields = loginFields(form);
+  let forms, form, fields;
+  try {
+   forms = Array.from(document.forms).filter(candidate => loginFields(candidate));
+   if (forms.length !== 1) {done(false);return;}
+   form = forms[0];
+   fields = loginFields(form);
+  } catch {
+   done(false);
+   return;
+  }
   if (!fields || fields.password.value || (value.username && !fields.username)) {done(false);return;}
   const previous = fields.username?.value;
   applying = true;

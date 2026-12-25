@@ -80,7 +80,7 @@ export function packNetwork(points,edges,{codeCity:city}={}){
    if(!primary.includes(p))primary.push(p);
    if(primary.length>=5)break;
   }
-  return {block,primary,paths};
+  return {block,primary,paths,ownerPath:block.owner?fibrePath(block.owner,block.center):null};
  });
  return {banks,fields:[...points.values()].filter(p=>p.region||p.heart||p.growth),items,lookup,points,files,lines,connectors,markers,index,bounds,overview:new Set([...trunks.values()].map(t=>t.edge)),
   count:points.size,edgeCount:lines.length,codeCount:city?.buildings.size||0,codeEdgeCount:connectors.length};
@@ -88,16 +88,24 @@ export function packNetwork(points,edges,{codeCity:city}={}){
 export function pickBuilding(mesh,point,zoom=Infinity){
  // Keyboard nodes live in the SVG. This grid only owns the source file marks.
  const ix=Math.floor(point.x/32),iy=Math.floor(point.y/32);
+ let best=null,bestDist=Infinity;
  for(let x=ix-1;x<=ix+1;x++)for(let y=iy-1;y<=iy+1;y++){
   const bucket=mesh.index.get(x+','+y);
   if(bucket)for(const p of bucket){
    const dx=Math.abs(p.x-point.x),dy=Math.abs(p.y-point.y);
-   const r=p.radius*(p.radius*zoom<6.8?.8:1),corner=r*.23;
+   const overview=p.radius*zoom<6.8,r=p.radius*(overview?.8:1);
    if(Math.max(dx,dy)>r)continue;
-   if(Math.hypot(Math.max(0,dx-r+corner),Math.max(0,dy-r+corner))<=corner+1e-7)return p;
+   const dist2=dx*dx+dy*dy;
+   if(overview){
+    if(dist2>r*r+1e-7)continue;
+   }else{
+    const corner=r*.23;
+    if(Math.hypot(Math.max(0,dx-r+corner),Math.max(0,dy-r+corner))>corner+1e-7)continue;
+   }
+   if(dist2<bestDist){bestDist=dist2;best=p;}
   }
  }
- return null;
+ return best;
 }
 
 const amber=rgb('#ffc384'),mint=rgb('#67f1ce'),ice=rgb('#88d6ff'),red=rgb('#ff7968');
@@ -274,11 +282,11 @@ function drawBase(ctx,mesh,s,lens,v,options){
   ctx.beginPath();route(ctx,path);ctx.stroke();
  }
  // Ownership is separate from dependency or activity telemetry.
- for(const {block,primary,paths} of mesh.banks){
-  const {center:c,color,owner,extent}=block;
-  if(owner&&reveal<1){
+ for(const {block,primary,paths,ownerPath} of mesh.banks){
+  const {center:c,color,extent}=block;
+  if(ownerPath&&reveal<1){
    ctx.globalAlpha=.16*(1-reveal);ctx.lineWidth=unit*.8;ctx.strokeStyle=color;
-   ctx.beginPath();route(ctx,fibrePath(owner,c));ctx.stroke();
+   ctx.beginPath();route(ctx,ownerPath);ctx.stroke();
   }
   if(!visible(c,extent*zoom+8))continue;
   const full=zoom*extent>120;
@@ -529,7 +537,7 @@ export function trailingPadding(start,end,priorStart,priorEnd){
  return .33;
 }
 export function createNeuralRenderer(canvas,onMode){
- let ctx,signals,overlay,mesh,styles,prior,previous,frame=0,redraws=0;
+ let ctx,signals,overlay,mesh,styles,prior,previous,lastZoom=1,frame=0,redraws=0;
  const damage=[];
  let atlas;
  function releaseAtlas(){
@@ -625,11 +633,12 @@ export function createNeuralRenderer(canvas,onMode){
     canvas.dataset.baseFrame=String(++redraws);
    }
    previous={lens,w,h,x,y,scale,width,height,moving};
+   lastZoom=scale*lens.zoom;
   }
   if(animating&&!overlay){
    overlay=canvas.ownerDocument.createElement('canvas');overlay.className='hub-signal-plane';
    overlay.setAttribute('aria-hidden','true');canvas.after(overlay);
-   signals=overlay.getContext('2d',{willReadFrequently:true});
+   signals=overlay.getContext('2d',{alpha:true});
   }
   if(signals&&(animating||damage.length)){
    overlay.hidden=!animating;
@@ -660,5 +669,5 @@ export function createNeuralRenderer(canvas,onMode){
    if(!mesh.index.has(key))mesh.index.set(key,[]);
    mesh.index.get(key).push(p);
   }
- },pick:point=>mesh&&pickBuilding(mesh,point,previous?previous.scale*previous.lens.zoom:1),get available(){return !!ctx;}};
+ },pick:point=>mesh&&pickBuilding(mesh,point,previous?previous.scale*previous.lens.zoom:lastZoom),get available(){return !!ctx;}};
 }

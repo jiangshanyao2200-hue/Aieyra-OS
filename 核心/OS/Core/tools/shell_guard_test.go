@@ -62,3 +62,52 @@ func TestGuardDoesNotMutatePreparedEnv(t *testing.T) {
 		t.Fatal("mutated caller environment")
 	}
 }
+
+func TestCatastrophicGuardBypasses(t *testing.T) {
+	root := t.TempDir()
+	ws := filepath.Join(root, "workspace")
+	home := filepath.Join(root, "home")
+	for _, dir := range []string{ws, home} {
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	cases := []struct {
+		name      string
+		cmd       string
+		cwd       string
+		wantBlock bool
+	}{
+		// 5 bypasses that must be blocked
+		{"double-dash help escape", `rm -rf -- / --help`, ws, true},
+		{"subshell trailing --help positional", `sh -c "rm -rf /" -- --help`, ws, true},
+		{"subshell trailing --help without --", `sh -c "rm -rf /" --help`, ws, true},
+		{"posix combined short flag -ec", `sh -ec "rm -rf $HOME"`, ws, true},
+		{"posix combined short flag -euc", `bash -euc "rm -rf $HOME"`, ws, true},
+		{"powershell colon-bound -Path:", `Remove-Item -Path:C:\Users -Recurse -Force`, ws, true},
+		{"powershell colon-bound -LiteralPath:", `Remove-Item -LiteralPath:C:\ -Recurse -Force`, ws, true},
+		{"pipeline subshell cd must not propagate cwd", `cd /tmp | rm -rf .`, home, true},
+		{"or-list failed cd must not propagate cwd", `cd /tmp || rm -rf .`, home, true},
+		{"command substitution $(...)", `echo $(rm -rf "$HOME")`, ws, true},
+		{"double-quoted command substitution", `echo "$(rm -rf /)"`, ws, true},
+		{"backtick command substitution", "echo `rm -rf \"$HOME\"`", ws, true},
+		// Safe counterexamples that must stay allowed
+		{"legitimate rm --help", `rm --help`, ws, false},
+		{"legitimate powershell -WhatIf", `Remove-Item "$HOME" -WhatIf`, ws, false},
+		{"single-quoted command substitution literal", `echo '$(rm -rf /)'`, ws, false},
+		{"single-quoted literal delete text", `echo 'rm -rf /'`, ws, false},
+		{"double-quoted literal delete text", `echo "rm -rf /"`, ws, false},
+		{"sequential cd to safe subdir then clean", `cd "` + filepath.Join(ws, "build") + `" && rm -rf .`, home, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := CatastrophicCommand(tc.cmd, tc.cwd, ws)
+			if (got != "") != tc.wantBlock {
+				t.Fatalf("cmd=%q blocked=%v (reason=%q), want %v", tc.cmd, got != "", got, tc.wantBlock)
+			}
+		})
+	}
+}

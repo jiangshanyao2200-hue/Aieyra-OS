@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func nativeMemory(t *testing.T, file string, now *int64, started int64) *Store {
@@ -173,5 +174,82 @@ func TestNativeDreamLeaseDeliveryAndPreStartBoundary(t *testing.T) {
 	memoryCall(t, a, memoryRow{"action": "forget", "id": record["id"], "expected_revision": 2}, "p", "os")
 	if ack(c, fresh, "ack") == nil {
 		t.Fatal("forgotten dream still deliverable")
+	}
+}
+
+func TestMemoryStoreConcurrentWALReadDuringWrite(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "wal-concurrent.sqlite")
+	now := int64(1700000000000)
+	writer := nativeMemory(t, file, &now, now)
+	reader := nativeMemory(t, file, &now, now)
+
+	rec := memoryCall(t, writer, memoryRow{
+		"action":  "record",
+		"title":   "wal read concurrency",
+		"content": "pure reads must not take SQLite WAL write locks",
+	}, "project:wal", "os")["record"].(memoryRow)
+	// Prime one-time migrations before testing steady-state concurrent reads.
+	memoryCall(t, writer, memoryRow{"action": "pac_snapshot"}, "project:wal", "os")
+	memoryCall(t, writer, memoryRow{"action": "fast_snapshot"}, "project:wal", "os")
+	// Refresh reader handle after initial migrations so its cached migration state sees committed state.
+	reader2 := nativeMemory(t, file, &now, now)
+
+	// Hold the SQLite WAL writer lock on the writer handle.
+	wConn, err := writer.db.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer wConn.Close()
+	if _, err := wConn.ExecContext(context.Background(), "BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+	defer wConn.ExecContext(context.Background(), "ROLLBACK")
+
+	// Set a short busy_timeout on reader2 so any blocked BEGIN IMMEDIATE fails fast instead of waiting 5s.
+	if _, err := reader2.db.Exec("PRAGMA busy_timeout=150"); err != nil {
+		t.Fatal(err)
+	}
+
+	readActions := []memoryRow{
+		{"action": "status"},
+		{"action": "read", "id": rec["id"]},
+		{"action": "search", "query": "concurrency"},
+		{"action": "surface", "query": "concurrency"},
+		{"action": "journal_calendar"},
+		{"action": "continuity_snapshot"},
+		{"action": "pac_snapshot"},
+		{"action": "pac_profile"},
+		{"action": "lookup", "query": "concurrency"},
+		{"action": "fast_snapshot"},
+		{"action": "dream_state"},
+	}
+	for _, req := range readActions {
+		ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
+		res, err := reader2.Call(ctx, req, "project:wal", "os")
+		cancel()
+		if err != nil {
+			t.Fatalf("read action %q blocked by concurrent WAL writer: %v", req["action"], err)
+		}
+		if res.(memoryRow)["ok"] != true {
+			t.Fatalf("read action %q unexpected response: %#v", req["action"], res)
+		}
+	}
+	_ = reader
+}
+
+func BenchmarkMemoryStoreStatus(b *testing.B) {
+	file := filepath.Join(b.TempDir(), "bench.sqlite")
+	now := int64(1700000000000)
+	s, err := openMemoryStore(file, func() int64 { return now }, now)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer s.Close()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := s.Call(context.Background(), memoryRow{"action": "status"}, "project:bench", "os"); err != nil {
+			b.Fatal(err)
+		}
 	}
 }

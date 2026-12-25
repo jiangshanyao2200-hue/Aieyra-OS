@@ -60,7 +60,7 @@ function overlapArea(a,b,gap=0){
 // Preserve contact with the anchor, try sliding along it before moving peers.
 export function expansionPlacement(anchor,size,view,items=[],{gap=12,inset=0,prefer='right',reserved=[]}={}){
  let winner=null;
- const {width,height}=size,total=width*height;
+ const {width,height}=size,total=Math.max(1,width*height);
  const cx=anchor.x+anchor.width/2,cy=anchor.y+anchor.height/2;
  const clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
  for(const direction of new Set([prefer,'right','left','down','up'])){
@@ -75,7 +75,7 @@ export function expansionPlacement(anchor,size,view,items=[],{gap=12,inset=0,pre
    const y=side?cross:(direction==='down'?anchor.y+anchor.height+gap-inset:anchor.y-height-gap+inset);
    const rect={x,y,width,height};
    const spill=Math.max(0,1-overlapArea(rect,view)/total);
-   let cost=6*spill+.12*Math.abs(cross-middle)/length;
+   let cost=6*spill+.12*Math.abs(cross-middle)/Math.max(1,length);
    let obstruction=0;
    for(const r of items){
     const hit=overlapArea(rect,r,gap);
@@ -154,7 +154,10 @@ export function attachPanelResize(node,{scale=()=>1,apply,limits=()=>({}),label=
   const read=()=>({width:node.offsetWidth,height:node.offsetHeight});
   function next(start,x,y){
     const {minWidth=260,maxWidth=2200,minHeight=150,maxHeight=1800}=limits();
-    const clamp=(v,min,max)=>Math.max(min,Math.min(max,Math.round(v)));
+    const clamp=(v,min,max)=>{
+      const hi=Math.max(0,max),lo=Math.min(min,hi);
+      return Math.max(lo,Math.min(hi,Math.round(v)));
+    };
     return {width:axis==='y'?start.width:clamp(start.width+x,minWidth,maxWidth),
       height:axis==='x'?start.height:clamp(start.height+y,minHeight,maxHeight)};
   }
@@ -191,11 +194,15 @@ export function attachPanelResize(node,{scale=()=>1,apply,limits=()=>({}),label=
   grip.onclick=e=>e.stopPropagation();
   grip.ondblclick=e=>{e.stopPropagation();apply(null,true);};
   grip.onkeydown=e=>{
+    if(e.altKey||e.ctrlKey||e.metaKey||e.isComposing)return;
     const d={ArrowUp:[0,-1],ArrowDown:[0,1],ArrowLeft:[-1,0],ArrowRight:[1,0]}[e.key];
+    if(d&&((axis==='x'&&d[0]===0)||(axis==='y'&&d[1]===0)))return;
     if(!d&&e.key!=='Home')return;
     e.preventDefault();e.stopPropagation();
     const step=e.shiftKey?48:8;
-    apply(d?next(read(),step*d[0],step*d[1]):null,true);
+    const dx=d?(grip.hasAttribute?.('data-left')?-d[0]:d[0])*step:0;
+    const dy=d?(grip.hasAttribute?.('data-top')?-d[1]:d[1])*step:0;
+    apply(d?next(read(),dx,dy):null,true);
   };
   return {grip,cancel:()=>finish(false),destroy(){finish(false);grip.remove();}};
 }

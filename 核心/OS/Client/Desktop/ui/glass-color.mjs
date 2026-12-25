@@ -13,25 +13,26 @@ const PRESETS=['#000000','#525866','#9aa3b2','#ffffff','#a9c0ec','#9fd8b4','#e3c
 const TEXT_COLORS={'#ffffff':'白色','#e8edf5':'柔白','#a9c0ec':'浅蓝','#9fd8b4':'浅绿','#e3c19c':'暖金','#c9a9ec':'浅紫','#9de5ef':'青色','#f3b8d1':'浅粉'};
 const hsl=hex=>{const n=parseInt(hex.slice(1),16),r=(n>>16&255)/255,g=(n>>8&255)/255,b=(n&255)/255,max=Math.max(r,g,b),min=Math.min(r,g,b),d=max-min,l=(max+min)/2;let h=0;if(d){h=max===r?((g-b)/d+6)%6:max===g?(b-r)/d+2:(r-g)/d+4;}return {h:Math.round(h*60),s:d?d/(1-Math.abs(2*l-1)):0,l};};
 const toHex=(h,s,l)=>{const f=n=>{const k=(n+h/30)%12,a=s*Math.min(l,1-l);return Math.round((l-a*Math.max(-1,Math.min(k-3,9-k,1)))*255).toString(16).padStart(2,'0');};return '#'+f(0)+f(8)+f(4);};
-export const validHex=value=>/^#[0-9a-f]{6}$/i.test(value);
+export const validHex=value=>typeof value==='string'&&/^#[0-9a-f]{6}$/i.test(value);
 export function colorField(doc,{value,label,onChange,dropdown=false,disabled=false}){
- const button=doc.createElement('button');button.type='button';button.disabled=!!disabled;button.className=dropdown?'glass-color glass-color-dropdown glass-select':'glass-color';button.setAttribute('aria-label',label);button.setAttribute('aria-haspopup','dialog');button.setAttribute('aria-expanded','false');button.style.setProperty('--swatch',value);
- let caption;if(dropdown){const swatch=doc.createElement('i');swatch.className='glass-color-dot';swatch.setAttribute('aria-hidden','true');caption=doc.createElement('span');caption.className='glass-select-value';button.append(swatch,caption);}
  let current=validHex(value)?value.toLowerCase():'#000000',panel=null,sync=null,release=null;
+ const button=doc.createElement('button');button.type='button';button.disabled=!!disabled;button.className=dropdown?'glass-color glass-color-dropdown glass-select':'glass-color';button.setAttribute('aria-label',label);button.setAttribute('aria-haspopup','dialog');button.setAttribute('aria-expanded','false');button.style.setProperty('--swatch',current);
+ let caption;if(dropdown){const swatch=doc.createElement('i');swatch.className='glass-color-dot';swatch.setAttribute('aria-hidden','true');caption=doc.createElement('span');caption.className='glass-select-value';button.append(swatch,caption);}
  const display=()=>{if(caption)caption.textContent=TEXT_COLORS[current]||current.toUpperCase();button.title=current.toUpperCase();};display();
  const locked=()=>button.matches(':disabled')||button.getAttribute('aria-disabled')==='true'||button.getAttribute('aria-busy')==='true';
  function close(restore=false){
   if(!panel)return;
   release?.();release=null;
+  try{panel.hidePopover?.();}catch{}
   panel.remove();panel=null;sync=null;button.removeAttribute('aria-controls');button.setAttribute('aria-expanded','false');
   if(restore&&button.isConnected&&!locked())button.focus({preventScroll:true});
  }
  function open(){
   if(locked())return;
-  panel=doc.createElement('div');panel.id='color-'+crypto.randomUUID();panel.className='glass-color-panel';panel.setAttribute('role','dialog');panel.setAttribute('aria-label',label);
-  const session=panel;
+  panel=doc.createElement('div');panel.id='color-'+crypto.randomUUID();panel.className='glass-color-panel';panel.setAttribute('role','dialog');panel.setAttribute('aria-label',label);panel.setAttribute('popover','manual');
+  const session=panel,dialog=button.closest('dialog[open]');
   const set=(next,fromInput=false)=>{
-   if(panel!==session||!session.isConnected||!button.isConnected||locked())return;
+   if(panel!==session||!session.isConnected||!button.isConnected||dialog&&!dialog.open||locked())return;
    current=next;button.style.setProperty('--swatch',next);display();onChange(next);
    if(panel===session)sync?.(fromInput);
   };
@@ -58,15 +59,20 @@ export function colorField(doc,{value,label,onChange,dropdown=false,disabled=fal
   };
   hex.oninput=()=>{if(validate(false)){channels=hsl(hex.value);set(hex.value.toLowerCase(),true);}};
   sync=fromInput=>{for(const [key,input]of Object.entries(ranges))input.value=String(Math.round(channels[key]*(key==='h'?1:100)));if(!fromInput){hex.value=current;validate(false);}for(const b of presets.children)b.setAttribute('aria-pressed',String(b.style.getPropertyValue('--swatch')===current));};sync();
-  panel.append(presets,hex,error);doc.body.append(panel);button.setAttribute('aria-controls',panel.id);button.setAttribute('aria-expanded','true');
+  // A body sibling remains inert while the owning dialog is modal, even in the top layer.
+  panel.append(presets,hex,error);
+  (dialog||doc.body).append(panel);
+  try{panel.showPopover?.();}catch{panel.removeAttribute('popover');}
+  button.setAttribute('aria-controls',panel.id);button.setAttribute('aria-expanded','true');
   const win=doc.defaultView,abort=new AbortController(),{signal}=abort;
   const place=()=>positionMenu(panel,button,{align:'end',edge:8});
-  const anchorVisible=()=>!locked()&&button.isConnected&&button.checkVisibility({visibilityProperty:true})&&doc.body.dataset.visible!=='false'&&!doc.hidden;
+  const anchorVisible=()=>!locked()&&(!dialog||dialog.open)&&button.isConnected&&button.checkVisibility({visibilityProperty:true})&&doc.body.dataset.visible!=='false'&&!doc.hidden;
   let frame=0;
   const schedule=()=>{if(!frame&&panel===session)frame=win.requestAnimationFrame(()=>{frame=0;if(panel!==session)return;if(anchorVisible())place();else close();});};
   const outside=event=>{if(!panel.contains(event.target)&&!button.contains(event.target))close();};
   const observer=new win.MutationObserver(()=>{if(panel===session&&!anchorVisible())close();});
   observer.observe(doc.body,{subtree:true,childList:true,attributes:true,attributeFilter:['hidden','data-visible','data-view']});
+  if(dialog)observer.observe(dialog,{attributes:true,attributeFilter:['open','hidden']});
   observer.observe(button,{attributes:true,attributeFilter:['disabled','aria-disabled','aria-busy','hidden']});
   for(let field=button.closest('fieldset');field;field=field.parentElement?.closest('fieldset')){
    observer.observe(field,{attributes:true,attributeFilter:['disabled','hidden']});
@@ -85,7 +91,7 @@ export function colorField(doc,{value,label,onChange,dropdown=false,disabled=fal
    if(panel!==session||locked()||event.isComposing)return;
    if(event.key==='Escape'){event.preventDefault();event.stopPropagation();close(true);}
    else if(event.key==='Tab'&&(event.shiftKey?event.target===ranges.h:event.target===hex)){
-    // The floating panel is last in body; native Tab should resume from its field.
+    // Native Tab should resume from the field that opened the floating panel.
     close(true);
    }else if(event.key==='Enter'&&event.target===hex){
     event.preventDefault();event.stopPropagation();if(validate(true))close(true);else hex.select();

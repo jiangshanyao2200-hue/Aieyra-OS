@@ -59,8 +59,10 @@ function deskEntries(seat,online,group){
   const view=stationGlance(actor,online);
   if(!view.assigned&&!['working','waiting'].includes(actor.state)){
     if(view.activeTicket&&['expired','revoked','offline','lost','paused','deferred'].includes(actor.state)){
-      const phase=view.statusDetail.contactKind==='expired'?'expired':actor.state;
-      return [noteEntry(group?noteName(seat):'',view.activeTicket.title,view.statusDetail.summaryLine,phase,
+      const phase=view.statusDetail.contactKind==='expired'?view.statusDetail.field:actor.state;
+      // A lone desk already shows the forecast in its facts. It is not a work brief.
+      const brief=!group&&view.statusDetail.awaitingReport?'':view.statusDetail.summaryLine;
+      return [noteEntry(group?noteName(seat):'',view.activeTicket.title,brief,phase,
         view.activeTicket.activity_at||view.activeTicket.updated)];
     }
     return [];
@@ -104,6 +106,8 @@ function headline(text){
   return chars.length>36?chars.slice(0,35).join('').trimEnd()+'…':line;
 }
 export function deskBrief(seat,state,fallback){
+  const live=(seat.operator||seat).liveDetail;
+  if(state==='deferred'&&live?.awaitingReport)return '未连接 · '+live.expectedClock+' 前回报';
   if(state==='expired'){
     const actor=seat.operator||seat;
     const active=[...(actor.assignedWork||[]),...(actor.work||[])].some(t=>t&&activeStatus.has(t.status));
@@ -125,10 +129,15 @@ export function deskBrief(seat,state,fallback){
 }
 
 export function createBriefLines(){
-  const measure=new ResizeObserver(entries=>{
-    const boxes=new Set(entries.map(({target})=>target.closest('.seat-brief')));
+  let flushFrame=0;
+  const pending=new Set();
+  const flush=()=>{
+    flushFrame=0;
+    const boxes=[...pending];
+    pending.clear();
     for(const box of boxes){
-      const text=box?.firstElementChild;
+      if(!box?.isConnected)continue;
+      const text=box.firstElementChild;
       if(!text||!box.clientWidth)continue;
       const delta=text.offsetWidth-box.clientWidth;
       box.toggleAttribute('data-scroll',delta>1);
@@ -137,9 +146,23 @@ export function createBriefLines(){
         text.style.setProperty('--read-time',Math.max(7,3.6+delta/17)+'s');
       }
     }
+  };
+  const schedule=()=>{
+    if(typeof requestAnimationFrame!=='function'){flush();return;}
+    if(!flushFrame)flushFrame=requestAnimationFrame(flush);
+  };
+  // Defer data-scroll & CSS custom property writes out of ResizeObserver delivery
+  // so toggling scroll attributes never feeds back into the same layout frame.
+  const measure=new ResizeObserver(entries=>{
+    for(const {target} of entries){
+      const box=target.closest('.seat-brief');
+      if(box)pending.add(box);
+    }
+    if(pending.size)schedule();
   });
   function release(box){
     if(!box)return;
+    pending.delete(box);
     measure.unobserve(box);
     if(box.firstElementChild)measure.unobserve(box.firstElementChild);
     box.removeAttribute('data-scroll');
@@ -153,7 +176,11 @@ export function createBriefLines(){
     text.textContent=value;box.append(text);
     measure.observe(box);measure.observe(text);
   }
-  return {set,release,disconnect:()=>measure.disconnect()};
+  return {set,release,disconnect:()=>{
+    if(flushFrame){cancelAnimationFrame(flushFrame);flushFrame=0;}
+    pending.clear();
+    measure.disconnect();
+  }};
 }
 
 const emptyState={idle:'待命，暂无在办任务',working:'等待首条任务简报',waiting:'等待进一步确认',
@@ -173,7 +200,7 @@ function renderNote(popup,seat,data,headingKey){
   const content=document.createDocumentFragment();
   const phase=entries[0]?.phase;
   const mixed=entries.some(entry=>entry.phase!==phase);
-  const label=seat.rows||mixed?status:phaseTitle[phase]||status;
+  const label=seat.rows||mixed||phase==='offline'?status:phaseTitle[phase]||status;
   const sameHeader=popup.firstElementChild?.classList.contains('note-head')&&
     popup.firstElementChild.headingKey===headingKey;
   if(!sameHeader){

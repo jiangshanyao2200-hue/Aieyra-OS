@@ -37,6 +37,9 @@ func ReadMigration(root, name string) (*Migration, error) {
 	if name != MigrationBarrier && name != MigrationReceiptFile {
 		return nil, fmt.Errorf("invalid migration metadata name")
 	}
+	if err := CheckProfilePath(root); err != nil {
+		return nil, fmt.Errorf("invalid migration metadata")
+	}
 	file := filepath.Join(root, name)
 	st, err := os.Lstat(file)
 	if os.IsNotExist(err) {
@@ -45,10 +48,15 @@ func ReadMigration(root, name string) (*Migration, error) {
 	if err != nil {
 		return nil, err
 	}
-	if CheckProfilePath(root) != nil || IsRedirectedEntry(file, st) || !st.Mode().IsRegular() || st.Size() > 8192 {
+	if IsRedirectedEntry(file, st) || !st.Mode().IsRegular() || st.Size() > 8192 {
 		return nil, fmt.Errorf("invalid migration metadata")
 	}
-	f, err := os.Open(file)
+	dir, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, err
+	}
+	defer dir.Close()
+	f, err := dir.Open(name)
 	if err != nil {
 		return nil, err
 	}

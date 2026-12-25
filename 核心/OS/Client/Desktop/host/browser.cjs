@@ -228,7 +228,7 @@ function createEmbeddedBrowser({attachAgentShell=null,registerDrop=()=>{},author
   }
   if(shown&&value.visible!==true)void preview();
   if(value.select_group!==undefined)selected=value.select_group;
-  surfaceGroups=ids?.slice(0,12)??null;rect=nextRect;shown=value.visible===true;
+  surfaceGroups=ids?.slice(0,12)??null;rect=nextRect;shown=value.visible===true&&!!nextRect;
   layout();for(const group of groups)group.refreshChrome?.();return {ok:true,...state()};
  }
  const stopTheme=theme.watch(value=>{for(const group of groups)if(group.detached&&!group.win.isDestroyed())group.win.webContents.send('module:theme',value);});
@@ -265,7 +265,7 @@ function createEmbeddedBrowser({attachAgentShell=null,registerDrop=()=>{},author
  return {projection,workSurface,captureTarget,returnToBrowserTab,refreshProfile(){for(const group of groups)group.refreshChrome?.();},setInset(x){if(x!==workspaceInset){workspaceInset=x;layout(true);}},preview:()=>preview(),async closeModule(){for(const group of [...groups])if(group.detached)await group.closePortal();return {ok:true,...state()};},async placeModule(owner,detached,point={}){let rows=[...groups].filter(g=>!detached||g.owner===owner);if(!rows.length&&detached){await ensure().user(owner,{action:'open'});rows=[...groups].filter(g=>g.owner===owner);}if(detached){const active=rows.find(g=>g.detached)||rows.find(g=>g.id===selected)||rows[0];await active?.place(true,point);}else for(const group of rows)await group.place(false);return {ok:true,...state()};},status:()=>({ok:true,...state()}),surface,revealReference:(owner,reference)=>ensure().revealReference(owner,reference),execute,userMessage,
   async user(owner,args){if(args.action==='titlebar')return titlebarCommand([...groups].find(g=>g.id===selected&&g.onSurface&&!g.detached&&browserSurfaceGroup(g)),args);const result=await ensure().user(owner,args);if(result.tab_id){selected=runtime.status().groups.find(g=>g.active_tab_id===result.tab_id)?.id||selected;changed();}return {...result,...state()};},
   async openArtifact(owner,file){const result=await ensure().openArtifact(owner,file);if(result.tab_id){const group=runtime.status().groups.find(g=>g.owner===owner&&g.active_tab_id===result.tab_id);if(group){artifactGroup=group.id;selected=group.id;changed();onDock();}}return {...result,...state()};},
-  suspend(){lifetime++;clearWork();hide();runtime?.close();runtime=null;selected='';changed();},
-  close(){if(closed)return;clearWork();hide();closed=true;stopTheme();runtime?.close();ownerContents.removeListener('did-start-navigation',hide);}};
+  suspend(){lifetime++;clearWork();hide();runtime?.close();runtime=null;selected='';artifactGroup='';surfaceGroups=null;rect=null;tabGroups.clear();resumedMessages.clear();changed();},
+  close(){if(closed)return;lifetime++;clearWork();hide();closed=true;stopTheme();runtime?.close();runtime=null;selected='';artifactGroup='';surfaceGroups=null;rect=null;tabGroups.clear();resumedMessages.clear();ownerContents.removeListener('did-start-navigation',hide);}};
 }
 module.exports={createEmbeddedBrowser};

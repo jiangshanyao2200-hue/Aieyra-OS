@@ -119,7 +119,7 @@ def refresh(d, job, now):
         d.execute('UPDATE product_jobs SET state=?,cancel_requested=1,error=?,version=version+1,updated=? WHERE id=?',
                   (state, reason, now, job['id']))
         job = get(d, job['id'])
-        from collaboration import event
+        from .collaboration import event
         event(d, job['host_actor'], 'product-job-invalidated', job['id'], job['project'], 'product_job', now)
     return job
 

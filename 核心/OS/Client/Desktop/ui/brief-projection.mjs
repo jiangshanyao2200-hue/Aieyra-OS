@@ -58,22 +58,24 @@ function readingResult(op,kind){
 }
 
 function parseInput(raw){try{return JSON.parse(raw)||{};}catch{return {};}}
+const opSession=op=>op?.session_id||op?.session||'';
+const opKey=op=>JSON.stringify([opSession(op),op?.member,op?.agent,op?.generation,op?.call_id||op?.id]);
 
 export function createWorkDisclosure(host,entry,readers){
  if(!entry.operations)return createBriefDisclosure(host,readers);
- const doc=host.ownerDocument,group=doc.createElement('details'),summary=doc.createElement('summary'),list=doc.createElement('div'),calls=new Map();
+ const doc=host.ownerDocument,win=doc.defaultView||globalThis,group=doc.createElement('details'),summary=doc.createElement('summary'),list=doc.createElement('div'),calls=new Map();
  group.className='brief-disclosure brief-batch';list.className='brief-batch-items';group.append(summary,list);host.replaceChildren(group);
  let manual=false,visible=true;
  const sync=()=>{for(const call of calls.values())call.view.visible(visible&&group.open);};
  group.addEventListener('toggle',sync);
- summary.onclick=()=>{manual=!group.open;if(manual)group.dispatchEvent(new CustomEvent('aieyra:brief-reading',{bubbles:true}));};
+ summary.onclick=()=>{manual=!group.open;if(manual)group.dispatchEvent(new (win.CustomEvent||CustomEvent)('aieyra:brief-reading',{bubbles:true}));};
  return {
   update({operations}){
    const caption='并行调用 · '+operations.length+' 项';
    if(summary.textContent!==caption)summary.textContent=caption;
    const ids=new Set();
    for(const [index,row] of operations.entries()){
-    const op=row.operation,id=JSON.stringify([op.member,op.agent,op.generation,op.call_id||op.id]);ids.add(id);
+    const op=row.operation,id=opKey(op);ids.add(id);
     let call=calls.get(id);
     if(!call){const node=doc.createElement('div');call={node,view:createBriefDisclosure(node,readers)};calls.set(id,call);call.view.visible(visible&&group.open);}
     if(list.children[index]!==call.node)list.insertBefore(call.node,list.children[index]||null);
@@ -84,12 +86,12 @@ export function createWorkDisclosure(host,entry,readers){
   },
   expand(open){if(open||!manual)group.open=open;},
   visible(value){visible=value;sync();},
-  close(){group.removeEventListener('toggle',sync);for(const {view} of calls.values())view.close();calls.clear();group.remove();}
+  close(){group.removeEventListener('toggle',sync);summary.onclick=null;for(const {view} of calls.values())view.close();calls.clear();group.remove();}
  };
 }
 
 export function createBriefDisclosure(text, readers = {}) {
- const doc = text.ownerDocument;
+ const doc = text.ownerDocument, win = doc.defaultView || globalThis;
  const make = (tag, cls, value) => {
   const node = doc.createElement(tag);
   node.className = cls || '';
@@ -104,25 +106,32 @@ export function createBriefDisclosure(text, readers = {}) {
  label.append(toolName,status);
  summary.append(mark,title,outcome); panel.append(label, body); details.append(summary, panel);
  let manuallyOpened=false;
- summary.addEventListener('click',()=>{
+ const onSummaryClick=()=>{
   manuallyOpened=!details.open;
-  if(manuallyOpened)details.dispatchEvent(new CustomEvent('aieyra:brief-reading',{bubbles:true}));
- });
+  if(manuallyOpened)details.dispatchEvent(new (win.CustomEvent||CustomEvent)('aieyra:brief-reading',{bubbles:true}));
+ };
+ summary.addEventListener('click',onSummaryClick);
  text.replaceChildren(details);
- let entryText, item, kind, view, search, transcript, timer, closed = false, visible = true;
+ let entryText, item, itemKey = '', kind, view, search, transcript, timer = 0, closed = false, visible = true, reader = null;
+ const clearTimer=()=>{if(timer){win.clearTimeout(timer);timer=0;}};
  const canRead=()=>!closed&&details.open&&visible&&!doc.hidden;
- const preview=createReceiptPreview({readReceipt:readers.readReceipt,visible:canRead,onChange:paint,requireVersion:false});
+ const preview=createReceiptPreview({readReceipt:readers.readReceipt,visible:canRead,onChange:paint,requireVersion:false,win});
  const pane = {node: panel, body};
  const fillPatch=createPatchView({make,activityData,activityOutcome,groupState:groupActivityState,STATES:activityStates,middleEllipsis});
- const args = op => ({role:op.member,agent:op.agent, call_id:op.call_id || op.id, generation:op.generation});
- const reader=readers.rawReceipts&&readers.readReceipt?createReceiptReader(doc,{
-  summary:make('summary','','查看原始回执'),readPage:offsets=>readers.readReceipt({...args(item),...offsets}),
-  isCurrent:()=>!closed&&!!item&&details.open&&details.isConnected
- }):null;
- if(reader){reader.element.classList.add('raw-receipt');panel.append(reader.element);}
+ const args = op => {const session=opSession(op);return {role:op.member,agent:op.agent, call_id:op.call_id || op.id, generation:op.generation, ...(session?{session_id:session}:{})};};
+ function mountReader(){
+  if(reader){reader.dispose();reader.element.remove();reader=null;}
+  if(!readers.rawReceipts||!readers.readReceipt)return;
+  reader=createReceiptReader(doc,{
+   summary:make('summary','','查看原始回执'),readPage:offsets=>readers.readReceipt({...args(item),...offsets}),
+   isCurrent:()=>!closed&&!!item&&details.open&&details.isConnected
+  });
+  reader.element.classList.add('raw-receipt');panel.append(reader.element);
+ }
+ mountReader();
  function release() {
   preview.reset();
-  clearTimeout(timer); timer = 0;
+  clearTimer();
   view?.close(); search?.close(pane); view = search = transcript = null;
   pane.groups?.clear(); pane.searchScope = null; pane.searchList = null; pane.searchObserver = null;
   pane.signature='';delete body.dataset.handoff;
@@ -149,7 +158,7 @@ export function createBriefDisclosure(text, readers = {}) {
  }
 
  function paint() {
-  clearTimeout(timer);
+  clearTimer();
   if(!item||closed)return;
   const current=preview.resolve(item,kind),result=readingResult(current,kind);
   if(outcome.textContent!==result.text)outcome.textContent=result.text;
@@ -164,13 +173,14 @@ export function createBriefDisclosure(text, readers = {}) {
   if(status.textContent!==state)status.textContent=state;
   status.hidden=!result.attention&&current.state==='completed';
   if (kind === 'terminal') {
+   const scopeId = (opSession(item) ? opSession(item) + ':' : '') + details.dataset.call;
    if (!view) {
     transcript = new OperationTranscript();
     view = createTerminalView({doc, transcript, textOnly:true, who:{name:item.name || item.member || '终端'},
-     getScope:() => ({task_id:details.dataset.call, agent_id:item.agent || item.member || 'terminal', generation:item.generation || 1})});
+     getScope:() => ({task_id:(opSession(item) ? opSession(item) + ':' : '') + details.dataset.call, agent_id:item.agent || item.member || 'terminal', generation:item.generation || 1})});
     body.append(view.element);
    }
-   view.update({scope_id:details.dataset.call,operations:[current]});
+   view.update({scope_id:scopeId,operations:[current]});
    const owner = view;
    const journal=transcript;
    if (!readers.readReceipt) return;
@@ -178,7 +188,7 @@ export function createBriefDisclosure(text, readers = {}) {
     isCurrent:() => canRead()&&view===owner, onChange:() => owner.refresh()}).finally(()=>{
      if(view!==owner||!canRead())return;
      const row=journal.rows()[0];
-     if(row && !row.readError && (row.needsRead || row.page || row.active))timer=setTimeout(paint,400);
+     if(row && !row.readError && (row.needsRead || row.page || row.active))timer=win.setTimeout(paint,400);
     });
   } else if(kind==='patch'){
    fillPatch(pane,[current]);
@@ -221,9 +231,10 @@ export function createBriefDisclosure(text, readers = {}) {
  }
  function toggle(){
   if(details.open||!visible||doc.hidden){load();return;}
+  clearTimer();
   reader?.setVisible(false);preview.reset();
   // Keep the painted receipt until the closing transition finishes.
-  const effects=details.getAnimations({subtree:true}).filter(a=>a.transitionProperty==='block-size');
+  const effects=typeof details.getAnimations==='function'?details.getAnimations({subtree:true}).filter(a=>a.transitionProperty==='block-size'):[];
   if(effects.length)Promise.allSettled(effects.map(a=>a.finished)).then(()=>{if(!closed&&!details.open)release();});
   else release();
  }
@@ -232,8 +243,12 @@ export function createBriefDisclosure(text, readers = {}) {
  return {
   update(entry) {
    const op = entry.operation, nextKind = ['core_link','agents'].includes(op.tool)&&['program_send','program_result','program_cancel'].includes(op.action)?'handoff':projectionKind(op);
-   if (kind !== nextKind) release();
-   item = {...op,call_id:op.call_id || op.id}; kind = nextKind;
+   const nextKey = opKey(op);
+   if (kind !== nextKind || (itemKey && itemKey !== nextKey)) {
+    release();
+    if (itemKey && itemKey !== nextKey && reader) mountReader();
+   }
+   item = {...op,call_id:op.call_id || op.id}; itemKey = nextKey; kind = nextKind;
    const input=typeof op.input_preview==='string'?parseInput(op.input_preview):op.input_preview;
    entryText=String((kind==='handoff'&&input?.brief)||entry.text||op.brief||projectionLabel(op));
    if(title.textContent!==entryText)title.textContent=entryText;
@@ -243,6 +258,6 @@ export function createBriefDisclosure(text, readers = {}) {
   },
   expand(open) { if(open||!manuallyOpened)details.open=open; },
   visible(value) { if (value !== visible) { visible = value; load(); } },
-  close() {closed=true;reader?.dispose();release(); doc.removeEventListener('visibilitychange',load);details.remove();}
+  close() {closed=true;reader?.dispose();release();details.removeEventListener('toggle',toggle);summary.removeEventListener('click',onSummaryClick);doc.removeEventListener('visibilitychange',load);details.remove();}
  };
 }

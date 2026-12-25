@@ -28,10 +28,26 @@ else void webFrame.executeJavaScript('('+install+')()');
 window.addEventListener('dragover',e=>{if(Array.from(e.dataTransfer?.types||[]).includes('Files')){e.preventDefault();e.dataTransfer.dropEffect='copy';}});
 window.addEventListener('drop',async e=>{
  const input=Array.from(e.dataTransfer?.files||[]);if(!input.length)return;e.preventDefault();e.stopImmediatePropagation();
+ let ticket;
  try{
   if(input.length>10)throw Error('每次最多拖入 10 个文件');
-  const paths=[],files=[];let total=0;
-  for(const file of input){const native=webUtils.getPathForFile(file);if(native)paths.push(native);else{if(file.size>32*1024*1024)throw Error('单个文件最多 32 MiB');total+=file.size;if(total>64*1024*1024)throw Error('附件合计最多 64 MiB');files.push({name:file.name,bytes:new Uint8Array(await file.arrayBuffer())});}}
-  const result=await ipcRenderer.invoke('workspace:dropFiles',{paths,files});if(result?.ok===false)throw Error(result.error);
- }catch(error){const hint=document.createElement('p');hint.textContent=error.message;hint.setAttribute('role','status');hint.style.cssText='position:fixed;top:20px;left:10%;right:10%;z-index:2147483647;padding:16px;background:#171d26;color:#eef4fa;border-radius:14px;text-align:center;pointer-events:none';document.body.append(hint);setTimeout(()=>hint.remove(),5000);}
+  const paths=[],files=[],local=input.map(file=>webUtils.getPathForFile(file));
+  const order=local.map(path=>path?'p':'f').join('');
+  if(order.includes('f')){
+   const start=await ipcRenderer.invoke('workspace:dropFiles',{prepare:true});
+   if(!start?.ticket)throw Error(start?.error||'无法接收附件');
+   ticket=start.ticket;
+  }
+  let total=0;
+  for(const [i,file] of input.entries()){
+   if(local[i]){paths.push(local[i]);continue;}
+   if(file.size>32*1024*1024)throw Error('单个文件最多 32 MiB');
+   total+=file.size;if(total>64*1024*1024)throw Error('附件合计最多 64 MiB');
+   files.push({name:file.name,bytes:new Uint8Array(await file.arrayBuffer())});
+  }
+  const result=await ipcRenderer.invoke('workspace:dropFiles',{paths,files,order,ticket});
+  if(result?.ok===false)throw Error(result.error);
+ }catch(error){
+  if(ticket)void ipcRenderer.invoke('workspace:dropFiles',{ticket,cancel:true}).catch(()=>{});
+  const hint=document.createElement('p');hint.textContent=error.message;hint.setAttribute('role','status');hint.style.cssText='position:fixed;top:20px;left:10%;right:10%;z-index:2147483647;padding:16px;background:#171d26;color:#eef4fa;border-radius:14px;text-align:center;pointer-events:none';document.body.append(hint);setTimeout(()=>hint.remove(),5000);}
 },true);

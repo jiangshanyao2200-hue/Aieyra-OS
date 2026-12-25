@@ -47,6 +47,7 @@ type Workspace struct {
 	contextOrigin          string // Former workdir identity selected from a durable catalog.
 	compaction             *contextCompaction
 	manualCompactID        string // Live UI task, independent of the foreground agent.
+	manualCompactCancel    context.CancelFunc
 	identity               *motherIdentity
 	contextClean           *contextCleaning
 	contextUnlock          func()
@@ -357,6 +358,9 @@ func (w *Workspace) stop() error {
 			if w.contextClean != nil && w.contextClean.cancel != nil {
 				w.contextClean.cancel()
 			}
+			if w.manualCompactCancel != nil {
+				w.manualCompactCancel()
+			}
 			if w.split != nil {
 				w.split.mu.Lock()
 				if !w.split.Started {
@@ -510,9 +514,6 @@ func (w *Workspace) enqueueMessageWithRepairLocked(from, to, id, text, state, me
 			return m, nil
 		}
 	}
-	if w.manualCompactID != "" && to == WorkspaceMatrix {
-		return workspaceMessage{}, fmt.Errorf("首页正在压缩上下文，请稍后重试")
-	}
 	if old, ok := w.retiredMessages[id]; ok {
 		m := old.Message
 		if m.From != from || m.To != to || old.TextHash != attachmentMessageHash(text, attachments) || messageHash != "" && m.MessageHash != messageHash {
@@ -524,6 +525,9 @@ func (w *Workspace) enqueueMessageWithRepairLocked(from, to, id, text, state, me
 	// Errors after appending/saving still require the ordinary receipt check.
 	notAdmitted := func(err error) error {
 		return &composerSendRejection{TaskID: w.state.ID, RequestID: id, Code: "not_admitted", Cause: err}
+	}
+	if w.manualCompactID != "" && to == WorkspaceMatrix {
+		return workspaceMessage{}, notAdmitted(fmt.Errorf("首页正在压缩上下文，请稍后重试"))
 	}
 	if w.manager != nil {
 		if err := w.manager.admitFixedRole(context.Background(), to); err != nil {
@@ -597,6 +601,9 @@ func (w *Workspace) Send(id, text string) (workspaceMessage, error) {
 }
 
 func (w *Workspace) dispatchLocked(role, request, message string, attachments ...ComposerAttachment) (AgentRecord, error) {
+	if role == WorkspaceMatrix && w.manualCompactID != "" {
+		return AgentRecord{}, errAgentFinishing
+	}
 	if w.coreLinkRegistered.Load() && w.contextBook == nil {
 		if err := w.beginContextBookLocked(); err != nil {
 			return AgentRecord{}, err
@@ -695,7 +702,9 @@ func (w *Workspace) pump(ctx context.Context) {
 		w.deliverWorkboxResultsLocked()
 		for i := range w.state.Messages {
 			m := &w.state.Messages[i]
-			if m.State != "queued" {
+			// Internal wakeups may already be queued. Keep their identity and state
+			// intact until the manual checkpoint has reached a terminal state.
+			if m.State != "queued" || m.To == WorkspaceMatrix && w.manualCompactID != "" {
 				continue
 			}
 			if ready, terminal := w.repairReadyLocked(*m); !ready {

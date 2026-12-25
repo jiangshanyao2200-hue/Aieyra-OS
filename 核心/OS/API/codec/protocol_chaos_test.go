@@ -10,6 +10,7 @@
 package codec
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
 	"strings"
@@ -109,8 +110,8 @@ func TestProtocolChaosDirtyGatewayMatrix(t *testing.T) {
 			}
 			return nil
 		})
-		if err != nil || msg == nil || msg.ResponseID != "resp_compat" || len(msg.ToolCalls) != 1 {
-			t.Fatalf("expected semantic-equivalent JSON and missing response.id fallback, got err=%v msg=%+v", err, msg)
+		if err != nil || msg == nil || !strings.HasPrefix(msg.ResponseID, "resp_compat_") || len(msg.ToolCalls) != 1 {
+			t.Fatalf("expected semantic-equivalent JSON and missing response.id unique fallback, got err=%v msg=%+v", err, msg)
 		}
 	})
 
@@ -171,8 +172,107 @@ func TestProtocolChaosDirtyGatewayMatrix(t *testing.T) {
 			`data: {"type":"message_stop"}`,
 		}, "\n\n") + "\n\n"
 		m, _, err := ReadAnthropic(strings.NewReader(stream), func(Event) error { return nil })
-		if err != nil || m.Content != "结果" || m.ReasoningContent != "分析" || m.ResponseID != "msg_compat" {
+		if err != nil || m.Content != "结果" || m.ReasoningContent != "分析" || !strings.HasPrefix(m.ResponseID, "msg_compat_") {
 			t.Fatalf("unexpected anthropic decode: err=%v msg=%+v", err, m)
+		}
+	})
+}
+
+func TestCompatResponseIDUniqueAcrossRoundsAndDuplicateNativeToolIDs(t *testing.T) {
+	t.Run("responses_compat_ids_unique_across_rounds", func(t *testing.T) {
+		stream := "data: " + `{"type":"response.completed","response":{"id":"","status":"completed","output":[{"type":"function_call","id":"fc_1","call_id":"call_0","name":"read_file","arguments":"{\"path\":\"a.txt\"}"}]}}` + "\n\n"
+		decode := func() *Message {
+			var msg *Message
+			if err := ReadResponseStream(strings.NewReader(stream), func(ev Event) error {
+				if ev.Kind == EventResponse {
+					msg = ev.Message
+				}
+				return nil
+			}); err != nil {
+				t.Fatalf("ReadResponseStream failed: %v", err)
+			}
+			return msg
+		}
+		m1, m2 := decode(), decode()
+		if !strings.HasPrefix(m1.ResponseID, "resp_compat_") || !strings.HasPrefix(m2.ResponseID, "resp_compat_") {
+			t.Fatalf("expected resp_compat_ prefix, got %q and %q", m1.ResponseID, m2.ResponseID)
+		}
+		if m1.ResponseID == m2.ResponseID {
+			t.Fatalf("expected distinct synthetic response IDs across rounds, both got %q", m1.ResponseID)
+		}
+	})
+
+	t.Run("anthropic_compat_ids_unique_across_rounds", func(t *testing.T) {
+		stream := strings.Join([]string{
+			`data: {"type":"message_start","message":{"id":"","usage":{"input_tokens":5}}}`,
+			`data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
+			`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}`,
+			`data: {"type":"content_block_stop","index":0}`,
+			`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}`,
+			`data: {"type":"message_stop"}`,
+		}, "\n\n") + "\n\n"
+		m1, _, err := ReadAnthropic(strings.NewReader(stream), func(Event) error { return nil })
+		if err != nil {
+			t.Fatalf("round 1 failed: %v", err)
+		}
+		m2, _, err := ReadAnthropic(strings.NewReader(stream), func(Event) error { return nil })
+		if err != nil {
+			t.Fatalf("round 2 failed: %v", err)
+		}
+		if !strings.HasPrefix(m1.ResponseID, "msg_compat_") || !strings.HasPrefix(m2.ResponseID, "msg_compat_") {
+			t.Fatalf("expected msg_compat_ prefix, got %q and %q", m1.ResponseID, m2.ResponseID)
+		}
+		if m1.ResponseID == m2.ResponseID {
+			t.Fatalf("expected distinct synthetic anthropic IDs across rounds, both got %q", m1.ResponseID)
+		}
+	})
+
+	t.Run("duplicate_anthropic_tool_use_ids_synced_into_native_content", func(t *testing.T) {
+		parts := []map[string]any{
+			{"type": "tool_use", "id": "toolu_dup", "name": "read_file", "input": map[string]any{"path": "a.go"}},
+			{"type": "tool_use", "id": "toolu_dup", "name": "read_file", "input": map[string]any{"path": "b.go"}},
+		}
+		m, err := NativeMessage("msg_1", "tool_use", parts, false)
+		if err != nil {
+			t.Fatalf("NativeMessage failed: %v", err)
+		}
+		if len(m.ToolCalls) != 2 || m.ToolCalls[0].ID == m.ToolCalls[1].ID {
+			t.Fatalf("expected deduplicated tool call IDs, got %+v", m.ToolCalls)
+		}
+		var saved []map[string]any
+		if err := json.Unmarshal(m.NativeContent, &saved); err != nil {
+			t.Fatalf("unmarshal NativeContent: %v", err)
+		}
+		if StringValue(saved[0]["id"]) != m.ToolCalls[0].ID || StringValue(saved[1]["id"]) != m.ToolCalls[1].ID {
+			t.Fatalf("NativeContent tool_use ids out of sync with ToolCalls: native=%v calls=%+v", saved, m.ToolCalls)
+		}
+	})
+
+	t.Run("duplicate_google_function_call_ids_synced_without_inventing_missing_ids", func(t *testing.T) {
+		parts := []map[string]any{
+			{"functionCall": map[string]any{"id": "g_dup", "name": "read_file", "args": map[string]any{"path": "a.go"}}},
+			{"functionCall": map[string]any{"id": "g_dup", "name": "read_file", "args": map[string]any{"path": "b.go"}}},
+			{"functionCall": map[string]any{"name": "list_dir", "args": map[string]any{"path": "."}}},
+		}
+		m, err := NativeMessage("gem_1", "STOP", parts, true)
+		if err != nil {
+			t.Fatalf("NativeMessage google failed: %v", err)
+		}
+		if len(m.ToolCalls) != 3 || m.ToolCalls[0].ID == m.ToolCalls[1].ID {
+			t.Fatalf("expected deduplicated google tool call IDs, got %+v", m.ToolCalls)
+		}
+		var saved []map[string]any
+		if err := json.Unmarshal(m.NativeContent, &saved); err != nil {
+			t.Fatalf("unmarshal NativeContent: %v", err)
+		}
+		fn0 := saved[0]["functionCall"].(map[string]any)
+		fn1 := saved[1]["functionCall"].(map[string]any)
+		fn2 := saved[2]["functionCall"].(map[string]any)
+		if StringValue(fn0["id"]) != m.ToolCalls[0].ID || StringValue(fn1["id"]) != m.ToolCalls[1].ID {
+			t.Fatalf("NativeContent google functionCall ids out of sync: fn0=%v fn1=%v calls=%+v", fn0, fn1, m.ToolCalls)
+		}
+		if _, exists := fn2["id"]; exists {
+			t.Fatalf("must not invent id key on Google functionCall that omitted id: %v", fn2)
 		}
 	})
 }

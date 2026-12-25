@@ -75,10 +75,25 @@ export function createDecisionPanel(parent,{doc=parent.ownerDocument,onAction=()
   if(e.key==='Enter'&&!e.shiftKey){
    e.preventDefault();
    onAction('submit',replyInput.value,current?.key);
-  }else if(e.key==='Escape'){
+  }
+ });
+ panel.addEventListener('keydown',e=>{
+  if(composing||e.isComposing||e.keyCode===229)return;
+  if(e.key==='Escape'){
    e.preventDefault();
    e.stopPropagation();
    onAction('later','',current?.key);
+   return;
+  }
+  if(modal&&e.key==='Tab'){
+   const focusables=[...card.querySelectorAll('button,input,select,textarea,a[href],[tabindex]')].filter(n=>!n.disabled&&n.tabIndex>=0&&!n.closest('[hidden],[inert]')&&n.getClientRects().length);
+   if(!focusables.length){e.preventDefault();return;}
+   const first=focusables[0],last=focusables[focusables.length-1];
+   if(e.shiftKey){
+    if(doc.activeElement===first||!card.contains(doc.activeElement)){e.preventDefault();last.focus({preventScroll:true});}
+   }else if(doc.activeElement===last||!card.contains(doc.activeElement)){
+    e.preventDefault();first.focus({preventScroll:true});
+   }
   }
  });
  if(modal){

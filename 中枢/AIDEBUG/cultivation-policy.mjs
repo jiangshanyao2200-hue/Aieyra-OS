@@ -727,9 +727,14 @@ export function planParallelWork(seats=[],quality={},context={}){
   ref:typeof s?.ref==='string'?s.ref:'',
   paths:workPaths(s?.paths)
  }));
- const unknownScope=dynamicScopes.some(o=>!o.paths)||(Array.isArray(context.tasks)&&context.tasks.map(sanitizeHandoff)
-  .some(t=>t&&t.project==='os'&&OPEN_PHASES.has(t.phase)&&!workPaths(t.scope_paths)));
- const allocations=[],unassigned=[];
+ const openTasks=Array.isArray(context.tasks)?context.tasks.map(sanitizeHandoff)
+  .filter(t=>t&&t.project==='os'&&OPEN_PHASES.has(t.phase)):[];
+ const unknownScope=dynamicScopes.some(o=>!o.paths)||openTasks.some(t=>!workPaths(t.scope_paths));
+ const owners=new Set(openTasks.map(t=>t.owner));
+ const allocations=[],unassigned=[],available=[];
+ const planFor=(seat,actor,source)=>planNextWork(seat,source,{...context,project:'os',actor,occupiedScopes:dynamicScopes,limit:12});
+ // Resolve every eligible handoff before scoring new work. A checkpoint
+ // can own a node even if its paths differ from the node's entry file.
  for(const seat of list){
   const seatId=typeof seat.id==='string'&&seat.id.trim()?seat.id.trim():'';
   const seatLabel=seat.agent||seat.role||seatId||'未命名席位';
@@ -744,13 +749,18 @@ export function planParallelWork(seats=[],quality={},context={}){
    continue;
   }
   seen.add(seatId);
-  const plan=planNextWork(seat,quality,{...context,project:'os',actor:seatId,occupiedScopes:dynamicScopes,limit:12});
+  const entry={seat,seatId,seatLabel};
+  if(!owners.has(seatId)){
+   available.push(entry);
+   continue;
+  }
+  const plan=planFor(seat,seatId,{queue:[]});
   if(plan.resumable.length){
-   const top=plan.resumable[0];
-   const paths=workPaths(top.occupiedScope);
-   if(!paths||claimedNodes.has(top.node)){
+   const top=plan.resumable.find(t=>!claimedNodes.has(t.node)&&workPaths(t.occupiedScope));
+   if(!top){
     unassigned.push({seatId,seat:seatLabel,reason:'no_disjoint_work',detail:'原单没有可独立核对的范围'});
    }else{
+    const paths=workPaths(top.occupiedScope);
     if(top.node)claimedNodes.add(top.node);
     dynamicScopes.push({owner:seatId,ref:top.task,paths});
     allocations.push({seatId,seat:seatLabel,mode:'resume',task:top.task,phase:top.phase,node:top.node,checks:[],paths,
@@ -759,6 +769,12 @@ export function planParallelWork(seats=[],quality={},context={}){
    }
    continue;
   }
+  available.push(entry);
+ }
+ // Keep original order among free seats. Each pass sees the previous
+ // allocation's occupied paths, including all assignments resumed above.
+ for(const {seat,seatId,seatLabel} of available){
+  const plan=planFor(seat,seatId,quality);
   const denied=plan.unavailable.find(u=>u.task&&['conflict','resume'].includes(u.kind));
   if(denied){
    unassigned.push({seatId,seat:seatLabel,reason:denied.kind==='conflict'?'conflict':'resume_denied',detail:denied.blockedReason});

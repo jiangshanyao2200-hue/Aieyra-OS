@@ -439,9 +439,16 @@ export function setupChatLayer({nodes,doc=document,container=doc.body,onChange=(
  // Portrait images otherwise start a native file drag, which cancels our pointer after the first movement.
  avatar.addEventListener('dragstart',event=>event.preventDefault());
  mini.addEventListener('pointerdown',down);mini.addEventListener('pointermove',move);mini.addEventListener('pointerup',up);mini.addEventListener('pointercancel',up);mini.addEventListener('lostpointercapture',up);
- const regionObserver=onMove?null:new win.ResizeObserver(applyPosition);
+ let regionFrame=0;
+ const schedulePosition=()=>{
+  if(closed||drag||onMove||!enabled||mini.hidden||regionFrame)return;
+  if(typeof win.requestAnimationFrame==='function'){
+   regionFrame=win.requestAnimationFrame(()=>{regionFrame=0;applyPosition();});
+  }else applyPosition();
+ };
+ const regionObserver=onMove?null:new win.ResizeObserver(schedulePosition);
  regionObserver?.observe(container);regionObserver?.observe(avatar);
- win.addEventListener?.('resize',applyPosition);
+ win.addEventListener?.('resize',schedulePosition);
  fold.onclick=()=>request(false);
  const ignoreDragClick=()=>{const ignore=suppressClick;suppressClick=false;return ignore;};
  // Native portals may change the window under the mouse. Local layers retain
@@ -492,6 +499,6 @@ export function setupChatLayer({nodes,doc=document,container=doc.body,onChange=(
    for(const [key,value]of [['--chat-compact-extra',contentExtra],['--chat-compact-rise',contentRise]])if(mini.style.getPropertyValue?.(key)!==value+'px')mini.style.setProperty(key,value+'px');
    if(Number.isFinite(previewHeight))mini.style.setProperty('--chat-brief-preview-height',Math.max(0,previewHeight-16)+'px');if(miniPosition){alignText(miniPosition);mini.style.left=miniPosition.x+'px';mini.style.bottom=miniPosition.bottom+'px';mini.style.top='auto';}paintFeed(compactActive?rows:[],workScope);paintLive(compactActive?liveRows:[],workScope);paintTicker(compactTools,workScope,compactActive,compactTicker);controls();if(!onMove&&(compactActive||!ticker.hidden))applyPosition();avatar.setAttribute('aria-label','展开 '+identity.name+' 的对话');
   },
-  close(){closed=true;tickerObserver?.disconnect();hideTicker();win.cancelAnimationFrame(measureFrame);unbindAvatar?.();unbindPortrait?.();pendingMotion=null;cancelTransition();stopMotion?.();observer.disconnect();regionObserver?.disconnect();win.removeEventListener?.('resize',applyPosition);win.cancelAnimationFrame(dragFrame);drag=null;for(const a of feedAnimations)a.cancel();feedView?.close();liveView?.close();for(const [node,previous]of previousHeights){if(previous)node.style.setProperty('--layer-input-height',previous);else node.style.removeProperty?.('--layer-input-height');}reading?.classList.remove('layered-chat-content');if(!hadViewport)reading?.classList.remove('chat-viewport');composer?.classList.remove('layered-chat-composer');for(const n of surfaces){n.classList.remove('chat-layer-surface');n.inert=false;}veil.remove();fold.remove();mini.remove();delete body.dataset.chatLayer;delete body.dataset.chatExpanded;delete body.dataset.chatClosing;delete body.dataset.chatTransition;}
+  close(){closed=true;tickerObserver?.disconnect();hideTicker();win.cancelAnimationFrame(measureFrame);if(regionFrame){win.cancelAnimationFrame?.(regionFrame);regionFrame=0;}unbindAvatar?.();unbindPortrait?.();pendingMotion=null;cancelTransition();stopMotion?.();observer.disconnect();regionObserver?.disconnect();win.removeEventListener?.('resize',schedulePosition);win.cancelAnimationFrame(dragFrame);drag=null;for(const a of feedAnimations)a.cancel();feedView?.close();liveView?.close();for(const [node,previous]of previousHeights){if(previous)node.style.setProperty('--layer-input-height',previous);else node.style.removeProperty?.('--layer-input-height');}reading?.classList.remove('layered-chat-content');if(!hadViewport)reading?.classList.remove('chat-viewport');composer?.classList.remove('layered-chat-composer');for(const n of surfaces){n.classList.remove('chat-layer-surface');n.inert=false;}veil.remove();fold.remove();mini.remove();delete body.dataset.chatLayer;delete body.dataset.chatExpanded;delete body.dataset.chatClosing;delete body.dataset.chatTransition;}
  };
 }

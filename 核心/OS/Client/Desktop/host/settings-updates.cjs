@@ -19,6 +19,39 @@ function updateStatus({updates,version,channel,releaseCheck}){
  const disabled=channel?'更新渠道尚未接通':'当前安装未启用官方更新';
  return {...(updates?updates.status():{ok:true,phase:'disabled',reason:disabled}),enabled:!!updates,currentVersion:version||'',...(channel?{channel}:{}),local:releaseCheck?.status()};
 }
+// SettingsService reads at most 1 MiB of JSON from the local tool bridge.
+// Keep the full transaction on disk and the settings window's IPC unchanged.
+// Only reports may be sampled. A partial file must never be used for a merge.
+function updateToolReply(result){
+ const fits=value=>Buffer.byteLength(JSON.stringify(value))<=1024*1024;
+ if(fits(result))return result;
+ if(typeof result.text==='string'){
+  return {ok:false,code:'update_text_too_large',path:result.path,side:result.side,sha256:result.sha256,
+   error:'文件超过本地工具回执上限，未返回正文。请完整核对本地文件或暂缓更新。'};
+ }
+ const reply={...result};
+ const syntax=reply.evidence?.syntax;
+ if(Array.isArray(syntax)&&syntax.length>32){
+  reply.evidence={...reply.evidence,syntax:syntax.slice(0,32),syntaxOmitted:syntax.length-32};
+  if(fits(reply))return reply;
+ }
+ if(Array.isArray(reply.files)){
+  const unresolved=new Set(reply.impact?.conflicts);
+  // Include the first actionable conflicts even at the end of a large manifest.
+  const priority=r=>unresolved.has(r.path)?0:r.choice==='conflict'?1:r.localChanged?2:r.incomingChanged?3:4;
+  const sample=[];
+  for(let rank=0;rank<5&&sample.length<256;rank++){
+   for(const row of reply.files){
+    if(priority(row)===rank)sample.push(row);
+    if(sample.length===256)break;
+   }
+  }
+  reply.filesOmitted=reply.files.length-sample.length;
+  reply.files=sample;
+  if(fits(reply))return reply;
+ }
+ return {ok:false,code:'update_result_too_large',error:'更新回执过大，请先在设置页核对当前进度，避免重复操作。'};
+}
 function createSettingsUpdates({updates,version,home,conversation,releaseCheck,community,integrity,onApproved=()=>{},channel}){
  let quick=null,finished,checking;
  const status=()=>{
@@ -31,26 +64,46 @@ function createSettingsUpdates({updates,version,home,conversation,releaseCheck,c
  function requireTarget(state,id){
   if(state.release?.id!==id)throw failure('待更新版本已变化，请重新查看发布内容','update_changed');
  }
+ // A second window can amend a review without changing the release ID.
+ // Empty digests matter too: a newly prepared candidate was not on screen.
+ const references=s=>({release_id:s.release?.id,review_round:s.reviewRound||'',review_digest:s.reviewDigest||'',candidate_digest:s.candidateDigest||''});
+ function requireSnapshot(s,p){
+  const current={...references(s),expected_phase:s.phase};
+  if(Object.keys(current).some(k=>Object.hasOwn(p,k)&&p[k]!==current[k]))
+   throw failure('更新状态已变化，请核对当前内容后重新确认','update_changed');
+ }
  const READY=new Set(['waiting_idle','handoff']);
- async function runQuick(expected){
+ async function runQuick(expected,shown){
   const step=async(name,args)=>{quick={...quick,step:name,text:QUICK_STEPS[name]};const result=await updates.call(args);if(result?.ok===false)throw Error(result.error||'更新没有完成');return result;};
   try{
    let state=await step('check',{action:'check'});
    if(state.phase==='idle'||state.phase==='committed'){quick={running:false,step:'latest',text:'已是最新版本'};return;}
    requireTarget(state,expected);
+   requireSnapshot(state,shown);
    if(READY.has(state.phase)){quick={running:false,step:'done',text:QUICK_STEPS.done};onApproved();return;}
-   if(!['validated'].includes(state.phase)){
+   if(state.phase!=='validated'){
+    // A deferred or rolled-back review can be retried. If the local
+    // files have changed, show the new comparison before approving it.
+    // The same conflict-free content can belong to another login or
+    // a later review round. Only an explicit retry may start a new round.
+    const continuing=['reviewed','prepared','needs_build'].includes(state.phase);
     state=await step('review',{action:'review',release_id:expected});
     requireTarget(state,expected);
+    if(shown.review_digest)requireSnapshot(state,{review_digest:shown.review_digest});
+    if(continuing&&shown.review_round)requireSnapshot(state,{review_round:shown.review_round});
+    const reviewed={review_digest:state.reviewDigest||'',review_round:state.reviewRound||''};
     if(state.conflicts)throw failure('本地有 '+state.conflicts+' 个文件和新版冲突，请点“请 Sera 核对”查看影响','update_conflicts');
     state=await step('prepare',{action:'prepare'});
     requireTarget(state,expected);
+    requireSnapshot(state,reviewed);
     if(state.phase==='needs_build')throw failure('本地保留了原生源码改动，需要重新编译，请点“请 Sera 核对”','update_needs_build');
+    if(state.candidateDigest)reviewed.candidate_digest=state.candidateDigest;
     state=await step('verify',{action:'verify'});
+    requireSnapshot(state,reviewed);
    }
    requireTarget(state,expected);
    if(state.phase!=='validated'||!state.candidateDigest)throw Error('新版验证没有通过：'+(state.reason||state.phase));
-   state=await step('decide',{action:'decide',decision:'apply',candidate_digest:state.candidateDigest,reason:'用户在更新程序中一键更新'});
+   state=await step('decide',{action:'decide',decision:'apply',...references(state),reason:'用户在更新程序中一键更新'});
    requireTarget(state,expected);
    if(!READY.has(state.phase))throw Error(state.reason||'更新确认未完成');
    quick={running:false,step:'done',text:QUICK_STEPS.decide};onApproved();
@@ -72,7 +125,11 @@ function createSettingsUpdates({updates,version,home,conversation,releaseCheck,c
    if(!row||row.type!=='update'||row.official!==true)throw Error('该条目不是官方 OS 发布帖');
    return {ok:true,id:row.id,title:String(row.title||'').slice(0,200),content:String(row.content||'').slice(0,100000)};
   }
-  if(checking&&['review_update','quick','defer'].includes(p.action))await checking;
+  const decision=p.action==='quick'||p.action==='defer';
+  const pending=checking;
+  const before=decision&&updates?status():null;
+  const shown=before?{...references(before),expected_phase:before.phase}:null;
+  if(pending&&(p.action==='review_update'||decision))await pending;
   if(p.action==='review_update'){
    const current=status();
    if(!current.enabled||current.phase==='login_required'||quick?.running||READY.has(current.phase))return current;
@@ -97,15 +154,16 @@ function createSettingsUpdates({updates,version,home,conversation,releaseCheck,c
    }
    await checking;return status();
   }
-  const state=status();
+  const state=before&&!pending?before:status();
   if(state.phase==='login_required')throw Error('请先登录 Aieyra 后接收更新');
   if(p.action==='quick'){
    if(state.manual)throw Error('此平台请从官网下载新版');
    if(!state.release?.id||state.release.id!==p.release_id)throw Error('请先核对待更新版本');
    if(quick?.running)return status();
+   requireSnapshot(state,p);requireSnapshot(state,shown);
    // 后台按序执行，设置页靠 status 轮询显示每一步；长下载不占住这次调用。
    quick={running:true,step:'check',text:QUICK_STEPS.check,startedAt:new Date().toISOString()};
-   const run=()=>runQuick(p.release_id);
+   const run=()=>runQuick(p.release_id,shown);
    if(updates.withManualChecks){
     // 排队时中断还未进入 runQuick，其内部异常处理尚未生效。
     const queued=quick;
@@ -121,7 +179,8 @@ function createSettingsUpdates({updates,version,home,conversation,releaseCheck,c
    if(quick?.running)throw Error('已有更新操作进行中');
    if(!state.release||p.release_id!==state.release.id)throw Error('待更新版本已变化，请刷新后重试');
    if(!['available','reviewed','needs_build','prepared','validated','waiting_idle'].includes(state.phase))throw Error('当前更新阶段不能延期');
-   const result=await updates.call({action:'decide',decision:'defer',reason:'用户在更新程序中暂缓更新'});
+   requireSnapshot(state,p);requireSnapshot(state,shown);
+   const result=await updates.call({action:'decide',decision:'defer',...references(state),reason:'用户在更新程序中暂缓更新'});
    if(result?.ok===false)throw Error(result.error||'更新暂缓未完成');
    return status();
   }
@@ -138,4 +197,4 @@ function createSettingsUpdates({updates,version,home,conversation,releaseCheck,c
   return {...status(),accepted:true,request_id:p.request_id,session_id:id};
  };
 }
-module.exports={createSettingsUpdates,updateStatus};
+module.exports={createSettingsUpdates,updateStatus,updateToolReply};

@@ -45,7 +45,8 @@ export const roleScope=(snapshot,name)=>{const role=snapshot?.roles?.find(r=>r.r
 // roles：这个展示台显示谁的工具调用。团队里 Eyra、Vaya、Cota 共用一个展示台，窗口交叉排，头部换成各自的头像。
 export function setupStage(root,{api,doc=document,role='matrix',roles=[role],getProfile=()=>({}),readReceipt,includePlan=roles.length<2}){
  let memberIdentities=new Map(),scope='';const identityFor=name=>memberIdentities.get(name)||roleIdentity(getProfile(),name);const selection=new WorkSelection();const panes=new Map(),svgNS='http://www.w3.org/2000/svg';
- let lastLayout='',closed=false,lastPaint=null,resizeFrame=0;
+ let lastLayout='',closed=false,lastPaint=null,resizeFrame=0,layoutFrame=0;
+ const cancelLayoutFrame=()=>{if(layoutFrame){doc.defaultView.cancelAnimationFrame(layoutFrame);layoutFrame=0;}};
  const make=(tag,className,text)=>{const n=doc.createElement(tag);if(className)n.className=className;if(text!=null)n.textContent=text;return n;};
  const toolsets=new Map(),lastActive=new Map();
  const toolsFor=name=>{let set=toolsets.get(name);if(!set){set=setupStageTools({api,doc,make,reduced:()=>reduced(doc),role:name});toolsets.set(name,set);}return set;};
@@ -76,7 +77,7 @@ export function setupStage(root,{api,doc=document,role='matrix',roles=[role],get
  }
  // 离场：先脱离排布（其余窗口平滑让出宽度），再淡出。
  function leave(p){
-  p.terminal?.suspend();toolsFor(p.role).suspend(p);showReceipts(p,false);
+  p.briefs?.close();p.terminal?.suspend();toolsFor(p.role).suspend(p);showReceipts(p,false);
   if(!p.node.isConnected||p.node.classList.contains('leaving'))return;
   const box=root.getBoundingClientRect(),r=p.node.getBoundingClientRect();
   Object.assign(p.node.style,{position:'absolute',left:r.left-box.left+'px',top:r.top-box.top+'px',width:r.width+'px',height:r.height+'px'});
@@ -130,7 +131,8 @@ export function setupStage(root,{api,doc=document,role='matrix',roles=[role],get
   const g=groupState(items);
   const current=items.filter(i=>['queued','running'].includes(i.state)).at(-1)||items.at(-1);
   // Long briefs retain their ends; commands and output remain in the terminal.
-  p.briefs||=new BriefPacer(text=>{p.state.textContent=middleEllipsis(text,Math.max(18,Math.min(96,Math.floor(((p.node.clientWidth||560)-112)/6.4))));});p.briefs.push(brief(current));
+  const win=doc.defaultView;
+  p.briefs||=new BriefPacer(text=>{p.state.textContent=middleEllipsis(text,Math.max(18,Math.min(96,Math.floor(((p.node.clientWidth||560)-112)/6.4))));},{later:(fn,ms)=>(win?.setTimeout||setTimeout)(fn,ms),cancel:id=>(win?.clearTimeout||clearTimeout)(id)});p.briefs.push(brief(current));
   p.state.setAttribute('aria-label',[brief(current),g.failed?'有命令未成功':'',g.live>1?'并行 '+g.live+' 项':''].filter(Boolean).join(' · '));
   p.node.dataset.state=g.state;
   p.terminal.update(snapshot,presentation);
@@ -138,13 +140,13 @@ export function setupStage(root,{api,doc=document,role='matrix',roles=[role],get
  const view={
   paint(snapshot,presentation,{show=false,team=false}={}){
    if(closed)return;
-   if(!snapshot){root.hidden=true;for(const p of panes.values()){p.terminal?.suspend();toolsFor(p.role).suspend(p);showReceipts(p,false);}syncYield();return;}
+   if(!snapshot){cancelLayoutFrame();root.hidden=true;for(const p of panes.values()){p.briefs?.close();p.terminal?.suspend();toolsFor(p.role).suspend(p);showReceipts(p,false);}syncYield();return;}
    lastPaint=[snapshot,presentation,{show,team}];
    syncYield();
-   const nextScope=JSON.stringify([snapshot?.core_epoch,snapshot?.session_id,snapshot?.link?.scope]);if(nextScope!==scope){scope=nextScope;selection.clear();for(const p of panes.values()){p.terminal?.close();toolsFor(p.role).close(p);disposeReceipts(p);disposeThemeTree(p.node);p.node.remove();}panes.clear();lastLayout='';}
+   const nextScope=JSON.stringify([snapshot?.core_epoch,snapshot?.session_id,snapshot?.link?.scope]);if(nextScope!==scope){scope=nextScope;cancelLayoutFrame();lastActive.clear();selection.clear();for(const p of panes.values()){p.briefs?.close();p.terminal?.close();toolsFor(p.role).close(p);disposeReceipts(p);disposeThemeTree(p.node);p.node.remove();}panes.clear();lastLayout='';}
    memberIdentities=new Map((snapshot?.link?.members||[]).map(m=>{const base=roleIdentity(getProfile(),m.role||'conversation');return [m.id,{...base,name:m.name||m.title||base.name,avatar:m.avatar||base.avatar,ring:m.ring||base.ring}];}));
    root.hidden=!show;syncYield();
-   if(!show){for(const p of panes.values()){p.terminal?.suspend();toolsFor(p.role).suspend(p);showReceipts(p,false);if(p.node.isConnected){p.node.remove();p.node.removeAttribute('style');p.node.classList.remove('leaving');}}lastLayout='';return;}
+   if(!show){cancelLayoutFrame();for(const p of panes.values()){p.briefs?.close();p.terminal?.suspend();toolsFor(p.role).suspend(p);showReceipts(p,false);if(p.node.isConnected){p.node.remove();p.node.removeAttribute('style');p.node.classList.remove('leaving');}}lastLayout='';return;}
    // 后台/交互式终端（tty、background）由右侧终端圆钮承载；展示台的终端只拼前台命令，
    // 否则这里会出现一个只写着“等待命令”的空终端窗口（R46 实测）。
    // 成员做完稍停一下就让位；调用按开始时间交叉排，谁先谁后和实际一致。
@@ -181,7 +183,9 @@ export function setupStage(root,{api,doc=document,role='matrix',roles=[role],get
     });
     root.style.setProperty('--panes',String(layout.panes.length));
     // 位置变化用 FLIP（translate）；新窗口在下一帧去掉 entering，滑入并从 0 长开（工作形态里是上下排列）。
-    win.requestAnimationFrame(()=>{
+    cancelLayoutFrame();
+    layoutFrame=win.requestAnimationFrame(()=>{
+     layoutFrame=0;
      if(closed||root.hidden)return;
      for(const p of panes.values())p.node.classList.remove('entering');
      if(reduced(doc))return;
@@ -189,7 +193,7 @@ export function setupStage(root,{api,doc=document,role='matrix',roles=[role],get
     });
    }
    for(const kind of layout.panes){
-    const p=pane(kind),items=calls.filter(i=>paneKey(i)===kind);if(!items.length)continue;
+    const p=pane(kind),items=grouped.get(kind)||[];if(!items.length)continue;
     if(p.family==='terminal')fillTerminal(p,items,snapshot,presentation);
     else if(p.family==='patch')fillPatch(p,items);
     else if(p.family==='search')toolsFor(p.role).fillSearch(p,items,snapshot);
@@ -198,7 +202,7 @@ export function setupStage(root,{api,doc=document,role='matrix',roles=[role],get
     paintRoleRing(p.ring,identityFor(p.role),p.node.dataset.state==='running'?'tool':groupState(items).failed?'error':'idle',doc,{toolEffect:toolHaloEffect(items.at(-1))});
    }
   },
-  close(){if(closed)return;closed=true;lastPaint=null;observer?.disconnect();doc.defaultView.removeEventListener('resize',reflow);if(resizeFrame)doc.defaultView.cancelAnimationFrame(resizeFrame);if(roles.length>1)doc.defaultView.removeEventListener('resize',syncYield);doc.removeEventListener('workspace-inset-change',syncYield);root.hidden=true;for(const p of panes.values()){p.terminal?.close();toolsFor(p.role).close(p);disposeReceipts(p);disposeThemeTree(p.node);p.node.remove();}panes.clear();selection.clear();lastLayout='';},
+  close(){if(closed)return;closed=true;lastPaint=null;cancelLayoutFrame();lastActive.clear();observer?.disconnect();doc.defaultView.removeEventListener('resize',reflow);if(resizeFrame){doc.defaultView.cancelAnimationFrame(resizeFrame);resizeFrame=0;}if(roles.length>1)doc.defaultView.removeEventListener('resize',syncYield);doc.removeEventListener('workspace-inset-change',syncYield);root.hidden=true;for(const p of panes.values()){p.briefs?.close();p.terminal?.close();toolsFor(p.role).close(p);disposeReceipts(p);disposeThemeTree(p.node);p.node.remove();}panes.clear();selection.clear();lastLayout='';},
  };
  // Resize can happen while every Agent is waiting in a tool and no new
  // snapshot arrives. Recompute capacity from actual available geometry.

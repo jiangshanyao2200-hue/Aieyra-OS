@@ -10,6 +10,7 @@
 import {surfaceCovered} from './usage-surface.mjs';
 
 import {workspaceBounds} from './workspace-slide.mjs';
+import {visibleViewportBounds} from './settings-page.mjs';
 // A native page follows the same navigation rectangle as other OS pages.
 export function setupModulePage(api,navigation,{key,title,entry,waitForLoad=true,doc=document,onError=()=>{}}){
  const host=doc.createElement('section');host.id=key+'-module-view';host.className='workspace-page module-content';doc.getElementById('view-content').append(host);navigation.register(host.id);
@@ -59,8 +60,8 @@ export function setupModulePage(api,navigation,{key,title,entry,waitForLoad=true
    if(signature!=='hidden'){signature='hidden';void submit({key,visible:false});}
    return;
   }
-  const bounds=workspaceBounds(host);
-  if(bounds.width===0||bounds.height===0){signature='';return;}
+  const bounds=visibleViewportBounds(workspaceBounds(host),doc.defaultView);
+  if(!bounds){signature='';return;}
   const next=JSON.stringify([view,bounds]);
   if(next===signature)return;signature=next;void submit({key,visible:true,bounds,view});
  }

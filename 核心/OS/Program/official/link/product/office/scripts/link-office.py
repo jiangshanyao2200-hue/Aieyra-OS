@@ -22,7 +22,7 @@ from office_codex import connection_options, inspect_thread
 from native_wakeup import CodexConnection, WakeError
 from paths import external_path, office_client_root
 from station_symbol import EXAMPLE, ICON_POLICY, valid_symbol
-from project_board import CATEGORIES, board, observe
+from project_board import CATEGORIES, WRITES, board, observe
 from station_channel import enrich_legacy
 from service_common import Problem
 import station_mail
@@ -223,6 +223,7 @@ def connect(args, instance, health, guide):
     else:
         station = None
     config = None
+    working = False
     window = getattr(args, "codex_window", False)
     if window and (host != "codex" or os.environ.get("CODEX_THREAD_ID") != native):
         raise Error("codex_window_requires_current_thread")
@@ -242,7 +243,8 @@ def connect(args, instance, health, guide):
         if window:
             config = {"transport": "native", "executable": codex_binary(args.codex),
                       "codex_home": codex_home, "window_directory": str(callback)}
-            native_state = "active"
+            # The listener proves inbox reachability only. Join renews transport without a turn report.
+            working = None
         else:
             # Only an explicit repair may replace a saved transport with this
             # host's daemon. Probe before writing the previously working route.
@@ -259,19 +261,20 @@ def connect(args, instance, health, guide):
             client = CodexConnection(exe, timeout=2, proxy_args=proxy, env=env)
             try:
                 native_state, _ = inspect_thread(client, native)
+                working = native_state == "active"
             finally:
                 client.close()
     if station is None:
         name = requested.get("name") or args.name or f"{CLIENTS.get(getattr(args,'client',None),host.title())} · {project}"
         create = station_cli.create_station(profile, name=name, project=project, root=root, host=host,
                                            native=native, port=instance["port"], resume=bool(requested),
-                                           working=native_state == "active" if config else False,
+                                           working=working,
                                            fixed_station=fixed)
         if create.get("status") != "connected":
             raise Error(create.get("status", "station_creation_unconfirmed"))
         station = station_cli.Station(profile)
     else:
-        joined = station.ensure(native, working=native_state == "active" if config else False,
+        joined = station.ensure(native, working=working,
                                coordination_read=False)
         if joined.get("status") != "connected":
             raise Error(joined.get("status", "station_resume_unconfirmed"))
@@ -1021,7 +1024,7 @@ def build_agent_onboarding(station, view, *, checkpoint_cache=None, requested=No
 
 
 def report_task(station, task_id, state, evidence, request_id, brief, *, completed=None, remaining=None,
-                related_tasks=(), related_actors=(), verify=False, version=None, attachments=()):
+                related_tasks=(), related_actors=(), verify=False, version=None, attachments=(), native=None):
     if not isinstance(brief,str) or not brief.strip() or len(brief)>120:
         raise Error("station_brief_required_max_120")
     if state=="delivered":
@@ -1048,9 +1051,11 @@ def report_task(station, task_id, state, evidence, request_id, brief, *, complet
         fields.update(related_tasks=list(related_tasks), related_actors=list(related_actors))
     if version is not None:
         fields["version"] = version
-    native = station.state().get("native_session_id")
-    fields["session_id"] = station.require_live_binding(native)["session_id"]
-    return station.client.call("office/task-verify" if verify else "office/task-report",fields)
+    native = native or station.state().get("native_session_id")
+    session, resumed = project_session(station, native, writing=True)
+    fields["session_id"] = session
+    result = station.client.call("office/task-verify" if verify else "office/task-report",fields)
+    return project_receipt(station, native, session, resumed, result)
 
 
 def coordination_mentions(station, limit=10):
@@ -1168,13 +1173,13 @@ def inbox(station, args, guide):
         if not args.challenge:
             raise Error("ack_id_requires_delivered_challenge")
         challenge=sys.stdin.readline().strip() if args.challenge=="-" else args.challenge
-        return station.client.call("office/ack",{**address,"id":args.ack_id,"challenge":challenge})
+        return station_mail.delivery(station, native, "office/ack", {**address,"id":args.ack_id,"challenge":challenge})
     if args.ack_file:
         receipts = adapter_cli.read_receipt(args.ack_file, batch=True)
         if any(r["native_session_id"] != native for r in receipts):
             raise Error("office_receipt_identity_mismatch")
         # Each ACK retains its own idempotent result if another receipt in the batch fails.
-        return {"deliveries":[station.client.call("office/ack", {**address, **r}) for r in receipts]}
+        return {"deliveries":[station_mail.delivery(station, native, "office/ack", {**address, **r}) for r in receipts]}
     if args.delivery_id:
         return station.client.call("office/receive", {**address, "id":args.delivery_id})
     pending = station.client.call("office/receive", address)
@@ -1203,17 +1208,38 @@ def shared_view(station,guide):
     return view
 
 
+# AI-CHAIN: link.channel -> link.presence | 只在原工位主动提交协作时接续通信，执行状态独立 | link | link.presence, link.channel
+def project_session(station, native, *, writing):
+    """A live binding costs one lookup. Only the owner can resume an expired writer."""
+    try:
+        return station.require_live_binding(native)["session_id"], False
+    except Error as error:
+        if (not writing or error.code != "join_own_current_native_first"
+                or station.p.get("host") != "codex"
+                or not station_mail.resume_expired(station, native, communication=True)):
+            raise
+    return station.require_live_binding(native)["session_id"], True
+
+
+def project_receipt(station, native, session, resumed, result):
+    if resumed:
+        result["resumed_after_expiry"] = True
+    return station_mail.note_commit(station, native, session, result)
+
+
 def project_share(station, args, guide, action):
     fields = ("after","limit","through") if action=="sync" else ("target","category","brief","request_id","ref","paths","origin")
     payload = {key:getattr(args,key) for key in fields if getattr(args,key,None) is not None} if action!="preview" else {"limit":6}
     payload["action"]=action
     if action in ("preview","diagnose") and guide.get("project_board"):
         return station.client.call("office/board",query={"view":action,**({"target":payload["target"]} if "target" in payload else {})})
+    writing = action in WRITES
     if action not in ("preview","diagnose"):
         native=args.native_session_id or os.environ.get("CODEX_THREAD_ID")
-        session=station.require_live_binding(native)["session_id"]
+        session, resumed = project_session(station, native, writing=writing)
         if guide.get("project_board"):
-            return station.client.call("office/board",{**payload,"session_id":session})
+            result = station.client.call("office/board",{**payload,"session_id":session})
+            return project_receipt(station, native, session, resumed, result) if writing else result
     # A resident pre-upgrade office already exposes an authenticated project
     # directory. Use the same project ledger until the office is next started.
     view=shared_view(station,guide)
@@ -1227,12 +1253,13 @@ def project_share(station, args, guide, action):
             pass  # Public station evidence is optional. Do not interrupt a sync.
     result=board(view,payload)
     result["via"]="shared_folder"
-    return result
+    return project_receipt(station, native, session, resumed, result) if writing else result
 
 
 def station_plan(station,args,guide,native):
     from project_plans import follow_counts, run
-    station.require_live_binding(native)
+    writing = args.operation == "save"
+    session, resumed = project_session(station, native, writing=writing)
     view=shared_view(station,guide)
     if args.project and args.project!=view["project"]:
         raise Error("plan_project_mismatch")
@@ -1251,6 +1278,8 @@ def station_plan(station,args,guide,native):
                 raise Error("plan_quote_missing")
             quotes.append(row)
     result=run(view,args.operation,value,quotes)
+    if writing:
+        return project_receipt(station, native, session, resumed, result)
     if args.operation=="check":
         try:
             snapshot=project_share(station,args,guide,"preview")
@@ -1677,9 +1706,11 @@ def main():
                 value = build_checkpoint_payload(args)
                 if value is not None:
                     native = args.native_session_id or os.environ.get("CODEX_THREAD_ID")
+                    session, resumed = project_session(station, native, writing=True)
                     result = station.client.call("office/task-checkpoint", {
-                        **value, "task": args.task, "session_id": station.require_live_binding(native)["session_id"],
+                        **value, "task": args.task, "session_id": session,
                     })
+                    result = project_receipt(station, native, session, resumed, result)
                 else:
                     result = station.client.call("office/task-checkpoint", query={"task": args.task})
             elif args.command == "task-quotes":
@@ -1702,7 +1733,8 @@ def main():
                 result = report_task(station, args.task, getattr(args,"state","verified"), args.evidence, args.request_id,
                                      args.brief, completed=args.completed, remaining=args.remaining, version=args.version,
                                      related_tasks=getattr(args,"related_task",[]), related_actors=getattr(args,"related_actor",[]),
-                                     verify=args.command=="task-verify",attachments=args.attachment)
+                                     verify=args.command=="task-verify",attachments=args.attachment,
+                                     native=args.native_session_id or (native if station.p.get("host")=="codex" else None))
             elif args.command == "inbox":
                 result = inbox(station, args, guide)
             else:

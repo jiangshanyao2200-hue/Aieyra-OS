@@ -343,10 +343,12 @@ export function setupContacts(api,navigation,{doc=document,profile=()=>({}),onEr
  async function deleteSession(session,contact){
   const ok=await confirm({doc,title:session.deletion_pending?'继续清理这段会话？':'删除这段会话？',body:session.deletion_pending?cleanupSummary(session)+'。重试会继续清理剩余项目。':'这段会话的聊天记录和它的记忆会一起删除，不能恢复。联系人会保留，可以随时重新开始。',action:session.deletion_pending?'重试清理':'删除'});
   if(!ok)return;
-  const wasCurrent=currentSession()===session.id;
+  const wasCurrent=currentSession()===session.id,intent=openIntent;
   try{
    const result=await store.deleteSession(session.id);navigation.forgetConversation?.('conversation:'+session.id);
-   if(!wasCurrent)return;
+   // Deletion can settle after a new native open was requested, even while
+   // the old conversation is still the visible surface.
+   if(!wasCurrent||intent!==openIntent||currentSession()!==session.id)return;
    const next=result?.replacement?.id||(store.find(contact.id)?.sessions||[]).find(s=>s.id!==session.id)?.id;
    if(next)await openSession(next);else openEyra();
   }catch(e){report(e);}

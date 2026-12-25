@@ -4,8 +4,8 @@ const {randomUUID}=require('node:crypto');
 const {growthSurface}=require('./growth-surface.cjs');
 
 function createContactsRoom(client){
- let epoch=0,revision=0,current=null;
- const reset=()=>{epoch++;current=null;};
+ let epoch=0,revision=0,current=null,draftSession='',read=0,confirmed=0;
+ const reset=()=>{epoch++;current=null;draftSession='';};
  const owner=()=>client.status().user?.id;
  // A credential refresh notifies every window even when the same account
  // stays signed in. Suspend this edit until a fresh room confirms its seat.
@@ -20,18 +20,29 @@ function createContactsRoom(client){
  const empty=seat=>({seat,owner:owner(),text:'',request:'',revision:++revision,sending:false});
  return async function contactsRoom(p){
   const stamp=epoch;
+  // Closing a hidden window must not require a network read. This local
+  // marker identifies a continuous draft owner, never an account or a post.
+  if(p?.action==='draft_session'){
+   const matches=current?.owner&&current.owner===owner()&&client.status().signedIn;
+   return {ok:true,draftSession:matches?draftSession:''};
+  }
   if(p?.action==='room'){
+   const order=++read;
    const room=await growthSurface(client,'contacts',p);
    if(stamp!==epoch)return changed();
+   // Two windows can read the same room concurrently. An older page for
+   // this seat is useful, but must not retire a later confirmed membership.
+   if(order<confirmed&&(!room?.ok||!current||current.seat!==room.seat||current.owner!==owner()))return changed();
    if(!room?.ok){
-    if(current&&(room?.state==='signedOut'||room?.state==='disabled'))reset();
+    if(room?.state==='signedOut'||room?.state==='disabled')reset();
     return room;
    }
    if(!Number.isSafeInteger(room.seat)||room.seat<1){reset();return changed();}
    if(current&&(current.seat!==room.seat||current.owner!==owner()))reset();
-   current??=empty(room.seat);
+   confirmed=Math.max(confirmed,order);
+   if(!current){current=empty(room.seat);draftSession=randomUUID();}
    current.suspended=false;
-   return {...room,draft:snapshot()};
+   return {...room,draft:snapshot(),draftSession};
   }
   if(p?.action!=='draft_save'&&p?.action!=='discuss')return growthSurface(client,'contacts',p);
   if(!current||current.suspended||current.seat!==p.seat||!client.status().signedIn)return changed();

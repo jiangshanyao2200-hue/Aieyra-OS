@@ -31,14 +31,16 @@ def run(args):
     binding = {"native_session_id": native, "actor_id": station.p["actor_id"],
                "binding_version": active.get("version")}
 
+    # AI-CHAIN: link.adapter -> link.channel | 本人签收后按原工位回执更新联络 | link | link.channel
     def acknowledge(receipt):
         cli.station_mail.resume_expired(station, native, communication=True)
         live = station.require_live_binding(native)
-        row = station.client.call("office/ack", {
+        row = cli.station_mail.delivery(station, native, "office/ack", {
             "session_id": live["session_id"], **cli.adapter_cli.receipt_fields(receipt)})
         if row.get("state") != "acknowledged" or row.get("id") != args.id:
             raise ValueError("window_ack_unconfirmed")
-        return {"state": row.get("state"), "id": args.id}
+        return {"state": row.get("state"), "id": args.id,
+                **({"renewal_warning": row["renewal_warning"]} if row.get("renewal_warning") else {})}
 
     return window.handle(root, args.id, args.action, binding, acknowledge)
 

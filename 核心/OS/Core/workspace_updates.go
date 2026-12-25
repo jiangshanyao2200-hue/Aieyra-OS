@@ -36,6 +36,9 @@ func (h *WorkspaceHost) freezeForUpdate(freeze bool) (any, error) {
 	// context catalog reads role status through those same manager locks.
 	if freeze {
 		for _, w := range locked {
+			if w.manualCompactID != "" || w.contextClean != nil && w.contextClean.State == "running" {
+				return map[string]any{"ok": true, "idle": false, "reason": "context_maintenance"}, nil
+			}
 			if err := w.saveLocked(); err != nil {
 				return nil, err
 			}

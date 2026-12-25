@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -68,21 +69,38 @@ func (t *traceTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 
 type traceBody struct {
 	io.ReadCloser
-	file *os.File
-	left int64
+	mu     sync.Mutex
+	file   *os.File
+	left   int64
+	closed bool
 }
 
 func (b *traceBody) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p)
-	if n > 0 && b.left > 0 {
-		w := min(int64(n), b.left)
-		_, _ = b.file.Write(p[:w])
-		b.left -= w
+	if n > 0 {
+		b.mu.Lock()
+		if !b.closed && b.file != nil && b.left > 0 {
+			w := min(int64(n), b.left)
+			_, _ = b.file.Write(p[:w])
+			b.left -= w
+		}
+		b.mu.Unlock()
 	}
 	return n, err
 }
 
 func (b *traceBody) Close() error {
-	_ = b.file.Close()
-	return b.ReadCloser.Close()
+	// Close the underlying HTTP body first to interrupt any concurrent Read
+	// (e.g. FinishEventStream's 200ms timer) before closing the trace file.
+	err := b.ReadCloser.Close()
+	b.mu.Lock()
+	if !b.closed {
+		b.closed = true
+		if b.file != nil {
+			_ = b.file.Close()
+			b.file = nil
+		}
+	}
+	b.mu.Unlock()
+	return err
 }

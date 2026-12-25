@@ -78,10 +78,10 @@ export function setupScrollEdges(root=document){
   const inWorkReader=node=>!!node?.closest?.('.work-transcript');
   // 内容变化要让每一层匹配的祖先都重测：内层（例如 #conversation-content）不滚动时，真正滚动的是外层 #conversation（Codex A1 发现）。
   const scheduleUp=node=>{if(inWorkReader(node))return;for(let item=node?.closest?.(selector);item;item=item.parentElement?.closest(selector))schedule(item);};
-  const inspect=node=>{if(!(node instanceof Element)&&node!==root||inWorkReader(node))return;const found=[...(node.matches?.(selector)?[node]:[]),...node.querySelectorAll(selector)];for(const item of found){if(inWorkReader(item))continue;if(!observed.has(item)){observed.add(item);resize?.observe(item);}schedule(item);}};
+  const inspect=node=>{if(!(node instanceof Element)&&node!==root||inWorkReader(node))return;const found=node.matches?.(selector)?[node]:[];if(node===root||node.childElementCount>0)found.push(...node.querySelectorAll(selector));for(const item of found){if(inWorkReader(item))continue;if(!observed.has(item)){observed.add(item);resize?.observe(item);}schedule(item);}};
   // 新弹窗首次出现、流式内容变长及窗口缩放都在下一帧测量一次。
   // 不扫描字形，也不观察本函数写出的 style/data 属性，避免自触发循环。
-  const unobserve=node=>{if(node.nodeType!==1||node.isConnected)return;for(const item of [node,...node.querySelectorAll(selector)]){resize?.unobserve(item);observed.delete(item);pending.delete(item);}};
+  const unobserve=node=>{if(node.nodeType!==1||node.isConnected)return;const items=node.childElementCount>0?[node,...node.querySelectorAll(selector)]:[node];for(const item of items){resize?.unobserve(item);observed.delete(item);pending.delete(item);}};
   const MO=win.MutationObserver||globalThis.MutationObserver;
   const mutations=new MO(records=>{for(const record of records){if(record.type==='childList'){if(inWorkReader(record.target))continue;for(const node of record.removedNodes)unobserve(node);for(const node of record.addedNodes)if(node.nodeType===1)inspect(node);scheduleUp(record.target);}else inspect(record.target);}});
   mutations.observe(root,{subtree:true,childList:true,attributes:true,attributeFilter:['hidden','open']});

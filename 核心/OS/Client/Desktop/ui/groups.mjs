@@ -71,7 +71,11 @@ export function setupGroups(api,navigation,{doc=document,store,profile=()=>({}),
  let current='',view=null,timer=0,closed=false,paused=false,epoch=0,composing=false,polling=null,follow=true,seq=0,messages=[],stationSig='',older=false,loadingOlder=null;
  const reading=mine=>!closed&&!paused&&mine===epoch;
  const historyReads=new Map();
- function invalidateReads(){epoch++;clearTimeout(timer);timer=0;polling=null;loadingOlder=null;historyReads.clear();}
+ function lockOpening(value){
+  input.readOnly=value;
+  q('.gv-send').disabled=value||!current||draftState(current).sending;
+ }
+ function invalidateReads(){epoch++;clearTimeout(timer);timer=0;polling=null;loadingOlder=null;historyReads.clear();lockOpening(false);}
  function readHistoryPage(id,before){
   const key=id+':'+before;
   if(historyReads.has(key))return historyReads.get(key);
@@ -97,7 +101,7 @@ export function setupGroups(api,navigation,{doc=document,store,profile=()=>({}),
   const sequence=state.sequence;let result;
   try{result=await api.groupDraft({action:'load',id});}catch(e){if(!reading(mine))return;throw e;}
   if(!reading(mine))return;
-  if(result?.ok===false)throw Error(result.error||'群聊草稿读取失败');
+  if(!result?.ok||typeof result.text!=='string'||!result.revision)throw Error(result?.error||'群聊草稿读取失败');
   if(state.sequence!==sequence)return state;
   state.revision=result.revision||'missing';state.loaded=true;
   if(refresh){for(const request of state.pending.keys())submitted.delete(id+':'+request);state.pending.clear();}
@@ -109,16 +113,46 @@ export function setupGroups(api,navigation,{doc=document,store,profile=()=>({}),
   state.checkHistory=state.pending.size>0;
   return state;
  }
+ // The local write may finish before its IPC response is lost. Accept the
+ // stored revision only if it represents this entire edit, including retries.
+ function matchesWrite(latest,write){
+  if(!latest?.ok||!latest.revision||latest.text!==write.text||(latest.owner??'')!==write.owner)return false;
+  const entries=latest.pending??[];
+  return Array.isArray(entries)&&entries.length===write.pending.length&&entries.every((row,i)=>{
+   const other=write.pending[i];
+   return row?.request_id===other.request_id&&row.message===other.message&&row.after===other.after&&row.at===other.at;
+  });
+ }
  async function flushDraft(id){
   const state=draftState(id);if(state.timer){clearTimeout(state.timer);state.timer=0;}
   if(state.writing){await state.writing;return flushDraft(id);}
   if(!api.groupDraft||state.saved>=state.sequence)return;
   const sequence=state.sequence;
   const pending=[...state.pending.values()].map(({request_id,text,after,at})=>({request_id,message:text,after,at}));
-  const task=Promise.resolve(api.groupDraft({action:'save',id,text:state.text,owner:state.owner,pending,expected_revision:state.revision})).then(result=>{
-   if(result?.ok===false)throw Object.assign(Error(result.error||'群聊草稿未保存'),{code:result.code});
-   state.revision=result.revision||'missing';state.saved=sequence;
-  }).finally(()=>{if(state.writing===task)state.writing=null;});
+  const write={action:'save',id,text:state.text,owner:state.owner,pending,expected_revision:state.revision};
+  const task=(async()=>{
+   let result,uncertain,latest;
+   try{result=await api.groupDraft(write);}catch(error){uncertain=error;}
+   if(uncertain||result?.code==='GROUP_DRAFT_CONFLICT'){
+    try{latest=await api.groupDraft({action:'load',id});}catch(error){throw uncertain||error;}
+    if(matchesWrite(latest,write)){
+     state.revision=latest.revision;state.saved=sequence;return;
+    }
+    if(uncertain)throw uncertain;
+   }
+   // A peer may already have seen this post and saved its next draft. Only
+   // the untouched, confirmed clear can yield to that newer revision.
+   if(result?.code==='GROUP_DRAFT_CONFLICT'&&state.confirmedClear===sequence&&state.sequence===sequence){
+    if(latest?.ok&&typeof latest.text==='string'&&latest.revision&&!latest.owner&&!latest.pending?.length&&
+       state.sequence===sequence&&(current!==id||!input.value)){
+     state.text=latest.text;state.revision=latest.revision;state.saved=sequence;
+     if(current===id&&state.text){input.value=state.text;autosize();}
+     return;
+    }
+   }
+   if(!result?.ok||!result.revision)throw Object.assign(Error(result?.error||'群聊草稿未保存'),{code:result?.code});
+   state.revision=result.revision;state.saved=sequence;
+  })().finally(()=>{if(state.writing===task)state.writing=null;});
   state.writing=task;await task;if(state.saved<state.sequence)await flushDraft(id);
  }
  async function flushDrafts(){
@@ -186,11 +220,13 @@ export function setupGroups(api,navigation,{doc=document,store,profile=()=>({}),
   if(!state.pending.delete(request_id))return;
   // Clear only this request's timeout. Never erase a newer save failure.
   if(accepted&&typeof entry.dismissFailure==='function')entry.dismissFailure();
-  if(state.owner===request_id){
+  const owned=state.owner===request_id;
+  if(owned){
    state.owner='';
    if(accepted){state.text='';if(current===id){input.value='';autosize();}}
   }
   dirty(id);entry.delivery=accepted?'accepted':'unknown';
+  if(accepted&&owned&&!state.pending.size)state.confirmedClear=state.sequence;
   if(!accepted)submitted.delete(id+':'+request_id);
  }
  function receiveRows(id,rows){
@@ -277,9 +313,9 @@ export function setupGroups(api,navigation,{doc=document,store,profile=()=>({}),
   for(const msg of notes){const row=el(doc,'div','gs-note');row.dataset.kind=msg.kind;row.append(el(doc,'time','',clock(msg.at)),el(doc,'b','',msg.name),el(doc,'span','',msg.text.length>160?msg.text.slice(0,160)+'…':msg.text));body.append(row);}
   if(focusKey)body.querySelector('.gs-member[data-key="'+CSS.escape(focusKey)+'"] [data-action="'+focusAction+'"]')?.focus({preventScroll:true});
  }
- async function poll(){
-  clearTimeout(timer);timer=0;if(closed||paused||!current||!navigation.is('group-view'))return;if(polling)return;const mine=epoch,asked=current,request=Symbol('poll');polling=request;
-  try{const value=await call({action:'group',id:asked,after:seq});if(!reading(mine)||asked!==current||value.id!==current||!navigation.is('group-view'))return;view=value;
+ async function poll(initial){
+  clearTimeout(timer);timer=0;if(closed||paused||input.readOnly||!current||!navigation.is('group-view'))return;if(polling)return;const mine=epoch,asked=current,request=Symbol('poll');polling=request;
+  try{const value=initial??await call({action:'group',id:asked,after:seq});if(!reading(mine)||asked!==current||value.id!==current||!navigation.is('group-view'))return;view=value;
    const fresh=!seq;if(fresh){messages=value.messages;older=value.has_older===true;}else messages.push(...value.messages.filter(m=>m.seq>seq));
    seq=Math.max(seq,value.seq||0);receiveRows(asked,value.messages);
    paintMessages(true);
@@ -306,28 +342,46 @@ export function setupGroups(api,navigation,{doc=document,store,profile=()=>({}),
  }
  async function open(id,{reloadDraft=false}={}){
   if(closed||paused)return;invalidateReads();const mine=epoch;
-  const switching=current!==id;
+  const previous=current,switching=previous!==id;
+  // Keep the visible group, editor and send target together. A cached draft
+  // still needs a fresh read; Enter must wait just like the send button.
+  lockOpening(true);
+  let saved,initial;
+  try{
+   if(switching&&previous&&draftState(previous).loaded){
+    setDraft(previous,input.value,{delay:false});await flushDraft(previous);
+    if(!reading(mine))return;
+   }
+   [saved,initial]=await Promise.all([
+    loadDraft(id,mine,reloadDraft||switching||!navigation.is('group-view')),
+    switching?call({action:'group',id,after:0}):null
+   ]);
+   if(!reading(mine))return;
+   if(switching&&(initial?.id!==id||!Array.isArray(initial.messages)||!Array.isArray(initial.members)))
+    throw Error('群聊信息未能核对，请重新打开。');
+   // An IME commit or a delivery receipt can change the old draft during I/O.
+   if(switching&&previous&&draftState(previous).loaded){
+    setDraft(previous,input.value,{delay:false});await flushDraft(previous);
+    if(!reading(mine))return;
+   }
+  }catch(e){
+   if(!reading(mine))return;
+   invalidateReads();
+   if(previous&&navigation.is('group-view'))void poll();
+   throw e;
+  }
   if(switching){
    rememberPosition();
-   if(current&&draftState(current).loaded){setDraft(current,input.value,{delay:false});await flushDraft(current);if(!reading(mine))return;}
    current=id;seq=0;messages=[];older=false;view=null;stationSig='';column.clear();participants.paint([],{key:id});working.hidden=true;station.hidden=true;
    mention.hidden=true;picks=[];pickIndex=0;
    restorePosition=readingPositions.get(id)||null;follow=!restorePosition;
-   const targetState=draftState(id);
-   input.value=targetState.loaded?targetState.text:'';autosize();
-   // 未读完目标群草稿前先锁住输入框，避免异步 loadDraft 返回前键入的内容被写进旧草稿或被加载结果覆盖。
-   input.disabled=!targetState.loaded;
   }else if(!navigation.is('group-view')){restorePosition=readingPositions.get(id)||null;follow=!restorePosition;}
   readingUntil=0;readingPointer=false;
-  q('.gv-send').disabled=true;
-  let saved;
-  try{saved=await loadDraft(id,mine,reloadDraft||switching||!navigation.is('group-view'));}
-  catch(e){if(reading(mine)&&current===id){input.disabled=false;q('.gv-send').disabled=false;}throw e;}
-  if(!reading(mine)||current!==id)return;
-  input.disabled=false;
   if(input.value!==saved.text)input.value=saved.text;
-  autosize();q('.gv-send').disabled=saved.sending;
-  navigation.open('group-view','群聊',{viewKey:'group:'+id});doc.body.dataset.groupId=id;await poll();if(reading(mine)&&current===id&&navigation.is('group-view'))input.focus({preventScroll:true});
+  autosize();
+  navigation.open('group-view','群聊',{viewKey:'group:'+id});doc.body.dataset.groupId=id;
+  lockOpening(false);
+  await poll(initial);if(reading(mine)&&current===id&&navigation.is('group-view'))input.focus({preventScroll:true});
  }
  const viewChanged=()=>{
   if(navigation.is('group-view')){doc.body.dataset.groupId=current;void poll();return;}
@@ -339,12 +393,14 @@ export function setupGroups(api,navigation,{doc=document,store,profile=()=>({}),
  doc.addEventListener('workspace-view-change',viewChanged);
  async function send(){
   const text=input.value.trim(),gid=current;
-  if(closed||paused||!text||composing||!gid)return;
+  if(closed||paused||input.readOnly||!navigation.is('group-view')||!text||composing||!gid)return;
   const state=draftState(gid);
   if(state.sending||!state.loaded)return;
   state.sending=true;q('.gv-send').disabled=true;
   setDraft(gid,input.value,{delay:false});
-  const prior=[...state.pending.values()].find(e=>e.text===text);
+  // Editing detaches the composer from an uncertain post. A new message can
+  // have identical text without being a retry of that earlier request.
+  const prior=state.pending.get(state.owner);
   const entry=prior||{group:gid,text,request_id:crypto.randomUUID(),after:seq,at:new Date().toISOString()};
   const {request_id}=entry;
   entry.delivery='pending';state.pending.set(request_id,entry);state.owner=request_id;
@@ -367,14 +423,15 @@ export function setupGroups(api,navigation,{doc=document,store,profile=()=>({}),
     receiveRows(gid,actual.messages||[]);await recoverOlder(gid,actual,()=>state.pending.has(request_id));
     settleEntry(entry,false);
    }catch{}
-   if(current===gid){
+   // Leaving for a different chat retains current for a later return.
+   if(current===gid&&!closed&&!paused&&navigation.is('group-view')){
     paintMessages(true);
     const dismiss=report(e);
     if(state.pending.has(request_id))entry.dismissFailure=dismiss;
    }
   }finally{
    state.sending=false;
-   if(current===gid){q('.gv-send').disabled=false;if(!closed&&!paused&&navigation.is('group-view')&&(doc.activeElement===doc.body||doc.activeElement===q('.gv-send')))input.focus();}
+   if(current===gid&&!input.readOnly){q('.gv-send').disabled=false;if(!closed&&!paused&&navigation.is('group-view')&&(doc.activeElement===doc.body||doc.activeElement===q('.gv-send')))input.focus();}
   }
  }
  function autosize(){input.style.height='auto';input.style.height=Math.min(160,input.scrollHeight)+'px';}

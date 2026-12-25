@@ -5,9 +5,10 @@ export function createEditor(ui,{panel,api,save,board,view,context,focus,close,c
  const {doc,el,btn,ctrl,icon}=ui;
  let epoch=0,rev,origin;
  function hide(){
-  ++epoch;panel.hidden=true;panel.replaceChildren();
+  const id=++epoch;panel.hidden=true;panel.style.width='';panel.style.height='';delete panel.dataset.spatialCard;panel.replaceChildren();
   if(origin?.isConnected)origin.focus({preventScroll:true});else viewport.focus({preventScroll:true});
   origin=null;close();
+  return id;
  }
  function show(title,subtitle=''){
   if(panel.hidden)origin=doc.activeElement;
@@ -42,7 +43,7 @@ export function createEditor(ui,{panel,api,save,board,view,context,focus,close,c
    await task();
   },'ops-danger');return b;
  }
- const modules=makeModuleEditor(ui,{show,field,action,buttons,hide,save,focus,board,api,picker,edit,rev:()=>rev,view,context,servers,say,reload});
+ const modules=makeModuleEditor(ui,{show,field,action,buttons,hide,save,focus,board,api,picker,edit,rev:()=>rev,currentEpoch:()=>epoch,view,context,servers,say,reload});
  function projects(){
   const s=show('运营项目','每个项目有独立的画布区域。拖动区域名称可以移动整组区块。');
   buttons(s,btn('新建项目',()=>project(),'ops-primary','plus'));
@@ -161,11 +162,14 @@ export function createEditor(ui,{panel,api,save,board,view,context,focus,close,c
      const source=field(form,'数据来源','source',spec.binding?'data:'+spec.binding.widget_id:spec.source||'manual','',available);
      source.onchange=()=>{spec={kind:k,title:name.value,source:source.value,wide:form.querySelector('[name=width]').value==='full',accent:form.querySelector('[name=accent]').value};build();};
      if(source.value.startsWith('data:')){
-      const x=p.widgets.find(q=>q.id===source.value.slice(5)),options=Object.fromEntries(x.module.columns.map(c=>[c,c]));
-      field(form,'数值列','column',spec.binding?.field||x.module.columns.at(-1),'',options);
-      if(k==='metric')field(form,'统计方式','reduce',spec.binding?.reduce||'sum','',{sum:'合计',avg:'平均值',last:'最后一行',count:'记录数'});
-      else field(form,'横轴标签','axis',spec.binding?.label||'','',{'':'使用行号',...options});
-      field(form,'单位','unit',spec.unit).maxLength=12;
+      const x=p.widgets.find(q=>q.id===source.value.slice(5));
+      if(x?.module?.columns?.length){
+       const options=Object.fromEntries(x.module.columns.map(c=>[c,c]));
+       field(form,'数值列','column',spec.binding?.field||x.module.columns.at(-1),'',options);
+       if(k==='metric')field(form,'统计方式','reduce',spec.binding?.reduce||'sum','',{sum:'合计',avg:'平均值',last:'最后一行',count:'记录数'});
+       else field(form,'横轴标签','axis',spec.binding?.label||'','',{'':'使用行号',...options});
+       field(form,'单位','unit',spec.unit).maxLength=12;
+      }
      }else if(!spec.source||spec.source==='manual'){
       if(k==='metric')field(form,'当前值','value',spec.value,'number');
       else{

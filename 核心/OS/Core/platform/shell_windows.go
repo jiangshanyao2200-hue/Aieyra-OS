@@ -48,6 +48,7 @@ func DesktopDirectory() string {
 
 type windowsShellProcess struct {
 	process, job, console windows.Handle
+	consoleMu             sync.Mutex
 	input, output         *os.File
 	drained               chan struct{}
 	closeOnce             sync.Once
@@ -203,6 +204,15 @@ $o=[IO.StreamWriter]::new([Console]::OpenStandardOutput(),[Text.UTF8Encoding]::n
 $e=[IO.StreamWriter]::new([Console]::OpenStandardError(),[Text.UTF8Encoding]::new($false));$e.AutoFlush=$true;[Console]::SetError($e)
 [Console]::SetIn([IO.StreamReader]::new([Console]::OpenStandardInput(),[Text.UTF8Encoding]::new($false)))`
 
+func (p *windowsShellProcess) closeConsole() {
+	p.consoleMu.Lock()
+	defer p.consoleMu.Unlock()
+	if p.console != 0 {
+		windows.ClosePseudoConsole(p.console)
+		p.console = 0
+	}
+}
+
 func (p *windowsShellProcess) Write(b []byte) (int, error) { return p.input.Write(b) }
 func (p *windowsShellProcess) Stop() error                 { return windows.TerminateJobObject(p.job, 1) }
 func (p *windowsShellProcess) Wait() (int, error) {
@@ -213,10 +223,7 @@ func (p *windowsShellProcess) Wait() (int, error) {
 	}
 	// 父命令结束后不遗留脱管的子进程；持续服务应让顶层命令保持运行。
 	_ = windows.TerminateJobObject(p.job, code)
-	if p.console != 0 {
-		windows.ClosePseudoConsole(p.console)
-		p.console = 0
-	}
+	p.closeConsole()
 	select {
 	case <-p.drained:
 	case <-time.After(2 * time.Second):
@@ -226,6 +233,8 @@ func (p *windowsShellProcess) Wait() (int, error) {
 	return int(code), err
 }
 func (p *windowsShellProcess) Resize(columns, rows int) error {
+	p.consoleMu.Lock()
+	defer p.consoleMu.Unlock()
 	if p.console == 0 {
 		return fmt.Errorf("process has no PTY")
 	}
@@ -237,9 +246,7 @@ func (p *windowsShellProcess) Close() {
 		if p.job != 0 {
 			windows.CloseHandle(p.job)
 		}
-		if p.console != 0 {
-			windows.ClosePseudoConsole(p.console)
-		}
+		p.closeConsole()
 		if p.input != nil {
 			p.input.Close()
 		}

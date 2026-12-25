@@ -12,6 +12,8 @@ package CORE
 import (
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -89,5 +91,117 @@ func TestHistorySearchFindsMessagesNewestFirstAndPages(t *testing.T) {
 	}
 	if _, err := w.historyPage(rawJSON(map[string]any{"segment": segment, "query": strings.Repeat("长", 201)})); err == nil {
 		t.Fatal("overlong query must be rejected")
+	}
+}
+
+func seedArchivedHistory(tb testing.TB, count int) (*Workspace, string, string) {
+	tb.Helper()
+	secret := "sk-live-secret-token-9876543210"
+	dir := tb.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	s := Defaults()
+	s.SetPath(cfgPath)
+	s.ModelPoolVersion = 1
+	s.ActiveProfile = "local-model"
+	s.ProviderConnections = []ProviderConnection{{ID: "local", Provider: "custom", BaseURL: "http://127.0.0.1:1", APIKey: secret, RequestTimeout: 5}}
+	s.APIProfiles = []APIProfile{{ID: "local-model", ConnectionID: "local", Model: "fixture", Adapter: "openai", Protocol: ProtocolResponses, BaseURL: "http://127.0.0.1:1", ToolCalls: true, ContextWindow: 128000}}
+	s.applyPoolProfile()
+	if err := s.Save(); err != nil {
+		tb.Fatal(err)
+	}
+	hHost := NewWorkspaceHost(cfgPath, "", "")
+	tb.Cleanup(hHost.Close)
+	if err := hHost.SetMode(HostOS); err != nil {
+		tb.Fatal(err)
+	}
+	w, err := newWorkspace(cfgPath, "", dir, "", nil, hHost)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	tb.Cleanup(w.Close)
+	w.mu.Lock()
+	segment := w.state.HistorySegment
+	w.mu.Unlock()
+
+	archivePath := filepath.Join(dir, "archive.jsonl")
+	var b strings.Builder
+	base := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	for i := 0; i < count; i++ {
+		at := base.Add(time.Duration(i) * time.Second).Format(time.RFC3339Nano)
+		role := "user"
+		text := fmt.Sprintf("第 %d 轮提问，普通内容 %d", i, i)
+		if i%2 == 1 {
+			role = "assistant"
+			text = fmt.Sprintf("第 %d 轮回复，普通回复 %d", i, i)
+		}
+		if i%100 == 0 {
+			text = fmt.Sprintf("第 %d 轮命中关键词 NeedleMarker 且包含敏感凭据 %s", i, secret)
+		}
+		rec := rawJSON(map[string]any{
+			"kind":  "message",
+			"at":    at,
+			"value": Message{Role: role, Content: text},
+		})
+		b.Write(rec)
+		b.WriteByte('\n')
+	}
+	if err := os.WriteFile(archivePath, []byte(b.String()), 0600); err != nil {
+		tb.Fatal(err)
+	}
+	src := historySource{key: "bench-archive", agent: segment, path: archivePath, managed: true}
+	h := &w.history
+	h.mu.Lock()
+	h.initReceiptIndex()
+	budget := 64 << 20
+	if _, _, err := historyScan(src, 0, &budget, h.visit); err != nil {
+		h.mu.Unlock()
+		tb.Fatal(err)
+	}
+	h.mu.Unlock()
+	return w, segment, secret
+}
+
+func TestHistoryPaginatedSearchRedactionAndScale(t *testing.T) {
+	w, segment, secret := seedArchivedHistory(t, 400)
+	// Paginated search for real keyword returns expected matches, redacted.
+	val, err := w.historyPage(rawJSON(map[string]any{"segment": segment, "all_history": true, "page": 1, "query": "needlemarker"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := val.(map[string]any)
+	entries := res["entries"].([]historyEntry)
+	if len(entries) != 4 {
+		t.Fatalf("expected 4 matches out of 400 archived messages, got %d", len(entries))
+	}
+	for _, e := range entries {
+		if strings.Contains(e.Text, secret) {
+			t.Fatalf("returned entry leaked secret key: %q", e.Text)
+		}
+		if !strings.Contains(e.Text, "[redacted]") {
+			t.Fatalf("expected redacted marker in %q", e.Text)
+		}
+	}
+	// Counterexample: searching for the raw secret key MUST NOT match any entry!
+	valSecret, err := w.historyPage(rawJSON(map[string]any{"segment": segment, "all_history": true, "page": 1, "query": secret}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := valSecret.(map[string]any)["entries"].([]historyEntry); len(got) != 0 {
+		t.Fatalf("secret key search must yield 0 matches after redaction, got %d", len(got))
+	}
+}
+
+func BenchmarkHistoryPaginatedSearch(b *testing.B) {
+	w, segment, _ := seedArchivedHistory(b, 1200)
+	req := rawJSON(map[string]any{"segment": segment, "all_history": true, "page": 1, "query": "needlemarker"})
+	// Warm once
+	if _, err := w.historyPage(req); err != nil {
+		b.Fatal(err)
+	}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := w.historyPage(req); err != nil {
+			b.Fatal(err)
+		}
 	}
 }

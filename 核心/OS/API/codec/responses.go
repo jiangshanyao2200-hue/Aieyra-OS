@@ -222,7 +222,11 @@ func (r ResponseEnvelope) MessageWithFeatures(features ResponseFeatures) (Messag
 	}
 	if r.Status == "completed" {
 		if r.ID == "" {
-			r.ID = "resp_compat"
+			id, err := compatResponseID("resp_compat_")
+			if err != nil {
+				return m, err
+			}
+			r.ID = id
 		}
 		if m.FinishReason == "tool_search" && len(m.ToolCalls) > 0 {
 			return m, fmt.Errorf("工具发现与本地执行必须分轮提交")
@@ -316,11 +320,17 @@ type responseSlot struct {
 	kind             string
 	callID, name     string
 	parts            map[int]*responseTextBuffer
-	arguments        string
+	arguments        strings.Builder
 	argsDone         bool
 	done             bool
 	reasoningStarted bool
 	reasoningEnded   bool
+}
+
+func (s *responseSlot) argsString() string { return s.arguments.String() }
+func (s *responseSlot) setArgs(v string) {
+	s.arguments.Reset()
+	s.arguments.WriteString(v)
 }
 type ResponseDecoder struct {
 	features       ResponseFeatures
@@ -489,6 +499,20 @@ func (s *responseSlot) textKind(kind EventKind) error {
 // Some gateways (Gemini via OpenAI-compatible Responses) re-serialize the final
 // arguments: same JSON value, different whitespace or key order. Only a real
 // semantic difference may stop tool execution.
+func decodeJSONPreserveNumbers(raw string) (any, bool) {
+	dec := json.NewDecoder(strings.NewReader(raw))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return nil, false
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		return nil, false
+	}
+	return v, true
+}
+
 func toolArgumentsAgree(streamed, full string, done bool) bool {
 	if !done && strings.HasPrefix(full, streamed) || done && full == streamed {
 		return true
@@ -496,13 +520,14 @@ func toolArgumentsAgree(streamed, full string, done bool) bool {
 	if streamed == "" {
 		return !done
 	}
-	var a, b any
-	if json.Unmarshal([]byte(streamed), &a) != nil || json.Unmarshal([]byte(full), &b) != nil {
+	a, okA := decodeJSONPreserveNumbers(streamed)
+	b, okB := decodeJSONPreserveNumbers(full)
+	if !okA || !okB {
 		return false
 	}
-	x, _ := json.Marshal(a)
-	y, _ := json.Marshal(b)
-	return bytes.Equal(x, y)
+	x, errX := json.Marshal(a)
+	y, errY := json.Marshal(b)
+	return errX == nil && errY == nil && bytes.Equal(x, y)
 }
 
 func (a *ResponseDecoder) settleText(p *responseTextBuffer, full string) error {
@@ -548,22 +573,32 @@ func (a *ResponseDecoder) Item(index int, raw json.RawMessage, done bool) error 
 		}
 	}
 	if done {
-		for index := range s.parts {
-			if index < 2048 && index >= len(item.Content) || index >= 2048 && index-2048 >= len(item.Summary) {
-				if err := a.settleText(s.parts[index], ""); err != nil {
+		existing := make([]int, 0, len(s.parts))
+		for partIndex := range s.parts {
+			existing = append(existing, partIndex)
+		}
+		sort.Ints(existing)
+		for _, partIndex := range existing {
+			if partIndex < 2048 && partIndex >= len(item.Content) || partIndex >= 2048 && partIndex-2048 >= len(item.Summary) {
+				if err := a.settleText(s.parts[partIndex], ""); err != nil {
 					return err
 				}
 			}
 		}
 	}
-	allParts := map[int]responsePart{}
+	type indexedPart struct {
+		index int
+		part  responsePart
+	}
+	orderedParts := make([]indexedPart, 0, len(item.Content)+len(item.Summary))
 	for i, part := range item.Content {
-		allParts[i] = part
+		orderedParts = append(orderedParts, indexedPart{index: i, part: part})
 	}
 	for i, part := range item.Summary {
-		allParts[2048+i] = part
+		orderedParts = append(orderedParts, indexedPart{index: 2048 + i, part: part})
 	}
-	for i, part := range allParts {
+	for _, entry := range orderedParts {
+		i, part := entry.index, entry.part
 		if part.Type != "output_text" && part.Type != "reasoning_text" && part.Type != "summary_text" {
 			continue
 		}
@@ -613,13 +648,14 @@ func (a *ResponseDecoder) Item(index int, raw json.RawMessage, done bool) error 
 		}
 		s.name, s.callID = item.Name, item.CallID
 		if done {
-			if !strings.HasPrefix(item.Input, s.arguments) || s.argsDone && s.arguments != item.Input {
+			cur := s.argsString()
+			if !strings.HasPrefix(item.Input, cur) || s.argsDone && cur != item.Input {
 				return fmt.Errorf("原生补丁与已接收分片不一致")
 			}
-			s.arguments = item.Input
+			s.setArgs(item.Input)
 			s.argsDone = true
-		} else if s.arguments == "" {
-			s.arguments = item.Input
+		} else if s.arguments.Len() == 0 {
+			s.setArgs(item.Input)
 		}
 		if err := a.send(Event{Kind: EventToolPreparing, OutputIndex: &index}); err != nil {
 			return err
@@ -631,13 +667,13 @@ func (a *ResponseDecoder) Item(index int, raw json.RawMessage, done bool) error 
 		}
 		s.callID, s.name = item.CallID, item.Name
 		if done {
-			if !toolArgumentsAgree(s.arguments, item.Arguments, s.argsDone) {
+			if !toolArgumentsAgree(s.argsString(), item.Arguments, s.argsDone) {
 				return fmt.Errorf("工具完整参数与分片不一致，已停止执行工具")
 			}
-			s.arguments = item.Arguments
+			s.setArgs(item.Arguments)
 			s.argsDone = true
-		} else if s.arguments == "" {
-			s.arguments = item.Arguments
+		} else if s.arguments.Len() == 0 {
+			s.setArgs(item.Arguments)
 		}
 		if err := a.send(Event{Kind: EventToolPreparing, OutputIndex: &index}); err != nil {
 			return err
@@ -728,7 +764,11 @@ func (a *ResponseDecoder) Feed(payload, eventType string) (bool, error) {
 	case "response.output_item.added", "response.output_item.done":
 		return false, a.Item(e.OutputIndex, e.Item, e.Type == "response.output_item.done")
 	case "response.output_text.delta", "response.reasoning_text.delta", "response.output_text.done", "response.reasoning_text.done", "response.content_part.added", "response.content_part.done", "response.reasoning_summary_text.delta", "response.reasoning_summary_text.done", "response.reasoning_summary_part.added", "response.reasoning_summary_part.done":
-		summary := strings.Contains(e.Type, "reasoning_summary")
+		if e.Part != nil && e.Part.Type == "refusal" {
+			// Refusal content is never public output text; terminal MessageWithFeatures rejects it cleanly.
+			return false, nil
+		}
+		summary := strings.Contains(e.Type, "reasoning_summary") || e.Part != nil && e.Part.Type == "summary_text"
 		if summary {
 			if e.SummaryIndex < 0 || e.SummaryIndex > 1024 {
 				return false, fmt.Errorf("思考摘要索引异常")
@@ -758,7 +798,12 @@ func (a *ResponseDecoder) Feed(payload, eventType string) (bool, error) {
 		}
 		index := e.ContentIndex
 		if summary {
-			index = 2048 + e.SummaryIndex
+			// Summary parts live in the 2048+ namespace so content_part.* and output_item.done coalesce into one buffer.
+			if strings.Contains(e.Type, "reasoning_summary") {
+				index = 2048 + e.SummaryIndex
+			} else {
+				index = 2048 + e.ContentIndex
+			}
 		}
 		p := s.parts[index]
 		if p == nil {
@@ -814,17 +859,17 @@ func (a *ResponseDecoder) Feed(payload, eventType string) (bool, error) {
 		}
 		s.kind = "custom_tool_call"
 		if strings.HasSuffix(e.Type, ".delta") {
-			s.arguments += e.Delta
+			s.arguments.WriteString(e.Delta)
 		} else {
 			if e.Input != "" {
-				if !strings.HasPrefix(e.Input, s.arguments) {
+				if !strings.HasPrefix(e.Input, s.argsString()) {
 					return false, fmt.Errorf("原生补丁分片冲突")
 				}
-				s.arguments = e.Input
+				s.setArgs(e.Input)
 			}
 			s.argsDone = true
 		}
-		if len(s.arguments) > 256<<10 {
+		if s.arguments.Len() > 256<<10 {
 			return false, fmt.Errorf("原生补丁超过 256 KiB")
 		}
 		return false, a.send(Event{Kind: EventToolPreparing, OutputIndex: &e.OutputIndex})
@@ -841,18 +886,18 @@ func (a *ResponseDecoder) Feed(payload, eventType string) (bool, error) {
 			if s.argsDone {
 				return false, fmt.Errorf("完成后的工具参数又收到增量")
 			}
-			s.arguments += e.Delta
-			if len(s.arguments) > 256<<10 {
+			s.arguments.WriteString(e.Delta)
+			if s.arguments.Len() > 256<<10 {
 				return false, fmt.Errorf("工具参数超过 256 KiB")
 			}
 		} else {
 			// An empty done frame can end the deltas without repeating their
 			// payload. The final output item must still match the kept bytes.
 			if e.Arguments != "" {
-				if !toolArgumentsAgree(s.arguments, e.Arguments, s.argsDone) {
+				if !toolArgumentsAgree(s.argsString(), e.Arguments, s.argsDone) {
 					return false, fmt.Errorf("工具参数不一致，已停止执行工具")
 				}
-				s.arguments = e.Arguments
+				s.setArgs(e.Arguments)
 			}
 			s.argsDone = true
 		}
@@ -940,6 +985,35 @@ func (a *ResponseDecoder) Feed(payload, eventType string) (bool, error) {
 	return false, nil
 }
 
+const maxSSEEventBytes = 16 << 20
+const maxSSELineBytes = maxSSEEventBytes + (64 << 10)
+
+// readBoundedLine reads one newline-terminated line without allowing an
+// unbounded single line to exhaust memory before per-event byte limits apply.
+func readBoundedLine(r *bufio.Reader, limit int) (line string, tooLong bool, err error) {
+	var buf []byte
+	for {
+		frag, sliceErr := r.ReadSlice('\n')
+		if len(buf)+len(frag) > limit {
+			// Drain remaining bytes of the oversized line until '\n' or EOF/error.
+			for sliceErr == bufio.ErrBufferFull {
+				_, sliceErr = r.ReadSlice('\n')
+			}
+			if sliceErr != nil && sliceErr != io.EOF {
+				return "", true, sliceErr
+			}
+			return "", true, sliceErr
+		}
+		if len(buf) == 0 && sliceErr != bufio.ErrBufferFull {
+			return string(frag), false, sliceErr
+		}
+		buf = append(buf, frag...)
+		if sliceErr != bufio.ErrBufferFull {
+			return string(buf), false, sliceErr
+		}
+	}
+}
+
 // AI-NODE: core.codec | 响应解码 | func ReadResponseStream | eyra.chat
 func ReadResponseStream(reader io.Reader, send func(Event) error) error {
 	return ReadResponseStreamWithFeatures(reader, send, ResponseFeatures{})
@@ -966,7 +1040,10 @@ func ReadResponseStreamWithFeatures(reader io.Reader, send func(Event) error, fe
 		return a.Feed(payload, t)
 	}
 	for {
-		line, err := r.ReadString('\n')
+		line, tooLong, err := readBoundedLine(r, maxSSELineBytes)
+		if tooLong {
+			return fmt.Errorf("SSE 事件超过 16 MiB")
+		}
 		if err != nil && err != io.EOF {
 			return fmt.Errorf("读取 Responses 中断：%w", err)
 		}
@@ -986,7 +1063,7 @@ func ReadResponseStreamWithFeatures(reader io.Reader, send func(Event) error, fe
 			v := strings.TrimPrefix(line, "data:")
 			v = strings.TrimPrefix(v, " ")
 			bytesRead += len(v)
-			if bytesRead > 16<<20 {
+			if bytesRead > maxSSEEventBytes {
 				return fmt.Errorf("SSE 事件超过 16 MiB")
 			}
 			lines = append(lines, v)

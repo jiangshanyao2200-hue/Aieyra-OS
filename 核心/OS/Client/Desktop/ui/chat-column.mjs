@@ -264,10 +264,13 @@ export function setupChatColumn(root,{getProfile,referenceText,compact=false,wor
   snapshots.set(node,copy);node.querySelector('.chat-main').append(next);
  }
  let archive;
+ const doc=root.ownerDocument||document,win=doc.defaultView||globalThis;
  const nodes=new Map(),fits=new Set();let painted=false,profileKey='',fitFrame=0,widthSeen=0,closed=false;
- const scheduleFit=()=>{if(fitFrame||!fits.size)return;fitFrame=requestAnimationFrame(()=>{fitFrame=0;fitUsers(fits);fits.clear();});};
+ const cancelFit=()=>{if(fitFrame){win.cancelAnimationFrame?.(fitFrame);fitFrame=0;}};
+ const scheduleFit=()=>{if(fitFrame||!fits.size||closed)return;fitFrame=win.requestAnimationFrame(()=>{fitFrame=0;if(closed)return;fitUsers(fits);fits.clear();});};
  // 列宽变化会改变折叠判断；只在宽度真正变化时重量用户消息。
- const observer=new ResizeObserver(entries=>{const w=Math.round(entries[0]?.contentRect.width||0);if(w===widthSeen)return;widthSeen=w;for(const n of nodes.values())if(n.classList.contains('user'))fits.add(n);scheduleFit();});observer.observe(root);
+ const ResizeObs=win.ResizeObserver||ResizeObserver;
+ const observer=new ResizeObs(entries=>{const w=Math.round(entries[0]?.contentRect.width||0);if(w===widthSeen)return;widthSeen=w;for(const n of nodes.values())if(n.classList.contains('user'))fits.add(n);scheduleFit();});observer.observe(root);
  function body(node,e){
   paintModelBoundary(node,e.model_change,'.chat-main');
   const text=node.querySelector('.chat-text');
@@ -362,7 +365,7 @@ export function setupChatColumn(root,{getProfile,referenceText,compact=false,wor
   }
   if(mode==='thought'){
    // AI-CHAIN: eyra.chat-column -> lib.thought | 消息行复用思考流
-   if(!node._thought){node._thought=createThoughtView();node._thought.attach(text);}node._thought.update(e.text);
+   if(!node._thought){node._thought=createThoughtView({doc});node._thought.attach(text);}node._thought.update(e.text);
   }else if(mode==='talk'){
    if(text.textContent!==e.text)text.textContent=e.text;
   }else if(mode==='tool'){
@@ -511,19 +514,28 @@ export function setupChatColumn(root,{getProfile,referenceText,compact=false,wor
    return added;
   },
   visibility(value){for(const n of nodes.values()){n._work?.visibility(value);n._brief?.visible(value);}},
-  close(){if(closed)return;closed=true;observer.disconnect();cancelAnimationFrame(fitFrame);fits.clear();this.clear();},
-  clear(){archive?.clear();for(const n of nodes.values()){n._thought?.detach();n._work?.close();n._brief?.close();n._pageMotion?.cancel();disposeThemeTree(n);n.remove();}nodes.clear();painted=false;latestCall=null;},
+  close(){if(closed)return;closed=true;observer.disconnect();cancelFit();fits.clear();this.clear();},
+  clear(){cancelFit();fits.clear();archive?.clear();for(const n of nodes.values()){n._thought?.detach();n._work?.close();n._brief?.close();n._pageMotion?.cancel();disposeThemeTree(n);n.remove();}nodes.clear();painted=false;latestCall=null;},
  };
 }
 function setFlag(node,key,value){if(node.dataset[key]!==String(value))node.dataset[key]=String(value);}
 // Long history text is compared directly. Keep mutable metadata value-based.
 function signatureOf(e,live){
- // Plain history rows carry no work payload. Don't create or serialize
- // placeholder arrays for them on every streamed delta. Preserve deep
- // comparisons for deliveries, retry identities, tool and model state.
+ // Fast primitive path for ordinary history rows avoids allocating arrays and
+ // calling JSON.stringify on every historical turn during streaming deltas.
+ if(!(e.operation||e.operations||e.work||e.retry||e.memberCards||e.artifacts?.length||
+  typeof e.problem==='object'&&e.problem||typeof e.receipt==='object'&&e.receipt||typeof e.brief==='object'&&e.brief)){
+  if(!(e.title||e.talk||e.receipt||e.system||e.greeting||e.role||e.to||e.state||e.delivery||e.streaming||
+   e.thought||e.subprocess||e.response||e.brief||e.phase||e.effect||e.recent||e.haloState||
+   e.problem||e.retryable||e.model_change||e.memberReceipt))return !!live;
+  return (live?'1':'0')+'\x1f'+(e.title||'')+'\x1f'+(e.talk?1:0)+'\x1f'+(e.receipt||'')+'\x1f'+(e.system?1:0)+'\x1f'+
+   (e.greeting?1:0)+'\x1f'+(e.role||'')+'\x1f'+(e.to||'')+'\x1f'+(e.state||'')+'\x1f'+(e.delivery||'')+'\x1f'+
+   (e.streaming?1:0)+'\x1f'+(e.thought?1:0)+'\x1f'+(e.subprocess?1:0)+'\x1f'+(e.response?1:0)+'\x1f'+
+   (e.brief||'')+'\x1f'+(e.phase||'')+'\x1f'+(e.effect||'')+'\x1f'+(e.recent?1:0)+'\x1f'+(e.haloState||'')+'\x1f'+
+   (e.problem||'')+'\x1f'+(e.retryable?1:0)+'\x1f'+(e.model_change||'')+'\x1f'+(e.memberReceipt?1:0);
+ }
  const fields=[e.title,e.talk,e.receipt,e.system,e.greeting,e.role,e.to,e.state,e.delivery,e.streaming,
   e.thought,e.subprocess,e.response,e.brief,e.operation,e.operations,e.phase,e.effect,e.recent,e.haloState,
   e.work,e.problem,e.retryable,e.retry,e.model_change,e.memberReceipt,e.memberCards,e.artifacts?.length?e.artifacts:null];
- for(const item of fields)if(item)return JSON.stringify([!!live,fields]);
- return !!live;
+ return JSON.stringify([!!live,fields]);
 }

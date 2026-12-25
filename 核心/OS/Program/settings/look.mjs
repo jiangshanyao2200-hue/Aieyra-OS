@@ -45,6 +45,11 @@ const MOTION_OPTIONS_EN={
 };
 
 function textOf(settings){const a=settings.regions.assistant,out={stroke_color:a.stroke_color,shadow_color:a.shadow_color};for(const k of TEXT_KEYS)out[k]=a[k];return out;}
+export function matchesAppearanceBase(latest,read,baseline){
+ if(latest?.ok===false||!latest?.settings?.regions?.assistant)return false;
+ if(latest.settings.regions.identity?.color!==read?.settings?.regions?.identity?.color)return false;
+ return JSON.stringify([extraMotion(latest.settings),textOf(latest.settings),latest.settings.first_line_indent,latest.settings.regions.status,latest.settings.thinking_animation,latest.settings.status_animation])===JSON.stringify([baseline.motion,baseline.text,baseline.indent,baseline.status,baseline.thinkingAnimation,baseline.statusAnimation]);
+}
 
 // AI-NODE: settings.look | 外观和光圈预览 | #appearance-settings | appearance.halo, appearance.reduced, appearance.system-font
 // AI-CHAIN: settings.look -> ui.halo | createRoleRing + paintRoleRing | appearance | appearance.halo
@@ -71,7 +76,14 @@ export function setupLook(api,{profile,saveLayout,onApply=()=>{}}){
   if(body.left>tabs.left+10)document.body.style.setProperty('--settings-status-edge',(body.left-18)+'px');
   else document.body.style.removeProperty('--settings-status-edge');
  };
- const sizeObserver=new ResizeObserver(statusWidth);sizeObserver.observe(settingsBody);
+ let statusFrame=0,replicaFrame=0,closed=false;
+ const scheduleStatusWidth=()=>{
+  if(closed||statusFrame)return;
+  if(typeof win?.requestAnimationFrame==='function'){
+   statusFrame=win.requestAnimationFrame(()=>{statusFrame=0;if(!closed)statusWidth();});
+  }else statusWidth();
+ };
+ const sizeObserver=new ResizeObserver(scheduleStatusWidth);sizeObserver.observe(settingsBody);
  let read=null,saved=null,draft=null,tab='text',busy=false,dirty=false,refreshRevision=0,frameObserver=null,thoughtPreview=null,exampleTimer=0,visible=false;
  const report=text=>$('look-status').textContent=text;
  const value=key=>key in draft.motion?draft.motion[key]:key==='thinking_animation'?draft.thinkingAnimation:key==='status_animation'?draft.statusAnimation:key.startsWith('status_')?draft.status[key.slice(7)]:key in draft.layout?draft.layout[key]:key==='first_line_indent'?draft.indent:draft.text[key];
@@ -124,11 +136,19 @@ export function setupLook(api,{profile,saveLayout,onApply=()=>{}}){
   const guides=el('div',undefined,'look-guides');for(const g of ['top','left','right','max'])guides.append(el('i',undefined,'look-guide '+g));
   inner.append(guides,col);frame.append(inner);
   frameObserver?.disconnect();
-  frameObserver=new ResizeObserver(()=>{
+  if(replicaFrame){win?.cancelAnimationFrame?.(replicaFrame);replicaFrame=0;}
+  const paintReplica=()=>{
+   if(closed)return;
    const scale=frame.clientWidth/W;
    if(!scale)return;
    inner.style.transform='scale('+scale+')';
    col.style.setProperty('--look-visible-height',frame.clientHeight/scale+'px');
+  };
+  frameObserver=new ResizeObserver(()=>{
+   if(closed||replicaFrame)return;
+   if(typeof win?.requestAnimationFrame==='function'){
+    replicaFrame=win.requestAnimationFrame(()=>{replicaFrame=0;paintReplica();});
+   }else paintReplica();
   });
   frameObserver.observe(frame);
   return frame;
@@ -313,7 +333,7 @@ export function setupLook(api,{profile,saveLayout,onApply=()=>{}}){
    // an actual concurrent edit remains a conflict, with the draft preserved.
    if(result?.code==='version_conflict'){
     const latest=await api.appearance({action:'os_appearance_read'});
-    if(latest?.settings?.regions.identity?.color===read.settings.regions.identity?.color&&latest?.ok!==false&&latest?.settings&&JSON.stringify([extraMotion(latest.settings),textOf(latest.settings),latest.settings.first_line_indent,latest.settings.regions.status,latest.settings.thinking_animation,latest.settings.status_animation])===JSON.stringify([baseline.motion,baseline.text,baseline.indent,baseline.status,baseline.thinkingAnimation,baseline.statusAnimation]))result=await api.appearance({action:'os_appearance_update',expected_version:latest.version,patch});
+    if(matchesAppearanceBase(latest,read,baseline))result=await api.appearance({action:'os_appearance_update',expected_version:latest.version,patch});
    }
    if(!accept(result))return;
    committed({motion:extraMotion(result.settings),text:textOf(result.settings),indent:result.settings.first_line_indent,status:result.settings.regions.status,statusAnimation:result.settings.status_animation,thinkingAnimation:result.settings.thinking_animation});
@@ -328,13 +348,13 @@ export function setupLook(api,{profile,saveLayout,onApply=()=>{}}){
   select,
   visibility(value){
    visible=value===true;
-   if(!visible){stopExample();frameObserver?.disconnect();}
+   if(!visible){stopExample();if(replicaFrame){win?.cancelAnimationFrame?.(replicaFrame);replicaFrame=0;}frameObserver?.disconnect();}
    else{
     if(read){paintTabs();paintStage();if(!$('look-fields').childElementCount)paintFields();else paintExample();}
     if(Date.now()-lastRefreshAt>=600){lastRefreshAt=Date.now();return refresh();}
    }
   },
-  close(){unwatchLayout();opened.disconnect();sizeObserver.disconnect();frameObserver?.disconnect();stopPreview();win?.removeEventListener?.('pagehide',stopPreview);document.removeEventListener('visibilitychange',previewVisibility);},
+  close(){closed=true;if(statusFrame){win?.cancelAnimationFrame?.(statusFrame);statusFrame=0;}if(replicaFrame){win?.cancelAnimationFrame?.(replicaFrame);replicaFrame=0;}unwatchLayout();opened.disconnect();sizeObserver.disconnect();frameObserver?.disconnect();stopPreview();win?.removeEventListener?.('pagehide',stopPreview);document.removeEventListener('visibilitychange',previewVisibility);},
   get draft(){return structuredClone(draft);},
   value,
  };

@@ -4,6 +4,16 @@ from ui_console import progress_deadline
 
 
 class ReplayBudget(unittest.TestCase):
+    def test_studio_only_reserves_the_last_observation_after_recovery(self):
+        step = {"op": "replay", "scene": "studio"}
+        for marker in (None, "studio.entry", "studio.navigation"):
+            self.assertEqual(progress_deadline(10, 225, 90, step, None, marker), 250)
+        self.assertEqual(progress_deadline(10, 225, 90, step, None, "studio.recovery"), 310)
+        self.assertEqual(progress_deadline(10, 295, 90, step, None, "studio.rest"), 310)
+        self.assertEqual(progress_deadline(10, 150, 90, step, None, "studio.recovery"), 240)
+        for field in ({"fault": "broken"}, {"scene": "link"}, {"op": "click"}):
+            self.assertEqual(progress_deadline(10, 225, 90, {**step, **field}, None, "studio.recovery"), 250)
+
     def test_idle_observations_have_a_bounded_dedicated_allowance(self):
         step = {"op": "replay", "scene": "center"}
         self.assertEqual(progress_deadline(10, 200, 90, step, "idle"), 290)

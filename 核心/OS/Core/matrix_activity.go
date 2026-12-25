@@ -146,11 +146,61 @@ func activityPatch(r PatchResult) *ActivityPatch {
 	return p
 }
 
+type shellSnapshotKey struct {
+	activityKey   string
+	activityRev   int64
+	ok            bool
+	state         string
+	hasExit       bool
+	exitCode      int
+	loggedBytes   int64
+	outputBytes   int64
+	nextOffset    int64
+	output        string
+	logIncomplete bool
+	truncated     bool
+	background    bool
+	columns       int
+	rows          int
+	inputSequence int
+	errCode       string
+	errMsg        string
+}
+
+func makeShellSnapshotKey(activityKey string, activityRev int64, r ShellResult) shellSnapshotKey {
+	sig := shellSnapshotKey{
+		activityKey:   activityKey,
+		activityRev:   activityRev,
+		ok:            r.OK,
+		state:         r.State,
+		loggedBytes:   r.LoggedBytes,
+		outputBytes:   r.OutputBytes,
+		nextOffset:    r.NextOffset,
+		output:        r.Output,
+		logIncomplete: r.LogIncomplete,
+		truncated:     r.Truncated,
+		background:    r.Background,
+		columns:       r.Columns,
+		rows:          r.Rows,
+		inputSequence: r.InputSequence,
+	}
+	if r.ExitCode != nil {
+		sig.hasExit = true
+		sig.exitCode = *r.ExitCode
+	}
+	if r.Error != nil {
+		sig.errCode = r.Error.Code
+		sig.errMsg = r.Error.Message
+	}
+	return sig
+}
+
 type agentActivityCache struct {
 	mu         sync.Mutex
 	offsets    map[string]int64
 	items      map[string]AgentActivity
 	sessions   map[int]string
+	shellSync  map[int]shellSnapshotKey
 	cells      map[string]string
 	sequence   int64
 	revision   int64
@@ -160,7 +210,7 @@ type agentActivityCache struct {
 }
 
 func newAgentActivityCache() *agentActivityCache {
-	return &agentActivityCache{offsets: map[string]int64{}, items: map[string]AgentActivity{}, sessions: map[int]string{}, cells: map[string]string{}, archived: map[string]int64{}}
+	return &agentActivityCache{offsets: map[string]int64{}, items: map[string]AgentActivity{}, sessions: map[int]string{}, shellSync: map[int]shellSnapshotKey{}, cells: map[string]string{}, archived: map[string]int64{}}
 }
 
 func (c *agentActivityCache) put(v AgentActivity) {
@@ -914,13 +964,22 @@ func (m *AgentManager) Activity(owner, id string, since, before int64, limit int
 		more = more || pending
 	}
 	if shell != nil {
+		if c.shellSync == nil {
+			c.shellSync = map[int]shellSnapshotKey{}
+		}
 		rows, _ := shell.TrySnapshots()
 		for _, r := range rows {
 			if key := c.sessions[r.SessionID]; key != "" {
 				// Elapsed time alone is not new content; avoid rebuilding details on every poll.
 				r.DurationMS = 0
+				sig := makeShellSnapshotKey(key, c.items[key].Revision, r)
+				if prev, ok := c.shellSync[r.SessionID]; ok && prev == sig {
+					continue
+				}
 				data, _ := json.Marshal(r)
 				c.result(key, ToolCall{Function: FunctionCall{Name: "exec_command"}}, string(data))
+				sig.activityRev = c.items[key].Revision
+				c.shellSync[r.SessionID] = sig
 			}
 		}
 	}
@@ -936,11 +995,13 @@ func (m *AgentManager) Activity(owner, id string, since, before int64, limit int
 				c.put(v)
 			}
 		}
-		var terminal ShellResult
-		retained := shell != nil && v.Session > 0 && json.Unmarshal(v.Preview, &terminal) == nil && terminal.Background && terminal.Pending()
-		if !activeAgent(state) && (v.State == "queued" || v.State == "running") && !more && !retained {
-			v.State = "interrupted_unknown"
-			c.put(v)
+		if !activeAgent(state) && (v.State == "queued" || v.State == "running") && !more {
+			var terminal ShellResult
+			retained := shell != nil && v.Session > 0 && json.Unmarshal(v.Preview, &terminal) == nil && terminal.Background && terminal.Pending()
+			if !retained {
+				v.State = "interrupted_unknown"
+				c.put(v)
+			}
 		}
 		if v.State != "queued" && v.State != "running" {
 			j.started.Delete(key)
@@ -1006,6 +1067,20 @@ func (m *AgentManager) Activity(owner, id string, since, before int64, limit int
 				rows[i].Presentation = custom.Presentation
 			}
 		}
+	}
+	if len(rows) == 0 {
+		// Preserve the exact JSON-decoded Go dynamic types ([]any, float64) while
+		// skipping redundant marshal -> redact -> unmarshal on empty delta polls.
+		return map[string]any{
+			"items":          []any{},
+			"cursor":         float64(cursor),
+			"has_more":       more,
+			"has_older":      hasOlder,
+			"total":          float64(len(c.items) + len(c.archived)),
+			"state":          state,
+			"page":           page,
+			"archived_count": float64(len(c.archived)),
+		}, nil
 	}
 	data, err := json.Marshal(map[string]any{"items": rows, "cursor": cursor, "has_more": more, "has_older": hasOlder, "total": len(c.items) + len(c.archived), "state": state, "page": page, "archived_count": len(c.archived)})
 	if err != nil {

@@ -107,9 +107,24 @@ export function createArtist(ctx){
   avatar.addEventListener('click',wake);
   avatar.dataset.canvasObject='artist';avatar.dataset.surface='artist';
 
+  // The full-size backdrop never occupies drawing space. Only the reading
+  // column can obscure art. Use the larger free side, or the whole world
+  // behind the conversation if neither side can show even one card.
+  function canvasArea(){
+    const width=viewport.clientWidth,dock=studio.dock;
+    let left=0,right=width;
+    if(layer.open&&dock?.offsetWidth){
+      const before=dock.offsetLeft,after=width-before-dock.offsetWidth;
+      if(Math.max(before,after)>=244){
+        if(before>after)right=before-12;
+        else left=width-after+12;
+      }
+    }
+    return {left,right,width:right-left,shift:left+right-width};
+  }
   function firstSlot(){
     const middle=ctx.middle(),scale=ctx.camera.state.scale;
-    const space=layer.open?Math.min(studio.dock?.offsetWidth||0,viewport.clientWidth*.65):0;
+    const space=canvasArea().shift;
     return slot(ctx.scene,{x:Math.round(middle.x+space/(2*scale)-93),y:Math.round(middle.y-96)});
   }
   function status(label,time=''){
@@ -133,6 +148,7 @@ export function createArtist(ctx){
     const opened=layer.open;
     bindScope();layer.syncFlags(host.dataset,true);
     host.dataset.open=String(opened);
+    host.toggleAttribute('data-artwork',opened&&!!(s.placements.length||s.folders.length));
     avatar.dataset.phase=opened?'expanded':'collapsed';
     avatar.setAttribute('aria-expanded',String(opened));
     if(ring.parentElement!==avatar)avatar.prepend(ring);
@@ -180,13 +196,13 @@ export function createArtist(ctx){
       studio.mount(host,portrait);settle();
       if(ctx.scene.unseen){delete ctx.scene.unseen;mark();}
     }else if(refresh)studio.refresh();
-    render();if(focus)studio.focus();wake();
+    render();ctx.queueNotice();if(focus)studio.focus();wake();
   }
   function collapse(){
     if(!layer.open)return;
     const settle=transition(false);
     host.append(mini);studio.release();
-    render();settle();avatar.focus({preventScroll:true});wake();
+    render();settle();ctx.queueNotice();avatar.focus({preventScroll:true});wake();
   }
   function bind(ref,focus=true){
     const s=ctx.scene;
@@ -205,7 +221,7 @@ export function createArtist(ctx){
     clearInterval(clock);clock=undefined;clearTimeout(idleTimer);visibility.disconnect();resize.disconnect();flight?.cancel();visible=false;
     avatar.setAttribute('data-rest','');
   }
-  return {render,position,open,collapse,toggleChat(show){if(show)open();else collapse();},bind,firstSlot,
+  return {render,position,open,collapse,canvasArea,toggleChat(show){if(show)open();else collapse();},bind,firstSlot,
     refresh:studio.refresh,
     get moving(){return dragging;},
     useTemplate(t){open(false,true);studio.applyTemplate(t);},
@@ -221,7 +237,7 @@ export function createArtist(ctx){
 
     escape(){
       if(studio.escape())return true;
-      if(layer.open&&!ctx.scene.selected.length){collapse();return true;}
+      if(layer.open){collapse();return true;}
       return false;
     },
     suspend(){rest();},

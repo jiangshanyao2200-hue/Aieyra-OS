@@ -37,8 +37,8 @@ function createFoldedOverlay(options){
  // 拆出窗关闭时它的浮层可能还在加载；宿主窗已销毁就不再回报。
  const notifyOwner=(channel,value)=>{if(!background&&!win.isDestroyed())win.webContents.send(channel,value);};
  let workOverlay=null,unbindView=null;
- let paintedProgram='',paintedMode='';
- let target=win,quickOptions={},view=null,loaded=false,last=null,closed=false,shown=false,presented=false,unavailable=false,boundsKey='',cornerRadius=null,zoom=null,revision=0,workspaceOffset=0,binding='',geometry=null,geometrySequence=0;
+ let paintedProgram='',paintedMode='',paintedGeneration=null;
+ let target=win,quickOptions={},view=null,loaded=false,last=null,closed=false,shown=false,presented=false,unavailable=false,boundsKey='',cornerRadius=null,zoom=null,revision=0,ownershipFence=0,turnFence=0,workspaceOffset=0,binding='',geometry=null,geometrySequence=0;
  // Forward entry/exit only. The native surface intercepts pointer movement
  // over its transparent margins, so the underlying page cannot infer hover.
  function cornerChanged(inside){
@@ -80,19 +80,20 @@ function createFoldedOverlay(options){
   const visible=last?.visible===true&&loaded&&!target.isDestroyed()&&!target.isMinimized()&&target.isVisible?.()!==false&&!blocked(target);
   if(!visible){hide();return;}
   const z=target.webContents.getZoomFactor(),bounds=nativeBounds(last.bounds,z);
-  const key=JSON.stringify(bounds),nextBinding=JSON.stringify([last.content?.task_id,last.content?.core_epoch]);
+  const key=JSON.stringify(bounds),nextBinding=JSON.stringify([last.content?.task_id,last.content?.core_epoch,last.content?.project_id||'']);
+  const nextProgram=last.content?.program||'',nextGeneration=Number.isSafeInteger(last.content?.generation)?last.content.generation:null;
   const mode=last.content?.history_open?'history':last.content?.expanded||last.content?.layer_closing?'chat':'compact';
   const prior=boundsKey?JSON.parse(boundsKey):null;
   // Horizontal sidebar travel keeps the current surface painted and interactive.
   // A different session or a transition to another presentation needs a new frame.
   const cropChanged=prior&&(prior.height!==bounds.height||mode==='compact'&&prior.width!==bounds.width);
-  const needsHandoff=cropChanged||mode!==paintedMode||binding!==nextBinding||z!==zoom||paintedProgram!==(last.content?.program||'');
+  const needsHandoff=cropChanged||mode!==paintedMode||binding!==nextBinding||z!==zoom||paintedProgram!==nextProgram;
   if(!background&&shown&&needsHandoff){
    if(!geometry){
     const token=++geometrySequence,timer=setTimeout(()=>{if(geometry?.token!==token)return;cancelGeometry();hide();unavailable=true;notifyOwner('workspace:foldedReady',{ready:false,reason:'unavailable'});},1800);
     timer.unref?.();geometry={token,timer};
     // Keep the settled compact portrait painted across the native crop for ALL programs, eliminating double-disappear flicker.
-    const retainSettingsPortrait=paintedProgram===(last.content?.program||'')&&binding===nextBinding&&z===zoom&&last.content?.layered&&!last.content.expanded&&!last.content.layer_closing;
+    const retainSettingsPortrait=paintedProgram===nextProgram&&binding===nextBinding&&z===zoom&&last.content?.layered&&!last.content.expanded&&!last.content.layer_closing;
     view.webContents.send('folded:prepare',{token,retainSettingsPortrait});
    }
    return;
@@ -106,13 +107,20 @@ function createFoldedOverlay(options){
   if(z!==zoom){view.webContents.setZoomFactor(z);zoom=z;}
   // Chromium only establishes the viewport of a visible native view. Its
   // renderer remains transparent until it acknowledges this geometry.
+  const reopening=!presented;
   if(!presented){presented=true;view.setVisible(true);}
   // Geometry and renderer content must be applied before the first native
   // presentation. did-finish-load alone still contains the default ring size.
+  const ownerChanged=reopening||binding!==nextBinding||paintedProgram!==nextProgram;
+  const turnChanged=ownerChanged||paintedGeneration!==nextGeneration;
   binding=nextBinding;
-  paintedProgram=last.content?.program||'';
+  paintedProgram=nextProgram;
   paintedMode=mode;
-  view.webContents.send('folded:frame',{...last.content,haloSelection:halo?.public()?.selection||null,appearanceTheme:publicAppearance(theme?.read()),frame_revision:++revision,surfaceWidth:bounds.width/z,surfaceHeight:bounds.height/z,surfaceScale:z});
+  paintedGeneration=nextGeneration;
+  const frameRevision=++revision;
+  if(ownerChanged)ownershipFence=frameRevision;
+  if(turnChanged)turnFence=frameRevision;
+  view.webContents.send('folded:frame',{...last.content,haloSelection:halo?.public()?.selection||null,appearanceTheme:publicAppearance(theme?.read()),frame_revision:frameRevision,surfaceWidth:bounds.width/z,surfaceHeight:bounds.height/z,surfaceScale:z});
  }
  const stopTheme=theme?.watch(paint);
  function ensure(){
@@ -131,7 +139,7 @@ function createFoldedOverlay(options){
   };
   const failed=()=>{
    if(!current())return;
-   cancelGeometry();loaded=false;shown=false;presented=false;unavailable=true;revision++;
+   cancelGeometry();loaded=false;shown=false;presented=false;unavailable=true;revision++;ownershipFence=revision;turnFence=revision;
    layer.setVisible(false);notifyOwner('workspace:foldedReady',{ready:false,reason:'unavailable'});
   };
   wc.on('did-finish-load',ready);
@@ -142,14 +150,23 @@ function createFoldedOverlay(options){
   };
   void wc.loadURL(url).catch(failed);
  }
- const actions=new Set(['pair_open','pair_stop','pair_route','board_hint','toggle','history','input','send','resend','close','stop','escape','attachment','attachment_media','attachment_remove','compact','menu','home','layout','layer_settled','reference_reveal','canvas_references','preview','voice','hover','reading','decision','composition','move','workspace_pan','system_message']);
+ const actions=new Set(['pair_open','pair_stop','pair_route','board_hint','toggle','history','input','send','resend','draft_resolve','close','stop','escape','attachment','attachment_media','attachment_remove','compact','menu','home','layout','layer_settled','reference_reveal','canvas_references','preview','voice','hover','reading','decision','composition','move','workspace_pan','system_message']);
+ const turnActions=new Set(['stop','pair_stop','compact','resend','decision','send','escape']);
  register('folded:prepared',(event,p={})=>{
   if(closed||!loaded||!view||!geometry||geometry.token!==p.token||target.isDestroyed()||target.isMinimized()||blocked(target)||event.sender!==view.webContents||event.senderFrame!==view.webContents.mainFrame||event.senderFrame.url!==url)return {ok:false};
   cancelGeometry();shown=false;paint();return {ok:true};
  });
  register('folded:read',async(event,p={})=>{
-  if(closed||!loaded||!view||!onRead||target.isDestroyed()||blocked(target)||event.sender!==view.webContents||event.senderFrame!==view.webContents.mainFrame||event.senderFrame.url!==url||!last?.visible||!last.content?.program||p.task_id!==last.content.task_id||p.core_epoch!==last.content.core_epoch)return {ok:false,error:'程序页面已切换，请重试'};
-  return onRead({...p,program:last.content.program,project_id:last.content.project_id});
+  if(closed||!loaded||!view||!onRead||!presented||geometry||target.isDestroyed()||target.isMinimized()||target.isVisible?.()===false||blocked(target)||event.sender!==view.webContents||event.senderFrame!==view.webContents.mainFrame||event.senderFrame.url!==url||!last?.visible||!last.content?.program||p.task_id!==last.content.task_id||p.core_epoch!==last.content.core_epoch)return {ok:false,error:'程序页面已切换，请重试'};
+  const currentProject=last.content.project_id||'';
+  if(p.project_id!==undefined&&(p.project_id||'')!==currentProject)return {ok:false,error:'程序页面已切换，请重试'};
+  if(p.frame_revision!==undefined&&(!Number.isSafeInteger(p.frame_revision)||p.frame_revision<ownershipFence||p.frame_revision>revision))return {ok:false,error:'程序页面已切换，请重试'};
+  if(p.action==='retry_chat'&&p.generation!==undefined&&Number.isSafeInteger(last.content.generation)&&p.generation!==last.content.generation)return {ok:false,error:'当前轮次已切换，请重试'};
+  const snapFence=ownershipFence,snapTask=last.content.task_id,snapEpoch=last.content.core_epoch,snapProgram=last.content.program;
+  const isCurrent=()=>!closed&&loaded&&!!view&&presented&&!geometry&&!target.isDestroyed()&&!target.isMinimized()&&target.isVisible?.()!==false&&!blocked(target)&&last?.visible===true&&ownershipFence===snapFence&&last.content?.task_id===snapTask&&last.content?.core_epoch===snapEpoch&&last.content?.program===snapProgram&&(last.content?.project_id||'')===currentProject;
+  const result=await onRead({...p,program:snapProgram,project_id:last.content.project_id,isCurrent});
+  if(!isCurrent())return {ok:false,error:'程序页面已切换，请重试'};
+  return result;
  });
  register('folded:painted',(event,p={})=>{
   if(closed||!loaded||!view||geometry||target.isDestroyed()||target.isMinimized()||blocked(target)||event.sender!==view.webContents||event.senderFrame!==view.webContents.mainFrame||event.senderFrame.url!==url||!last?.visible||p.revision!==revision)return {ok:false};
@@ -170,8 +187,30 @@ function createFoldedOverlay(options){
   return {ok:true};
  });
  register('folded:action',async(event,p={})=>{
-  if(background||closed||!loaded||!view||target.isDestroyed()||target.isMinimized()||blocked(target)||event.sender!==view.webContents||event.senderFrame!==view.webContents.mainFrame||event.senderFrame.url!==url||!last?.visible||!actions.has(p.action))return {ok:false,error:'此操作当前不可用'};
+  const layoutPhase=p.action==='layout'||p.action==='layer_settled';
+  if(background||closed||!loaded||!view||geometry||(layoutPhase?!presented:!shown)||target.isDestroyed()||target.isMinimized()||target.isVisible?.()===false||blocked(target)||event.sender!==view.webContents||event.senderFrame!==view.webContents.mainFrame||event.senderFrame.url!==url||!last?.visible||!actions.has(p.action))return {ok:false,error:'此操作当前不可用'};
   if(p.task_id!==last.content.task_id||p.core_epoch!==last.content.core_epoch)return {ok:false,error:'任务已切换，请重试'};
+  const currentProject=last.content.project_id||'';
+  if(p.project_id!==undefined&&(p.project_id||'')!==currentProject)return {ok:false,error:'项目已切换，请重试'};
+  const requiredFence=turnActions.has(p.action)?turnFence:ownershipFence;
+  if(p.frame_revision!==undefined&&(!Number.isSafeInteger(p.frame_revision)||p.frame_revision<requiredFence||p.frame_revision>revision))return {ok:false,error:'窗口状态已更新，请重试'};
+  if(turnActions.has(p.action)&&p.generation!==undefined){
+   const expectedGen=Number.isSafeInteger(last.content.generation)?last.content.generation:null;
+   // An empty conversation has a real generation of zero. Only its own
+   // painted composer may start the first turn, never stop or compact it.
+   const initial=expectedGen===0&&(p.action==='send'||p.action==='resend')&&
+    p.frame_revision!==undefined&&(p.project_id||'')===currentProject;
+   if(!Number.isSafeInteger(p.generation)||p.generation<(initial?0:1)||(expectedGen!==null&&p.generation!==expectedGen))return {ok:false,error:'当前轮次已切换，请重试'};
+  }
+  if(p.action==='stop'&&last.content.active===false&&!last.content.partners?.secondary?.active)return {ok:false,error:'当前没有可停止的轮次'};
+  if(p.action==='draft_resolve'){
+   const frame=last.content,review=frame.draftConflict;
+   if(!review?.id||review.busy||review.blocked||!frame.program||!frame.expanded||frame.history_open||frame.layer_closing||
+      frame.decision||!frame.ready||!frame.configured||frame.sendBusy||frame.attachmentPending||p.frame_revision===undefined||
+      p.edit_revision!==frame.edit_revision||typeof p.text!=='string'||p.text.length>160)return {ok:false,error:'草稿已变化，请重新核对。'};
+   let choice;try{choice=JSON.parse(p.text);}catch{}
+   if(choice?.id!==review.id||!['local','saved'].includes(choice.choice))return {ok:false,error:'请重新核对两份草稿。'};
+  }
   if(p.action==='workspace_pan'){
    if(last.content.program!=='workspace'||!last.content.expanded||last.content.history_open||last.content.layer_closing||
       typeof p.text!=='string'||p.text.length>96)return {ok:false,error:'画布当前不可用'};
@@ -184,10 +223,11 @@ function createFoldedOverlay(options){
   if(typeof p.text==='string'&&p.text.length>500000)return {ok:false,error:'输入过长'};
   if(p.edit_revision!==undefined&&(!Number.isSafeInteger(p.edit_revision)||p.edit_revision<0))return {ok:false,error:'输入版本无效'};
   if(p.action==='system_message')return options.onSystemMessage?.(p.text,target)||{ok:false};
-  if(onAction)return onAction(p);
-  notifyOwner('workspace:foldedAction',{action:p.action,text:typeof p.text==='string'?p.text:undefined,edit_revision:p.edit_revision,decision_key:p.decision_key,task_id:p.task_id,core_epoch:p.core_epoch});return {ok:true};
+  const forwarded={...p,project_id:last.content.project_id,generation:p.generation!==undefined?p.generation:last.content.generation,frame_revision:p.frame_revision!==undefined?p.frame_revision:revision};
+  if(onAction)return onAction(forwarded);
+  notifyOwner('workspace:foldedAction',{action:p.action,text:typeof p.text==='string'?p.text:undefined,edit_revision:p.edit_revision,decision_key:p.decision_key,task_id:p.task_id,core_epoch:p.core_epoch,project_id:last.content.project_id,generation:forwarded.generation,frame_revision:forwarded.frame_revision});return {ok:true};
  });
- const hide=()=>{cancelGeometry();if(!presented)return;shown=false;presented=false;revision++;view?.setVisible(false);cornerChanged(false);if(loaded)view.webContents.send('folded:visibility',{visible:false});notifyOwner('workspace:foldedReady',{ready:false});};win.on('minimize',hide);win.on('restore',paint);win.on('hide',hide);win.on('show',paint);
+ const hide=()=>{cancelGeometry();if(!presented){ownershipFence=Math.max(ownershipFence,revision+1);turnFence=Math.max(turnFence,ownershipFence);return;}shown=false;presented=false;revision++;ownershipFence=revision;turnFence=revision;view?.setVisible(false);cornerChanged(false);if(loaded)view.webContents.send('folded:visibility',{visible:false});notifyOwner('workspace:foldedReady',{ready:false});};win.on('minimize',hide);win.on('restore',paint);win.on('hide',hide);win.on('show',paint);
  function setTarget(next=win){
   if(!next||next.isDestroyed())next=win;if(target===next)return;
   hide();for(const name of ['minimize','hide','closed'])target.removeListener(name,targetHidden);target.removeListener('resize',targetResized);

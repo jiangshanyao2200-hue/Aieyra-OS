@@ -82,6 +82,10 @@ export function setupProfileSettings(api,{doc=document,media,mediaValue=profileM
     get profile(){return {...profile};},
     get dirty(){return dirty();},
     saveLayout(chatLayout){return commit(()=>({...profile,chatLayout}));},
+    close(){
+      for(const id of ['display-name','eyra-display-name'])$(id)?.removeEventListener('input',changed);
+      const saveBtn=$('save-profile');if(saveBtn)saveBtn.onclick=null;
+    },
   };
 }
 
@@ -108,8 +112,10 @@ export function setupSettingsController(api,{notice=()=>{},doc=document}={}){
   const tabs=$('onboarding').querySelector('.settings-tabs');
   tabKeyboard(tabs);
   // 键盘操作时才显示分类的焦点环；鼠标打开设置不该看到一个框。
-  doc.addEventListener('keydown',event=>{if(event.key==='Tab'||event.key.startsWith('Arrow'))doc.body.dataset.inputMode='keys';},true);
-  doc.addEventListener('pointerdown',()=>{delete doc.body.dataset.inputMode;},true);
+  const onKeyDown=event=>{if(event.key==='Tab'||event.key.startsWith('Arrow'))doc.body.dataset.inputMode='keys';};
+  const onPointerDown=()=>{delete doc.body.dataset.inputMode;};
+  doc.addEventListener('keydown',onKeyDown,true);
+  doc.addEventListener('pointerdown',onPointerDown,true);
   function selectTab(id){
     if(!TABS.some(([tab])=>tab===id))return;
     if(selected===id)return;
@@ -147,7 +153,13 @@ export function setupSettingsController(api,{notice=()=>{},doc=document}={}){
       appearance.visibility(visible&&selected==='appearance-tab');
       if(resumed&&connectionsOpened)void connection.open({refresh:true});
     },
-    close(){updates.close();memory.close();appearance.close();prompts.close();media.close?.();roleMedia.close?.();},
+    close(){
+      doc.removeEventListener('keydown',onKeyDown,true);
+      doc.removeEventListener('pointerdown',onPointerDown,true);
+      for(const [tab]of TABS){const el=$(tab);if(el)el.onclick=null;}
+      personal.close?.();connection.close?.();requests.close?.();
+      updates.close();memory.close();appearance.close();prompts.close();media.close?.();roleMedia.close?.();
+    },
     get tab(){return selected;},
   };
 }

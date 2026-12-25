@@ -113,7 +113,7 @@ export function createToolProjection(doc,{kind,loadImage,loadArtifact,loadProgra
    if(source!==programSource){
     programSource=source;
     programGeneration++;
-    doc.defaultView.clearTimeout(programTimer);
+    doc.defaultView?.clearTimeout(programTimer);
     programTimer=0;
    }
    if(!programBody.isConnected)root.append(programBody);
@@ -137,7 +137,7 @@ export function createToolProjection(doc,{kind,loadImage,loadArtifact,loadProgra
   }
  }
  async function refreshProgram(){
-  clearTimeout(programTimer);programTimer=0;if(closed||!visible||programLoading||!last||!loadProgram)return;
+  doc.defaultView?.clearTimeout(programTimer);programTimer=0;if(closed||!visible||programLoading||!last||!loadProgram)return;
   const own=programGeneration,item=last;programLoading=true;
   try{
    const frame=await loadProgram(item,{metadataOnly:nativeProgram?.eligible()===true});if(closed||!visible||own!==programGeneration)return;
@@ -154,7 +154,7 @@ export function createToolProjection(doc,{kind,loadImage,loadArtifact,loadProgra
    const old=programBody.firstElementChild;if(old?.className===content.className)reconcilePresentation(old,content);else programBody.replaceChildren(content);
    const note=root.querySelector('.projection-content');if(note)note.hidden=true;
   }catch(e){if(!closed&&visible&&own===programGeneration){nativeProgram?.apply('');programBody.replaceChildren(make('p','projection-error',e.message));}}
-  finally{programLoading=false;if(!closed&&visible)programTimer=doc.defaultView.setTimeout(refreshProgram,own===programGeneration?900:0);}
+  finally{programLoading=false;if(!closed&&visible&&doc.defaultView?.setTimeout)programTimer=doc.defaultView.setTimeout(refreshProgram,own===programGeneration?900:0);}
  }
 
  return {element:root,update,setVisible(value,item=last){visible=!!value;last=item;if(!visible){revision++;programGeneration++;nativeProgram?.apply('');doc.defaultView?.clearTimeout(programTimer);programTimer=0;programBody.replaceChildren();mediaKey='';media.replaceChildren();}else if(last){signature='';update(last);}},close(){closed=true;revision++;programGeneration++;nativeProgram?.apply('');doc.defaultView?.clearTimeout(programTimer);programTimer=0;programBody.replaceChildren();media.replaceChildren();root.remove();}};

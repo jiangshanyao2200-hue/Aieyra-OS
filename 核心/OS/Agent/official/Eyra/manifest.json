@@ -4,7 +4,7 @@
   "kind": "agent",
   "name": "Eyra",
   "summary": "公开标准执行者定义；显式选择模型并创建独立实例。",
-  "version": "1.1.22",
+  "version": "1.1.23",
   "publisher": "aieyra",
   "license": "SEE LICENSE IN PRODUCT",
   "contracts": {
@@ -271,7 +271,7 @@
       "size": 1080
     },
     "definition.json": {
-      "sha256": "e2aa8fe87141352e4eb1ff9cf1a72452b48740e970f0d7f104eeae4d32d93308",
+      "sha256": "227a0c19a549ea75b5019be100c3f3ea2bf1643d1151ce542cf4b53102821075",
       "size": 2549
     },
     "desktop.json": {
@@ -723,8 +723,8 @@
       "size": 1101
     },
     "prompts/tools/官方更新.txt": {
-      "sha256": "9d507d7f45f80fc94f9f39be8364f449222364a60ebdba50797df186e7ca10b5",
-      "size": 936
+      "sha256": "b49d7b0bb2d46aea9046afa42a39fb504954d51de851b04862a483f19cd6ed53",
+      "size": 1425
     },
     "prompts/tools/工作区操作.txt": {
       "sha256": "d731792d570f7872c5b7e95628e7089fae2c70c2d820cb53a89628d6d0d85f37",

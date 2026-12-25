@@ -22,4 +22,4 @@ if(kind==='alert')$('cancel').hidden=true;
 if(!publishing&&kind!=='prompt')$('ok').focus();
 $('form').onsubmit=event=>{event.preventDefault();if(!publishing)send('aieyra:ok:'+encodeURIComponent($('value').value));};
 $('cancel').onclick=()=>send('aieyra:cancel');
-addEventListener('keydown',event=>{if(event.key==='Escape')send('aieyra:cancel');});
+addEventListener('keydown',event=>{if(event.key==='Escape'&&!event.isComposing&&event.keyCode!==229)send('aieyra:cancel');});

@@ -222,9 +222,16 @@ export function bindChatSurface(root,getProfile){
   const width=Math.round(layout.maxWidth*readViewportScale(doc.body)*2)/2;
   autoMargins(root.style,width,root.clientWidth,layout.position);
  };
- // The column margins become padding on this viewport. Its content box changes
- // when we set those margins, but its allocated width (the input) does not.
- const observer=new win.ResizeObserver(refresh);observer.observe(root,{box:'border-box'});
+ // Defer ResizeObserver margin writes to the next animation frame so
+ // padding/scrollbar adjustments never trigger a synchronous ResizeObserver loop.
+ let frame=0,closed=false;
+ const schedule=()=>{
+  if(closed||frame)return;
+  if(typeof win.requestAnimationFrame==='function'){
+   frame=win.requestAnimationFrame(()=>{frame=0;if(!closed)refresh();});
+  }else refresh();
+ };
+ const observer=new win.ResizeObserver(schedule);observer.observe(root,{box:'border-box'});
  win.addEventListener('os-scale',refresh);refresh();
- return {refresh,close(){observer.disconnect();win.removeEventListener('os-scale',refresh);}};
+ return {refresh,close(){closed=true;if(frame){win.cancelAnimationFrame?.(frame);frame=0;}observer.disconnect();win.removeEventListener('os-scale',refresh);}};
 }

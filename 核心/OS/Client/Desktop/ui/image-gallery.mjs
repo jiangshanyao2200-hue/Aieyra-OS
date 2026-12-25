@@ -47,7 +47,8 @@ export function setupImageGallery(api,{navigation,attachments,openInput,onError}
   thumbnail({id}).then(r=>{if(node.isConnected){node.querySelector('img').src=r.data;node.classList.add('loaded');}}).catch(()=>{if(node.isConnected)node.classList.add('unavailable');});}},{root:scroller,rootMargin:'200px'});
 
  // ---------- Room on the right, like the sidebar on the left ----------
- const width=()=>Math.round(Math.min(440,Math.max(300,innerWidth*.3),innerWidth*.46));
+ // On narrow/zoomed viewports (<520px), expand cleanly to usable width instead of squeezing header buttons below 140px.
+ const width=()=>innerWidth<520?Math.round(Math.max(0,Math.min(440,innerWidth-16))):Math.round(Math.min(440,Math.max(300,innerWidth*.3),innerWidth*.46));
  function setOpen(open){
   if(open===isOpen){if(open)void refresh({keep:true});return;}
   isOpen=open;clearTimeout(settle);closeMenu();
@@ -65,7 +66,7 @@ export function setupImageGallery(api,{navigation,attachments,openInput,onError}
   settle=setTimeout(()=>{if(!isOpen){body.classList.remove('al-geom');panel.hidden=true;}dispatchEvent(new Event('resize'));},motionAllowed(body)?motionDuration(body,'move')+40:0);
   if(open)requestAnimationFrame(()=>{if(isOpen)q('.al-exit').focus({preventScroll:true});});
  }
- addEventListener('resize',event=>{if(isOpen&&event.isTrusted){body.style.setProperty('--al-width',width()+'px');body.style.setProperty('--al-push',width()+'px');}});
+ addEventListener('resize',event=>{if(isOpen&&event.isTrusted&&innerWidth>0){body.style.setProperty('--al-width',width()+'px');body.style.setProperty('--al-push',width()+'px');}});
  function closeAlbum(){setOpen(false);document.getElementById('add-attachment')?.focus({preventScroll:true});}
  q('.al-exit').onclick=closeAlbum;
  document.addEventListener('workspace-view-change',()=>{if(isOpen&&navigation.current)setOpen(false);});

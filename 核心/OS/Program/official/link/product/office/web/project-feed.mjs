@@ -45,11 +45,6 @@ function withSpace(subject, predicate) {
     : `${subject}${predicate}`;
 }
 
-function extractEtaClock(text = '') {
-  const m = String(text || '').match(/(\d{2}:\d{2})/);
-  return m ? m[1] : '';
-}
-
 function cleanText(value, maxLen = 240) {
   if (typeof value !== 'string') return '';
   const text = value.replace(/[\u0000-\u001f]+/g, ' ').replace(/\s+/g, ' ').trim();
@@ -103,22 +98,36 @@ export function sanitizePublicRecord(record) {
   return out;
 }
 
+// Transport can lapse after a deliberate pause or request for confirmation.
+// Keep the last explicit decision visible without declaring live execution.
+function previousDecision(detail) {
+  return detail.contactKind==='expired'&&['waiting','paused'].includes(detail.executionKind)
+    ? '上次回报为'+detail.executionText : '';
+}
+function memberStateOf(member, detail) {
+  if(detail.contactKind==='expired')return detail.awaitingReport||previousDecision(detail)?detail.field:'expired';
+  if(detail.contactKind==='revoked')return 'revoked';
+  if(detail.contactKind==='disconnected')return 'offline';
+  return member.state||'unknown';
+}
+
 /**
  * Derive honest, evidence-bound public visibility for "最后确认步骤" and "何时可接续".
  * Preserves the checkpoint 403 permission boundary: never guesses or leaks private checkpoint text.
  */
 export function publicProgressMeta(station, now = Date.now(), { hasActiveTask = false } = {}) {
-  const detail = stationStatusDetail(station, { hasActiveTask });
+  const detail = stationStatusDetail(station, { now, hasActiveTask });
   const brief = station?.reported ? cleanText(station.brief, 240) : '';
   const lastStep = brief || '未知';
-  const expected = station?.expected_until ? formatClock(station.expected_until, now) : '';
+  const expected = (detail.executionKind==='expected_window'||detail.busy)&&timestamp(station?.expected_until)>now
+    ? formatClock(station.expected_until, now) : '';
   let resumableAt = expected ? `预计 ${expected} 前回报` : '未知';
-  const interruptionNote = detail.contactKind === 'expired'
-    ? (hasActiveTask ? '按需收信，联络已过期，原单仍在办，当前执行未知' : '按需收信，联络已过期，当前执行未知')
+  const interruptionNote = detail.awaitingReport ? '' : detail.contactKind === 'expired'
+    ? [detail.isOnDemand&&'按需收信','联络已过期',hasActiveTask&&'原单仍在办',previousDecision(detail)||'当前执行未知'].filter(Boolean).join('，')
     : detail.contactKind === 'revoked'
       ? '工位访问已撤权'
       : detail.contactKind === 'disconnected'
-        ? '连接已断开'
+        ? detail.contactText
         : ['lost', 'stale'].includes(station?.state)
           ? '中断原因待核对'
           : station?.state === 'paused'
@@ -163,7 +172,7 @@ export function composeHumanSummary({ members = [], issues = [], delivery = null
   const expiredActiveNames = detailed.filter(x => x.detail.isExpiredWithActiveTask&&x.detail.executionKind==='unknown').map(x => x.name).filter(Boolean);
   const expiredOtherNames = detailed.filter(x => x.detail.executionKind==='unknown'&&x.detail.contactKind === 'expired' && !x.detail.isExpiredWithActiveTask && !x.detail.isRealFinish).map(x => x.name).filter(Boolean);
   const pausedNames = detailed.filter(x => x.detail.executionKind === 'paused').map(x => x.name).filter(Boolean);
-  const offlineNames = detailed.filter(x => x.detail.contactKind === 'disconnected').map(x => x.name).filter(Boolean);
+  const disconnected = detailed.filter(x => x.detail.contactKind === 'disconnected');
   const revokedNames = detailed.filter(x => x.detail.contactKind === 'revoked').map(x => x.name).filter(Boolean);
   const lostNames = detailed.filter(x => x.detail.contactKind === 'lost').map(x => x.name).filter(Boolean);
   const unreadNames = members.filter(m => count(m.traffic?.unread)).map(m => cleanText(m.name)).filter(Boolean);
@@ -178,8 +187,8 @@ export function composeHumanSummary({ members = [], issues = [], delivery = null
     if(detail.contactKind==='binding_invalid')clauses.push(withSpace(name,'绑定已失效'));
     else if(detail.executionKind==='repurposed')clauses.push(withSpace(name,'正处理其他任务'));
     else if(detail.executionKind==='expected_window'){
-      const eta=extractEtaClock(detail.executionText);
-      clauses.push(withSpace(name,eta?`预计 ${eta} 前回报`:'待回报'));
+      const eta=detail.expectedClock;
+      clauses.push(withSpace(name,eta?(detail.awaitingReport?'待回报，':'')+`预计 ${eta} 前回报`:'待回报'));
     }
   }
   if (busyNames.length) {
@@ -211,7 +220,10 @@ export function composeHumanSummary({ members = [], issues = [], delivery = null
     if (expiredOtherNames.length && clauses.length < 2) clauses.push(withSpace(joinNames(expiredOtherNames), '联络过期，当前执行未知'));
     if (pausedNames.length && clauses.length < 2) clauses.push(withSpace(joinNames(pausedNames), '已暂停'));
     if (revokedNames.length && clauses.length < 2) clauses.push(withSpace(joinNames(revokedNames), '已撤权'));
-    if (offlineNames.length && clauses.length < 2) clauses.push(withSpace(joinNames(offlineNames), '连接已断开'));
+    for(const label of new Set(disconnected.map(x=>x.detail.contactText))){
+      const names=disconnected.filter(x=>x.detail.contactText===label).map(x=>x.name).filter(Boolean);
+      if(names.length&&clauses.length<2)clauses.push(withSpace(joinNames(names),label));
+    }
     if (lostNames.length && clauses.length < 2) clauses.push(withSpace(joinNames(lostNames), '暂时失联'));
   }
 
@@ -332,7 +344,7 @@ export function buildProjectFeed({
   const members = received.map(m=>{
     const row={...m,observationTime:now,frameOnline:!offline};
     const detail=stationStatusDetail(row,{hasActiveTask:activeTaskActors.has(m?.actor)});
-    if(detail.busy||detail.executionKind==='waiting'||detail.executionKind==='idle_with_task'||detail.isRealFinish||detail.executionKind==='idle')return row;
+    if(detail.busy||(detail.executionKind==='waiting'&&detail.contactKind!=='expired')||detail.executionKind==='idle_with_task'||detail.isRealFinish||detail.executionKind==='idle')return row;
     return {...row,state:detail.field,reported:false,brief:undefined};
   });
   const memberByActor = new Map(members.filter(m => m?.actor).map(m => [m.actor, m]));
@@ -530,6 +542,8 @@ export function buildProjectFeed({
     if (detail) {
       if (isBindingInvalid || isRevoked || isOffline || isLost) station = detail.contactText;
       else if (isRepurposed) station = '工位正处理其他任务';
+      else if (detail.awaitingReport) station = '工位待回报，当前未连接，当前执行未知';
+      else if (previousDecision(detail)) station = previousDecision(detail)+'，联络已过期';
       else if (isExpired) station = '联络过期，当前执行未知';
       else if ((isExpectedWindow && !matching) || (isDeferred && detail.executionKind === 'unknown')) station = '工位待回报，当前执行未知';
       else station = '工位' + detail.executionText;
@@ -639,13 +653,7 @@ export function buildProjectFeed({
     const detail = stationStatusDetail(m, { hasActiveTask });
     const meta = publicProgressMeta(m, now, { hasActiveTask });
     const trafficText = describeTrafficState(m);
-    const effectiveState = detail.contactKind === 'expired'
-      ? 'expired'
-      : detail.contactKind === 'revoked'
-        ? 'revoked'
-        : detail.contactKind === 'disconnected'
-          ? 'offline'
-          : (m.state || 'unknown');
+    const effectiveState = memberStateOf(m, detail);
     const hasPendingDelivery = Boolean(trafficText);
     const hasNotableStatus = Boolean(
       (m.reported && cleanText(m.brief))
@@ -656,9 +664,9 @@ export function buildProjectFeed({
     if (!hasNotableStatus || (actorsWithLiveItem.has(actor) && !hasPendingDelivery)) {
       continue;
     }
-    const etaClock = detail.executionKind === 'expected_window' ? extractEtaClock(detail.executionText) : '';
-    const label = detail.contactKind === 'binding_invalid'
-      ? '绑定失效'
+    const etaClock = detail.expectedClock;
+    const label = detail.contactKind === 'disconnected' ? detail.contactText
+      : detail.contactKind === 'binding_invalid' ? '绑定失效'
       : detail.executionKind === 'repurposed'
         ? '窗口另用'
         : detail.executionKind === 'expected_window'
@@ -670,14 +678,14 @@ export function buildProjectFeed({
     const briefText = m.reported ? cleanText(m.brief, 140) : '';
     const headline = hasPendingDelivery && trafficText
       ? trafficText
-      : briefText
+      : previousDecision(detail) || briefText
         || (detail.contactKind === 'binding_invalid' ? '工位绑定已失效'
           : detail.executionKind === 'repurposed' ? '窗口正处理其他任务'
             : detail.executionKind === 'expected_window' ? (etaClock ? `预计 ${etaClock} 前回报` : '待回报')
               : detail.contactKind === 'expired' ? (hasActiveTask ? '原单仍在办，联络已过期' : '联络已过期，暂未收到新回报')
                 : detail.contactKind === 'revoked' ? '工位已撤权'
                   : trafficText
-                    || (detail.contactKind === 'disconnected' ? '连接已断开'
+                    || (detail.contactKind === 'disconnected' ? detail.contactText
                       : tone === 'lost' ? '暂时联系不上，中断原因待核对'
                         : effectiveState === 'deferred' ? '当前执行未知'
                         : tone === 'paused' ? '任务已暂停'
@@ -689,9 +697,9 @@ export function buildProjectFeed({
       : detail.executionKind === 'repurposed'
         ? (hasActiveTask ? '原单在办 · 暂未回报' : '')
         : detail.executionKind === 'expected_window'
-          ? (detail.contactKind === 'expired' ? '联络已过期 · 当前执行未知' : '当前执行未知')
+          ? (detail.awaitingReport ? '待回报 · 当前未连接 · 当前执行未知' : detail.contactKind === 'expired' ? '联络已过期 · 当前执行未知' : '当前执行未知')
           : detail.contactKind === 'expired'
-            ? (hasActiveTask ? '原单在办 · 当前执行未知' : '当前执行未知')
+            ? [hasActiveTask&&'原单在办',previousDecision(detail)?'联络已过期':'当前执行未知'].filter(Boolean).join(' · ')
             : detail.contactKind === 'revoked'
               ? '不再接受该会话续接'
               : tone === 'paused' && meta.resumableAt && meta.resumableAt !== '未知'
@@ -785,20 +793,14 @@ export function buildProjectFeed({
     const detail = memberDetails[idx];
     const meta = publicProgressMeta(m, now, { hasActiveTask });
     const commMode = m.communication || (m.receive_mode ? 'on_demand' : 'unknown');
-    const effectiveState = detail.contactKind === 'expired'
-      ? 'expired'
-      : detail.contactKind === 'revoked'
-        ? 'revoked'
-        : detail.contactKind === 'disconnected'
-          ? 'offline'
-          : (m.state || 'unknown');
+    const effectiveState = memberStateOf(m, detail);
     const hasUnreadDelivery = (m.traffic?.unread || 0) > 0;
     return {
       actor: m.actor || '',
       name: cleanText(m.name) || '还不清楚谁在处理',
       initial: (cleanText(m.name) || '?').slice(0, 1).toUpperCase(),
       state: effectiveState,
-      stateText: detail.contactKind==='binding_invalid'?detail.contactText:['finished','repurposed','expected_window'].includes(detail.executionKind)?detail.executionText:stateLabel(effectiveState, labels),
+      stateText: ['binding_invalid','disconnected'].includes(detail.contactKind)?detail.contactText:['finished','repurposed','expected_window'].includes(detail.executionKind)?detail.executionText:stateLabel(effectiveState, labels),
       tone: stationTone(effectiveState),
       busy: detail.busy,
       communication: commMode,

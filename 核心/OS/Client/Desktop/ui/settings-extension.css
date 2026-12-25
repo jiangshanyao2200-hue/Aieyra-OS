@@ -210,7 +210,11 @@ body.settings-extension #onboarding .me-detail-body{display:grid;gap:12px;paddin
 body.settings-extension #onboarding .me-facts{grid-template-columns:minmax(6em,max-content) minmax(0,1fr);gap:6px 16px}
 body.settings-extension #onboarding .me-facts dd{min-width:0;overflow-wrap:anywhere}
 body.settings-extension #onboarding .me-foot button{min-height:32px;padding:4px 13px}
-body.settings-extension #onboarding .glass-select:not(.role-box .glass-select):not(:hover):not(:focus-visible):not([aria-expanded=true]){border-bottom-color:transparent;box-shadow:none}
+body.settings-extension #onboarding .glass-select:not(.role-box .glass-select):not(:hover):not(:focus-visible):not([aria-expanded=true]):not([aria-invalid=true]){border-bottom-color:transparent;box-shadow:none}
+body.settings-extension #onboarding :is(input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=color]),textarea,.glass-select)[aria-invalid=true],
+body.settings-extension #onboarding #look-fields .glass-select[aria-invalid=true],
+body.settings-extension #onboarding #provider-add-area :is(.glass-select,input:not(.glass-select-native))[aria-invalid=true],
+body.settings-extension #onboarding .role-box .glass-select[aria-invalid=true]{border-color:var(--ui-error);border-bottom-color:var(--ui-error);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--ui-error) 72%,transparent)}
 body.settings-extension #onboarding :is(.media-source,.primary-pill,.glass-pill,.role-tab,.look-tab,.settings-save){transition:background-color 150ms ease-out,box-shadow 150ms ease-out,border-color 150ms ease-out,scale 120ms ease-out,color 150ms ease-out}
 @media(prefers-reduced-motion:no-preference){
  body.settings-extension:not(.reduce-motion) #onboarding :is(.media-source,.primary-pill,.glass-pill,.role-tab,.look-tab,.settings-save):active:not(:disabled){scale:.98}

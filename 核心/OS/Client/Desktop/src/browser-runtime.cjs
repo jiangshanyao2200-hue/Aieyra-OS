@@ -43,7 +43,7 @@ function isRemoteHttp(target){
   return h!=='localhost'&&h!=='127.0.0.1'&&h!=='[::1]'&&h!=='::1';
  }catch{return false;}
 }
-function wrapBrowserElectron(rawElectron){
+function wrapBrowserElectron(rawElectron,{timeoutMs=REMOTE_LOAD_TIMEOUT_MS}={}){
  const BaseView=rawElectron.WebContentsView;
  class GuardedWebContentsView extends BaseView{
   constructor(...args){
@@ -54,29 +54,48 @@ function wrapBrowserElectron(rawElectron){
     wc.loadURL=(target,options)=>{
      if(!isRemoteHttp(target))return origLoadURL(target,options);
      return new Promise((resolve,reject)=>{
-      let settled=false,committed=false;
+      let settled=false,committed=false,targetNavStarted=false;
       const done=(fn,val)=>{
        if(settled)return;
        settled=true;clearTimeout(timer);
-       wc.removeListener('did-navigate',onCommit);
-       wc.removeListener('dom-ready',onCommit);
-       wc.removeListener('did-finish-load',onCommit);
-       wc.removeListener('did-fail-load',onCommit);
+       try{
+        wc.removeListener('did-start-navigation',onStartNav);
+        wc.removeListener('did-navigate',onCommit);
+        wc.removeListener('dom-ready',onCommit);
+        wc.removeListener('did-finish-load',onCommit);
+        wc.removeListener('did-fail-load',onFailLoad);
+        wc.removeListener('destroyed',onDestroyed);
+       }catch{}
        wc.session?.removeListener?.('will-download',onDownload);
        fn(val);
       };
       const onCommit=()=>{committed=true;clearTimeout(timer);};
-      const onDownload=(_e,item)=>{if(item?.getURL?.()===target){committed=true;clearTimeout(timer);}};
+      const onStartNav=(_e,url,_isInPlace,isMainFrame)=>{
+       if(isMainFrame!==false&&(!url||url===target))targetNavStarted=true;
+      };
+      const onFailLoad=(_e,errorCode,_errorDescription,validatedURL,isMainFrame)=>{
+       if(isMainFrame===false)return;
+       // A superseded prior navigation emits ERR_ABORTED (-3) right as origLoadURL(target) starts.
+       if(errorCode===-3&&validatedURL&&validatedURL!==target&&!targetNavStarted)return;
+       onCommit();
+      };
+      const onDestroyed=()=>{done(reject,Object.assign(Error('ERR_ABORTED (-3) loading \''+target+'\''),{code:'ERR_ABORTED',errno:-3}));};
+      const onDownload=(_e,item)=>{
+       const chain=typeof item?.getURLChain==='function'?item.getURLChain():null;
+       if(item?.getURL?.()===target||(Array.isArray(chain)&&chain.includes(target))){committed=true;clearTimeout(timer);}
+      };
+      wc.on('did-start-navigation',onStartNav);
       wc.on('did-navigate',onCommit);
       wc.on('dom-ready',onCommit);
       wc.on('did-finish-load',onCommit);
-      wc.on('did-fail-load',onCommit);
+      wc.on('did-fail-load',onFailLoad);
+      wc.once?.('destroyed',onDestroyed);
       wc.session?.on?.('will-download',onDownload);
       const timer=setTimeout(()=>{
-       if(settled||committed||wc.isDestroyed())return;
+       if(settled||committed||wc.isDestroyed?.())return;
        try{wc.stop();}catch{}
        done(reject,Object.assign(Error('ERR_TIMED_OUT (-118) loading \''+target+'\''),{code:'ERR_TIMED_OUT',errno:-118}));
-      },REMOTE_LOAD_TIMEOUT_MS);
+      },timeoutMs);
       timer.unref?.();
       Promise.resolve(origLoadURL(target,options)).then(v=>done(resolve,v),e=>done(reject,e));
      });
@@ -91,4 +110,4 @@ module.exports={createBrowserRuntime:options=>runtime.createBrowserRuntime({...o
  connectSocks:options=>require('socks').SocksClient.createConnection(options),
  zoomService:require('./interface-zoom.cjs'),atomicWriteJson:require('../host/json-storage.cjs').atomicWriteJson,
  preloadDir:__dirname,defaultSite:officialServices.site,legacyHomepage:officialServices.os,
-})};
+}),wrapBrowserElectron,isRemoteHttp};

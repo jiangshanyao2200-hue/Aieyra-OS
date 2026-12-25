@@ -56,14 +56,17 @@ function createSurfaceMenu({electron,win:defaultOwner,theme,offscreen=false,disp
   if(loaded)view.webContents.send('surface-menu:frame',{id:0,items:[]});
  }
  function finish(value=null,{immediate=false,preserve=false}={}){
-  const previous=pending;pending=null;firstFrame.cancel();tips?.call({action:'hide',immediate:true});unwatch.splice(0).forEach(fn=>fn());previous?.resolve(value);
+  const previous=pending;pending=null;firstFrame.cancel();
+  try{tips?.call({action:'hide',immediate:true});}catch{}
+  for(const fn of unwatch.splice(0)){try{fn();}catch{}}
+  previous?.resolve(value);
   if(preserve){cancelExit();return;}
   // The compositor backdrop and its contents must disappear together.
   if(immediate||previous?.attachment&&!previous.models&&!previous.account||!presented||!loaded||!view||view.isDestroyed()||view.webContents.isDestroyed()){hidden();return;}
   if(!closing){const exit={id:++sequence};closing=exit;exit.timer=setTimeout(()=>{if(closing===exit)hidden();},500);exit.timer.unref?.();view.webContents.send('surface-menu:frame',{id:exit.id,phase:'hide'});}
  }
  function layout(width,height,blur){
-  if(!pending)return;
+  if(!pending||!win||win.isDestroyed()||win.webContents?.isDestroyed?.()||!view||view.isDestroyed())return;
   const z=win.webContents.getZoomFactor(),owner=win.getContentBounds();
   const area=electron.screen.getDisplayMatching(owner).workArea;
   width=Math.min(area.width,Math.ceil(width*z));height=Math.min(area.height,Math.ceil(height*z));
@@ -81,7 +84,7 @@ function createSurfaceMenu({electron,win:defaultOwner,theme,offscreen=false,disp
   pending.layoutRevision=pending.revision;
   if(!presented)firstFrame.prepare(view,pending.id,pending.revision,'surface-menu:frame');
  }
- function paint(rows=pending?.rows){if(pending&&loaded){
+ function paint(rows=pending?.rows){if(pending&&loaded&&win&&!win.isDestroyed()&&!win.webContents?.isDestroyed?.()&&view&&!view.isDestroyed()&&!view.webContents.isDestroyed()){
   const z=win.webContents.getZoomFactor(),owner=win.getContentBounds(),attachment=pending.attachment?{kind:'topbar',width:Math.min(pending.attachment.width,Math.floor(owner.width/z)),maxHeight:Math.max(1,Math.min(pending.attachment.maxHeight,Math.floor(owner.height/z-pending.y)))}:null;
   const frame={items:pending.items,rows:presented?rows:pending.rows,apps:pending.apps,account:pending.account,usage:pending.usage,models:pending.models,preview:pending.preview,previewColor:pending.previewColor,passive:pending.passive,theme:pending.theme,attachment,limits:attachment?{width:attachment.width,height:attachment.maxHeight}:{width:Math.max(190,Math.floor(owner.width/z)-12),height:Math.max(120,Math.floor(owner.height/z)-12)}},signature=JSON.stringify(frame);
   if(signature===pending.sent)return;pending.sent=signature;pending.revision++;
@@ -118,7 +121,10 @@ function createSurfaceMenu({electron,win:defaultOwner,theme,offscreen=false,disp
   view.webContents.on('render-process-gone',failed);
   void view.webContents.loadURL(url).catch(failed);
  }
- function listen(contents,event,fn){contents.on(event,fn);unwatch.push(()=>contents.removeListener(event,fn));}
+ function listen(contents,event,fn){
+  contents.on(event,fn);
+  unwatch.push(()=>{try{if(!contents.isDestroyed?.())contents.removeListener(event,fn);}catch{}});
+ }
  function watchAccount(anchor){
   const asked=pending;
   // Focus may move from the title bar to the owned card to click an action.
@@ -142,10 +148,17 @@ function createSurfaceMenu({electron,win:defaultOwner,theme,offscreen=false,disp
   },45);
   timer.unref?.();unwatch.push(()=>clearInterval(timer));
  }
- const dismiss=()=>finish(null,{immediate:true});
+ const dismiss=()=>{
+  finish(null,{immediate:true});
+  if(win!==defaultOwner&&win?.isDestroyed?.()&&defaultOwner&&!defaultOwner.isDestroyed()){
+   win=defaultOwner;
+   watchOwner();
+   if(view&&!view.isDestroyed()){try{view.setParentWindow(win);}catch{}}
+  }
+ };
  const ownerEvents=['resize','move','hide','minimize','close','closed'];
- const watchOwner=()=>ownerEvents.forEach(event=>win.on(event,dismiss));
- const unwatchOwner=()=>ownerEvents.forEach(event=>win.removeListener(event,dismiss));
+ const watchOwner=()=>{if(win&&!win.isDestroyed())ownerEvents.forEach(event=>win.on(event,dismiss));};
+ const unwatchOwner=()=>{if(win&&!win.isDestroyed())ownerEvents.forEach(event=>{try{win.removeListener(event,dismiss);}catch{}});};
  watchOwner();
  electron.ipcMain.handle('surface-menu:action',(event,p={})=>{
   if(closed||event.sender!==view?.webContents||event.senderFrame!==view.webContents.mainFrame||event.senderFrame.url!==url)return {ok:false};

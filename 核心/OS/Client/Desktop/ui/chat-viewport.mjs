@@ -63,7 +63,7 @@ export function createChatViewport(root,{following,remember,restore,stop,liveRun
    if(event.type==='wheel'&&event.deltaY<0)stop();
  }
  function scrolled(){
-   if(disabled||closed)return;
+   if(disabled||closed||!valid())return;
    if(following()){clear();return;}
    if(anchor&&Math.abs(root.scrollTop-lastTop)>1&&clamped()){settle();return;}
    if(!anchor||armed||Math.abs(root.scrollTop-lastTop)>1){

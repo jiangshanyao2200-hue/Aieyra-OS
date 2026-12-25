@@ -135,7 +135,7 @@ export function playOnce(doc,payload,onStarted,done,onOverload){
 
 export function setupWallpaperMotion(api,doc=document,{random=Math.random,now=Date.now,play=playOnce}={}){
  const win=doc.defaultView,body=doc.body,network=win.navigator.connection;
- let policy=motionPolicy(random),key='',epoch=0,timer=null,stop=null,pending=false,closed=false;
+ let policy=motionPolicy(random),key='',epoch=0,timer=null,stop=null,pending=null,closed=false;
  let lastInput=now(),nextPlay=0,visible=true,preferNativeUntil=0;
  const covered=()=>Array.from(doc.querySelectorAll('dialog[open], [aria-modal="true"]:not([hidden]):not([aria-hidden="true"]), #system-windows .os-float-layer:not([hidden]) .os-float[data-window]'))
   .some(e=>e.getClientRects().length&&e.checkVisibility?.({checkVisibilityCSS:true})!==false);
@@ -144,13 +144,14 @@ export function setupWallpaperMotion(api,doc=document,{random=Math.random,now=Da
   !body.inert&&motionAllowed(doc)&&!covered();
  const cacheOnly=()=>win.navigator.onLine===false||network?.saveData===true||
   ['slow-2g','2g','3g'].includes(network?.effectiveType)||network?.type==='cellular';
+ let restricted=cacheOnly();
  const preferNative=()=>{preferNativeUntil=now()+30*60*second;};
  const smoothPlayback=()=>now()>=preferNativeUntil&&!(win.navigator.deviceMemory<=2)&&
   !(win.navigator.hardwareConcurrency<=2)&&!!win.HTMLVideoElement?.prototype?.requestVideoFrameCallback;
  const send=p=>Promise.resolve(api.themeLibrary(p)).catch(()=>null);
  function invalidate(){
   ++epoch;win.clearTimeout(timer);timer=null;
-  if(pending){pending=false;void send({action:'motion_cancel'});}
+  if(pending){pending=null;void send({action:'motion_cancel'});}
   const release=stop;stop=null;release?.();
  }
  function schedule(delay){
@@ -167,12 +168,16 @@ export function setupWallpaperMotion(api,doc=document,{random=Math.random,now=Da
   // The server and host own transfer budgets. A visible, quiet desktop need not
   // win a second probability gate, especially when playback is already local.
   if(idle<2200){schedule(2200-Math.max(0,idle)+Math.floor(random()*600));return;}
-  const stamp=epoch;
-  pending=true;
-  const payload=await send({action:'motion',key,cacheOnly:cacheOnly(),smooth:smoothPlayback()});
+  const stamp=epoch,local=cacheOnly();
+  restricted=local;
+  pending={action:'motion',key,cacheOnly:local,smooth:smoothPlayback()};
+  const payload=await send(pending);
   if(epoch!==stamp)return;
-  pending=false;
+  pending=null;
   if(!eligible())return;
+  // A reconnect during a disk read can use the normal idle delay on a miss.
+  // Keep a late cache hit instead of fetching another copy.
+  if(local&&!restricted&&payload?.ok&&payload.retry&&!payload.bytes){schedule(policy.initial());return;}
   if(!payload?.ok||payload.key!==key||!payload.bytes?.byteLength||payload.bytes.byteLength>8*1024*1024){
    schedule(Math.max(30000,payload?.retry||90000));return;
   }
@@ -197,7 +202,11 @@ export function setupWallpaperMotion(api,doc=document,{random=Math.random,now=Da
   invalidate();sync();
  };
  const reconnect=()=>{
-  if(pending&&cacheOnly())invalidate();
+  // RTT and bandwidth changes alone must not postpone playback or reset a retry.
+  const next=cacheOnly();
+  if(next===restricted)return;
+  restricted=next;
+  if(pending&&!pending.cacheOnly&&restricted)invalidate();
   if(!stop&&!pending){win.clearTimeout(timer);timer=null;sync();}
  };
  const events=['pointerdown','keydown','wheel','touchstart','input','compositionupdate'];

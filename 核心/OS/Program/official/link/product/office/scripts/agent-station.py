@@ -206,7 +206,7 @@ def create_station(
         or type(port) is not int
         or not 1 <= port <= 65535
         or type(lease) is not bool
-        or type(working) is not bool
+        or (type(working) is not bool and not (host == "codex" and working is None))
     ):
         raise Error("invalid_station_creation")
     path = ENROLL.external_path(Path(profile_path).absolute())
@@ -827,15 +827,12 @@ class Station:
                 raise Error("native_readback_mismatch")
             state.update(session_id=sid, native_session_id=native, status="connected")
             atomic(self.state_file, state)
-            # These are real host activity events, not a timer manufacturing presence.
-            self.client.call(
-                "heartbeat",
-                {
-                    "request_id": "event-" + uuid.uuid4().hex,
-                    "session_id": sid,
-                    "runtime_state": "running" if working else "idle",
-                },
-            )
+            # A Codex window can prove reachability without knowing the current turn.
+            # Omitting runtime_state also preserves the timestamp of a real report.
+            event = {"request_id": "event-" + uuid.uuid4().hex, "session_id": sid}
+            if working is not None or self.p["host"] != "codex":
+                event["runtime_state"] = "running" if working else "idle"
+            self.client.call("heartbeat", event)
             marker = self.state_dir / (sid + ".active")
             marker.touch()
             if self.p.get("lease", True) and sid.startswith("station-"):
@@ -983,15 +980,16 @@ class Station:
                 }
             return result
 
-    # AI-CHAIN: link.presence -> link.adapter | 已接收的新报工只刷新当前绑定的活动时间 | link | link.presence, link.channel
-    def note_work_report(self, sid):
-        """A real accepted report resets the idle timer, never a predicted deadline."""
+    # AI-CHAIN: link.presence -> link.adapter | 新报工和已提交的协作只刷新当前绑定的活动时间 | link | link.presence, link.channel
+    def note_activity(self, sid, *, native=None):
+        """Only a new, accepted operation resets the local transport idle timer."""
         if (self.p["host"] not in ("generic", "codex") or not self.p.get("lease", True)
                 or not re.fullmatch(r"station-[A-Za-z0-9-]{1,70}", sid)):
             return
         with lock(self.state_dir / "station.lock", seconds=1):
             current = self.state()
-            if current.get("status") != "connected" or current.get("session_id") != sid:
+            if (current.get("status") != "connected" or current.get("session_id") != sid
+                    or current.get("finish") or native is not None and current.get("native_session_id") != native):
                 return
             marker = self.state_dir / (sid + ".active")
             if not marker.is_file() or marker.is_symlink():
@@ -999,6 +997,8 @@ class Station:
             # utime never recreates a marker removed by finish().
             os.utime(marker, None)
             self.start_lease(sid, current)
+
+    note_work_report = note_activity  # Existing work-report adapter hook.
 
     # @chain-region Station.start_lease | calls: (self.state_dir / (sid + '.lease.log')).open, Path, Path(__file__).resolve, alive.exists, alive.stat, atomic, state.get, state.update …
     def start_lease(self, sid, state):

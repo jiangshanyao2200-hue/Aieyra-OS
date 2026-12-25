@@ -23,7 +23,38 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 )
+
+// jsonErrorCode accepts both string and numeric JSON error codes (e.g. Google
+// Gemini / OpenRouter {"error":{"code":429,...}}) without failing the whole
+// error envelope unmarshal.
+type jsonErrorCode string
+
+func (c *jsonErrorCode) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		*c = ""
+		return nil
+	}
+	if strings.HasPrefix(trimmed, `"`) {
+		var s string
+		if err := json.Unmarshal(data, &s); err != nil {
+			return err
+		}
+		*c = jsonErrorCode(s)
+		return nil
+	}
+	if trimmed[0] == '-' || (trimmed[0] >= '0' && trimmed[0] <= '9') {
+		var num json.Number
+		if err := json.Unmarshal(data, &num); err == nil {
+			*c = jsonErrorCode(num.String())
+			return nil
+		}
+	}
+	*c = ""
+	return nil
+}
 
 // APIError 承载服务端返回的结构化错误。
 type APIError struct {
@@ -93,22 +124,30 @@ func ParseAPIError(resp *http.Response) error {
 	full := strings.TrimSpace(string(raw))
 	short := full
 	if len(short) > 8192 {
-		short = short[:8192]
+		cut := 8192
+		for cut > 0 && !utf8.RuneStart(short[cut]) {
+			cut--
+		}
+		short = short[:cut]
 	}
 	apiErr := &APIError{StatusCode: resp.StatusCode, Raw: short, RetryAfter: RetryAfter(resp.Header.Get("Retry-After"), time.Now())}
 
-	// 形态 1：标准 {error:{message,type,code}}。
+	// 形态 1：标准 {error:{message,type,code,status}}（兼容数字 code）。
 	var envelope struct {
 		Error struct {
-			Message string `json:"message"`
-			Type    string `json:"type"`
-			Code    string `json:"code"`
+			Message string        `json:"message"`
+			Type    string        `json:"type"`
+			Status  string        `json:"status"`
+			Code    jsonErrorCode `json:"code"`
 		} `json:"error"`
 	}
-	if json.Unmarshal(raw, &envelope) == nil && (envelope.Error.Message != "" || envelope.Error.Type != "" || envelope.Error.Code != "") {
+	if json.Unmarshal(raw, &envelope) == nil && (envelope.Error.Message != "" || envelope.Error.Type != "" || envelope.Error.Status != "" || envelope.Error.Code != "") {
 		apiErr.Message = envelope.Error.Message
 		apiErr.Type = envelope.Error.Type
-		apiErr.Code = envelope.Error.Code
+		if apiErr.Type == "" {
+			apiErr.Type = envelope.Error.Status
+		}
+		apiErr.Code = string(envelope.Error.Code)
 		return apiErr
 	}
 	// 形态 2：网关常见的 {"error":"string"}。
@@ -119,16 +158,20 @@ func ParseAPIError(resp *http.Response) error {
 		apiErr.Message = strForm.Error
 		return apiErr
 	}
-	// 形态 3：扁平 {message/code/type}。
+	// 形态 3：扁平 {message/code/type/status}（兼容数字 code）。
 	var flat struct {
-		Message string `json:"message"`
-		Code    string `json:"code"`
-		Type    string `json:"type"`
+		Message string        `json:"message"`
+		Code    jsonErrorCode `json:"code"`
+		Type    string        `json:"type"`
+		Status  string        `json:"status"`
 	}
-	if json.Unmarshal(raw, &flat) == nil && (flat.Message != "" || flat.Type != "" || flat.Code != "") {
+	if json.Unmarshal(raw, &flat) == nil && (flat.Message != "" || flat.Type != "" || flat.Status != "" || flat.Code != "") {
 		apiErr.Message = flat.Message
-		apiErr.Code = flat.Code
+		apiErr.Code = string(flat.Code)
 		apiErr.Type = flat.Type
+		if apiErr.Type == "" {
+			apiErr.Type = flat.Status
+		}
 		return apiErr
 	}
 	// 形态 4：CDN / 反向代理 / 中转网关返回 HTML 错页（如 HTTP 512 套餐到期、502 Bad Gateway 等）。

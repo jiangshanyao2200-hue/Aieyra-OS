@@ -47,7 +47,7 @@ export function attributeErrorNode(text='',category=''){
   return {nodeId:'api.models',label:'模型连接'};
  if(/程序聊天|program_agent|overlay|folded|ipc-error|workspace:/.test(s))
   return {nodeId:'desktop.ipc',label:'桌面桥接'};
- if(/settings|profile|appearance|保存个人设置|配置冲突|version_conflict/.test(s))
+ if(/settings|profile|appearance|保存个人设置|设置首帧|设置页面准备|配置冲突|version_conflict/.test(s))
   return {nodeId:'settings.main',label:'设置页装配'};
  if(/desktop-shell|togglechat|dock|topbar|顶栏|窗口/.test(s))
   return {nodeId:'desktop.shell',label:'桌面外壳'};
@@ -75,7 +75,7 @@ function readJsonSafe(file){
  try{return JSON.parse(fs.readFileSync(file,'utf8'));}catch{return null;}
 }
 
-export function inspectRuntimeLogs(profileDir,{now=Date.now(),recentDays=7}={}){
+export function inspectRuntimeLogs(profileDir,{now=Date.now(),recentDays=7,builtAt=NaN}={}){
  const cutoff=now-recentDays*86400*1000;
  const reportsDir=path.join(profileDir,'Logs','reports','os');
  const docsDir=path.join(reportsDir,'documents');
@@ -188,11 +188,19 @@ export function inspectRuntimeLogs(profileDir,{now=Date.now(),recentDays=7}={}){
      const owner=attributeErrorNode(row.phase+' '+detail,'');
      let entry=hostErrors.get(key);
      if(!entry){
-      entry={phase:row.phase,detail,nodeId:owner.nodeId,count:0,lastAt:''};
+      entry={phase:row.phase,detail,nodeId:owner.nodeId,count:0,priorCount:0,currentCount:0,lastAt:'',priorLastAt:'',currentLastAt:''};
       hostErrors.set(key,entry);
      }
      entry.count++;
-     if(String(row.time||'')>entry.lastAt)entry.lastAt=String(row.time||'');
+     const stamp=String(row.time||'');
+     if(stamp>entry.lastAt)entry.lastAt=stamp;
+     if(Number.isFinite(builtAt)&&Number.isFinite(ts)&&ts<builtAt){
+      entry.priorCount++;
+      if(stamp>entry.priorLastAt)entry.priorLastAt=stamp;
+     }else{
+      entry.currentCount++;
+      if(stamp>entry.currentLastAt)entry.currentLastAt=stamp;
+     }
     }
    }catch{}
   }
@@ -536,7 +544,7 @@ export function formatDoctorView(diagnosis,{view='summary',buildGap=null}={}){
 export function diagnoseRuntimeHealth({profileDir,graph,consoleErrors=[],coreErrors=[],recentDays=7,projectRoot=repository}={}){
  const prompts=inspectPromptResources(path.join(projectRoot,'核心/OS'),profileDir);
  const built=Date.parse(readJsonSafe(path.join(projectRoot,'Aieyra OS.exe.build.json'))?.build?.built_at||'');
- const logs=profileDir?inspectRuntimeLogs(profileDir,{recentDays}):null;
+ const logs=profileDir?inspectRuntimeLogs(profileDir,{recentDays,builtAt:built}):null;
  const config=profileDir?inspectConfigHealth(profileDir):null;
  const blindSpots=graph?analyzeBlindSpots(graph):null;
  const byNode={};
@@ -578,14 +586,17 @@ export function diagnoseRuntimeHealth({profileDir,graph,consoleErrors=[],coreErr
  // no proof of resolution and never closes a user-facing system notice.
  let priorHostErrors=0;
  for(const h of logs?.hostErrors||[]){
-  if(Date.parse(h.lastAt)<built){
-   priorHostErrors+=h.count;
-   topAlerts.push({severity:'advisory',source:'os-dock.log',nodeId:h.nodeId,count:h.count,
-    message:'早于磁盘构建的宿主记录 '+h.phase+' · '+h.detail+'，最近一次 '+h.lastAt});
-   continue;
+  const prior=Number.isFinite(h.priorCount)?h.priorCount:(Date.parse(h.lastAt)<built?h.count:0);
+  const current=Number.isFinite(h.currentCount)?h.currentCount:Math.max(0,h.count-prior);
+  if(prior>0){
+   priorHostErrors+=prior;
+   topAlerts.push({severity:'advisory',source:'os-dock.log',nodeId:h.nodeId,count:prior,
+    message:'早于磁盘构建的宿主记录 '+h.phase+' · '+h.detail+'，最近一次 '+(h.priorLastAt||h.lastAt)});
   }
-  addNode(h.nodeId,'os_dock_log',h.count);
-  topAlerts.push({severity:'critical',source:'os-dock.log',nodeId:h.nodeId,count:h.count,message:`宿主异常 ${h.phase}${h.detail?' · '+h.detail:''} (${h.count} 次)`});
+  if(current>0){
+   addNode(h.nodeId,'os_dock_log',current);
+   topAlerts.push({severity:'critical',source:'os-dock.log',nodeId:h.nodeId,count:current,message:`宿主异常 ${h.phase}${h.detail?' · '+h.detail:''} (${current} 次)`});
+  }
  }
  for(const issue of config?.issues||[]){
   addNode(issue.nodeId,'config_integrity',1);

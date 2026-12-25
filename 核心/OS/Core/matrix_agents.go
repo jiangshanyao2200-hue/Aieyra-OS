@@ -929,9 +929,18 @@ func settingsRedactionSecrets(s *Settings) []string {
 		}
 	}
 	add(s.APIKey)
+	for _, key := range s.APIKeyHistory {
+		add(key)
+	}
 	for _, c := range s.ProviderConnections {
 		add(c.APIKey)
 		for _, key := range c.APIKeyHistory {
+			add(key)
+		}
+	}
+	for _, p := range s.APIProfiles {
+		add(p.APIKey)
+		for _, key := range p.APIKeyHistory {
 			add(key)
 		}
 	}
@@ -1543,32 +1552,34 @@ func (m *AgentManager) Call(ctx context.Context, owner string, data json.RawMess
 	case "review":
 		return m.ReviewWithChecks(owner, p.ID, AgentReview{RequestID: p.RequestID, Generation: p.Generation, Verdict: p.Verdict, Evidence: p.Evidence, Checks: p.Checks})
 	case "hide_window":
-		if m.taskWindowHide != nil {
+		m.mu.Lock()
+		taskHide := m.taskWindowHide
+		hide := m.windowHide
+		m.mu.Unlock()
+		if taskHide != nil {
 			if _, err := m.Status(owner, p.ID); err != nil {
 				return nil, err
 			}
-			err := m.taskWindowHide(p.ID)
+			err := taskHide(p.ID)
 			return map[string]any{"hidden": err == nil}, err
 		}
-		m.mu.Lock()
-		hide := m.windowHide
-		m.mu.Unlock()
 		if hide == nil {
 			return nil, fmt.Errorf("task window unavailable")
 		}
 		err := hide()
 		return map[string]any{"hidden": err == nil}, err
 	case "open_window":
-		if m.taskWindow != nil {
+		m.mu.Lock()
+		taskOpen := m.taskWindow
+		open := m.window
+		m.mu.Unlock()
+		if taskOpen != nil {
 			if _, err := m.Status(owner, p.ID); err != nil {
 				return nil, err
 			}
-			err := m.taskWindow(p.ID, p.Presentation)
+			err := taskOpen(p.ID, p.Presentation)
 			return map[string]any{"opened": err == nil}, err
 		}
-		m.mu.Lock()
-		open := m.window
-		m.mu.Unlock()
 		if open == nil {
 			return nil, fmt.Errorf("task window unavailable")
 		}

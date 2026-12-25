@@ -2,7 +2,7 @@
 // Map: CODEMAP.md
 // Owner: Core/AGENTS.md | ring 0
 // Chains: module-local; query impact before editing
-// Regions: contextTestView; TestContextStatisticsRestoreWithoutReplayingRequests; TestEyraContextProjectReferencesDoNotLockFinishedWork; TestEyraContextCleaningUsesFreshRequestAndRejectsLateApply; TestEyraContextCleaningNativeAdapterReturnsEditableText; contextTestAction; contextTestTurn; TestEyraContextFreshEditRestoreSwitchAndReopen; TestEyraContextVersionConflictAndWriteFailureKeepOriginal; TestGroupLongResultCanBeRetrievedThroughActualMemberConversation; TestEyraContextRestoreIncludesMemorySetting; TestEyraContextMutationWaitsForRunningTask; TestEyraContextCleaningFailureAndCancellationPreserveOriginal
+// Regions: contextTestView; TestContextStatisticsRestoreWithoutReplayingRequests; TestEyraContextProjectReferencesDoNotLockFinishedWork; TestEyraContextCleaningUsesFreshRequestAndRejectsLateApply; TestEyraContextCleaningNativeAdapterReturnsEditableText; contextTestAction; contextTestTurn; TestEyraContextFreshEditRestoreSwitchAndReopen; TestEyraContextVersionConflictAndWriteFailureKeepOriginal; TestGroupLongResultCanBeRetrievedThroughActualMemberConversation; TestEyraContextRestoreIncludesMemorySetting; TestEyraContextMutationWaitsForRunningTask; TestEyraContextCleaningFailureAndCancellationPreserveOriginal; TestManualCompactPreservesPlanBlocksPumpRaceAndEnforcesShrinkAndPAC; TestManualCompactPACSealAndRecovery; TestManualCompactRejectsOversizedFirstToolBatch; TestManualCompactKeepsOversizedToolTail; checkManualCompactInputWindow
 // Impact: python -B scripts/code-atlas.py show Core/workspace_context_test.go
 // Rules: follow the linked map and nearest AGENTS; retain semantic/why comments.
 // </AI-CHAIN>
@@ -536,5 +536,592 @@ func TestEyraContextCleaningFailureAndCancellationPreserveOriginal(t *testing.T)
 				t.Fatal("original not preserved", clean.State, clean.Error)
 			}
 		})
+	}
+}
+
+func TestManualCompactPreservesPlanBlocksPumpRaceAndEnforcesShrinkAndPAC(t *testing.T) {
+	// A real compact request carries its source digest in the last user input.
+	// A tool-free request alone does not distinguish compaction from a pump turn.
+	compactSummary := func(req *http.Request) (CompactSummary, bool) {
+		var body struct {
+			Input []struct{ Content json.RawMessage }
+			Tools []json.RawMessage
+		}
+		var input string
+		var source struct {
+			Digest string `json:"source_digest"`
+		}
+		if json.NewDecoder(req.Body).Decode(&body) != nil || len(body.Tools) != 0 || len(body.Input) == 0 ||
+			json.Unmarshal(body.Input[len(body.Input)-1].Content, &input) != nil ||
+			json.Unmarshal([]byte(input), &source) != nil || source.Digest == "" {
+			return CompactSummary{}, false
+		}
+		return CompactSummary{
+			SourceDigest: source.Digest, Goals: []string{"Ship Wave 30 safely"},
+			Constraints: []string{}, Decisions: []string{}, Progress: []string{"step1"},
+			CriticalFacts: []string{"kept"}, OpenTasks: []string{"step2"},
+			NextSteps: []string{"continue"}, Uncertainties: []string{},
+		}, true
+	}
+	t.Run("preserves_plan_and_blocks_pump_dispatch_during_manual_compact", func(t *testing.T) {
+		entered, release := make(chan struct{}), make(chan struct{})
+		var compactOnce sync.Once
+		var nonCompactCalls int
+		var mu sync.Mutex
+		m, dir := matrixTestManager(t, func(rw http.ResponseWriter, req *http.Request) {
+			if summary, ok := compactSummary(req); ok {
+				compactOnce.Do(func() { close(entered) })
+				select {
+				case <-release:
+				case <-req.Context().Done():
+					return
+				}
+				fixtureAnswer(rw, "compact", string(rawJSON(summary)), nil)
+				return
+			}
+			mu.Lock()
+			nonCompactCalls++
+			mu.Unlock()
+			fixtureAnswer(rw, "turn", "unexpected concurrent turn", nil)
+		})
+		host, w := workspaceCompactHost(t, m.config, dir, HostOS, "")
+		var releaseOnce sync.Once
+		unblock := func() { releaseOnce.Do(func() { close(release) }) }
+		defer unblock()
+		contextTestAction(t, w, "new", map[string]any{"title": "manual-compact-race"})
+		// Seed archive with verbose conversation (>500 tokens) + active PlanState.
+		w.mu.Lock()
+		a, err := w.contextArchiveLocked()
+		w.mu.Unlock()
+		if err != nil {
+			t.Fatal(err)
+		}
+		longBody := strings.Repeat("detailed discussion about architecture and context preservation. ", 60)
+		if err := a.Append("message", Message{Role: RoleUser, Content: "Task: " + longBody}); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.Append("message", Message{Role: RoleAssistant, Content: "Analysis: " + longBody}); err != nil {
+			t.Fatal(err)
+		}
+		// Session recovery reconstructs the plan from persisted update_plan receipts.
+		engine := &PlanEngine{}
+		call := ToolCall{ID: "plan-wave30", Function: FunctionCall{Name: "update_plan", Arguments: string(rawJSON(samplePlanUpdate()))}}
+		reply := Message{Role: RoleAssistant, ResponseID: "wave30", ToolCalls: []ToolCall{call}}
+		if _, err := ExecutePlanTools(engine, reply, "wave30", func(turn ToolTurn) error {
+			return a.Append("tool_turn", turn)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if engine.State == nil || engine.State.ID == "" || engine.State.Status != "active" {
+			t.Fatalf("fixture failed to create an active plan: %+v", engine.State)
+		}
+
+		res, err := w.contextCall(context.Background(), rawJSON(map[string]any{"action": "compact"}))
+		if err != nil {
+			t.Fatalf("compact call failed: %v", err)
+		}
+		if res.(map[string]any)["started"] != true {
+			t.Fatalf("expected manual compact to start, got %+v", res)
+		}
+		select {
+		case <-entered:
+		case <-time.After(10 * time.Second):
+			t.Fatal("manual compact did not call model")
+		}
+		if v, err := host.freezeForUpdate(true); err != nil || v.(map[string]any)["idle"] != false {
+			t.Fatal("update took ownership while the checkpoint was in flight", v, err)
+		}
+		if _, err := w.contextCall(context.Background(), rawJSON(map[string]any{"action": "clean"})); err == nil {
+			t.Fatal("manual compaction overlapped context cleaning")
+		}
+		// A parked background wakeup keeps its request id across pump ticks.
+		wakeup := "non-user-concurrent-" + workspaceID()
+		w.mu.Lock()
+		_, dispatchErr := w.dispatchLocked(WorkspaceMatrix, wakeup, "background wakeup")
+		retired := workspaceMessage{ID: "manual-retired", From: "user", To: WorkspaceMatrix, State: "completed"}
+		w.retiredMessages = map[string]workspaceRetiredMessage{retired.ID: {Message: retired, TextHash: attachmentMessageHash("saved", nil)}}
+		prior, priorErr := w.enqueueAttachmentsLocked("user", WorkspaceMatrix, retired.ID, "saved", "queued", "", nil)
+		_, newErr := w.enqueueAttachmentsLocked("user", WorkspaceMatrix, "manual-fresh", "new", "queued", "", nil)
+		w.state.Messages = append(w.state.Messages, workspaceMessage{
+			ID:    wakeup,
+			From:  "system",
+			To:    WorkspaceMatrix,
+			Text:  "background wakeup during manual compact",
+			State: "queued",
+			At:    time.Now().UTC().Format(time.RFC3339Nano),
+		})
+		w.mu.Unlock()
+		if dispatchErr != errAgentFinishing || priorErr != nil || prior.State != "completed" {
+			t.Fatalf("dispatch=%v, previous receipt=%s err=%v", dispatchErr, prior.State, priorErr)
+		}
+		if rejection, ok := newErr.(*composerSendRejection); !ok || rejection.RequestID != "manual-fresh" || rejection.Code != "not_admitted" {
+			t.Fatalf("unexpected disposition for a new draft: %v", newErr)
+		}
+		time.Sleep(350 * time.Millisecond)
+		mu.Lock()
+		duringCalls := nonCompactCalls
+		mu.Unlock()
+		if duringCalls != 0 {
+			t.Fatalf("pump dispatched %d concurrent WorkspaceMatrix turns during manual compaction", duringCalls)
+		}
+		w.mu.Lock()
+		queued := false
+		for i, msg := range w.state.Messages {
+			if msg.ID == wakeup {
+				queued = msg.State == "queued"
+				w.state.Messages = append(w.state.Messages[:i], w.state.Messages[i+1:]...)
+				break
+			}
+		}
+		w.mu.Unlock()
+		if !queued {
+			t.Fatal("queued wakeup was consumed or failed during manual compaction")
+		}
+		unblock()
+
+		deadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(deadline) {
+			w.mu.Lock()
+			inFlight := w.manualCompactID != ""
+			w.mu.Unlock()
+			if !inFlight {
+				break
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		restored, err := a.read()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if restored.Checkpoint == nil {
+			t.Fatal("expected checkpoint to be committed after manual compaction")
+		}
+		if restored.Checkpoint.Plan == nil || string(rawJSON(restored.Checkpoint.Plan)) != string(rawJSON(engine.State)) {
+			t.Fatalf("manual compaction wiped active PlanState: %+v", restored.Checkpoint.Plan)
+		}
+		if v, err := host.freezeForUpdate(true); err != nil || v.(map[string]any)["idle"] != true {
+			t.Fatal("update still blocked after the checkpoint was committed", v, err)
+		}
+		if _, err := host.freezeForUpdate(false); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("skips_non_reducing_summary_and_protects_pac_chain", func(t *testing.T) {
+		answered := make(chan struct{}, 1)
+		m, dir := matrixTestManager(t, func(rw http.ResponseWriter, req *http.Request) {
+			bloated, ok := compactSummary(req)
+			if !ok {
+				t.Error("expected a compact request with a source digest")
+				http.Error(rw, "invalid compact request", http.StatusBadRequest)
+				return
+			}
+			bloated.Goals = []string{strings.Repeat("very verbose bloated summary text ", 80)}
+			fixtureAnswer(rw, "compact-bloat", string(rawJSON(bloated)), nil)
+			select {
+			case answered <- struct{}{}:
+			default:
+			}
+		})
+		w := modeWorkspace(t, m.config, dir, HostOS)
+		contextTestAction(t, w, "new", map[string]any{"title": "manual-compact-shrink-pac"})
+		w.mu.Lock()
+		a, err := w.contextArchiveLocked()
+		w.mu.Unlock()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := a.Append("message", Message{Role: RoleUser, Content: "hi"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.Append("message", Message{Role: RoleAssistant, Content: "hello"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.contextCall(context.Background(), rawJSON(map[string]any{"action": "compact"})); err != nil {
+			t.Fatal(err)
+		}
+		deadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(deadline) {
+			w.mu.Lock()
+			inFlight := w.manualCompactID != ""
+			w.mu.Unlock()
+			if !inFlight {
+				break
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		restored, err := a.read()
+		if err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-answered:
+		default:
+			t.Fatal("manual compaction skipped without exercising a non-reducing summary")
+		}
+		if restored.Checkpoint != nil {
+			t.Fatalf("non-reducing manual compaction should have been skipped, but committed checkpoint: %+v", restored.Checkpoint.Compression)
+		}
+		if restored.Compaction == nil || restored.Compaction.State != "skipped" || restored.Compaction.Code != "NOT_SMALLER" {
+			t.Fatalf("expected compaction state=skipped, got %+v", restored.Compaction)
+		}
+
+		// PAC chain protection: if archive has a PAC checkpoint (Packet != "") and memory service is off,
+		// manual compact must refuse instead of overwriting Packet with "".
+		if err := a.Append("checkpoint", &Checkpoint{First: 0, Covered: 1, Packet: "pac-seg-1", PacketText: "sealed summary"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.Append("message", Message{Role: RoleUser, Content: "more work"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.Append("message", Message{Role: RoleAssistant, Content: "done work"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.contextCall(context.Background(), rawJSON(map[string]any{"action": "compact"})); err == nil {
+			t.Fatal("expected manual compaction to reject overwriting PAC checkpoint when PAC memory is unavailable")
+		}
+		restoredAfter, err := a.read()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if restoredAfter.Checkpoint == nil || restoredAfter.Checkpoint.Packet != "pac-seg-1" {
+			t.Fatalf("PAC checkpoint was corrupted: %+v", restoredAfter.Checkpoint)
+		}
+	})
+}
+
+func TestManualCompactPACSealAndRecovery(t *testing.T) {
+	for _, scenario := range []string{"seal", "recover", "not_smaller", "structured_to_pac"} {
+		t.Run(scenario, func(t *testing.T) {
+			const task = "Check the draft and leave publication pending."
+			const marker = "MANUAL_PAC_ORIGINAL"
+			const decision = "DECISION_703_KEEP_DRAFT_PRIVATE"
+			const older = "先核对初稿，保留所有批注。"
+			const correction = "更正：只核对第二稿。\n不要代我发布。"
+			const oldReply = "COVERED_ASSISTANT_BODY_703"
+			bridge := scenario == "structured_to_pac"
+			reply := marker + strings.Repeat(" checked the draft in staging.", 160)
+			summary := "草稿已经核对，发布仍待用户确认。"
+			if bridge {
+				summary += decision
+			}
+			if scenario == "not_smaller" {
+				reply = marker
+				summary = strings.Repeat(summary, 180)
+			}
+			var mu sync.Mutex
+			calls := 0
+			m, dir := memoryTestManager(t, func(rw http.ResponseWriter, req *http.Request) {
+				var body struct {
+					Input, Tools []json.RawMessage
+					Instructions json.RawMessage
+				}
+				if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+					t.Error(err)
+				}
+				mu.Lock()
+				calls++
+				n := calls
+				mu.Unlock()
+				if n == 1 {
+					fixtureAnswer(rw, "work", reply, nil)
+					return
+				}
+				if scenario == "recover" || n != 2 || len(body.Tools) != 0 ||
+					!strings.Contains(string(rawJSON(body.Input)), marker) || len(body.Input) == 0 ||
+					!strings.Contains(string(body.Input[len(body.Input)-1]), "【工作上下文封存】") {
+					t.Error("unexpected model request during manual PAC compaction")
+				}
+				if bridge {
+					wire := string(body.Instructions) + string(rawJSON(body.Input))
+					if !strings.Contains(wire, decision) || strings.Contains(wire, oldReply) {
+						t.Error("PAC request must carry the previous decision without replaying covered messages")
+						fixtureAnswer(rw, "missing-decision", "缺少上次决策。", nil)
+						return
+					}
+				}
+				fixtureAnswer(rw, "seal", summary, nil)
+			})
+			w := modeWorkspace(t, m.config, dir, HostOS)
+			w.service = NewSettingsService(m.config)
+			t.Cleanup(w.service.Close)
+			defer w.Close()
+			contextTestAction(t, w, "new", map[string]any{"auto_memory": true})
+			first := 0
+			var exactPlan string
+			if bridge {
+				// Only the structured checkpoint contains the decision. Use the real
+				// migration path, then let the next foreground turn bind its own agent.
+				contextTestAction(t, w, "provider", map[string]any{"provider": legacyContextProvider(false)})
+				w.mu.Lock()
+				a, err := w.contextArchiveLocked()
+				w.mu.Unlock()
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, msg := range []Message{{Role: RoleUser, Content: older}, {Role: RoleAssistant, Content: oldReply}, {Role: RoleUser, Content: correction}} {
+					if err := a.Append("message", msg); err != nil {
+						t.Fatal(err)
+					}
+				}
+				engine := &PlanEngine{}
+				call := ToolCall{ID: "bridge-plan", Function: FunctionCall{Name: "update_plan", Arguments: string(rawJSON(samplePlanUpdate()))}}
+				_, err = ExecutePlanTools(engine, Message{Role: RoleAssistant, ToolCalls: []ToolCall{call}}, "bridge-turn",
+					func(turn ToolTurn) error { return a.Append("tool_turn", turn) })
+				if err != nil || engine.State == nil || engine.State.Status != "active" {
+					t.Fatal("could not seed active plan", err)
+				}
+				history, err := a.read()
+				if err != nil {
+					t.Fatal(err)
+				}
+				first = len(history.Messages)
+				exactPlan = string(rawJSON(engine.State))
+				old := &Checkpoint{Covered: first, Plan: ClonePlan(engine.State), LastUser: correction, RecentUsers: []string{older},
+					Summary: CompactSummary{Goals: []string{"Review the draft"}, Decisions: []string{decision}}}
+				if err := a.Append("checkpoint", old); err != nil {
+					t.Fatal(err)
+				}
+				contextTestAction(t, w, "provider", map[string]any{"provider": legacyContextProvider(true)})
+			}
+			contextTestTurn(t, w, task)
+			w.mu.Lock()
+			agent := w.state.Roles[WorkspaceMatrix]
+			w.mu.Unlock()
+			_, before := workspaceCompactArchive(t, w, agent)
+			if agent == "" || len(before.Messages)-first < 2 || !bridge && before.Checkpoint != nil {
+				t.Fatal("expected an uncompressed foreground turn")
+			}
+			if bridge && (before.Checkpoint == nil || before.Checkpoint.Covered != first ||
+				!strings.Contains(before.Checkpoint.Message().Content, decision) || strings.Contains(string(rawJSON(before.Messages)), decision) ||
+				string(rawJSON(before.Plan.State)) != exactPlan) {
+				t.Fatal("migration did not preserve a decision exclusive to the old summary and the active plan")
+			}
+			ctx := context.Background()
+			var prior string
+			if scenario == "recover" {
+				// Simulate a durable seal before the archive checkpoint was written.
+				var err error
+				prior, err = w.sealPAC(ctx, agent, before.Messages, 0, len(before.Messages), "工作上下文检查点", summary, "草稿")
+				if err != nil || prior == "" {
+					t.Fatal("could not seed the pending seal", err)
+				}
+			}
+			started := contextTestAction(t, w, "compact", nil)
+			if started["started"] != true {
+				t.Fatal("manual compaction did not start", started)
+			}
+			waitTrue(t, "manual PAC compaction did not finish", func() bool {
+				w.mu.Lock()
+				defer w.mu.Unlock()
+				return w.manualCompactID == ""
+			})
+			_, after := workspaceCompactArchive(t, w, agent)
+			snap, err := w.readPAC(ctx)
+			if err != nil || string(rawJSON(after.Messages)) != string(rawJSON(before.Messages)) {
+				t.Fatal("PAC unavailable or archive originals changed", err)
+			}
+			mu.Lock()
+			got := calls
+			mu.Unlock()
+			want := 2
+			if scenario == "recover" {
+				want = 1
+			}
+			state := after.Compaction
+			if got != want || state == nil || state.RequestID != started["compaction"].(*CompactionState).RequestID {
+				t.Fatalf("calls=%d want=%d compaction=%+v", got, want, state)
+			}
+			cp := after.Checkpoint
+			if scenario == "not_smaller" {
+				if cp != nil || len(snap.Packets) != 0 || state.State != "skipped" || state.Code != "NOT_SMALLER" {
+					t.Fatalf("non-reducing summary changed PAC: packets=%d state=%+v", len(snap.Packets), state)
+				}
+				return
+			}
+			if cp == nil || cp.First != first || cp.Covered != len(before.Messages) || cp.LastUser != task ||
+				cp.Compression == nil || cp.Compression.AfterTokens >= cp.Compression.BeforeTokens ||
+				state.State != "completed" || state.Packet != cp.Packet || cp.Packet == "" || cp.PacketText != summary ||
+				len(snap.Packets) != 1 || snap.Packets[0].ID != cp.Packet || snap.Packets[0].Content != summary ||
+				prior != "" && prior != cp.Packet {
+				t.Fatalf("manual PAC checkpoint disagrees with stored seal: packets=%d state=%+v", len(snap.Packets), state)
+			}
+			if bridge && (string(rawJSON(cp.Plan)) != exactPlan || len(cp.RecentUsers) != 2 ||
+				cp.RecentUsers[0] != older || cp.RecentUsers[1] != correction) {
+				t.Fatal("PAC checkpoint lost the exact plan or changed previous user instructions")
+			}
+			recovered, err := w.recoverPAC(ctx, agent, before.Messages, before.Checkpoint, before.Plan.State)
+			if err != nil || recovered == nil || recovered.Packet != cp.Packet || recovered.Covered != cp.Covered ||
+				recovered.First != first || recovered.LastUser != cp.LastUser || string(rawJSON(recovered.RecentUsers)) != string(rawJSON(cp.RecentUsers)) ||
+				string(rawJSON(recovered.Plan)) != string(rawJSON(cp.Plan)) {
+				t.Fatal("could not recover the seal from its original messages", err)
+			}
+		})
+	}
+}
+
+func TestManualCompactRejectsOversizedFirstToolBatch(t *testing.T) {
+	checkManualCompactInputWindow(t, false)
+}
+
+func TestManualCompactKeepsOversizedToolTail(t *testing.T) {
+	checkManualCompactInputWindow(t, true)
+}
+
+func checkManualCompactInputWindow(t *testing.T, withPrefix bool) {
+	t.Helper()
+	var mu sync.Mutex
+	var requests []string
+	m, dir := matrixTestManager(t, func(rw http.ResponseWriter, req *http.Request) {
+		var body struct{ Input []struct{ Content string } }
+		var input string
+		if json.NewDecoder(req.Body).Decode(&body) == nil && len(body.Input) > 0 {
+			input = body.Input[len(body.Input)-1].Content
+		}
+		mu.Lock()
+		requests = append(requests, input)
+		mu.Unlock()
+		var source struct {
+			Digest string `json:"source_digest"`
+		}
+		if json.Unmarshal([]byte(input), &source) != nil || source.Digest == "" {
+			http.Error(rw, "missing compact source", http.StatusBadRequest)
+			return
+		}
+		summary := CompactSummary{
+			SourceDigest: source.Digest, Goals: []string{"retain notes"},
+			Constraints: []string{}, Decisions: []string{}, Progress: []string{"notes reviewed"},
+			CriticalFacts: []string{}, OpenTasks: []string{}, NextSteps: []string{}, Uncertainties: []string{},
+		}
+		fixtureAnswer(rw, "compact-window", string(rawJSON(summary)), nil)
+	})
+	const window = 32768
+	s, err := Load(m.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.APIProfiles[0].ContextOverride = window
+	s.APIProfiles[0].CompactPreset = "window"
+	if err := s.Save(); err != nil {
+		t.Fatal(err)
+	}
+	w := modeWorkspace(t, m.config, dir, HostOS)
+	contextTestAction(t, w, "new", map[string]any{"title": "manual-compact-window"})
+	w.mu.Lock()
+	a, archiveErr := w.contextArchiveLocked()
+	_, settings, err := w.modelSettingsLocked(WorkspaceMatrix)
+	w.mu.Unlock()
+	if archiveErr != nil || err != nil {
+		t.Fatalf("archive=%v settings=%v", archiveErr, err)
+	}
+	budget := compactionSettings(settings).ContextBudget()
+	limit := budget.InputLimit()
+	if budget.Window != window || limit <= 0 {
+		t.Fatalf("unexpected summary budget: %+v", budget)
+	}
+
+	var prefix []Message
+	result := strings.Repeat("oversized result ", window/4)
+	if withPrefix {
+		prefix = []Message{
+			{Role: RoleUser, Content: "Review the notes."},
+			{Role: RoleAssistant, Content: strings.Repeat("Reviewed the migration notes. ", 320)},
+		}
+		// The plain messages fit, but escaping the transcript in the actual
+		// summary request pushes the final receipt over the input limit.
+		result = strings.Repeat(`"`, limit*9/10)
+	}
+	history := append(prefix,
+		Message{Role: RoleUser, Content: "Compare both tool results."},
+		Message{Role: RoleAssistant, ToolCalls: []ToolCall{
+			{ID: "window-a", Type: "function", Function: FunctionCall{Name: "toolbox", Arguments: "{}"}},
+			{ID: "window-b", Type: "function", Function: FunctionCall{Name: "toolbox", Arguments: "{}"}},
+		}},
+		Message{Role: RoleTool, ToolCallID: "window-b", Content: "second finished first"},
+		Message{Role: RoleTool, ToolCallID: "window-a", Content: result},
+	)
+	for _, msg := range history {
+		if err := a.Append("message", msg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before, err := a.read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before.Checkpoint != nil || len(before.Messages) != len(history) {
+		t.Fatal("unexpected initial archive")
+	}
+	// Measure locally. The cheaper incomplete parallel batch must never go
+	// to the model, even though all but its last receipt would fit.
+	measure := func(messages []Message) (int, string) {
+		t.Helper()
+		var cost int
+		var source string
+		_, _ = Compact(context.Background(), nil, messages, func(_ context.Context, input []Message) (Message, string, error) {
+			cost = EstimateMessages(input)
+			source = input[len(input)-1].Content
+			return Message{}, "", context.Canceled
+		})
+		if cost == 0 || source == "" {
+			t.Fatal("missing structured summary projection")
+		}
+		return cost, source
+	}
+	all := before.Messages
+	full, _ := measure(all)
+	partial, _ := measure(all[:len(all)-1])
+	if full <= limit || partial > limit || CompactWorkCut(all[:len(all)-1], 1, true) != len(prefix) {
+		t.Fatalf("invalid tool boundary fixture: full=%d partial=%d limit=%d", full, partial, limit)
+	}
+	var want string
+	if withPrefix {
+		if EstimateMessages(all) > limit {
+			t.Fatal("expected only the encoded summary to exceed the limit")
+		}
+		_, want = measure(all[:len(prefix)])
+	}
+	_, startErr := w.contextCall(context.Background(), rawJSON(map[string]any{"action": "compact"}))
+	if withPrefix && startErr != nil {
+		t.Fatal(startErr)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		w.mu.Lock()
+		busy := w.manualCompactID != ""
+		w.mu.Unlock()
+		if !busy {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("manual compaction did not finish")
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	after, err := a.read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(rawJSON(after.Messages)) != string(rawJSON(all)) || compactionPending(after.Compaction) {
+		t.Fatal("manual compaction changed originals or left a pending operation")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !withPrefix {
+		// Both immediate refusal and asynchronous termination are valid.
+		if len(requests) != 0 || after.Checkpoint != nil {
+			t.Fatalf("oversized first batch: calls=%d checkpoint=%t", len(requests), after.Checkpoint != nil)
+		}
+		return
+	}
+	if len(requests) != 1 || requests[0] != want {
+		t.Fatalf("expected exactly the complete prefix in one summary request, calls=%d", len(requests))
+	}
+	cp := after.Checkpoint
+	if cp == nil || cp.First != 0 || cp.Covered != len(prefix) || cp.LastUser != prefix[0].Content {
+		t.Fatal("checkpoint did not leave the entire tool turn uncovered")
+	}
+	if cp.Compression == nil || cp.Compression.BeforeTokens != compactSourceTokens(nil, all[:len(prefix)]) {
+		t.Fatal("compression accounting included the uncompressed tail")
 	}
 }

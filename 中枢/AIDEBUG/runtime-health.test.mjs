@@ -54,6 +54,8 @@ test('attributeErrorNode routes runtime errors to their owning topology nodes',(
  assert.equal(attributeErrorNode('ipc-error workspace:settings:TypeError').nodeId,'desktop.ipc');
  assert.equal(attributeErrorNode('重复序号内容冲突 补丁第 351 行').nodeId,'core.storage');
  assert.equal(attributeErrorNode('保存个人设置失败 version_conflict').nodeId,'settings.main');
+ assert.equal(attributeErrorNode('设置首帧准备超时','connection').nodeId,'settings.main');
+ assert.equal(attributeErrorNode('设置页面准备超时').nodeId,'settings.main');
 });
 
 test('inspectRuntimeLogs aggregates unread reports, failure dumps, revisions, host logs and hygiene leaks',t=>{
@@ -282,6 +284,29 @@ test('prompt resources check sections and role bindings without exposing user ov
  assert(!JSON.stringify(diagnosis).includes('private'));
  write(ref,'Nova\n## 职责\ncenter_unavailable');
  assert(inspectPromptResources(root,root).issues.some(v=>v.reason.includes('工具')));
+});
+test('diagnoseRuntimeHealth splits pre-build and post-build host error counts within the same detail cluster',t=>{
+ const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'aieyra-health-split-'));
+ t.after(()=>fs.rmSync(tmp,{recursive:true,force:true}));
+ const diagDir=path.join(tmp,'center','diagnostics','p1');
+ fs.mkdirSync(diagDir,{recursive:true});
+ const now=Date.now();
+ const builtAt=new Date(now-60000).toISOString();
+ fs.writeFileSync(path.join(tmp,'Aieyra OS.exe.build.json'),JSON.stringify({build:{built_at:builtAt}}));
+ fs.writeFileSync(path.join(diagDir,'os-dock.log'),[
+  JSON.stringify({phase:'ipc-error',detail:'growthRoom:cloud_unavailable',time:new Date(now-180000).toISOString()}),
+  JSON.stringify({phase:'ipc-error',detail:'growthRoom:cloud_unavailable',time:new Date(now-120000).toISOString()}),
+  JSON.stringify({phase:'ipc-error',detail:'growthRoom:cloud_unavailable',time:new Date(now-10000).toISOString()}),
+ ].join('\n')+'\n');
+ const diag=diagnoseRuntimeHealth({profileDir:tmp,projectRoot:tmp});
+ assert.equal(diag.priorHostErrors,2);
+ assert.equal(diag.logs.hostErrorCount-diag.priorHostErrors,1);
+ assert.equal(diag.incidents,1+diag.prompts.issues.length);
+ assert.equal(diag.byNode['desktop.ipc'].count,1);
+ const crit=diag.topAlerts.find(a=>a.severity==='critical'&&a.source==='os-dock.log');
+ const adv=diag.topAlerts.find(a=>a.severity==='advisory'&&a.source==='os-dock.log');
+ assert.equal(crit?.count,1);
+ assert.equal(adv?.count,2);
 });
 test('layout, operations, model and package errors are explained separately',async()=>{
  const {classifyNotice}=await import('../../核心/OS/Client/Desktop/ui/runtime-immune.mjs');

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -102,8 +103,8 @@ func executeEdit(ctx context.Context, root, rawArgs string, relocate func(string
 		}
 	}
 
-	rawBytes, readErr := os.ReadFile(abs)
-	if os.IsNotExist(readErr) {
+	info, statErr := os.Lstat(abs)
+	if os.IsNotExist(statErr) {
 		if args.OldString != "" || !args.Create {
 			return EditResult{
 				OK:   false,
@@ -129,11 +130,61 @@ func executeEdit(ctx context.Context, root, rawArgs string, relocate func(string
 			EndLine:      added,
 		}, []byte(newString), 0644, nil)
 	}
+	if statErr != nil {
+		return EditResult{OK: false, Path: abs, Error: &ErrorDetail{Code: "read_failed", Message: statErr.Error()}}
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return EditResult{
+			OK:   false,
+			Path: abs,
+			Error: &ErrorDetail{
+				Code:    "symlink_not_allowed",
+				Message: "不支持直接编辑符号链接，请改用目标真实文件路径",
+			},
+		}
+	}
+	if info.IsDir() {
+		return EditResult{
+			OK:   false,
+			Path: abs,
+			Error: &ErrorDetail{
+				Code:    "is_directory",
+				Message: "目标路径是目录，无法作为文件编辑",
+			},
+		}
+	}
+	if !info.Mode().IsRegular() {
+		return EditResult{
+			OK:   false,
+			Path: abs,
+			Error: &ErrorDetail{
+				Code:    "not_regular_file",
+				Message: "目标不是普通文件，无法编辑",
+			},
+		}
+	}
+	if info.Size() > MaxEditableFileSize {
+		return EditResult{OK: false, Path: abs, Error: &ErrorDetail{Code: "file_too_large", Message: "文件超过 8 MiB 编辑上限"}}
+	}
+	rawBytes, readErr := readBoundedRegularFile(abs, MaxEditableFileSize)
+	if errors.Is(readErr, errEditTooLarge) {
+		return EditResult{OK: false, Path: abs, Error: &ErrorDetail{Code: "file_too_large", Message: "文件超过 8 MiB 编辑上限"}}
+	}
+	if errors.Is(readErr, errEditNonRegular) {
+		return EditResult{OK: false, Path: abs, Error: &ErrorDetail{Code: "not_regular_file", Message: "目标不是普通文件，无法编辑"}}
+	}
 	if readErr != nil {
 		return EditResult{OK: false, Path: abs, Error: &ErrorDetail{Code: "read_failed", Message: readErr.Error()}}
 	}
-	if len(rawBytes) > MaxEditableFileSize {
-		return EditResult{OK: false, Path: abs, Error: &ErrorDetail{Code: "file_too_large", Message: "文件超过 8 MiB 编辑上限"}}
+	if isLikelyBinary(rawBytes) {
+		return EditResult{
+			OK:   false,
+			Path: abs,
+			Error: &ErrorDetail{
+				Code:    "binary_file",
+				Message: "检测到二进制文件，无法作为文本编辑",
+			},
+		}
 	}
 	baseHash := sha256.Sum256(rawBytes)
 	if args.OldString == "" {
@@ -174,9 +225,9 @@ func executeEdit(ctx context.Context, root, rawArgs string, relocate func(string
 		out = strings.ReplaceAll(updated, "\n", "\r\n")
 	}
 
-	mode := os.FileMode(0644)
-	if st, err := os.Stat(abs); err == nil {
-		mode = st.Mode().Perm()
+	mode := info.Mode().Perm()
+	if mode == 0 {
+		mode = 0644
 	}
 	removed := countLines(oldLF) * count
 	added := countLines(newLF) * count
@@ -559,8 +610,12 @@ func stageEdit(ctx context.Context, path string, data []byte, mode os.FileMode, 
 		// Publish the complete file without overwriting one created by another process.
 		return checked, os.Link(tmpName, path)
 	}
+	st, statErr := os.Lstat(path)
+	if statErr != nil || st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular() {
+		return checked, errEditConflict
+	}
 	if len(expectedSHA256) > 0 {
-		current, readErr := os.ReadFile(path)
+		current, readErr := readBoundedRegularFile(path, MaxEditableFileSize)
 		if readErr != nil {
 			return checked, fmt.Errorf("%w: %v", errEditConflict, readErr)
 		}
@@ -570,4 +625,35 @@ func stageEdit(ctx context.Context, path string, data []byte, mode os.FileMode, 
 		}
 	}
 	return checked, os.Rename(tmpName, path)
+}
+
+var (
+	errEditTooLarge   = errors.New("file exceeds editable size limit")
+	errEditNonRegular = errors.New("path is not a regular file")
+)
+
+func readBoundedRegularFile(path string, maxBytes int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, errEditNonRegular
+	}
+	if fi.Size() > maxBytes {
+		return nil, errEditTooLarge
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, errEditTooLarge
+	}
+	return data, nil
 }

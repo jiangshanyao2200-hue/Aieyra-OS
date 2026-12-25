@@ -134,26 +134,31 @@ handlers['config:bootstrap'] = () => {
 
 /** 保存。返回落盘后的实际内容与提示词状态，供界面回填确认。 */
 handlers['config:save'] = (payload) => {
-  if (payload?.expected_version && payload.expected_version !== require('./system-settings.cjs').version(configFile)) return {ok:false,code:'version_conflict',errors:['配置已变化，请重新载入后保存']};
-  let settings = { ...(payload && payload.settings) };
-  const current = cfg.load(configFile).settings;
-  settings.official_account=current.official_account;
-  settings.user_connections=current.user_connections;
-  settings.user_connection_drafts=current.user_connection_drafts;
-  settings.aieyra_key_drafts=current.aieyra_key_drafts;
-  try { settings = providers.prepare(current, settings); }
-  catch (err) { return {ok:false,errors:[err.message]}; }
-  delete settings.__resolvedPromptDir;
-
-  // 允许移除最后一把 Key 并保存空配置；请求与测试连接仍严格要求 Key。
-  const errs = spec.validate(settings, {requireKey:false});
-  if (errs.length) {
-    return { ok: false, errors: errs };
+  const expectedVersion = typeof payload?.expected_version === 'string' && payload.expected_version.trim()
+    ? payload.expected_version
+    : '';
+  if (!expectedVersion) {
+    return { ok: false, code: 'version_conflict', errors: ['配置版本缺失，请重新载入后保存'] };
   }
-  settings.api_key_history = cfg.rememberKey(settings, settings.api_key);
-
   try {
-    const res = cfg.save(configFile, settings, payload?.expected_version);
+    const res = cfg.update(configFile, expectedVersion, (current) => {
+      let settings = { ...(payload && payload.settings) };
+      settings.official_account = current.official_account;
+      settings.user_connections = current.user_connections;
+      settings.user_connection_drafts = current.user_connection_drafts;
+      settings.aieyra_key_drafts = current.aieyra_key_drafts;
+      try { settings = providers.prepare(current, settings); }
+      catch (err) { throw Object.assign(Error(err.message), { validationErrors: [err.message] }); }
+      delete settings.__resolvedPromptDir;
+
+      // 允许移除最后一把 Key 并保存空配置；请求与测试连接仍严格要求 Key。
+      const errs = spec.validate(settings, { requireKey: false });
+      if (errs.length) {
+        throw Object.assign(Error(errs[0]), { validationErrors: errs });
+      }
+      settings.api_key_history = cfg.rememberKey(settings, settings.api_key);
+      return settings;
+    });
     onWrite(res.mtime);
     const prompt = cfg.promptStatus(res.settings.prompt_dir);
     const viewSettings=providers.decorate({...res.settings,__matrix_model:payload?.settings?.__matrix_model});
@@ -168,6 +173,9 @@ handlers['config:save'] = (payload) => {
       warnings: spec.warnings(res.settings),
     };
   } catch (err) {
+    if (Array.isArray(err?.validationErrors)) {
+      return { ok: false, errors: err.validationErrors };
+    }
     return { ok: false, code: err.code, errors: [err.message] };
   }
 };

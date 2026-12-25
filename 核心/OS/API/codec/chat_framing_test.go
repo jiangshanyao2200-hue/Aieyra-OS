@@ -119,3 +119,61 @@ func TestChatMultilineSSEPreservesPayloadAndRequiresTerminal(t *testing.T) {
 		})
 	}
 }
+
+func TestChatToolsPreservesThoughtSignatureAcrossNullDeltaAndDeferredReasoningSig(t *testing.T) {
+	t.Run("tool_extra_content_null_preserves_thought_signature", func(t *testing.T) {
+		stream := strings.Join([]string{
+			`data: {"id":"gem_chat_1","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","extra_content":{"google":{"thought_signature":"sig_abc_123"}},"function":{"name":"read_file","arguments":"{\"path\":"}}]},"finish_reason":null}]}`,
+			`data: {"id":"gem_chat_1","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"extra_content":null,"function":{"arguments":"\"a.go\"}"}}]},"finish_reason":"tool_calls"}]}`,
+			`data: [DONE]`,
+		}, "\n\n") + "\n\n"
+		var resp *Message
+		if err := ReadChatTools(strings.NewReader(stream), func(e Event) error {
+			if e.Kind == EventResponse {
+				resp = e.Message
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("ReadChatTools failed: %v", err)
+		}
+		if resp == nil || len(resp.ToolCalls) != 1 {
+			t.Fatalf("unexpected resp: %+v", resp)
+		}
+		if !strings.Contains(string(resp.ToolCalls[0].ExtraContent), "sig_abc_123") {
+			t.Fatalf("thought_signature was overwritten by trailing extra_content:null: got %q", string(resp.ToolCalls[0].ExtraContent))
+		}
+	})
+
+	t.Run("reasoning_details_deferred_signature_allowed_and_conflict_rejected", func(t *testing.T) {
+		okStream := strings.Join([]string{
+			`data: {"id":"or_1","choices":[{"index":0,"delta":{"reasoning_details":[{"index":0,"type":"reasoning.text","text":"先分析","signature":null}]},"finish_reason":null}]}`,
+			`data: {"id":"or_1","choices":[{"index":0,"delta":{"reasoning_details":[{"index":0,"type":"reasoning.text","text":"再总结","signature":""}]},"finish_reason":null}]}`,
+			`data: {"id":"or_1","choices":[{"index":0,"delta":{"reasoning_details":[{"index":0,"type":"reasoning.text","text":"","signature":"ErUB123"}]},"finish_reason":null}]}`,
+			`data: {"id":"or_1","choices":[{"index":0,"delta":{"reasoning_details":[{"index":0,"type":"reasoning.text","text":"","signature":null}],"content":"完成"},"finish_reason":"stop"}]}`,
+			`data: [DONE]`,
+		}, "\n\n") + "\n\n"
+		var resp *Message
+		if err := ReadChatTools(strings.NewReader(okStream), func(e Event) error {
+			if e.Kind == EventResponse {
+				resp = e.Message
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("expected deferred signature to succeed, got err=%v", err)
+		}
+		var rd []map[string]any
+		if resp == nil || json.Unmarshal(resp.ReasoningDetails, &rd) != nil || len(rd) != 1 || StringValue(rd[0]["signature"]) != "ErUB123" {
+			t.Fatalf("expected preserved signature ErUB123, got resp=%+v rd=%v", resp, rd)
+		}
+
+		// Counterexample: conflicting non-empty signatures must still be rejected.
+		badStream := strings.Join([]string{
+			`data: {"id":"or_2","choices":[{"index":0,"delta":{"reasoning_details":[{"index":0,"type":"reasoning.text","text":"a","signature":"sig_a"}]},"finish_reason":null}]}`,
+			`data: {"id":"or_2","choices":[{"index":0,"delta":{"reasoning_details":[{"index":0,"type":"reasoning.text","text":"b","signature":"sig_b"}]},"finish_reason":"stop"}]}`,
+			`data: [DONE]`,
+		}, "\n\n") + "\n\n"
+		if err := ReadChatTools(strings.NewReader(badStream), func(Event) error { return nil }); err == nil || !strings.Contains(err.Error(), "推理块身份发生变化") {
+			t.Fatalf("expected conflicting signatures to fail, got err=%v", err)
+		}
+	})
+}

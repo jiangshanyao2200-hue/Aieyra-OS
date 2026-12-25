@@ -204,11 +204,14 @@ export function createBoard(env){
     run(flush)();return result;
   }
   function chatInset(){
-    return artist.chat?Math.min(artist.chat.offsetWidth+32,Math.max(0,viewport.clientWidth-244)):0;
+    return artist.canvasArea().shift;
   }
-  function locate(ref,{withSource=false}={}){
+  function locate(ref,{withSource=false,reveal=false}={}){
     const p=resolveReference(scene,ref);
     if(!p){tell('该作品已移出画布，原引用仍在记录里');return;}
+    // Only a deliberate jump may fold chat to reveal the work on narrow
+    // screens. A late receipt or an agent action must never take focus.
+    if(reveal&&artist.chat&&!artist.canvasArea().shift)artist.collapse();
     const f=getGroup(scene,p.containerId);
     if(f)f.open=true;
     scene.selected=[p.placementId];mark();redraw();
@@ -217,7 +220,7 @@ export function createBoard(env){
       const aim={x:p.x+yielded.x+size.width*lens.scale(p)/2,y:p.y+yielded.y+size.pictureHeight*lens.scale(p)/2};
       const {x,y,scale}=camera.state,px=x+aim.x*scale,py=y+aim.y*scale;
       const halfWidth=size.width*lens.scale(p)*scale/2,halfHeight=size.height*lens.scale(p)*scale/2;
-      const left=chatInset()+16,right=viewport.clientWidth-16;
+      const area=artist.canvasArea(),left=area.left+16,right=area.right-16;
       const bottom=viewport.clientHeight-Math.max(64,(root.querySelector('.ws-nav')?.offsetHeight||0)+28);
       const pair=withSource&&copyFrame(scene,p,lens,{width:right-left,height:bottom-16,scale});
       if(pair){
@@ -400,8 +403,8 @@ export function createBoard(env){
       box.right=Math.max(box.right,x+size.width);
       box.bottom=Math.max(box.bottom,y+size.height);
     }
-    const inset=chatInset();
-    const target=frameBounds(box,{left:24+inset,top:36,width:env.bounds.width-48-inset,height:env.bounds.height-98},{min:.25,max:1});
+    const area=artist.canvasArea();
+    const target=frameBounds(box,{left:24+area.left,top:36,width:area.width-48,height:env.bounds.height-98},{min:.25,max:1});
     center({x:0,y:0},{scale:target.scale,anchor:target});
   }
   function locateArtist(){

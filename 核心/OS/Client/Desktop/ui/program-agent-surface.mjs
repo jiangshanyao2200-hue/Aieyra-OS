@@ -85,7 +85,7 @@ const check=r=>{if(r?.ok===false)throw Object.assign(Error(r.error||'操作未�
 // displaying or detaching this surface must not rebind their history/tasks.
 // Closing presentation releases subscriptions/readers, not persistent Agent data.
 export function setupProgramAgentSurface(api,{navigation,profile=()=>({}),epoch=()=>'',sessionFocus=null,canvasEditing=false,programs=[],onError=()=>{}},doc=document){
- const sessions=new Map(),contacts=new Map(),panels=new Map(),unboundLayerChoices=new Map();let store=null,stopStore=null,selected=null,revision=0,closed=false,paused=false,timer=0,loading=false,pending=false,signature='',expanded=false,hover=false,inputHeight=72,editRevision=0,menu=false,lastError='';
+ const sessions=new Map(),contacts=new Map(),panels=new Map(),unboundLayerChoices=new Map();let store=null,stopStore=null,selected=null,revision=0,closed=false,paused=false,timer=0,loadingRevision=-1,pending=false,signature='',expanded=false,hover=false,inputHeight=72,editRevision=0,menu=false,lastError='';
  let layer=new ChatLayerState(false),layerScope='',preferenceVersion=0,dragOrigin=null,foldGeometry=null;const preferences=chatLayerPreferences(api.chatLayerPreference);
  let settingsBounds='',historyOpen=false,portrait=null,paintedAvatar='',avatarRevision=0;
  const directPrograms=new Set(programs);
@@ -97,6 +97,7 @@ export function setupProgramAgentSurface(api,{navigation,profile=()=>({}),epoch=
  const call=async p=>{
   const value=await api.conversation(p);
   if(p.action==='send'&&value?.ok===false)throw Object.assign(Error(value.error||'消息未发送'),{send_rejection:value.delivery!=='unknown'});
+  if(p.action==='draft_shared_save'&&value?.conflict)return value;
   const result=check(value);
   if(p.action==='program'||p.action==='program_open'){
    // Core maps some pages to an existing specialist (contacts and servers).
@@ -125,10 +126,10 @@ export function setupProgramAgentSurface(api,{navigation,profile=()=>({}),epoch=
  let contactsFocus=sessionFocus;
  const conversationPage=()=>current()==='contacts'&&['group','growth'].includes(contactsFocus?.kind);
  const active=()=>!conversationPage()&&selected?.program===current()&&contacts.has(current());
- const publish=()=>doc.dispatchEvent(new CustomEvent('aieyra:program-agent',{detail:active()?{program:selected.program,contact:selected.contact,session:selected.session,snapshot:selected.snapshot,configured:selected.configured}:null}));
+ const publish=()=>doc.dispatchEvent(new CustomEvent('aieyra:program-agent',{detail:active()?{program:selected.program,project_id:selected.room?.project_id,contact:selected.contact,session:selected.session,snapshot:selected.snapshot,configured:selected.configured}:null}));
  function record(id){
   if(sessions.has(id))return sessions.get(id);
-  const r={id,error:'',draft:'',attachments:[],context:null,outbox:[],owner:'',sending:'',ready:false,refToken:'',refSequence:0,presentation:new ConversationPresentation()};
+  const r={id,error:'',draft:'',attachments:[],context:null,outbox:[],confirmed:new Set(),owner:'',sending:'',ready:false,refToken:'',refSequence:0,presentation:new ConversationPresentation()};
   r.decisions=createDecisionSession({humanReply:p=>call({...p,action:'human_reply',id}),askReply:()=>Promise.reject(Error('程序会话不接受首页问题'))},{check,onError,onReply:refresh,
    getEditor:()=>r.editor||{value:r.draft,pastes:'',selection:[r.draft.length,r.draft.length,'none']},
    setEditor:(value,active)=>{r.editor=active?value:null;editRevision++;},readText:()=>r.editor?.value||'',
@@ -136,7 +137,10 @@ export function setupProgramAgentSurface(api,{navigation,profile=()=>({}),epoch=
    // Do not auto-expand Sera / program chat on passive polling; only explicit user clicks open the chat layer.
    openChat:()=>{},openInput:()=>{},
    onFrame:value=>{r.decision=value;},focusInput:()=>{},focusLater:()=>{}});
-  r.persistence=createSharedDraftPersistence(p=>call({action:'draft_shared_save',id,...p}),{onError:e=>onError(e.message)});sessions.set(id,r);return r;
+  r.persistence=createSharedDraftPersistence(p=>call({action:'draft_shared_save',id,...p}),{
+   onReview:()=>{if(!closed&&!paused&&selected?.session?.id===id)paint();},
+   onError:e=>{if(!e.conflict)onError(e.message);}
+  });sessions.set(id,r);return r;
  }
  function matchesEditor(r,entry){
   return r.draft===entry.text&&JSON.stringify(r.attachments)===JSON.stringify(entry.attachments||[])&&JSON.stringify(canvasEditing?r.context:null)===JSON.stringify(entry.context||null);
@@ -153,9 +157,17 @@ export function setupProgramAgentSurface(api,{navigation,profile=()=>({}),epoch=
  }
  function acknowledge(r,entry){
   if(!r.outbox.includes(entry))return;
+  r.confirmed.add(entry.request_id);
   r.outbox=r.outbox.filter(e=>e!==entry);
   if(r.owner===entry.request_id){if(matchesEditor(r,entry)){r.draft='';r.attachments=[];if(canvasEditing)r.context=null;if(selected?.session?.id===r.id)editRevision++;}r.owner='';}
   if(r.errorRequest===entry.request_id){r.error='';r.errorRequest='';}
+ }
+ // Keep the receipt until its removal has also reached the shared draft.
+ // Otherwise a late read during conflict resolution can revive a delivered send.
+ async function saveConfirmed(r){
+  const ids=[...r.confirmed];
+  save(r);await r.persistence.flush();
+  for(const id of ids)r.confirmed.delete(id);
  }
  function selectedEntry(r,id){return r.outbox.find(e=>e.session_id===r.id&&e.request_id===id);}
  async function initialize(r){
@@ -229,7 +241,10 @@ export function setupProgramAgentSurface(api,{navigation,profile=()=>({}),epoch=
  }
  doc.addEventListener('code-project-change',switchProject);
  async function refresh(){
-  clearTimeout(timer);timer=0;if(closed||paused||!active()||doc.hidden)return;if(loading){pending=true;return;}loading=true;
+  clearTimeout(timer);timer=0;if(closed||paused||!active()||doc.hidden)return;
+  // A slow read can outlive its project. Only serialize refreshes within the same navigation.
+  if(loadingRevision===revision){pending=true;return;}
+  loadingRevision=revision;pending=false;
   const own=revision,program=selected.program;
   try{
    if(program==='workspace'&&!canvasId())return;
@@ -259,14 +274,14 @@ export function setupProgramAgentSurface(api,{navigation,profile=()=>({}),epoch=
      const ids=new Set((snap.messages||[]).filter(m=>m.from==='user').flatMap(m=>[m.request_id,m.id]));
      const peerIds=new Set((r.partner?.snap.messages||[]).filter(m=>m.from==='user').map(m=>m.id));
      const confirmed=r.outbox.filter(e=>e.session_id===r.id&&(e.partner?.route==='single'||ids.has(e.request_id))&&(!e.partner?.peer||e.partner.peer===r.partner?.agent.id&&peerIds.has(e.request_id)));
-     if(confirmed.length){for(const entry of confirmed)acknowledge(r,entry);save(r);await r.persistence.flush();await references(r);if(closed||paused||own!==revision)return;}
+     if(confirmed.length){for(const entry of confirmed)acknowledge(r,entry);await saveConfirmed(r);await references(r);if(closed||paused||own!==revision)return;}
     }
     r.snapshot=snap;selected.snapshot=snap;selected.session=snap.agent;
     r.decisions.update({core_epoch:snap.core_epoch,session_id:r.id,roles:[{...snap.agent,human_requests:snap.human_requests||[]}]});
    }else selected.snapshot=null;
    selected.error='';lastError='';publish();paint();
   }catch(e){if(!closed&&own===revision){selected.error=e.message;if(lastError!==e.message){lastError=e.message;onError(e.message);}paint();}}
-  finally{loading=false;if(!closed&&!paused&&active()){timer=setTimeout(refresh,pending?0:busy(selected.session?.state)||isWorking(selected.partner?.agent)?300:2000);pending=false;}}
+  finally{if(loadingRevision===own){loadingRevision=-1;if(!closed&&!paused&&active()&&own===revision){timer=setTimeout(refresh,pending?0:busy(selected.session?.state)||isWorking(selected.partner?.agent)?300:2000);pending=false;}}}
  }
  function rememberProgram(binding,page){
   const contact={...binding.contact,program_session:binding.session};
@@ -342,7 +357,7 @@ export function setupProgramAgentSurface(api,{navigation,profile=()=>({}),epoch=
   // A group owns its own composer inside the retained Contacts page. Keep
   // ownership of the native slot while hiding the program entry and mother.
   if(!closed&&!paused&&conversationPage()&&api.foldedSurface){
-   if(signature!=='conversation'){signature='conversation';doc.body.dataset.programPage='';void api.foldedSurface({visible:false,takesPresence:true}).then(check).catch(e=>{signature='';onError(e.message);});}return true;
+   if(signature!=='conversation'){signature='conversation';doc.body.dataset.programPage='';const own=revision;void api.foldedSurface({visible:false,takesPresence:true}).then(check).catch(e=>{if(closed||paused||own!==revision)return;signature='';onError(e.message);});}return true;
   }
   if(closed||paused||!active()||!api.foldedSurface)return false;
   const c=selected.contact,s=selected.session,snap=selected.snapshot,r=s&&sessions.get(s.id),configured=selected.configured,drawing=c.program_activity?.active===true,primaryWorking=busy(s?.state)||drawing,working=primaryWorking||isWorking(selected.partner?.agent),state=drawing&&!busy(s?.state)?'running':s?.state||'idle';
@@ -421,6 +436,10 @@ export function setupProgramAgentSurface(api,{navigation,profile=()=>({}),epoch=
   Object.assign(value.content,{project_id:selected.room?.project_id,partners:controls,generation:s?.generation,compact_rows:compactRows,compact_live:compactLive,compact_tools:working?compactTools:[],mini_position:miniPosition,content_extra:placement.contentExtra,content_rise:placement.contentRise,preview_height:placement.previewHeight,canvas_editing:canvasEditing&&selected.program==='workspace'&&!!selected.room?.project_id});
   value.content.recoverableSends=(r?.outbox||[]).filter(e=>e.session_id===r.id&&e.request_id!==r.sending).map(e=>({id:e.request_id,...(partnerRouteNotice(e)?{retryable:false}:{}),label:(e.text.trim()||e.attachments?.[0]?.name||e.context?.references?.[0]?.title||'消息').slice(0,64)}));
   value.content.sendBusy=!!r?.sending;
+  const review=r?.persistence.review;
+  if(review&&value.visible&&expanded&&ready&&configured&&!historyOpen&&!r.decisions.active){
+   value.content.draftConflict={...review.view,busy:!!(r.resolving||r.attaching||r.sending)};
+  }else if(r?.resolving)r.resolving.cancelled=true;
   if(value.visible&&!working&&!layer.full&&!historyOpen){
    portrait={content:{program:selected.program,task_id:value.content.task_id,core_epoch:scope},dpr:doc.defaultView.devicePixelRatio};
   }
@@ -429,7 +448,7 @@ export function setupProgramAgentSurface(api,{navigation,profile=()=>({}),epoch=
   const toolDigest=compactTools.map(a=>[a.member,a.member_name,a.brief,a.updated_at,a.finished_at,a.started_at,a.ts,a.command_ok,a.state]);
   const msgDigest=surfaceMessagesDigest(messages);
   const docDigest=surfaceDocumentsDigest(snap?.documents);
-  const key=JSON.stringify([value.visible,bounds,value.content.background_bounds,historyOpen,value.content.history_session,layer.transition,layer.closing,selected.program,value.content.task_id,scope,configured,presenceIdentity.name,presenceIdentity.ring,avatarRevision,profileDigest,value.content.layout,expanded,value.content.partners,msgDigest,docDigest,input,working,ready,value.content.composerError,value.content.draft,value.content.decision?.key,value.content.pending_decisions,value.content.sent,editRevision,value.content.attachments.length,value.content.context,value.content.attachmentPending,inputHeight,innerHeight,geometry.avatarSize,value.content.label,phase,activeReceipt?.id,recent,visualState,s?.generation,activityKey,compactRows.length,compactLive.length,toolDigest,toolLineHeight,miniPosition,placement.contentExtra,placement.contentRise,placement.previewHeight,value.content.recoverableSends,value.content.sendBusy]);
+  const key=JSON.stringify([value.visible,bounds,value.content.background_bounds,historyOpen,value.content.history_session,layer.transition,layer.closing,selected.program,value.content.task_id,scope,configured,presenceIdentity.name,presenceIdentity.ring,avatarRevision,profileDigest,value.content.layout,expanded,value.content.partners,msgDigest,docDigest,input,working,ready,value.content.composerError,value.content.draft,value.content.decision?.key,value.content.pending_decisions,value.content.sent,editRevision,value.content.attachments.length,value.content.context,value.content.attachmentPending,inputHeight,innerHeight,geometry.avatarSize,value.content.label,phase,activeReceipt?.id,recent,visualState,s?.generation,activityKey,compactRows.length,compactLive.length,toolDigest,toolLineHeight,miniPosition,placement.contentExtra,placement.contentRise,placement.previewHeight,value.content.recoverableSends,value.content.sendBusy,value.content.draftConflict?.id,value.content.draftConflict?.busy]);
   if(key===signature)return true;signature=key;if(r)r.sent=false;
   // A bounded wake-up signal. The map itself reads receipts from Core,
   // never from the chat transcript or the model's unconfirmed arguments.
@@ -448,16 +467,56 @@ export function setupProgramAgentSurface(api,{navigation,profile=()=>({}),epoch=
    }
   }
   settingsClearance(selected.program==='center'?value.visible&&expanded:value.visible&&!layer.full,bounds);
-  void api.foldedSurface(value).then(check).catch(e=>{signature='';onError(e.message);});return true;
+  const own=revision;
+  void api.foldedSurface(value).then(check).catch(e=>{if(closed||paused||own!==revision)return;signature='';onError(e.message);});return true;
  }
  async function addAttachments(r,method,args){
-  r.attaching=true;paint();try{const value=check(await api.conversationAttachment({id:r.id,method,args}));addFiles(r,value.attachments||[]);await references(r,value.receipts||[value.receipt].filter(Boolean));}finally{r.attaching=false;paint();}
+  const own=revision;
+  r.attaching=true;paint();try{const value=check(await api.conversationAttachment({id:r.id,method,args}));if(closed||paused||own!==revision||selected?.session?.id!==r.id)return;addFiles(r,value.attachments||[]);await references(r,value.receipts||[value.receipt].filter(Boolean));}finally{r.attaching=false;paint();}
  }
  function addFiles(r,files){
   const next=[...r.attachments];for(const a of files)if(!next.some(v=>v.sha256===a.sha256))next.push(a);
   const attachments=validateAttachments(next);if(attachments.length!==r.attachments.length)r.owner='';r.attachments=attachments;save(r);
  }
+ async function resolveDraft(r,p,own){
+  const review=r.persistence.review;
+  if(!review||review.view.blocked||r.resolving||typeof p.text!=='string'||p.text.length>160)return;
+  let request;try{request=JSON.parse(p.text);}catch{return;}
+  if(request?.id!==review.view.id||!['local','saved'].includes(request.choice))return;
+  const operation={cancelled:false};
+  const current=()=>!operation.cancelled&&!closed&&!paused&&!doc.hidden&&!surfaceCovered(doc)&&active()&&expanded&&!historyOpen&&revision===own&&
+   selected?.configured&&selected.session?.id===r.id&&r.ready&&!r.decisions.active&&!r.sending&&!r.attaching&&
+   r.persistence.review===review&&editRevision===p.edit_revision&&
+   (selected.snapshot?.core_epoch||epoch())+':program:'+revision===p.core_epoch&&
+   (!r.scope?.project_id||r.scope.project_id===p.project_id&&canvasId()===p.project_id);
+  if(!current())return;
+  r.resolving=operation;paint();
+  try{
+   const latest=await call({action:'draft_shared_load',id:r.id});
+   if(!current())return;
+   if(latest.revision!==review.revision){
+    r.persistence.refreshReview(review,latest);
+    r.error='另一窗口又修改了草稿，请重新核对。';return;
+   }
+   const local=request.choice==='local',draft=local?review.local:latest.draft;
+   // Use the selected input, but never replace a newer outbox or attach an
+   // unrelated receipt to a local rewrite that happens to have the same text.
+   const merged=local?{...draft,outbox:(latest.draft.outbox||[]).map(e=>e.session_id===r.id?
+    {...e,preserve_draft:e.preserve_draft!==false||r.owner!==e.request_id}:e)}:draft;
+   const restored={id:r.id};loadDraft(restored,merged);
+   if(!r.persistence.adopt(latest))return;
+   Object.assign(r,restored);editRevision++;r.error='';r.errorRequest='';
+   const delivered=r.outbox.filter(e=>e.session_id===r.id&&r.confirmed.has(e.request_id));
+   for(const entry of delivered)acknowledge(r,entry);
+   if(local||delivered.length)await saveConfirmed(r);
+   await references(r);
+  }finally{
+   r.resolving=null;
+   if(!closed&&!paused&&own===revision&&selected?.session?.id===r.id)paint();
+  }
+ }
  async function send(r,inline){
+  if(r.resolving||r.persistence.conflicted)throw Error('请先核对两份草稿，再发送消息。');
   if(!r.ready||r.sending||r.attaching)throw Error('输入或发送仍在处理中，当前草稿已保留，请稍后发送。');
   // Project access is granted from the conversation, never by interacting
   // with a node of the read-only background or parsing model output.
@@ -465,9 +524,11 @@ export function setupProgramAgentSurface(api,{navigation,profile=()=>({}),epoch=
    const commands={'/关联项目':'attach','/允许正文':'allow_content','/仅看结构':'restrict_content','/取消关联':'detach','/刷新地图':'scan'};
    const value=r.draft.trim(),action=Object.hasOwn(commands,value)&&commands[value];
    if(action){
+    const own=revision,projectId=r.scope.project_id;
     r.attaching=true;paint();
     try{
-     const result=await api.codeMap({id:r.scope.project_id,action});
+     const result=await api.codeMap({id:projectId,action});
+     if(closed||paused||own!==revision||canvasId()!==projectId)return;
      if(result?.cancelled)return;
      if(result?.ok===false)throw Error(result.error?.message||result.error||'项目授权未完成');
      if(r.draft.trim()===value){r.draft='';r.owner='';save(r);}
@@ -496,7 +557,7 @@ export function setupProgramAgentSurface(api,{navigation,profile=()=>({}),epoch=
    await r.persistence.flush();dispatched=true;
    const sendScope=r.scope?.project_id?{project_id:r.scope.project_id}:{};
    await dispatchPartners(entry,()=>call({action:'send',id:r.id,request_id:entry.request_id,message:entry.text,attachments:entry.attachments||[],context:entry.context||null,...sendScope}));
-   accepted=true;acknowledge(r,entry);r.sent=true;save(r);await r.persistence.flush();await references(r);await store?.refresh();if(selected?.session?.id===r.id)await refresh();
+   accepted=true;acknowledge(r,entry);r.sent=true;await saveConfirmed(r);await references(r);await store?.refresh();if(selected?.session?.id===r.id)await refresh();
   }catch(e){
    if(accepted)r.error='消息已接收，更新本地状态时遇到问题：'+e.message;
    else if(!r.outbox.includes(entry))return; // A concurrent snapshot already confirmed admission.
@@ -520,14 +581,27 @@ export function setupProgramAgentSurface(api,{navigation,profile=()=>({}),epoch=
   }finally{r.sending='';paint();}
  }
  const stopActions=api.onFoldedAction?.(async p=>{
-  if(p.action==='files'){const r=sessions.get(p.task_id);if(r){try{const value=JSON.parse(p.text);addFiles(r,value.attachments);await references(r,value.receipts||[]);paint();}catch(e){onError(e.message);}}return;}
-  if(!active())return;const c=selected,s=c.session,r=s&&sessions.get(s.id),scope=(c.snapshot?.core_epoch||epoch())+':program:'+revision;
+  if(closed||paused)return;
+  if(!active())return;const own=revision,c=selected,s=c.session,r=s&&sessions.get(s.id),scope=(c.snapshot?.core_epoch||epoch())+':program:'+revision;
   // Opening a panel is local UI. Its first frame can carry the home epoch
   // while the program snapshot arrives; retain the click for this navigation.
   // Drafts and execution still require the exact current conversation epoch.
-  const local=['board_hint','history','hover','toggle','home','close','escape','layout','menu','layer_settled','move'].includes(p.action);
+  const local=['board_hint','history','hover','toggle','home','close','layout','menu','layer_settled','move'].includes(p.action);
   if(local){if(![s?.id,c.contact.id].includes(p.task_id)||!String(p.core_epoch||'').endsWith(':program:'+revision))return;}
   else if(p.task_id!==(s?.id||c.contact.id)||p.core_epoch!==scope)return;
+  if(p.project_id!==undefined&&c.room?.project_id&&p.project_id!==c.room.project_id)return;
+  if(['stop','escape','compact'].includes(p.action)){
+   if(doc.hidden||!s||!Number.isSafeInteger(p.generation)||p.generation<=0||p.generation!==s.generation)return;
+   if(c.program==='workspace'&&(!p.project_id||p.project_id!==c.room?.project_id||p.project_id!==canvasId()))return;
+  }
+  if(p.action==='draft_resolve'){
+   if(r)try{await resolveDraft(r,p,own);}catch(e){if(!closed&&!paused&&own===revision)onError(e.message);}
+   return;
+  }
+  if(p.action==='files'){
+   if(r){try{const value=JSON.parse(p.text);addFiles(r,value.attachments);await references(r,value.receipts||[]);if(!closed&&!paused&&own===revision)paint();}catch(e){if(!closed&&own===revision)onError(e.message);}}
+   return;
+  }
   try{
    if(p.action==='board_hint'&&c.program==='center'){
     const hint=JSON.parse(p.text||'null');
@@ -574,16 +648,29 @@ export function setupProgramAgentSurface(api,{navigation,profile=()=>({}),epoch=
    else if(r&&c.configured){
     if(p.action==='resend'){const value=JSON.parse(p.text);if(typeof value.request_id!=='string'||!value.request_id)throw Error('编辑消息格式无效');if(!r.ready||r.attaching||r.sending)throw Error('输入仍在准备，编辑内容已保留。');await send(r,value);}
     if((p.action==='input'||p.action==='send')&&r.decisions.active){editRevision=p.edit_revision||0;r.editor={...r.editor,value:p.text||''};r.decisions.input();if(p.action==='send')await r.decisions.submit();}
-    else if(p.action==='input'||p.action==='send'){editRevision=p.edit_revision||0;r.error='';const text=p.text||'';if(r.draft!==text||p.action==='input')r.owner='';r.draft=text;expanded=true;save(r);if(p.action==='send')await send(r);}
+    else if(p.action==='input'||p.action==='send'){
+     editRevision=p.edit_revision||0;r.error='';const text=p.text||'';
+     const changed=r.draft!==text||p.action==='input';
+     if(changed)r.owner='';
+     r.draft=text;expanded=true;
+     if(changed||!r.persistence.conflicted)save(r);
+     if(p.action==='send'&&(r.resolving||r.persistence.conflicted))r.error='请先核对两份草稿，再发送消息。';
+     else if(p.action==='send')await send(r);
+    }
     else if(p.action==='reference_reveal'&&canvasEditing&&r.scope?.project_id){
      const ref=JSON.parse(p.text||'null');
      if(ref?.projectId===r.scope.project_id&&canvasId()===ref.projectId)revealCanvas(ref);
     }
     else if(p.action==='canvas_references'&&canvasEditing&&r.scope?.project_id){r.error='';const context=JSON.parse(p.text||'null');if(JSON.stringify(r.context)!==JSON.stringify(context))r.owner='';r.context=context;save(r);await r.persistence.flush();}
-    else if(p.action==='stop'){const stopScope=r.scope?.project_id?{project_id:r.scope.project_id}:{};await call({action:'cancel',id:r.id,generation:s.generation,...stopScope});await refresh();}
+    else if(p.action==='stop'){
+     const stopScope=r.scope?.project_id?{project_id:r.scope.project_id}:{};
+     await call({action:'cancel',id:r.id,generation:p.generation,...stopScope});await refresh();
+    }
     else if(p.action==='attachment'||p.action==='attachment_media')await addAttachments(r,'chooseAttachments',{kind:p.action==='attachment_media'?'media':'file'});
     else if(p.action==='attachment_remove'){if(r.attachments.some(a=>a.sha256===p.text))r.owner='';r.attachments=r.attachments.filter(a=>a.sha256!==p.text);save(r);await references(r);}
-    else if(p.action==='compact'){await call({action:'compact',id:r.id,generation:s.generation,request_id:crypto.randomUUID(),reason:'用户整理程序上下文'});await refresh();}
+    else if(p.action==='compact'){
+     await call({action:'compact',id:r.id,generation:p.generation,...(r.scope?.project_id?{project_id:r.scope.project_id}:{}),request_id:crypto.randomUUID(),reason:'用户整理程序上下文'});await refresh();
+    }
    }
    paint();
   }catch(e){onError(e.message);}
@@ -643,11 +730,11 @@ export function setupProgramAgentSurface(api,{navigation,profile=()=>({}),epoch=
   movePortrait(p);
  };
  const movePortrait=p=>{
-  const bounds=chatLayerBounds(foldGeometry);
+  const bounds=chatLayerBounds(foldGeometry),own=revision;
   settingsClearance(true,bounds);
   void api.foldedSurface({visible:true,takesPresence:true,movePortrait:true,bounds,content:p.content}).then(check).then(result=>{
-   if(!result.moved&&portrait===p)changed();
-  }).catch(e=>onError(e.message));
+   if(!closed&&!paused&&own===revision&&!result.moved&&portrait===p)changed();
+  }).catch(e=>{if(!closed&&!paused&&own===revision)onError(e.message);});
  };
  const onModelChanged=()=>{if(!closed&&!paused&&active()){void store?.refresh?.();void refresh();}};
  doc.addEventListener('aieyra:model-changed',onModelChanged);

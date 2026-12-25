@@ -11,9 +11,13 @@
 const fs=require('node:fs'),path=require('node:path');
 const {createProfileStore}=require('./profile.cjs');
 const {createAppearanceStore}=require('../src/os-appearance.cjs');
+// Share one fs.watchFile poller per config directory across all window surfaces.
+const sharedWatchers=new Map();
+
 function createWindowTheme(config){
+ const dir=path.dirname(config),key=path.resolve(dir);
  const profile=createProfileStore(config),appearance=createAppearanceStore(config);
- const files=['companion-profile.json','os-appearance.json'].map(name=>path.join(path.dirname(config),name));
+ const files=['companion-profile.json','os-appearance.json'].map(name=>path.join(dir,name));
  let stamp='',cached=null;
  function read(){
   const next=files.map(file=>{try{const s=fs.statSync(file);return s.mtimeMs+':'+s.size;}catch{return 'missing';}}).join('|');
@@ -25,7 +29,28 @@ function createWindowTheme(config){
   }
   return cached;
  }
- function watch(changed){const listener=()=>changed(read());for(const file of files)fs.watchFile(file,{interval:500,persistent:false},listener);return ()=>{for(const file of files)fs.unwatchFile(file,listener);};}
+ function watch(changed){
+  let entry=sharedWatchers.get(key);
+  if(!entry){
+   const listeners=new Set();
+   const onChange=()=>{for(const fn of [...listeners])try{fn();}catch{}};
+   for(const file of files)fs.watchFile(file,{interval:500,persistent:false},onChange);
+   entry={files,listeners,onChange};
+   sharedWatchers.set(key,entry);
+  }
+  const notify=()=>changed(read());
+  entry.listeners.add(notify);
+  let active=true;
+  return ()=>{
+   if(!active)return;
+   active=false;
+   entry.listeners.delete(notify);
+   if(entry.listeners.size===0&&sharedWatchers.get(key)===entry){
+    sharedWatchers.delete(key);
+    for(const file of entry.files)fs.unwatchFile(file,entry.onChange);
+   }
+  };
+ }
  return {read,watch};
 }
 module.exports={createWindowTheme};

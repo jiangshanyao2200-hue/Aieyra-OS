@@ -98,7 +98,7 @@ export function channelPresence(seat,channel,now){
     if(['disconnected','closed'].includes(session))return {source,at:at||seat.presence.at,state:'offline'};
     if(session==='expired'){
       const explicit=seat.presence.state;
-      if(['idle','waiting_user','paused'].includes(explicit))return seat.presence;
+      if(['idle','waiting_user','paused'].includes(explicit)||explicit==='deferred'&&seat.presence.expected_until)return seat.presence;
       return {source,at:at||r.observed_at||seat.presence.at,state:'expired'};
     }
     return seat.presence;
@@ -157,6 +157,8 @@ export function linkStatus(agent = {}, reachable = true, now = Date.now(), lifec
     if(r.session_state==='expired'){
       if(['idle','paused'].includes(state))return {state,at,tone:'quiet'};
       if(state==='waiting_user')return linkRuntime(state,at);
+      if(state==='deferred'&&stationStatusDetail({...agent,state},{now}).awaitingReport)
+        return {state,at,tone:'quiet'};
       return {state:'expired',at:at||r.observed_at,tone:'quiet'};
     }
     if(['expired','deferred','paused','offline','idle'].includes(state))return {state,at,tone:state==='offline'?'dim':'quiet'};
@@ -234,7 +236,16 @@ export function stationStatusDetail(actor={}, {
   const checkpoint=timestamp(actor.checkpoint_updated??actor.checkpoint?.updated??runtime.task_activity?.at);
   const newer=Number.isFinite(checkpoint)&&(!Number.isFinite(reportedAt)||checkpoint>reportedAt);
   const until=timestamp(actor.expected_until??presence.expected_until??report.expected_until);
-  const declared=reportedAt<=now&&until>now&&until-reportedAt<=14400000&&!newer;
+  // An expired transport can carry a pending inbox turn, but never borrow
+  // an ETA from an older work report. Public rosters omit the private report.
+  const deferredTurn=state==='deferred'&&isOnDemand&&mode!=='realtime'&&
+    actor.lifecycle?.state!=='offline'&&!actor.other_assignment&&
+    (actor.runtime?runtime.runtime_reported_at!=null&&presence.source==='station_channel'&&presence.state==='deferred'&&
+      timestamp(presence.expected_until)===until&&runtime.last_reported_state==='running'&&
+      workAt===reportedAt&&timestamp(report.expected_until)===until:
+      actor.reported_at!=null&&actor.expected_until!=null);
+  const declared=reportedAt>0&&reportedAt<=now&&until>now&&until-reportedAt<=14400000&&!newer&&
+    (session!=='expired'||deferredTurn);
   const bound=actor.station_binding?.native_session_id;
   const mismatch=invalidBinding(actor)||
     (bound&&runtime.native_session_id&&bound!==runtime.native_session_id)||
@@ -271,23 +282,26 @@ export function stationStatusDetail(actor={}, {
   }
   const explicit=session==='closed'||actor.disconnect_reason==='explicit';
   const limited=(actor.inbound||actor.link_test?.inbound)==='degraded';
-  const contactText={connected:limited?'实时收信受限':'联络正常',expired:'联络过期',revoked:'已撤权',lost:'暂时失联',
+  const awaitingReport=contactKind==='expired'&&session==='expired'&&executionKind==='expected_window';
+  const contactText={connected:limited?'实时收信受限':'联络正常',expired:awaitingReport?'当前未连接':'联络过期',revoked:'已撤权',lost:'暂时失联',
     binding_invalid:'绑定已失效',disconnected:explicit?'主动断开':'连接已断开'}[contactKind]||'联络未知';
+  const expectedClock=executionKind==='expected_window'?new Date(until).toTimeString().slice(0,5):'';
   const executionText={working:'工作中',waiting:'等待确认',paused:'已暂停',finished:'已收工',idle:'待命',
     idle_with_task:'待命中',error:'异常',revoked:'已撤权',offline:'已离线',repurposed:'窗口另用中',
-    expected_window:declared?'预计 '+new Date(until).toTimeString().slice(0,5)+' 前回报（当前执行未知）':''}[executionKind]||'当前执行未知';
+    expected_window:expectedClock?'预计 '+expectedClock+' 前回报（当前执行未知）':''}[executionKind]||'当前执行未知';
   const taskText=hasActiveTask?'原单在办':'', busy=executionKind==='working';
   const isExpiredWithActiveTask=contactKind==='expired'&&hasActiveTask;
   const isRealFinish=executionKind==='finished';
   const facts=[isOnDemand?'按需收信':limited?'':channelText];
+  if(awaitingReport)facts.push('待回报');
   if(contactKind==='connected'?limited:contactKind!=='unknown')facts.push(contactText);
   if(contactKind==='connected'&&state==='deferred'&&executionKind==='unknown')facts.push('待回报');
   if(hasActiveTask&&!busy)facts.push(contactKind==='revoked'?'原单待交接':contactKind==='disconnected'?'原单未交回':taskText);
   if(!['revoked','disconnected','binding_invalid'].includes(contactKind))facts.push(executionText);
   const field={binding_invalid:'lost',lost:'lost',revoked:'revoked',disconnected:'offline'}[contactKind]||
     ({working:'working',waiting:'waiting',paused:'paused',error:'error',finished:'idle',idle:'idle',idle_with_task:'idle'}[executionKind])||
-    (contactKind==='expired'?'expired':contactKind==='unknown'&&(!state||state==='unknown')?'unknown':'deferred');
-  return {channelText,isOnDemand,contactKind,contactText,executionKind,executionText,
+    (contactKind==='expired'&&!awaitingReport?'expired':contactKind==='unknown'&&(!state||state==='unknown')?'unknown':'deferred');
+  return {channelText,isOnDemand,contactKind,contactText,executionKind,executionText,awaitingReport,expectedClock,
     hasActiveTask:Boolean(hasActiveTask),activeTaskTitle:text(activeTaskTitle),taskText,
     isRealFinish,isExpiredWithActiveTask,busy,field,facts:facts.filter(Boolean),summaryLine:facts.filter(Boolean).join(' · ')};
 }

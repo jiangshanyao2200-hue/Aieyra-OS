@@ -59,7 +59,7 @@ export class WorkTranscript {
    let row=this.seen.get(id);
    if(!row){row={id:'brief:'+id,kind:'brief',text:value};this.seen.set(id,row);this.rows.push(row);changed=true;}
    if(row.text!==value||row.state!==(brief.state||''))changed=true;
-   if(brief.tool && JSON.stringify(row.operation)!==JSON.stringify(brief)){row.operation={...brief};changed=true;}
+   if(brief.tool){const opSig=JSON.stringify(brief);if(row.opSig!==opSig){row.opSig=opSig;row.operation={...brief};changed=true;}}
    row.text=value;row.state=brief.state||'';
   };
   // A short tool can finish between polls. Its receipt precedes the next
@@ -181,7 +181,9 @@ export class ConversationPresentation {
 
 export function createWorkTranscript(root,{onReading,wholeLines=false}={}){
  const doc=root.ownerDocument,win=doc.defaultView,model=new WorkTranscript(),nodes=new Map(),parts=new WeakMap();
+ const now=()=>win?.performance?.now?.()??performance.now();
  let scope=null,closed=false,following=true,userUntil=0,frame=0,active=null,suspended=false,sized=false,anchor=null,projection=null,lastValue=null,scrollTarget=null;
+ const cancelFrame=()=>{if(frame){win.cancelAnimationFrame(frame);frame=0;}};
  root.classList.add('work-transcript');root.setAttribute('tabindex','0');root.setAttribute('aria-label','工作过程');
  const bottom=()=>Math.max(0,root.scrollHeight-root.clientHeight);
  // ResizeObserver supplies size after layout. Streaming must not force a new
@@ -258,15 +260,15 @@ export function createWorkTranscript(root,{onReading,wholeLines=false}={}){
   scrollTarget=null;
   if(e.type==='wheel'){
    if(e.ctrlKey||!e.deltaY||Math.abs(e.deltaX)>Math.abs(e.deltaY))return;
-   userUntil=performance.now()+800;if(e.deltaY<0&&following){following=false;settle();announce();}return;
+   userUntil=now()+800;if(e.deltaY<0&&following){following=false;settle();announce();}return;
   }
   if(e.type==='keydown'&&!['PageUp','PageDown','Home','End','ArrowUp','ArrowDown',' '].includes(e.key))return;
-  userUntil=performance.now()+800;if(e.type==='keydown'&&['PageUp','Home','ArrowUp'].includes(e.key)){following=false;settle();announce();}
+  userUntil=now()+800;if(e.type==='keydown'&&['PageUp','Home','ArrowUp'].includes(e.key)){following=false;settle();announce();}
  };
  const scrolled=()=>{
   if(!visible())return;
   if(scrollTarget!==null&&Math.abs(root.scrollTop-scrollTarget)<1){scrollTarget=null;return;}
-  if(performance.now()<userUntil){following=bottom()-root.scrollTop<=4;announce();}
+  if(now()<userUntil){following=bottom()-root.scrollTop<=4;announce();}
  };
  for(const name of ['wheel','pointerdown','touchstart','keydown'])root.addEventListener(name,input,{passive:true});root.addEventListener('scroll',scrolled,{passive:true});
  const flushThought=part=>{
@@ -288,11 +290,11 @@ export function createWorkTranscript(root,{onReading,wholeLines=false}={}){
    const part=nodes.get(entry.target.dataset.workId);
    if(part?.thought?.attached&&part.visible!==part.text){pendingThought=part;scheduleRestore();break;}
   }
-  // Text blocks are observed too: following runs after their layout, rather
-  // than forcing layout inside the typewriter's DOM write callback.
-  restore();
+  // Text blocks are observed too: coalesce scroll/clipPath updates to the next
+  // animation frame so wholeLines clipPath writes never loop inside RO delivery.
+  scheduleRestore();
  });resize.observe(root);
- function clear(){pendingThought=null;settle();for(const n of nodes.values()){n.thought?.detach();resize.unobserve(n.node);disposeThemeTree(n.node);n.node.remove();}nodes.clear();following=true;anchor=null;projection=null;scrollTarget=null;userUntil=0;if(wholeLines)root.style.clipPath=originalClip;}
+ function clear(){cancelFrame();pendingThought=null;settle();for(const n of nodes.values()){n.thought?.detach();resize.unobserve(n.node);disposeThemeTree(n.node);n.node.remove();}nodes.clear();following=true;anchor=null;projection=null;scrollTarget=null;userUntil=0;if(wholeLines)root.style.clipPath=originalClip;}
  const view={
   update(value){
    if(closed||value.journal&&value.journal.key!==value.key)return;
@@ -361,8 +363,8 @@ export function createWorkTranscript(root,{onReading,wholeLines=false}={}){
   snapshot(){return projection||model.snapshot();},
   get reading(){return read();},
   restoreReading(value){if(!value)return;following=value.following!==false;anchor=value.anchor||null;settle();restore();},
-  visibility(value){if(value===false){if(!suspended){remember();settle();for(const part of nodes.values())if(part.thought){part.thought.detach();part.thought=null;part.text=null;part.visible='';}suspended=true;}}else if(suspended){suspended=false;if(lastValue)view.update(lastValue);restore();}},
+  visibility(value){if(value===false){if(!suspended){remember();cancelFrame();settle();for(const part of nodes.values())if(part.thought){part.thought.detach();part.thought=null;part.text=null;part.visible='';}suspended=true;}}else if(suspended){suspended=false;if(lastValue)view.update(lastValue);restore();}},
   suspend(){remember();settle();restore();},
-  close(){if(closed)return;closed=true;clear();win.cancelAnimationFrame(frame);resize.disconnect();for(const name of ['wheel','pointerdown','touchstart','keydown'])root.removeEventListener(name,input);root.removeEventListener('scroll',scrolled);root.classList.remove('work-transcript');root.removeAttribute('tabindex');root.removeAttribute('aria-label');},
+  close(){if(closed)return;closed=true;lastValue=null;clear();resize.disconnect();for(const name of ['wheel','pointerdown','touchstart','keydown'])root.removeEventListener(name,input);root.removeEventListener('scroll',scrolled);root.classList.remove('work-transcript');root.removeAttribute('tabindex');root.removeAttribute('aria-label');},
  };return view;
 }

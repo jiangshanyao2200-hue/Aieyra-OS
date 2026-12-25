@@ -233,12 +233,16 @@ def gpu_sample(request, job, engines):
         win32api.CloseHandle(handle)
 
 
-def progress_deadline(start, now, stall_limit, command, mode):
-    # Only a completed check calls this. The dedicated center idle audit
-    # deliberately spends 60 s in each of two states. It must still report
-    # a completed check every 90 s, like every other replay.
+def progress_deadline(start, now, stall_limit, command, mode, completed_id=None):
+    # Exclude only the mandated idle samples from the total active budget.
+    # A completed check is still required every 90 seconds.
     fixed = 120 if (mode == "idle" and command.get("op") == "replay"
                     and command.get("scene") == "center" and not command.get("fault")) else 0
+    if (completed_id in ("studio.recovery", "studio.rest") and command.get("op") == "replay"
+            and command.get("scene") == "studio" and not command.get("fault")):
+        # Keep the same fixed minute through the final receipt. Reverting to
+        # the active cap on studio.rest would expire it before reply-1.json.
+        fixed = 60
     return min(start + 240 + fixed, now + stall_limit)
 
 
@@ -269,9 +273,18 @@ def operate(box, output, proc, desktop, job, steps, capture_scope):
                 raise TimeoutError(file.name + detail)
             if replay and now >= next_poll:
                 next_poll = now + .25
-                if (box / f"progress-{replay}-{completed + 1}.json").is_file():
+                marker = box / f"progress-{replay}-{completed + 1}.json"
+                if marker.is_file():
+                    completed_id = None
+                    if command.get("scene") == "studio":
+                        try:
+                            row = json.loads(marker.read_text(encoding="utf-8"))
+                            if isinstance(row, dict):
+                                completed_id = row.get("id")
+                        except (OSError, ValueError):
+                            pass  # An unreadable marker cannot grant the idle allowance.
                     completed += 1
-                    deadline = progress_deadline(start, now, timeout, command, os.environ.get('AIEYRA_AIDEBUG_CENTER'))
+                    deadline = progress_deadline(start, now, timeout, command, os.environ.get('AIEYRA_AIDEBUG_CENTER'), completed_id)
             counters = box / "gpu.json"
             if replay and counters.is_file():
                 try:

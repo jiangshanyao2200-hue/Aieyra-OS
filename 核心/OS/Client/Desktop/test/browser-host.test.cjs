@@ -189,3 +189,49 @@ test('receipt browser projection reads only the actual tab and retires late navi
  const current=host.projection('default-tab');finish();const frame=await current;
  assert.equal(frame.available,true);assert.equal(frame.tab_id,'default-tab');assert.equal(frame.identity,'default:2');assert.equal(captures,2);
 });
+
+test('suspend resets resumedMessages, surface tiles and rect so reused request IDs and next lifetime stay isolated',async t=>{
+ const {host,groups,runtime}=fixture(t);t.after(()=>host.close());
+ const resumed=[];runtime.resume=async owner=>resumed.push(owner);
+ await host.user('owner',{action:'open'});
+ const bounds={x:0,y:44,width:640,height:456};
+ host.surface({visible:true,bounds,select_group:'work',group_ids:['default','work']});
+ await host.userMessage('owner',async()=>({ok:true}),'req-shared');
+ await host.userMessage('owner',async()=>({ok:true}),'req-shared');
+ assert.deepEqual(resumed,['owner'],'same lifetime deduplicates identical request_id');
+
+ host.suspend();
+ assert.equal(host.status().selected,'');
+ assert.equal(host.status().shown,false);
+ assert.equal(host.status().artifact_group_id,'');
+
+ // New lifetime after suspend must not inherit prior resumedMessages or surfaceGroups/rect.
+ await host.user('owner',{action:'open'});
+ await host.userMessage('owner',async()=>({ok:true}),'req-shared');
+ assert.deepEqual(resumed,['owner','owner'],'new lifetime after suspend must allow resuming the same request_id');
+ assert.equal(groups[0].container.visible,false);
+});
+
+test('surface clears shown when collapsed window yields empty rect so workSurface projection is not suppressed',async t=>{
+ const {host,groups,win}=fixture(t);t.after(()=>host.close());
+ await host.user('owner',{action:'open'});
+ const source=new EventEmitter(),parent=new win.contentView.constructor();
+ parent.setBounds({x:0,y:48,width:800,height:600});
+ Object.assign(source,{view:parent,owner:win,host:null,webContents:{getZoomFactor:()=>1},isVisible:()=>true,isDestroyed:()=>false});
+ host.workSurface({visible:true,bounds:{x:100,y:20,width:400,height:400},tab_id:'default-tab'},source);
+ assert.equal(groups[0].inWork,true);
+
+ // Collapse main window to 0x0: surface() clamps rect to null and must NOT leave shown=true.
+ win.getContentSize=()=>[0,0];
+ const collapsed=host.surface({visible:true,bounds:{x:0,y:44,width:640,height:456}});
+ assert.equal(collapsed.shown,false);
+ assert.equal(groups[0].onSurface,false);
+ assert.equal(groups[0].inWork,true,'collapsed main surface must not suppress active work projection');
+
+ // Counterexample: when window has positive space, surface() shows normally and takes precedence.
+ win.getContentSize=()=>[640,500];
+ const visible=host.surface({visible:true,bounds:{x:0,y:44,width:640,height:456},select_group:'default'});
+ assert.equal(visible.shown,true);
+ assert.equal(groups[0].onSurface,true);
+ assert.equal(groups[0].inWork,false);
+});

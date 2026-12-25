@@ -12,7 +12,7 @@ const {test}=require('node:test'),assert=require('node:assert/strict'),vm=requir
 const source=fs.readFileSync(path.join(__dirname,'../../../Program/official/browser/ui/browser-panels.js'),'utf8');
 function harness(write=async()=>{}){
  const nodes=new Map(),commands=[],copies=[],timers=new Map();let sequence=0;
- const node=tag=>({tag,hidden:false,disabled:false,dataset:{},addEventListener(){},contains(){return false;},focus(){},children:[],attrs:{},style:{setProperty(){}},classList:{add(){},remove(){},toggle(){}},
+ const node=tag=>({tag,hidden:false,disabled:false,isConnected:true,dataset:{},addEventListener(){},contains(){return false;},focus(){},children:[],attrs:{},style:{setProperty(){}},classList:{_set:new Set(),add(c){this._set.add(c);},remove(c){this._set.delete(c);},contains(c){return this._set.has(c);},toggle(c,f){if(f===undefined){if(this._set.has(c))this._set.delete(c);else this._set.add(c);}else if(f)this._set.add(c);else this._set.delete(c);}},
   append(...children){for(const child of children){child.parentElement=this;this.children.push(child);}},
   prepend(child){child.parentElement=this;this.children.unshift(child);},
   replaceChildren(...children){for(const child of this.children)child.parentElement=null;this.children=[];this.append(...children);},
@@ -27,7 +27,7 @@ function harness(write=async()=>{}){
  const context={document:{documentElement:node(),getElementById:get,createElement:node,createElementNS:(_ns,tag)=>node(tag),body:node()},window:{addEventListener(){}},navigator:{clipboard:{async writeText(text){copies.push(text);await write(text);}}},setTimeout:fn=>{timers.set(++sequence,fn);return sequence;},clearTimeout:id=>timers.delete(id)};
  context.URL=URL;vm.createContext(context);vm.runInContext(source,context);
  const ui=context.createBrowserPanels({command:a=>commands.push(a),openFind(){},layout(){}});
- return {ui,get,copyButton(){if(!ui.active)get('browser-menu').onclick();return get('panel-content').children.find(row=>row.id==='browser-copy-access');},commands,copies,expire(){const pending=[...timers.values()];timers.clear();for(const fn of pending)fn();}};
+ return {ui,get,context,copyButton(){if(!ui.active)get('browser-menu').onclick();return get('panel-content').children.find(row=>row.id==='browser-copy-access');},commands,copies,expire(){const pending=[...timers.values()];timers.clear();for(const fn of pending)fn();}};
 }
 const grant={enabled:true,token:'fixture-only',base_url:'http://127.0.0.1:12345',expires_at:'later',scope:{tabs:[{active:true,tab_id:'tab-1'}]},actions:['snapshot']};
 test('the orbit menu keeps its tab controls on repeated status and activates or closes the requested tab',()=>{
@@ -113,4 +113,47 @@ test('network result labels follow the active profile, clear on errors and never
  }
  view({proxyTest:null});assert.equal(result(),undefined);
  assert.deepEqual(h.commands,[]);
+});
+
+test('passwords panel tolerates malformed origin strings without crashing paint',()=>{
+ const h=harness();
+ h.ui.update({profile:'default',passwords:{available:true,origins:['not-a-valid-url','https://valid.test:8443']}});
+ assert.doesNotThrow(()=>h.ui.open('passwords'));
+ const hosts=h.get('panel-content').children.map(row=>row.children[0].textContent);
+ assert.deepEqual(hosts,['not-a-valid-url','valid.test:8443']);
+});
+
+test('mergedTitlebar close with focusIcon calls focusIcon instead of stranding focus on document.body',()=>{
+ const h=harness();
+ let iconFocused=0;
+ h.context.window.aieyraBrowserTitlebar={focusIcon(){iconFocused++;}};
+ h.context.document.body.classList.add('navigation-folded');
+ h.context.document.activeElement=h.context.document.body;
+ h.ui.update({mergedTitlebar:true});
+ h.ui.open('menu');
+ h.ui.close({focusIcon:true,restore:true});
+ assert.equal(iconFocused,1,'closing panel in mergedTitlebar when returnFocus is document.body must invoke focusIcon()');
+});
+
+test('closing a panel restores only a reachable merged navigation trigger',()=>{
+ const h=harness(),menu=h.get('browser-menu');
+ let icons=0,buttons=0,folded=false;
+ h.context.window.aieyraBrowserTitlebar={focusIcon(){icons++;}};
+ menu.focus=()=>buttons++;
+ menu.closest=selector=>folded&&selector.includes('[inert]')?{}:null;
+ h.ui.update({mergedTitlebar:true});
+ h.ui.open('menu');h.ui.close({focusIcon:true});
+ assert.deepEqual([buttons,icons],[1,0]);
+ h.ui.open('menu');folded=true;h.ui.close({focusIcon:true});
+ assert.deepEqual([buttons,icons],[1,1]);
+ h.ui.open('menu');h.ui.close({focusIcon:true,restore:false});
+ assert.deepEqual([buttons,icons],[1,1]);
+});
+
+test('a damaged origins list cannot interrupt the panel or create invalid deletion targets',()=>{
+ const h=harness();
+ h.ui.update({passwords:{available:true,origins:{bad:true}}});
+ assert.doesNotThrow(()=>h.ui.open('passwords'));
+ h.ui.update({passwords:{available:true,origins:[null,42,{},' ','https://site.test:8443']}});
+ assert.deepEqual(h.get('panel-content').children.map(r=>r.children[0].textContent),['site.test:8443']);
 });

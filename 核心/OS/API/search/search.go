@@ -177,17 +177,30 @@ func (w Client) Search(ctx context.Context, query string) (WebSearchResult, erro
 			return r, e
 		}
 		var problem struct {
-			Code, Message string
-			Error         struct{ Code, Message string }
+			Code    searchErrorCode `json:"code"`
+			Status  string          `json:"status"`
+			Message string          `json:"message"`
+			Error   struct {
+				Code    searchErrorCode `json:"code"`
+				Status  string          `json:"status"`
+				Message string          `json:"message"`
+			} `json:"error"`
 		}
 		_ = json.Unmarshal(data, &problem)
-		if problem.Code == "" {
-			problem.Code = problem.Error.Code
+		code := string(problem.Code)
+		if code == "" {
+			code = string(problem.Error.Code)
+		}
+		if code == "" {
+			code = problem.Error.Status
+		}
+		if code == "" {
+			code = problem.Status
 		}
 		if problem.Message == "" {
 			problem.Message = problem.Error.Message
 		}
-		detail := utf8Prefix(privacy.RedactSecretEncodings(problem.Code+": "+problem.Message, []string{w.Key}), 300)
+		detail := utf8Prefix(privacy.RedactSecretEncodings(code+": "+problem.Message, []string{w.Key}), 300)
 		return r, fmt.Errorf("搜索服务返回 HTTP %d：%s；鉴权、额度或网络错误不会触发后备搜索", resp.StatusCode, detail)
 	}
 	switch w.Kind {
@@ -267,13 +280,50 @@ func (w Client) Body(query string) map[string]any {
 	}
 }
 
+// searchErrorCode accepts both string and numeric JSON error codes (e.g. Google
+// Gemini REST {"error":{"code":400,...}}) so error diagnostics and unsupported-
+// feature detection never silently fail json.Unmarshal.
+type searchErrorCode string
+
+func (c *searchErrorCode) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		*c = ""
+		return nil
+	}
+	if strings.HasPrefix(trimmed, `"`) {
+		var s string
+		if err := json.Unmarshal(data, &s); err != nil {
+			return err
+		}
+		*c = searchErrorCode(s)
+		return nil
+	}
+	if trimmed[0] == '-' || (trimmed[0] >= '0' && trimmed[0] <= '9') {
+		var num json.Number
+		if err := json.Unmarshal(data, &num); err == nil {
+			*c = searchErrorCode(num.String())
+			return nil
+		}
+	}
+	*c = ""
+	return nil
+}
+
 func nativeSearchUnsupported(status int, data []byte) bool {
 	if status != 400 && status != 422 {
 		return false
 	}
 	var e struct {
-		Code, Message string
-		Error         struct{ Code, Type, Message, Param string }
+		Code    searchErrorCode `json:"code"`
+		Message string          `json:"message"`
+		Error   struct {
+			Code    searchErrorCode `json:"code"`
+			Type    string          `json:"type"`
+			Status  string          `json:"status"`
+			Message string          `json:"message"`
+			Param   string          `json:"param"`
+		} `json:"error"`
 	}
 	if json.Unmarshal(data, &e) != nil {
 		return false
@@ -284,7 +334,7 @@ func nativeSearchUnsupported(status int, data []byte) bool {
 	if e.Error.Code == "" {
 		e.Error.Code = e.Code
 	}
-	if unsupportedSearchCode(e.Error.Code) {
+	if unsupportedSearchCode(string(e.Error.Code)) {
 		return true
 	}
 	msg := strings.ToLower(e.Error.Message)

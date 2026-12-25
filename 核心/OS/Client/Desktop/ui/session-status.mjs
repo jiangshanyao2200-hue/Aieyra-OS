@@ -121,7 +121,7 @@ export function setupSessionStatus(api,navigation,{doc=document,home=()=>null,ch
   if(hiddenForDirectory)indicators.hidden=false;
   hiddenForDirectory=false;
  }
- let scope={kind:'home',id:home()?.session_id||''},view=null,children=null,epoch=0,timer=0,closed=false,paused=false,loading=false,pending=false,lastError='';
+ let scope={kind:'home',id:home()?.session_id||''},view=null,children=null,epoch=0,timer=0,closed=false,paused=false,loadingEpoch=-1,pending=false,lastError='';
  let modelPool=null,poolRead=null,poolRetry=0,poolEpoch=0;
  // The Workspace toolbar follows the visible Aria project, never a parked
  // Mira contact or whichever conversation happens to be most recent.
@@ -237,7 +237,7 @@ export function setupSessionStatus(api,navigation,{doc=document,home=()=>null,ch
   }else select({kind:'home',id:home()?.session_id});
  }
  async function refresh(){
-  clearTimeout(timer);timer=0;if(closed||paused||!scope.id||doc.hidden)return;if(loading){pending=true;return;}loading=true;
+  clearTimeout(timer);timer=0;if(closed||paused||!scope.id||doc.hidden)return;if(loadingEpoch===epoch){pending=true;return;}loadingEpoch=epoch;
   const mine=epoch,selected={...scope},accountingId=scope.kind==='home'?(home()?.link?.scope||scope.id):scope.id;
   try{
    // A projection may put a durable session/contact ID in scope.id. Only
@@ -250,14 +250,16 @@ export function setupSessionStatus(api,navigation,{doc=document,home=()=>null,ch
     if(binding.binding.host_session_id){const usage=check(await api.conversation({action:'session_usage',id:binding.binding.scope_id}));if(mine!==epoch||closed||paused)return;const row=usage.sessions.find(s=>s.id===binding.binding.scope_id);if(row)view={...view,...row,kind:'group',program:'coding',configured:binding.configured,ready:binding.configured};}
    }else if(selected.kind==='program'){
     const source=programSelection(program);if(!source)return;
-    const binding=check(await api.conversation(source));if(mine!==epoch||closed||paused)return;
+    const binding=check(await api.conversation(source));
+    if(mine!==epoch||closed||paused||(source.project_id&&source.project_id!==programSelection(program)?.project_id))return;
     const session=binding.session||null,contact={...binding.contact};
     if(session?.model_id)contact.model_id=session.model_id;
     const modelName=modelPool?.find(m=>m.id===contact.model_id)?.name||contact.model_id||'';
     const nextId=session?.id||contact.id||selected.id;
     view={...(session?.id&&view?.id===nextId?view:{roles:[]}),id:nextId,session_id:nextId,kind:'program',program,title:contact.name||program,configured:binding.configured!==false&&!!contact.model_id,ready:binding.configured!==false&&!!contact.model_id,model_id:contact.model_id||'',model_name:modelName,revision:session?.revision,model_target:session?.id||''};
     if(session?.id&&view.configured){
-     const result=check(await api.conversation({action:'session_usage',id:session.id}));if(mine!==epoch||closed||paused)return;
+     const result=check(await api.conversation({action:'session_usage',id:session.id}));
+     if(mine!==epoch||closed||paused||(source.project_id&&source.project_id!==programSelection(program)?.project_id))return;
      const row=result.sessions?.find(s=>s.id===session.id);
      if(row)view={...view,...row,kind:'program',program,title:contact.name||row.title||program,configured:true,ready:true,model_id:contact.model_id||row.model_id||'',model_name:modelName||row.model_name||''};
     }
@@ -266,7 +268,7 @@ export function setupSessionStatus(api,navigation,{doc=document,home=()=>null,ch
    lastError='';publish();
   }
   catch(e){if(mine===epoch&&!closed&&!paused){view=null;publish();if(e.message!==lastError)notice(e.message);lastError=e.message;}}
-  finally{loading=false;if(!closed&&!paused&&scope.id){timer=setTimeout(refresh,pending?0:1500);pending=false;}}
+  finally{if(loadingEpoch===mine){loadingEpoch=-1;if(!closed&&!paused&&scope.id){timer=setTimeout(refresh,pending?0:1500);pending=false;}}}
  }
  const dialog=doc.createElement('dialog');dialog.className='session-model-menu ui-menu ui-topbar-menu';dialog.setAttribute('aria-label','切换当前会话模型');doc.body.append(dialog);
  let opening=false,saving=false,openEpoch=0,nativeRequest='';
@@ -276,9 +278,16 @@ export function setupSessionStatus(api,navigation,{doc=document,home=()=>null,ch
  const stopMenu=bindMenuKeys(dialog,{items:()=>dialog.querySelectorAll('button')});
  const stopPointer=bindMenuPointerFocus(dialog);
  const menuGeometry={region:doc.getElementById('session-indicators')||button.parentElement||button,minWidth:360,maxHeight:384};
+ let menuFrame=0;
  const positionModels=()=>{if(dialog.open)positionTopbarMenu(dialog,button,menuGeometry);};
- win.addEventListener('resize',positionModels);win.visualViewport?.addEventListener('resize',positionModels);win.visualViewport?.addEventListener('scroll',positionModels);
- const menuSize=win.ResizeObserver?new win.ResizeObserver(positionModels):null;menuSize?.observe(doc.getElementById('session-indicators')||button);
+ const scheduleModels=()=>{
+  if(closed||!dialog.open||menuFrame)return;
+  if(typeof win.requestAnimationFrame==='function'){
+   menuFrame=win.requestAnimationFrame(()=>{menuFrame=0;if(!closed)positionModels();});
+  }else positionModels();
+ };
+ win.addEventListener('resize',scheduleModels);win.visualViewport?.addEventListener('resize',scheduleModels);win.visualViewport?.addEventListener('scroll',scheduleModels);
+ const menuSize=win.ResizeObserver?new win.ResizeObserver(scheduleModels):null;menuSize?.observe(doc.getElementById('session-indicators')||button);
  async function presentModels(mine,request){
   hideModelTooltip(doc,true);
   if(!api.sessionModelMenu){dialogLife.show();positionModels();button.setAttribute('aria-expanded','true');dialog.querySelector('[aria-pressed=true]')?.focus({preventScroll:true});hideModelTooltip(doc);return;}
@@ -350,6 +359,7 @@ export function setupSessionStatus(api,navigation,{doc=document,home=()=>null,ch
      try{
       if(model.id&&paramChanges&&(paramChanges.thinking||Number.isSafeInteger(paramChanges.compact_at_tokens))){
        await savePoolParams(model.id,paramChanges);
+       if(mine!==epoch||closed||paused)return;
       }
       if(roleDefault){check(await api.builtinRole({action:'save',builtin:'cota',profile_version:roleDefault.profile_version,model_version:roleDefault.model_version,model_id:model.id}));check(await api.conversation({action:'program_open',program:'coding'}));}
       else{
@@ -401,7 +411,8 @@ export function setupSessionStatus(api,navigation,{doc=document,home=()=>null,ch
  // Keep keyboard events bubbling: closing the menu restores focus here, and
  // the workspace still needs Ctrl+Enter to open the composer.
  const programChanged=event=>{
-  const p=event.detail;if(!p||p.program==='contacts'||p.program!==programForView(navigation.current))return;
+  const p=event.detail;if(closed||paused||!p||p.program==='contacts'||p.program!==programForView(navigation.current))return;
+  if(p.project_id&&p.project_id!==programSelection(p.program)?.project_id)return;
   const next={kind:'program',id:p.session?.id||p.contact.id};
   if(key(next)!==key(scope)){scope=next;epoch++;cancelOpening();children=null;if(dialog.open)dialog.close();}
   const snap=p.snapshot,contact={...p.contact,model_id:p.session?.model_id||p.contact.model_id};
@@ -416,7 +427,15 @@ export function setupSessionStatus(api,navigation,{doc=document,home=()=>null,ch
  });
  const stopSettings=api.onSettingsChanged?.(()=>{modelPool=null;poolRetry=0;poolEpoch++;void refreshModels();});
  const projectChanged=()=>{if(navigation.is('workspace-module-view'))navigate();};
+ const codeProjectChanged=()=>{
+  if(closed||!navigation.is('code-module-view'))return;
+  epoch++;clearTimeout(timer);timer=0;pending=false;
+  cancelOpening();hideTransition();if(dialog.open)dialog.close();
+  scope={kind:'program',id:'workspace'};
+  view=null;children=null;publish();void refresh();
+ };
  doc.addEventListener('workspace-project-change',projectChanged);
+ doc.addEventListener('code-project-change',codeProjectChanged);
  doc.addEventListener('workspace-view-change',navigate);doc.addEventListener('visibilitychange',refresh);
  return {update(){if(scope.kind==='home'&&home()?.session_id!==scope.id)select({kind:'home',id:home()?.session_id});publish();},refresh,
   suspend(){if(closed||paused)return;hideTransition();paused=true;epoch++;poolEpoch++;cancelOpening();pending=false;clearTimeout(timer);timer=0;if(dialog.open)dialog.close();},
@@ -426,5 +445,5 @@ export function setupSessionStatus(api,navigation,{doc=document,home=()=>null,ch
    if(view?.program==='iris'&&view.projectId&&!view.usage_scope&&api.workspaceCanvas)void readIrisOwner(view.projectId,epoch);
    void refresh();
   },
-  close(){if(closed)return;restoreIndicators();hideTransition();transition.remove();closed=true;paused=true;epoch++;poolEpoch++;cancelOpening();pending=false;clearTimeout(timer);focus?.();stopSettings?.();doc.removeEventListener('aieyra:program-agent',programChanged);doc.removeEventListener('workspace-project-change',projectChanged);doc.removeEventListener('workspace-view-change',navigate);doc.removeEventListener('visibilitychange',refresh);doc.removeEventListener('pointerdown',cancelPending,true);doc.removeEventListener('keydown',cancelPending,true);win.removeEventListener('resize',positionModels);win.visualViewport?.removeEventListener('resize',positionModels);win.visualViewport?.removeEventListener('scroll',positionModels);menuSize?.disconnect();button.onclick=null;button.onkeydown=null;button.setAttribute('aria-expanded','false');stopMenu();stopPointer();dialogLife.destroy();dialog.remove();},start(){if(!closed&&!paused){navigate();void refresh();}}};
+  close(){if(closed)return;restoreIndicators();hideTransition();transition.remove();closed=true;paused=true;epoch++;poolEpoch++;cancelOpening();pending=false;clearTimeout(timer);if(menuFrame){win.cancelAnimationFrame?.(menuFrame);menuFrame=0;}focus?.();stopSettings?.();doc.removeEventListener('aieyra:program-agent',programChanged);doc.removeEventListener('workspace-project-change',projectChanged);doc.removeEventListener('code-project-change',codeProjectChanged);doc.removeEventListener('workspace-view-change',navigate);doc.removeEventListener('visibilitychange',refresh);doc.removeEventListener('pointerdown',cancelPending,true);doc.removeEventListener('keydown',cancelPending,true);win.removeEventListener('resize',scheduleModels);win.visualViewport?.removeEventListener('resize',scheduleModels);win.visualViewport?.removeEventListener('scroll',scheduleModels);menuSize?.disconnect();button.onclick=null;button.onkeydown=null;button.setAttribute('aria-expanded','false');stopMenu();stopPointer();dialogLife.destroy();dialog.remove();},start(){if(!closed&&!paused){navigate();void refresh();}}};
 }

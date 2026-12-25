@@ -2,11 +2,18 @@
 // reading row so deleting a conversation while the OS is closed is harmless.
 export function bindInboxReading(list, preference, {ready, rows, onError}) {
   const win = list.ownerDocument.defaultView;
-  let pending, settled = false, closed = false, timer, dirty, saved = '', writing;
-  const sizes = win.ResizeObserver ? new win.ResizeObserver(() => restore()) : null;
+  let pending, settled = false, closed = false, timer, dirty, saved = '', writing, restoreFrame = 0;
+  const cancelRestoreFrame = () => { if (restoreFrame) { win.cancelAnimationFrame?.(restoreFrame); restoreFrame = 0; } };
+  const scheduleRestore = () => {
+    if (closed || settled) return;
+    if (typeof win.requestAnimationFrame !== 'function') { restore(); return; }
+    if (!restoreFrame) restoreFrame = win.requestAnimationFrame(() => { restoreFrame = 0; restore(); });
+  };
+  const sizes = win.ResizeObserver ? new win.ResizeObserver(scheduleRestore) : null;
   function finishRestoring() {
     pending = undefined;
     settled = true;
+    cancelRestoreFrame();
     sizes?.disconnect();
   }
   function bookmark() {
@@ -69,6 +76,7 @@ export function bindInboxReading(list, preference, {ready, rows, onError}) {
   }).catch(error => { if (!closed) { settled = true; onError(error); } });
   return {restore, flush, close() {
     closed = true;
+    cancelRestoreFrame();
     sizes?.disconnect();
     for (const type of ['wheel','pointerdown','keydown']) list.removeEventListener(type, interact);
     list.removeEventListener('scroll', scrolled);

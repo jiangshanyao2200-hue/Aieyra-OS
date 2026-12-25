@@ -567,7 +567,9 @@ function openPreview(file){
   const preview=new (require('./shell-window.cjs').ShellWindow)({electron:require('electron'),theme:require('./window-theme.cjs').createWindowTheme(config),title:'预览 · '+file.name,width:1100,height:760,minWidth:360,minHeight:320,offscreen,icon:require('node:path').join(root,'Client/Desktop/assets/os.ico'),
     webPreferences:{sandbox:true,contextIsolation:true,nodeIntegration:false,plugins:/\.pdf$/i.test(file.path),session:previewSession(),spellcheck:false,preload:require('node:path').join(__dirname,'preview-preload.cjs')}});
   allowPageDialog(preview);
-  fileDrops?.register(preview.webContents,u=>u===pathToFileURL(file.path).href);
+  // A heading jump changes only the fragment of the same preview file.
+  const previewURL=pathToFileURL(file.path).href;
+  fileDrops?.register(preview.webContents,u=>u.split('#',1)[0]===previewURL);
   previews.set(file.path,preview);preview.on('closed',()=>previews.delete(file.path));
   const outside=url=>{try{const u=new URL(url);if(u.protocol!=='file:')return true;const target=fileURLToPath(u);return require('node:path').relative(folder,target).startsWith('..');}catch{return true;}};
   preview.webContents.setWindowOpenHandler(({url})=>{if(/^https?:/i.test(url))void shell.openExternal(url);return {action:'deny'};});
@@ -1369,8 +1371,17 @@ app
       if(p.action==='_apps')return {ok:false,error:'当前核心未安装此程序'};
       if(p.action==='_feedback')return {ok:false,error:'私密反馈已停用；请由 Eyra 发布公开问题帖子'};
       if(p.action==='_updates'){
-       if(p.arguments?.action==='status')return require('./settings-updates.cjs').updateStatus({updates:managedUpdates,version:initial.version,channel:edition.channel,releaseCheck});
-       return updatesEnabled?managedUpdates.call(p.arguments):{ok:false,error:'当前安装未启用官方更新'};
+       const {updateStatus,updateToolReply}=require('./settings-updates.cjs');
+       // Only the originating tool call knows which review the user saw.
+       // Never fill missing approval fields from the current account.
+       const args=p.arguments;
+       if(updatesEnabled&&args?.action==='decide'&&['defer','reject'].includes(args.decision)&&
+          (!args.release_id||!args.review_round))
+        throw Object.assign(Error('缺少原更新版本或核对轮次，请重新查看后确认'),{code:'update_changed'});
+       const result=p.arguments?.action==='status'
+        ?updateStatus({updates:managedUpdates,version:initial.version,channel:edition.channel,releaseCheck})
+        :updatesEnabled?await managedUpdates.call(p.arguments):{ok:false,error:'当前安装未启用官方更新'};
+       return updateToolReply(result);
       }
       // Request preparation reads this local, account-scoped snapshot. It must
       // not wait for the account server or retry login on every model request.

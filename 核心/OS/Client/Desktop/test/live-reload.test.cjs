@@ -46,6 +46,26 @@ test('Link protects in-flight pointer, text composition, copy, motion, panels, a
  h.doc.hidden=true;assert.equal(observe(),false);h.doc.hidden=false;
  assert(observe());assert.equal(h.swaps,1);h.guard.close();
 });
+test('Link protects an active text-control selection across two consecutive hot-reload revisions until cleared or hidden',async()=>{
+ const h=await canvas();
+ const field={isConnected:true,hidden:false,selectionStart:1,selectionEnd:5,closest:()=>null};
+ h.doc.querySelectorAll=()=>[field];
+ assert.equal(h.guard.observe('rev-b'),false);
+ h.advance();
+ assert.equal(h.guard.observe('rev-b'),false);
+ assert.equal(h.swaps,0);
+ assert.equal(h.doc.documentElement.dataset.reloadState,'waiting');
+ // Second consecutive update supersedes pending rev-b while still preserving selection.
+ assert.equal(h.guard.observe('rev-c'),false);
+ h.advance();
+ assert.equal(h.guard.observe('rev-c'),false);
+ assert.equal(h.swaps,0);
+ // A hidden control or collapsed selection no longer blocks the latest update.
+ field.hidden=true;
+ assert.equal(h.guard.observe('rev-c'),true);
+ assert.equal(h.swaps,1);
+ h.guard.close();
+});
 test('queued Link wake cannot replace a page that has been retired',async()=>{
  const h=await canvas();h.guard.observe('old');h.guard.close();h.advance();h.guard.observe('new');
  assert.equal(h.reads+h.swaps,0);

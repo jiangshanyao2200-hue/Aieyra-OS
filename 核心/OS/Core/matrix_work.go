@@ -45,7 +45,17 @@ func matrixWorkCaller(ctx context.Context) (*Workspace, string, error) {
 		if err != nil {
 			return nil, "", err
 		}
-		return w, map[string]string{"workstation": "Vera", "executor": "Aria", "browser": "Navi", "settings": "Sera"}[p.program], nil
+		actor := map[string]string{
+			"workstation": "Vera",
+			"executor":    "Aria",
+			"browser":     "Navi",
+			"settings":    "Sera",
+			"operations":  "Orin",
+		}[p.program]
+		if actor == "" {
+			return nil, "", errors.New("未识别的工作电脑程序身份")
+		}
+		return w, actor, nil
 	}
 	if executorDispatchSource(ctx) {
 		identity, _ := ctx.Value(motherIdentityKey{}).(*motherIdentity)

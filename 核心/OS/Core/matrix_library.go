@@ -316,7 +316,7 @@ func (m *matrixComputer) library(ctx context.Context, p *matrixProject, actor, a
 	switch action {
 	case "activate", "rollback":
 		for i, role := range r.Roles {
-			if slices.Contains(r.Roles[:i], role) || !slices.Contains([]string{"Eyra", "Vera", "Aria", "Navi", "Sera"}, role) {
+			if slices.Contains(r.Roles[:i], role) || !slices.Contains([]string{"Eyra", "Vera", "Aria", "Navi", "Sera", "Orin"}, role) {
 				return nil, errors.New("无此角色")
 			}
 		}

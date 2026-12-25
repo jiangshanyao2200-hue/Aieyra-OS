@@ -77,6 +77,7 @@ export function createCanvasToolbar(root,{setControlIcon,zoom,fit,min=0,max=Infi
 }
 
 export function containViewport(rect, width, height) {
+  if (!(width > 0) || !(height > 0)) return {x: rect.left, y: rect.top, scale: 1};
   const scale = Math.min(rect.width / width, rect.height / height) || 1;
   return {x: rect.left + (rect.width - width * scale) / 2,
     y: rect.top + (rect.height - height * scale) / 2, scale};
@@ -417,10 +418,26 @@ export function onCanvasScrollbar(event){
 export function bindCanvasPan(surface, camera, {point, blocked = () => false, screenPixels = false,
   accept = event => event.button === 0,
   onStart = () => {}, onMove = () => {}, onEnd = () => {}}) {
-  const pointers = new Map(), controller = new AbortController();
+  const doc = surface.ownerDocument, win = doc?.defaultView;
+  const pointers = new Map(), controller = new (win?.AbortController || AbortController)();
   const listen = (type, handler, options) => surface.addEventListener(type, handler,
     {...options, signal:controller.signal});
-  let baseline = null, moved = false, suppressClick = false;
+  let baseline = null, moved = false, suppressClick = false, suppressTimer = 0;
+  const clearSuppress = () => {
+    suppressClick = false;
+    if (suppressTimer) {
+      (win?.clearTimeout || clearTimeout)(suppressTimer);
+      suppressTimer = 0;
+    }
+  };
+  const armSuppress = () => {
+    clearSuppress();
+    suppressClick = true;
+    suppressTimer = (win?.setTimeout || setTimeout)(() => {
+      suppressTimer = 0;
+      suppressClick = false;
+    }, 0);
+  };
   const client = event => ({x:event.clientX, y:event.clientY});
   const measure = () => {
     const [a, b] = pointers.values();
@@ -445,12 +462,12 @@ export function bindCanvasPan(surface, camera, {point, blocked = () => false, sc
     // An uncaptured press whose release was swallowed by an overlay must never
     // permanently block subsequent non-touch drags on the canvas.
     if (pointers.size && (event.pointerType !== 'touch' || pointers.has(event.pointerId))) reset();
-    if (!pointers.size) suppressClick = false;
+    if (!pointers.size) clearSuppress();
     if (event.defaultPrevented || !accept(event) || pointers.size >= 2 || blocked(event) ||
         (pointers.size && event.pointerType !== 'touch')) return;
     if (!pointers.size) {
       moved = false;
-      suppressClick = false;
+      clearSuppress();
       camera.cancel();
       onStart(event);
     }
@@ -491,7 +508,8 @@ export function bindCanvasPan(surface, camera, {point, blocked = () => false, sc
       return;
     }
     baseline = null;
-    suppressClick = moved && event.button === 0 && event.type !== 'pointercancel';
+    if (moved && event.button === 0 && event.type !== 'pointercancel') armSuppress();
+    else clearSuppress();
     onEnd(event, moved);
     moved = false;
   }
@@ -500,14 +518,14 @@ export function bindCanvasPan(surface, camera, {point, blocked = () => false, sc
   listen('lostpointercapture', event => {
     // Touch can implicitly capture a child on press. Its loss bubbles when
     // the surface takes over, and must not end a newly captured pinch.
-    if (event.target === surface || !surface.hasPointerCapture(event.pointerId)) finish(event);
+    if (event.target === surface || !surface.hasPointerCapture?.(event.pointerId)) finish(event);
   });
   listen('pointerleave', event => {
-    if (!surface.hasPointerCapture(event.pointerId)) finish(event);
+    if (!surface.hasPointerCapture?.(event.pointerId)) finish(event);
   });
   listen('click', event => {
     if (!suppressClick || event.detail === 0) return;
-    suppressClick = false;
+    clearSuppress();
     event.preventDefault();
     event.stopImmediatePropagation();
   }, {capture:true});
@@ -518,13 +536,12 @@ export function bindCanvasPan(surface, camera, {point, blocked = () => false, sc
     pointers.clear();
     baseline = null;
     moved = false;
-    suppressClick = false;
+    clearSuppress();
     for (const id of ids) {
       try { if (surface.hasPointerCapture?.(id)) surface.releasePointerCapture?.(id); } catch {}
     }
     if (ids.length) onEnd(null,wasMoving);
   }
-  const doc = surface.ownerDocument, win = doc?.defaultView;
   win?.addEventListener?.('blur',reset,{signal:controller.signal});
   win?.addEventListener?.('pagehide',reset,{signal:controller.signal});
   doc?.addEventListener?.('visibilitychange',()=>{if(doc.hidden)reset();},{signal:controller.signal});

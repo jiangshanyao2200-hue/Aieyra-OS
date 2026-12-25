@@ -22,12 +22,34 @@ async function searchEngines(query,choice,navigate,wait){
  return {ok:false,error:'search_engines_unreachable',search_engine:attempts.at(-1).engine,results_visible:false,search_attempts:attempts};
 }
 const DEFAULT_NEW_TAB='https://www.baidu.com/';
+const TRANSIENT_FS_CODES=new Set(['EBUSY','EPERM','EACCES','ETXTBSY']);
+function waitTransient(attempt){
+ const delayMs=Math.min(160,20*(2**Math.max(0,attempt)));
+ try{if(typeof Atomics?.wait==='function'){Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,delayMs);return;}}catch{}
+ const deadline=Date.now()+delayMs;
+ while(Date.now()<deadline){}
+}
+function readPreferencesText(file){
+ let lastError=null;
+ for(let attempt=0;attempt<5;attempt++){
+  try{
+   const info=fs.lstatSync(file);
+   if(!info.isFile()||info.isSymbolicLink()||info.size>16384)throw Error('invalid preferences');
+   return fs.readFileSync(file,'utf8');
+  }catch(error){
+   lastError=error;
+   if(!TRANSIENT_FS_CODES.has(String(error?.code||'').toUpperCase())||attempt>=4)throw error;
+   waitTransient(attempt);
+  }
+ }
+ throw lastError;
+}
 const validProfile=id=>typeof id==='string'&&/^[a-z0-9_-]{1,48}$/.test(id)&&id!=='aieyra-account';
 function homepage(value){if(value==='about:blank')return value;const u=new URL(value);if(!['https:','http:'].includes(u.protocol)||u.username||u.password||u.href.length>4096)throw Error('Invalid browser homepage');return u.href;}
 const tabDestination=value=>value==='homepage'?value:homepage(value);
 function createBrowserPreferences(storage,{atomicWriteJson,legacyHome,defaultHome=DEFAULT_NEW_TAB}={}){
  const file=path.join(storage,'preferences.json');let state={search_engine:'auto',homepage:defaultHome,new_tab:'homepage'},error='';
- try{const info=fs.lstatSync(file);if(!info.isFile()||info.isSymbolicLink()||info.size>16384)throw Error('invalid preferences');const v=JSON.parse(fs.readFileSync(file,'utf8'));if(v.search_engine!=='auto'&&!Object.hasOwn(ENGINES,v.search_engine))throw Error('invalid search engine');
+ try{const v=JSON.parse(readPreferencesText(file));if(v.search_engine!=='auto'&&!Object.hasOwn(ENGINES,v.search_engine))throw Error('invalid search engine');
  const saved=homepage(v.homepage||DEFAULT_NEW_TAB);
  state={search_engine:v.search_engine,homepage:!v.version&&legacyHome&&saved===homepage(legacyHome)?DEFAULT_NEW_TAB:saved,new_tab:!v.version&&v.new_tab===DEFAULT_NEW_TAB?'homepage':tabDestination(v.new_tab??'homepage')};
  }catch(e){if(e.code!=='ENOENT')error='浏览器设置暂不可读，原文件已保留；本次使用默认设置。';}

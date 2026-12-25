@@ -41,6 +41,7 @@ export function setupCodeProgram(navigation,doc,api){
     }
     const {stage,bounds}=model,w=stage.clientWidth,h=stage.clientHeight;
     if(!w||!h)return;
+    bar.fitWidth(Math.max(0,w-36));
     manual=false;previousSize={w,h};
     const frame=frameBounds(bounds,{width:w,height:h},{min,max:1.24});
     camera.go(frame,animate?320:0);
@@ -53,11 +54,15 @@ export function setupCodeProgram(navigation,doc,api){
     win.cancelAnimationFrame(resizeFrame);
     resizeFrame=win.requestAnimationFrame(()=>{
       if(!active()||!model)return;
+      const {clientWidth:width,clientHeight:height}=model.stage;
+      // Ignore transient 0x0 collapsed/minimized frames so manual pan & saved camera stay intact.
+      if(!width||!height)return;
+      bar.fitWidth(Math.max(0,width-36));
       if(!manual&&model.portrait!==portraitMap(world,last.nodes?.length)){
         render(last);return;
       }
       if(!manual||!previousSize)return fit();
-      const {w,h}=previousSize,{clientWidth:width,clientHeight:height}=model.stage;
+      const {w,h}=previousSize;
       if(width===w&&height===h)return;
       previousSize={w:width,h:height};
       const p=camera.state;
@@ -163,8 +168,15 @@ export function setupCodeProgram(navigation,doc,api){
     const saved=!prev&&cameras.get(root.dataset.projectId);
     if(saved&&saved.key===model.key){
       const {clientWidth:w,clientHeight:h}=model.stage;
-      manual=true;previousSize={w,h};
-      camera.set({...saved.pos,x:saved.pos.x+(w-saved.w)/2,y:saved.pos.y+(h-saved.h)/2});
+      manual=true;
+      if(w>0&&h>0){
+        bar.fitWidth(Math.max(0,w-36));
+        previousSize={w,h};
+        camera.set({...saved.pos,x:saved.pos.x+(w-saved.w)/2,y:saved.pos.y+(h-saved.h)/2});
+      }else{
+        previousSize={w:saved.w,h:saved.h};
+        camera.set({...saved.pos});
+      }
     }else if(!prev||!model.same&&!manual)fit(!!prev);
     // set/go skip an unchanged camera. A replaced graph still needs its
     // first transform, even at the same zoom or while the camera eases.

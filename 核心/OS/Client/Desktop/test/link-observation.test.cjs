@@ -959,3 +959,359 @@ test('a pending status read or active report never holds up inbox delivery',{tim
   assert.deepEqual([reads,reports,deliver],[1,hang==='report'?1:0,1]);
  }
 });
+
+// Drive the real callback with a local monotonic clock. No native tools or wall-clock sleeps.
+function windowHostClock(){
+ const file=require.resolve('../../../Program/official/link/product/office/scripts/codex-window-host.cjs');
+ const timers=new Map(),module={exports:{}};
+ let now=0;
+ const settle=()=>new Promise(resolve=>setImmediate(resolve));
+ require('node:vm').runInNewContext(require('node:fs').readFileSync(file,'utf8'),{
+  module,AbortController,performance:{now:()=>now},
+  setTimeout(fn,delay){const id={unref(){}};timers.set(id,{at:now+delay,fn});return id;},
+  clearTimeout(id){timers.delete(id);}
+ });
+ async function advance(ms){
+  await settle();
+  for(;;){
+   const [id,next]=[...timers].sort((a,b)=>a[1].at-b[1].at)[0]||[];
+   if(!next||next.at>ms)break;
+   timers.delete(id);now=next.at;next.fn();await settle();
+  }
+  now=ms;await settle();
+ }
+ return {run:module.exports.runWindow,advance,now:()=>now,settle,timers};
+}
+
+test('window host spaces late reports and rechecks the current turn before another report',async()=>{
+ for(const lost of [false,true]){
+  const clock=windowHostClock(),reports=[],errors=[],turn={id:'mine',status:'active'};
+  let done=false,listen,release,firstSignal;
+  const loop=clock.run({threadId:'mine',keepListening:()=>!done,readThreadStatus:async()=>turn,
+   reportActive:async(_,signal)=>{
+    reports.push(clock.now());
+    if(reports.length===1){
+     firstSignal=signal;
+     await new Promise(resolve=>{release=resolve;});
+     if(lost)throw Error('late receipt missing');
+    }
+   },
+   run:()=>new Promise(resolve=>{listen=()=>resolve({thread:'mine'});}),
+   sendMessageToThread:()=>assert.fail('empty listen'),onStatusError:code=>errors.push(code)});
+  await clock.advance(2450);assert.equal(firstSignal.aborted,true);release();
+  for(const [ms,status] of [[2500,'active'],[92000,'active'],[93000,'idle'],[94000,'active']]){
+   await clock.advance(ms);turn.status=status;listen();await clock.settle();
+  }
+  done=true;listen();await loop;
+  assert.deepEqual(errors,['window_activity_unconfirmed']);
+  assert.deepEqual(reports,[0,94000]);assert.equal(clock.timers.size,0);
+ }
+});
+
+test('window host keeps a second delivery reachable after a stalled or expired first callback',async()=>{
+ for(const phase of ['send','receipt','expired','observer']){
+  const clock=windowHostClock(),a='a'.repeat(64),b='b'.repeat(64),sent=[],receipts=[],results=[];
+  const input=phase==='observer'?[a,b]:[a,a,b];
+  let release,ended=false;
+  const blocked=new Promise(resolve=>{release=resolve;});
+  const pending=clock.run({threadId:'mine',keepListening:()=>input.length>0,
+   run:async(action,id)=>{
+    if(action==='listen')return {thread:'mine',id:input.shift()};
+    receipts.push([action,id]);
+    if(id===a&&phase==='receipt')await blocked;
+    if(id===a&&phase==='expired')throw Error('window_callback_expired');
+    return {result:action};
+   },
+   sendMessageToThread:async({prompt})=>{
+    const id=prompt.includes(a)?a:b;sent.push(id);
+    if(id===a&&phase==='send')await blocked;
+    return {threadId:'mine'};
+   },
+   onResult:async row=>{
+    results.push([row.id,row.accepted,row.uncertain]);
+    if(row.id===a&&phase==='observer')await blocked;
+   }
+  }).then(()=>{ended=true;},e=>{ended=e.message;});
+  await clock.advance(5500);const completed=ended;
+  release();await pending;await clock.settle();
+  assert.equal(completed,true,phase);
+  assert.deepEqual(sent,[a,b],phase);
+  assert.deepEqual(results,[[a,phase==='observer',phase!=='observer'],[b,true,false]],phase);
+  assert.deepEqual(receipts,phase==='send'?[['accepted',b]]:[['accepted',a],['accepted',b]],phase);
+  assert.equal(clock.timers.size,0);
+ }
+});
+
+test('window host isolates uncertain callbacks, preserves legacy arguments and stops on binding change',async()=>{
+ const clock=windowHostClock(),a='a'.repeat(64),b='b'.repeat(64),input=[a,a,b];
+ const args=[],seen=[],signals=[];
+ const loop=clock.run({threadId:'mine',keepListening:()=>input.length>0,
+  run:async(...values)=>{
+   args.push(values.length);
+   return values[0]==='listen'?{thread:'mine',id:input.shift()}:{result:values[0]};
+  },
+  sendMessageToThread:async(...values)=>{
+   args.push(values.length);
+   return values[0].prompt.includes(a)?null:{threadId:'mine'};
+  },
+  onResult:(row,signal)=>{
+   seen.push([row.id,row.uncertain]);
+   if(row.id===a&&signal){
+    signals.push(signal);
+    return new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(Error('cancelled'))));
+   }
+  }
+ });
+ await Promise.all([clock.advance(5500),loop]);
+ assert.deepEqual(seen,[[a,true],[b,false]]);
+ assert.equal(signals[0].aborted,true);
+ assert.deepEqual(args,[1,1,1,1,1,2]);
+ assert.equal(clock.timers.size,0);
+ let samples=0,signal;
+ await assert.rejects(clock.run({threadId:'mine',keepListening:()=>samples<1,
+  readThreadStatus:async(_,s)=>{signal=s;return new Promise(()=>{});},
+  reportActive:()=>assert.fail('no proof'),
+  run:async action=>{
+   if(action==='listen'){samples++;return {thread:'mine',id:a};}
+   throw Error('window_binding_changed');
+  },
+  sendMessageToThread:async()=>({threadId:'mine'})
+ }),/window_binding_changed/);
+ assert.equal(signal.aborted,true);assert.equal(clock.timers.size,0);
+});
+
+test('window host continues after a result callback fails but stops if the binding changes',async()=>{
+ for(const mode of ['throw','reject','changed']){
+  const clock=windowHostClock(),a='a'.repeat(64),b='b'.repeat(64);
+  const input=[a,b],receipts=[],observed=[],errors=[];
+  const loop=clock.run({threadId:'mine',keepListening:()=>input.length>0,
+   run:async(action,id)=>{
+    if(action==='listen')return {thread:'mine',id:input.shift()};
+    receipts.push(id);return {result:action};
+   },
+   sendMessageToThread:async()=>({threadId:'mine'}),
+   onResult:row=>{
+    observed.push(row.id);
+    if(row.id!==a)return;
+    if(mode==='changed')throw Error('window_binding_changed');
+    if(mode==='throw')throw Error('observer failed');
+    return Promise.reject(Error('observer failed'));
+   },
+   onStatusError:code=>errors.push(code)
+  });
+  if(mode==='changed')await assert.rejects(loop,/window_binding_changed/);
+  else await loop;
+  assert.deepEqual(receipts,mode==='changed'?[a]:[a,b]);
+  assert.deepEqual(observed,receipts);
+  assert.deepEqual(errors,mode==='changed'?[]:['window_result_unconfirmed']);
+  assert.equal(clock.timers.size,0);
+ }
+});
+
+test('window host bounds unresolved work and never evicts an uncertain delivery for retry',async()=>{
+ for(const mode of ['blocked','ambiguous','same-promise']){
+  const shared=new Promise(()=>{});
+  const clock=windowHostClock(),sent=[],seen=new Set();
+  let count=0,diagnostics=0;
+  const loop=clock.run({threadId:'mine',keepListening:()=>count<300,
+   run:async action=>{
+    if(action!=='listen')return {result:action};
+    return {thread:'mine',id:String(++count).padStart(64,'0')};
+   },
+   sendMessageToThread:async({prompt})=>{
+    const [id]=prompt.match(/[0-9a-f]{64}/);sent.push(id);seen.add(id);
+    if(mode==='same-promise')return {threadId:'mine'};
+    if(mode==='blocked')await new Promise(()=>{});
+    throw Error('outcome unknown');
+   },
+   onResult:()=>mode==='same-promise'?shared:undefined,
+   readThreadStatus:async()=>{throw Error('not available');},
+   reportActive:()=>assert.fail('no execution proof'),
+   onStatusError:()=>{diagnostics++;return new Promise(()=>{});}
+  });
+  await Promise.all([assert.rejects(loop,/window_callback_capacity/),clock.advance(1500000)]);
+  assert.equal(sent.length,seen.size);assert.equal(count,sent.length);
+  assert.ok(count>=2&&count<=(mode==='ambiguous'?256:8));
+  assert.equal(diagnostics,1);assert.equal(clock.timers.size,0);
+ }
+});
+
+function inboxTurn(){
+ const at=Date.parse('2026-12-25T18:43:26.449Z'),until=at+1800_000,now=at+459_000;
+ const id='desk',actor='member',name='测试工位',native='session';
+ const task={id:'job',status:'doing',assignee:actor,owner:actor,project:'os',title:'核对结果'};
+ const seat={actor_id:actor,id,project:'os',name,membership_state:'active',connected:false,
+  station_binding:{native_session_id:native},channel:{receive_mode:'turn_end'},link_test:{communication:'on_demand'},
+  runtime:{native_session_id:native,seat_id:id,session_state:'expired',bound:false,stale:true,
+   last_reported_state:'running',runtime_reported_at:new Date(at).toISOString(),
+   work_report:{at:at/1000,summary:'前次公开报工',task:task.id,expected_until:until/1000}},
+  presence:{source:'station_channel',state:'deferred',at:at/1000,expected_until:until/1000},work_report_current:false};
+ const row={actor,name,connected:false,communication:'on_demand',source:'station_channel',transport:'expired',
+  reported:false,reported_at:new Date(at).toISOString(),state:'deferred',expected_until:until/1000};
+ const task_claims=[{actor,task:task.id,name,brief:task.title,status:'doing'}];
+ return {seat,task,row,task_claims,at,until,now};
+}
+
+test('an on-demand long turn stays pending on desk, group, and note without renewing transport',async()=>{
+ const {stationMap,deskGroups,groupStatus}=await import(root+'station-map.mjs');
+ const {deskBrief,stationNoteData}=await import(root+'station-glance.mjs');
+ const {seat,task,now,until}=inboxTurn();
+ for(const channel of [seat.channel,undefined]){
+  const sample={seats:[{...seat,channel}],tasks:[task],governance:[]};
+  for(const time of [now,until-1,until,until+1]){
+   const waiting=time<until,desk=stationMap(sample,true,time).seats[0];
+   const group=deskGroups([],[desk],true)[0],note=stationNoteData(desk,true,'');
+   assert.equal(desk.state,waiting?'deferred':'expired');
+   assert.equal(desk.runtime.session_state,'expired');
+   assert.equal(desk.connected,false);
+   assert.equal(desk.summary,'');
+   assert.equal(desk.activeWork.length,0);
+   assert.equal(desk.liveDetail.contactKind,'expired');
+   assert.equal(note.statusDetail.busy,false);
+   assert.equal(note.entries[0].phase,desk.state);
+   if(waiting){
+    assert.equal(note.entries[0].title,task.title);
+    assert.equal(note.entries[0].brief,'');
+    assert.match(note.facts.join(' · '),/待回报.*预计/);
+   }
+   assert.equal(group.active,0);
+   assert.equal(groupStatus(group),waiting?'1 待回报':'1 联络过期');
+   const brief=deskBrief(desk,desk.state,'');
+   assert.match(brief,waiting?/^未连接 · \d\d:\d\d 前回报$/:/联络过期/);
+   if(waiting)assert.match(note.statusDetail.summaryLine,/当前未连接.*预计 \d\d:\d\d 前回报.*当前执行未知/);
+   assert.doesNotMatch(JSON.stringify(note),waiting?/联络过期|工作中|前次公开报工/:/预计|待回报|工作中/);
+  }
+ }
+});
+
+test('an expired lease with a valid inbox forecast is not an interruption in the shared feed',async()=>{
+ const {buildProjectFeed}=await import(root+'project-feed.mjs');
+ const {row,now,until,task_claims}=inboxTurn();
+ for(const claims of [task_claims,[]])for(const time of [now,until]){
+  const feed=buildProjectFeed({now:time,project:'os',data:{stations:[row],task_claims:claims}});
+  const member=feed.members[0],entry=feed.items[0],text=JSON.stringify([member,entry,feed.summary]);
+  assert.equal(member.contactKind,'expired');
+  assert.equal(feed.counts.busy,0);
+  assert.equal(feed.counts.expired,1);
+  assert.match(text,/当前执行未知/);
+  if(time<until){
+   assert.match(feed.summary,/待回报.*预计 \d\d:\d\d 前回报/);
+   assert.match(entry.subline,/待回报.*当前未连接/);
+   assert.doesNotMatch(text,/联络已?过期|工作中|已暂停|失联|正在推进/);
+   if(claims.length)assert.equal(entry.details.resumableAt,'未知');
+  }else{
+   assert.match(text,/联络已?过期/);
+   assert.doesNotMatch(text,/待回报|预计|工作中/);
+  }
+ }
+});
+
+test('closed and disconnected are distinct in the same overview and in project summaries',async()=>{
+ const {stationMap,deskGroups,groupStatus}=await import(root+'station-map.mjs');
+ const {buildProjectFeed}=await import(root+'project-feed.mjs');
+ const {seat,row,now}=inboxTurn();
+ const desks=[];
+ for(const [transport,label] of [['closed','主动断开'],['disconnected','连接已断开']]){
+  const one={...seat,id:transport,runtime:{...seat.runtime,session_state:transport,seat_id:transport}};
+  const desk=stationMap({seats:[one],tasks:[],governance:[]},true,now).seats[0];
+  desks.push(desk);
+  const feed=buildProjectFeed({now,project:'os',data:{stations:[{...row,transport,state:'offline'}]}});
+  assert.equal(desk.state,'offline');
+  assert.equal(feed.members[0].stateText,label);
+  assert.ok(feed.summary.includes(label));
+  assert.ok(feed.items[0].headline.includes(label));
+  assert.doesNotMatch(JSON.stringify(feed),/预计|待回报|工作中/);
+ }
+ const group=deskGroups([],desks,true)[0];
+ assert.equal(group.offline,2);
+ assert.equal(groupStatus(group),'1 主动断开 · 1 连接已断开');
+});
+
+test('stale and contradicted forecasts do not hide transport loss or invalid identity',async()=>{
+ const {stationMap}=await import(root+'station-map.mjs');
+ const {stationStatusDetail}=await import(root+'station-status.mjs');
+ const {row,seat,now,at}=inboxTurn();
+ for(const patch of [{communication:'realtime'},{state:'stale'},{state:'expired'},{reported_at:now+1},
+  {expected_until:at+14400_001},{expected_until:null},{checkpoint_updated:at+1},{binding_invalid:true},
+  {transport:'closed'},{transport:'revoked'},{transport:'disconnected'},{other_assignment:true}]){
+   const detail=stationStatusDetail({...row,...patch},{now});
+   assert.doesNotMatch(detail.summaryLine,/预计|待回报|工作中/);
+ }
+ for(const patch of [{native_session_id:'other'},{last_reported_state:'idle'},
+  {runtime_reported_at:at+1000},{runtime_reported_at:null},{task_activity:{at:at+1}},
+  {work_report:{...seat.runtime.work_report,expected_until:now+50}}]){
+   const one={...seat,runtime:{...seat.runtime,...patch}};
+   const desk=stationMap({seats:[one],tasks:[],governance:[]},true,now).seats[0];
+   assert.ok(['lost','expired'].includes(desk.state));
+   assert.doesNotMatch(desk.liveDetail.summaryLine,/预计|待回报|工作中/);
+ }
+});
+
+test('disconnects never claim binding loss on a station badge, receipt, or public task',async()=>{
+ const {buildProjectFeed}=await import(root+'project-feed.mjs');
+ const {row,now,task_claims}=inboxTurn();
+ for(const [transport,reason,expected] of [
+  ['disconnected',undefined,'连接已断开'],['closed',undefined,'主动断开'],['disconnected','explicit','主动断开'],
+ ]){
+  for(const [claims,traffic] of [[[],null],[task_claims,null],[task_claims,{unread:1}]]){
+   const station={...row,state:'offline',transport,disconnect_reason:reason,traffic};
+   const feed=buildProjectFeed({now,project:'os',data:{stations:[station],task_claims:claims}});
+   const all=JSON.stringify(feed);
+   assert.doesNotMatch(all,/绑定|撤权|预计|待回报|正在推进|工作中/);
+   assert.doesNotMatch(all,expected==='主动断开'?/连接已断开/:/主动断开/);
+   assert.ok(feed.summary.includes(expected));
+   assert.equal(feed.members[0].stateText,expected);
+   assert.equal(feed.members[0].busy,false);
+   if(claims.length)assert.match(feed.items.find(item=>item.id==='task:job').subline,new RegExp(expected));
+   if(!claims.length||traffic){
+    const item=feed.items.find(item=>item.id==='station:'+row.actor);
+    assert.equal(item.verb,expected);
+    assert.equal(item.badge,traffic?'消息跟进':expected);
+    assert.equal(item.headline,traffic?'1 条待签收':expected);
+    assert.ok(item.details.note.includes(expected));
+   }
+  }
+ }
+ const invalid=buildProjectFeed({now,project:'os',data:{stations:[{...row,binding_invalid:true}]}});
+ assert.equal(invalid.items[0].badge,'绑定失效');
+ assert.doesNotMatch(JSON.stringify(invalid),/主动断开|连接已断开|待回报/);
+});
+
+test('one observation time governs every public projection across a report deadline',async t=>{
+ const {buildProjectFeed}=await import(root+'project-feed.mjs');
+ const {row,until,task_claims}=inboxTurn();
+ let wall=until+2000;
+ t.mock.method(Date,'now',()=>wall);
+ for(const now of [until-1,until,until+1]){
+  wall=now<until?until+2000:until-2000;
+  const station={...row,observationTime:wall,traffic:{unread:1}};
+  const feed=buildProjectFeed({now,project:'os',data:{stations:[station],task_claims}});
+  const member=feed.members[0],task=feed.items.find(i=>i.id==='task:job'),status=feed.items.find(i=>i.id==='station:'+row.actor);
+  assert.equal(member.contactKind,'expired');
+  assert.equal(feed.counts.busy,0);
+  assert.equal(member.executionKind,now<until?'expected_window':'unknown');
+  for(const part of [feed.summary,member.summaryLine,member.resumableAt,task.subline,status.subline,status.details.resumableAt]){
+   assert.match(part,now<until?/待回报|预计/:/过期|当前执行未知/);
+  }
+  assert.doesNotMatch(JSON.stringify(feed),now<until?/联络已?过期|工作中/:/预计|待回报|工作中/);
+ }
+});
+
+test('transport expiry keeps an explicit request for confirmation or pause visible without reviving work',async()=>{
+ const {buildProjectFeed}=await import(root+'project-feed.mjs');
+ const {row,now,until,task_claims}=inboxTurn();
+ for(const [state,text] of [['waiting_user','等待确认'],['paused','已暂停']]){
+  for(const time of [now,until])for(const claims of [[],task_claims]){
+   const station={...row,state,reported:true,brief:'过期的工作简报'};
+   const feed=buildProjectFeed({now:time,project:'os',data:{stations:[station],task_claims:claims}});
+   const member=feed.members[0],item=feed.items[0];
+   assert.equal(member.stateText,text);
+   assert.equal(member.contactKind,'expired');
+   assert.equal(feed.counts.busy,0);
+   assert.match(item.headline+item.subline,new RegExp(text+'.*过期'));
+   if(!claims.length)assert.equal(item.badge,text);
+   assert.doesNotMatch(JSON.stringify(feed),/过期的工作简报|待回报|预计|工作中|正在推进|绑定失效/);
+  }
+ }
+});
+

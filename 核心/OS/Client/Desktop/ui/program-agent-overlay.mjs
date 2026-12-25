@@ -28,6 +28,92 @@ import {captureChatReading,restoreChatReading,serializeChatReading,createChatLay
 import {applyAppearanceFrame,applyResourceTheme} from './appearance.mjs';
 import {redactNoticeText,stripHtmlNotice} from './system-notices.mjs';
 
+// The native portal outlives individual program sessions. Materialize the
+// other draft only while reviewing it, never in a tooltip or message row.
+export function setupDraftReview(doc,frame,action){
+ const make=(tag,cls,text)=>{
+  const node=doc.createElement(tag);node.className=cls;
+  if(text!==undefined)node.textContent=text;
+  if(tag==='button')node.type='button';
+  return node;
+ };
+ const entry=make('button','quiet program-review-open','核对草稿');
+ entry.hidden=true;entry.setAttribute('aria-haspopup','dialog');
+ const input=doc.getElementById('message');
+ let key='',dialog=null,submitting=null,blocked='';
+ const scope=v=>v?.program&&v.program!=='home'&&v.configured&&v.expanded&&v.input&&v.ready&&!v.history_open&&!v.layer_closing&&!v.decision&&v.draftConflict?.id?
+  JSON.stringify([v.program,v.task_id,v.core_epoch,v.project_id,v.edit_revision,v.draftConflict.id]):'';
+ const busy=v=>!!(v.draftConflict?.busy||v.sendBusy||v.attachmentPending);
+ function dismiss(){
+  const old=dialog;dialog=null;
+  if(old){if(old.open)old.close();old.remove();}
+ }
+ function paint(value){
+  const next=scope(value);
+  if(key!==next||busy(value))dismiss();
+  key=next;entry.hidden=!key;entry.disabled=busy(value)||!!submitting;
+  if(dialog&&blocked!==(value.draftConflict.blocked||''))dismiss();
+ }
+ function compare(title,draft){
+  const panel=make('section','program-review-copy');
+  panel.append(make('h3','',title),make('div','program-review-text',draft.text||'（无文字）'));
+  for(const [name,items] of [['附件',draft.attachments],['引用',draft.references],['待发',draft.pending]]){
+   if(items?.length)panel.append(make('div','program-review-items',name+' · '+items.join('、')));
+  }
+  return panel;
+ }
+ const valid=own=>!!own&&key===own&&scope(frame())===own&&!doc.hidden&&!doc.body.hidden&&!doc.body.inert&&!busy(frame())&&!submitting;
+ entry.onclick=()=>{
+  const own=key;
+  if(dialog||!valid(own))return;
+  const conflict=frame().draftConflict;
+  const modal=dialog=make('dialog','program-draft-review');
+  modal.setAttribute('aria-label','核对草稿');blocked=conflict.blocked||'';
+  const header=make('header',''),copies=make('div','program-review-copies'),buttons=make('footer','program-review-actions');
+  header.append(make('h2','','核对草稿'),make('p','','只保留所选草稿。待发消息以最新已存记录为准，不会在此发送。'));
+  if(conflict.blocked)header.append(make('p','program-review-blocked',conflict.blocked));
+  copies.tabIndex=0;copies.setAttribute('aria-label','两份草稿');
+  copies.append(compare('本窗草稿',conflict.local),compare('已存草稿',conflict.saved));
+  const cancel=make('button','quiet','取消');
+  cancel.autofocus=true;cancel.onclick=()=>{if(dialog===modal)dismiss();};
+  buttons.append(cancel);
+  for(const [choice,label] of [['local','保留本窗草稿'],['saved','采用已存草稿']]){
+   const pick=make('button','quiet',label);
+   pick.disabled=!!conflict.blocked;
+   pick.onclick=async()=>{
+    if(dialog!==modal||!modal.open||!valid(own)||frame().draftConflict.blocked||pick.disabled)return;
+    submitting=modal;entry.disabled=true;
+    for(const button of buttons.children)button.disabled=true;
+    let failed=false;
+    try{await action('draft_resolve',JSON.stringify({id:conflict.id,choice}));}
+    catch{failed=true;}
+    finally{
+     if(dialog===modal){
+      if(failed){
+       const notice=make('p','','草稿选择未确认，请取消后重新核对。');
+       notice.setAttribute('role','alert');header.append(notice);cancel.disabled=false;cancel.focus();
+      }else dismiss();
+     }
+     submitting=null;
+     entry.disabled=busy(frame());
+    }
+   };
+   buttons.append(pick);
+  }
+  modal.oncancel=e=>{e.preventDefault();if(dialog===modal)dismiss();};
+  modal.onclose=()=>{if(dialog===modal)dismiss();};
+  modal.append(header,copies,buttons);doc.body.append(modal);modal.showModal();
+ };
+ const edit=()=>{if(key){dismiss();key='';entry.hidden=true;}};
+ input.addEventListener('input',edit);
+ input.addEventListener('compositionstart',edit);
+ return {entry,paint,dismiss,close(){
+  dismiss();key='';entry.remove();
+  input.removeEventListener('input',edit);input.removeEventListener('compositionstart',edit);
+ }};
+}
+
+
 // 程序侧栏复用 OS 消息与输入框；顶部提供始终可达的收起按钮。
 // 消息列由 agent-dock 提供：先取最近 20 轮，向上滚动加载更早的，直到全部。
 export function setupProgramOverlay({frame,action,read},doc=document){
@@ -168,13 +254,14 @@ export function setupProgramOverlay({frame,action,read},doc=document){
  programToolStream.node.addEventListener('aieyra:board-hint',onBoardHintClick);
  messages.classList.add('shared-chat-messages');
  const referenceButton=doc.createElement('button'),referenceChips=doc.createElement('div'),referencePicker=doc.createElement('div'),composerContext=doc.createElement('div'),feedback=doc.createElement('div');
+ const review=setupDraftReview(doc,frame,action);
  composerContext.className='program-composer-context';feedback.className='program-composer-error';feedback.id='program-composer-error';feedback.setAttribute('role','status');feedback.hidden=true;composerContext.hidden=true;
  referenceButton.type='button';referenceButton.id='program-reference';referenceButton.className='quiet';referenceButton.textContent='@';referenceButton.setAttribute('aria-label','引用画布对象');
  referenceChips.className='program-reference-chips';referencePicker.className='program-reference-picker';referencePicker.id='canvas-mention-list';referencePicker.hidden=true;
  referencePicker.setAttribute('role','listbox');referencePicker.setAttribute('aria-label','画布对象');
  const recovery=doc.createElement('details'),recoveryTitle=doc.createElement('summary'),retryList=doc.createElement('div');
  recovery.className='send-recovery';recovery.hidden=true;retryList.className='send-recovery-actions';recovery.append(recoveryTitle,retryList);
- doc.querySelector('.composer-actions').append(referenceButton);composerContext.append(feedback,recovery,referenceChips,referencePicker);doc.getElementById('composer').prepend(composerContext);
+ doc.querySelector('.composer-actions').append(referenceButton);composerContext.append(feedback,review.entry,recovery,referenceChips,referencePicker);doc.getElementById('composer').prepend(composerContext);
  const showError=e=>void action('system_message',e.message||String(e));
  const imageJobs=setupProgramImageJobs({root:jobs,read:readChecked,onError:showError},doc);
  const same=(a,b)=>a.id===b.id&&a.sourceProjectId===b.sourceProjectId;
@@ -202,7 +289,7 @@ export function setupProgramOverlay({frame,action,read},doc=document){
    retryList.append(button);
   }
  }
- const syncContext=()=>{composerContext.hidden=feedback.hidden&&recovery.hidden&&!referenceChips.childElementCount&&referencePicker.hidden;};
+ const syncContext=()=>{composerContext.hidden=feedback.hidden&&review.entry.hidden&&recovery.hidden&&!referenceChips.childElementCount&&referencePicker.hidden;};
  const layoutComposer=()=>{syncContext();doc.defaultView.requestAnimationFrame(()=>{const f=frame(),height=composerLayout(doc,{viewportHeight:f.viewportHeight,folded:true});if(f.input&&height>0)void action('layout',String(Math.ceil(height)));});};
  const mentions=bindCanvasMentions({input:doc.getElementById('message'),button:referenceButton,picker:referencePicker,frame,read:readChecked,select:choose,onLayout:layoutComposer,onError:showError});
  function paint(value,changed){
@@ -227,6 +314,7 @@ export function setupProgramOverlay({frame,action,read},doc=document){
   layer.set(open,{token:value.layer_transition,animate:!changed,notify:false,reset:changed});
   doc.body.dataset.programExpanded=String(open);
   if(open)chatMotion.resume();
+  review.paint(value);
   if(!program){dock.reset();return;}
   if(changed){attachmentViewer.close();mentions.hide();referencesKey='';}
   // The sending surface owns system notifications. Repainting a retained
@@ -271,12 +359,13 @@ export function setupProgramOverlay({frame,action,read},doc=document){
  doc.addEventListener('aieyra:chat-retry',event=>{if(closed||!frame().program)return;const {id,session_id,generation,attempt}=event.detail;event.detail.submit=()=>readChecked('retry_chat',{id,session_id,generation,attempt});});
  const edit=e=>{if(closed||!frame().program)return;const scope=frame().task_id,epoch=frame().core_epoch,p=e.detail;e.detail.submit=async()=>{
   if(closed)throw Error('对话已关闭。');
+  if(frame().task_id!==scope||frame().core_epoch!==epoch)throw Error('会话已切换，编辑内容已保留。');
   const sent=await action('resend',JSON.stringify({text:p.text,request_id:p.request_id}));if(closed)throw Error('对话已关闭。');if(sent?.ok===false)throw Error(sent.error||'消息未发送');
   // The bridge accepts dispatch first. Only the actual, durably queued user
   // row acknowledges this editor; a timeout retains the same retry identity.
   await new Promise((resolve,reject)=>{let settled=false;const observer=new MutationObserver(check),timer=setTimeout(()=>finish(Error('暂未确认接收，编辑内容已保留；重试会核对同一请求。')),8000);function finish(error){if(settled)return;settled=true;clearTimeout(timer);observer.disconnect();pendingEdits.delete(finish);error?reject(error):resolve();}function check(){if(frame().task_id!==scope||frame().core_epoch!==epoch){finish(Error('会话已切换，编辑内容已保留。'));return;}const row=messages.querySelector('.chat-entry.user[data-id="'+CSS.escape(p.request_id)+'"]');if(row&&!['pending','unknown','prepared'].includes(row.dataset.delivery))finish();}pendingEdits.add(finish);observer.observe(messages,{subtree:true,childList:true,attributes:true,attributeFilter:['data-id','data-delivery']});check();});
  };};doc.addEventListener('aieyra:message-resend',edit);
-return {paint,presented,previewAttachment:(a,all)=>attachmentViewer.preview(a,all),thumbnail:a=>readChecked('attachment',{method:'imageLibrary',args:{action:'attachment',attachment:a,size:128,thumbnail:true}}),hidden(){historyPage.hide();layer.suspend();dock.suspend();chatMotion.suspend();homeColumn.visibility(false);imageJobs.hidden();programToolStream.clear();attachmentViewer.close();mentions.hide();},close(){if(closed)return;closed=true;historyPage.close();for(const finish of pendingEdits)finish(Error('对话已关闭。'));imageJobs.close();programToolStream.node.removeEventListener('aieyra:board-hint',onBoardHintClick);programToolStream.close();reports.close();rail.remove();for(const name of ['wheel','pointerdown','touchstart','keydown','aieyra:brief-reading'])recent.removeEventListener(name,homeInput);recent.removeEventListener('scroll',homeScroll);recent.removeEventListener('scroll',updateJump);jump.remove();messages.removeEventListener('aieyra:work-reading',workReading);layer.close();chatMotion.close();homeColumn.close();attachmentViewer.dispose();dock.close();decisionButton.remove();recent.remove();header.remove();historyButton.remove();edge.remove();mentions.close();referenceButton.remove();composerContext.remove();doc.removeEventListener('aieyra:message-resend',edit);}};
+return {paint,presented,previewAttachment:(a,all)=>attachmentViewer.preview(a,all),thumbnail:a=>readChecked('attachment',{method:'imageLibrary',args:{action:'attachment',attachment:a,size:128,thumbnail:true}}),hidden(){review.dismiss();historyPage.hide();layer.suspend();dock.suspend();chatMotion.suspend();homeColumn.visibility(false);imageJobs.hidden();programToolStream.clear();attachmentViewer.close();mentions.hide();},close(){if(closed)return;closed=true;review.close();historyPage.close();for(const finish of pendingEdits)finish(Error('对话已关闭。'));imageJobs.close();programToolStream.node.removeEventListener('aieyra:board-hint',onBoardHintClick);programToolStream.close();reports.close();rail.remove();for(const name of ['wheel','pointerdown','touchstart','keydown','aieyra:brief-reading'])recent.removeEventListener(name,homeInput);recent.removeEventListener('scroll',homeScroll);recent.removeEventListener('scroll',updateJump);jump.remove();messages.removeEventListener('aieyra:work-reading',workReading);layer.close();chatMotion.close();homeColumn.close();attachmentViewer.dispose();dock.close();decisionButton.remove();recent.remove();header.remove();historyButton.remove();edge.remove();mentions.close();referenceButton.remove();composerContext.remove();doc.removeEventListener('aieyra:message-resend',edit);}};
 }
 
 // Native programs keep their real page below the foreground chat. This
@@ -285,7 +374,7 @@ export function setupProgramWorkOverlay(api,doc=document){
  const stage=doc.createElement('aside');stage.id='stage';doc.body.append(stage);
  doc.body.dataset.workOnly='true';
  let frame={},timer=0,closed=false;
- const read=async(action,p={})=>{const r=await api.read({...p,action,task_id:frame.task_id,core_epoch:frame.core_epoch});if(r?.ok===false)throw Error(r.error||'读取记录失败');return r;};
+ const read=async(action,p={})=>{const r=await api.read({...p,action,task_id:frame.task_id,core_epoch:frame.core_epoch,project_id:frame.project_id,generation:frame.generation,frame_revision:frame.frame_revision});if(r?.ok===false)throw Error(r.error||'读取记录失败');return r;};
  const surface=setupToolWorkSurface(stage,{doc,recent:true,onSettled:()=>{if(!closed&&frame.frame_revision)void api.painted(frame.frame_revision,{work_hidden:true});},
   readReceipt:p=>read('receipt',{id:p.call_id,receipt_generation:p.generation,input_offset:p.input_offset,output_offset:p.output_offset,receipt_version:p.receipt_version}),
   readTerminal:p=>read('terminal_read',{call_id:p.call_id,receipt_generation:p.generation,offset:p.offset}),

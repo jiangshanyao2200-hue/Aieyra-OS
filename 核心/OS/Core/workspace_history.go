@@ -613,6 +613,139 @@ func (w *Workspace) receiptText(v historyEntry) (string, string, error) {
 	return w.manager.redact(input), w.manager.redact(output), nil
 }
 
+// historyReadSession keeps one read-only file handle per archive path and one
+// compiled redaction variant list for the duration of a single historyPage call,
+// avoiding O(N) os.Open/Close syscalls and repeated config loads under h.mu.
+type historyReadSession struct {
+	files          map[string]*os.File
+	redactVariants []string
+}
+
+func newHistoryReadSession(m *AgentManager) *historyReadSession {
+	rs := &historyReadSession{files: map[string]*os.File{}}
+	if m == nil {
+		return rs
+	}
+	keys, _ := m.redactionSecrets()
+	if len(keys) == 0 {
+		return rs
+	}
+	seen := map[string]bool{}
+	for _, key := range keys {
+		if key == "" {
+			continue
+		}
+		seen[key] = true
+		for i := 0; i < 4; i++ {
+			b, _ := json.Marshal(key)
+			key = string(b[1 : len(b)-1])
+			seen[key] = true
+		}
+	}
+	variants := make([]string, 0, len(seen))
+	for key := range seen {
+		variants = append(variants, key)
+	}
+	sort.Slice(variants, func(i, j int) bool { return len(variants[i]) > len(variants[j]) })
+	rs.redactVariants = variants
+	return rs
+}
+
+func (rs *historyReadSession) close() {
+	for _, f := range rs.files {
+		_ = f.Close()
+	}
+	clear(rs.files)
+}
+
+func (rs *historyReadSession) redact(text string) string {
+	if text == "" || len(rs.redactVariants) == 0 {
+		return text
+	}
+	for _, key := range rs.redactVariants {
+		text = strings.ReplaceAll(text, key, "[redacted]")
+	}
+	return text
+}
+
+func (rs *historyReadSession) readRef(ref historyRef) ([]byte, error) {
+	if ref.size == 0 {
+		return nil, nil
+	}
+	if ref.size > 8<<20 {
+		return nil, fmt.Errorf("oversized history receipt")
+	}
+	s := ref.source
+	data := make([]byte, ref.size)
+	if s.archive != nil && s.archive.ephemeral {
+		a := s.archive
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if ref.offset < 0 || ref.offset+int64(ref.size) > int64(len(a.memory)) {
+			return nil, fmt.Errorf("receipt unavailable")
+		}
+		copy(data, a.memory[ref.offset:ref.offset+int64(ref.size)])
+		return data, nil
+	}
+	f := rs.files[s.path]
+	if f == nil {
+		var err error
+		f, err = os.Open(s.path)
+		if err != nil {
+			return nil, err
+		}
+		rs.files[s.path] = f
+	}
+	_, err := f.ReadAt(data, ref.offset)
+	return data, err
+}
+
+func (rs *historyReadSession) inputText(v historyEntry) (string, error) {
+	ref := v.input
+	switch ref.kind {
+	case "nested", "tool_intent", "tool_progress", "tool_turn":
+		in, _, err := receiptText(v)
+		return in, err
+	}
+	data, err := rs.readRef(ref)
+	if err != nil || len(data) == 0 {
+		return "", err
+	}
+	var e struct {
+		Value json.RawMessage `json:"value"`
+	}
+	if err = json.Unmarshal(data, &e); err != nil {
+		return "", err
+	}
+	switch ref.kind {
+	case "message":
+		var m Message
+		_ = json.Unmarshal(e.Value, &m)
+		return m.Content, nil
+	case "host_message":
+		var event WorkspaceEvent
+		var m workspaceMessage
+		_ = json.Unmarshal(e.Value, &event)
+		_ = json.Unmarshal(rawJSON(event.Data), &m)
+		return m.Text, nil
+	case "thinking", "tool_thinking":
+		var m Message
+		if ref.kind == "tool_thinking" {
+			var t ToolIntent
+			_ = json.Unmarshal(e.Value, &t)
+			m = t.Response
+		} else {
+			_ = json.Unmarshal(e.Value, &m)
+		}
+		if parts := m.PublicReasoning(); ref.reasoning >= 0 && ref.reasoning < len(parts) {
+			return parts[ref.reasoning].Text, nil
+		}
+		return "", nil
+	default:
+		return string(e.Value), nil
+	}
+}
+
 // AI-NODE: core.history | 原始会话历史与定位 | workspace.history | eyra.history, homecold.first-input, homearchive.first-input
 func (w *Workspace) historyPage(raw json.RawMessage) (any, error) {
 	var p struct {
@@ -769,7 +902,13 @@ func (w *Workspace) historyPage(raw json.RawMessage) (any, error) {
 			rows = append(rows, v)
 		}
 	}
+	rs := newHistoryReadSession(w.manager)
+	defer rs.close()
 	matched, projected := managedHistoryChat(h.entries, messages)
+	liveMessageIDs := make(map[string]bool, len(messages))
+	for _, m := range messages {
+		liveMessageIDs[m.ID] = true
+	}
 	for _, v := range h.entries {
 		if child && v.Agent != p.TaskID {
 			continue
@@ -781,17 +920,8 @@ func (w *Workspace) historyPage(raw json.RawMessage) (any, error) {
 			v.State, v.DocumentID, v.Artifacts, v.Attachments = m.State, m.DocumentID, m.Artifacts, m.Attachments
 			v.SnapshotID = m.ID
 		}
-		if strings.HasPrefix(v.ID, "message:") {
-			found := false
-			for _, m := range messages {
-				if v.ID == "message:"+m.ID {
-					found = true
-					break
-				}
-			}
-			if found {
-				continue
-			}
+		if id, ok := strings.CutPrefix(v.ID, "message:"); ok && liveMessageIDs[id] {
+			continue
 		}
 		include(v)
 	}
@@ -833,9 +963,9 @@ func (w *Workspace) historyPage(raw json.RawMessage) (any, error) {
 	searchResume := ""
 	pages, selectedPage := 0, 0
 	if p.Page > 0 {
-		rows, pages, selectedPage = w.numberedHistory(rows, p.Page, p.Query, p.LocateID, authors)
+		rows, pages, selectedPage = w.numberedHistoryWithSession(rows, p.Page, p.Query, p.LocateID, authors, rs)
 	} else if p.Query != "" {
-		rows, searchResume = w.searchHistoryRows(rows, p.Query, p.Limit+1, authors)
+		rows, searchResume = w.searchHistoryRowsWithSession(rows, p.Query, p.Limit+1, authors, rs)
 	}
 	more := false
 	if p.Page > 0 {
@@ -863,7 +993,7 @@ func (w *Workspace) historyPage(raw json.RawMessage) (any, error) {
 	w.projectHistoryTerminals(rows)
 	for i := range rows {
 		if rows[i].Kind != "tool" && rows[i].Text == "" && rows[i].input.size > 0 {
-			in, _, e := w.receiptText(rows[i])
+			in, e := rs.inputText(rows[i])
 			if e != nil {
 				rows[i].Unavailable = true
 				rows[i].Text = "此条原始记录暂时无法读取，请稍后重试。"
@@ -871,6 +1001,7 @@ func (w *Workspace) historyPage(raw json.RawMessage) (any, error) {
 					warning = "部分原始记录暂时无法读取，其余记录仍可查看。"
 				}
 			} else {
+				in = rs.redact(in)
 				rows[i].Text = in
 				if rows[i].Role == "user" || rows[i].Kind == "message" && rows[i].Title == string(RoleUser) {
 					var short bool
@@ -883,16 +1014,16 @@ func (w *Workspace) historyPage(raw json.RawMessage) (any, error) {
 			}
 		}
 		if rows[i].Kind == "tool" && rows[i].input.size > 0 {
-			if in, _, e := w.receiptText(historyEntry{input: rows[i].input}); e == nil {
-				rows[i].Summary = historyToolSummary(rows[i].Title, in)
+			if in, e := rs.inputText(historyEntry{input: rows[i].input}); e == nil {
+				rows[i].Summary = historyToolSummary(rows[i].Title, rs.redact(in))
 			}
 		}
-		clean := w.manager.redact(rows[i].Text)
+		clean := rs.redact(rows[i].Text)
 		rows[i].Editable = rows[i].Editable && !rows[i].Unavailable && !rows[i].TextMore && clean == rows[i].Text
 		rows[i].Text = clean
 		rows[i].TextMore = rows[i].TextMore || len(rows[i].Text) > 16<<10
 		rows[i].Text = utf8Prefix(rows[i].Text, 16<<10)
-		rows[i].Title = w.manager.redact(rows[i].Title)
+		rows[i].Title = rs.redact(rows[i].Title)
 	}
 	before := ""
 	if len(rows) > 0 {
@@ -927,6 +1058,12 @@ func (w *Workspace) historyPage(raw json.RawMessage) (any, error) {
 const historyTurnsPerPage = 10
 
 func (w *Workspace) numberedHistory(rows []historyEntry, page int, query, locateID string, authors map[string]bool) ([]historyEntry, int, int) {
+	rs := newHistoryReadSession(w.manager)
+	defer rs.close()
+	return w.numberedHistoryWithSession(rows, page, query, locateID, authors, rs)
+}
+
+func (w *Workspace) numberedHistoryWithSession(rows []historyEntry, page int, query, locateID string, authors map[string]bool, rs *historyReadSession) ([]historyEntry, int, int) {
 	if len(rows) == 0 {
 		return rows, 1, 1
 	}
@@ -964,7 +1101,7 @@ func (w *Workspace) numberedHistory(rows []historyEntry, page int, query, locate
 	for turn := turns - 1; turn >= 0; turn-- {
 		var hits []historyEntry
 		for i := ends[turn+1] - 1; i >= ends[turn]; i-- {
-			if w.historyMatches(rows[i], needle, authors) {
+			if w.historyMatchesWithSession(rows[i], needle, authors, rs) {
 				hit := rows[i]
 				hit.HistoryPage = (turns-1-turn)/historyTurnsPerPage + 1
 				hits = append(hits, hit)
@@ -993,6 +1130,12 @@ func (w *Workspace) numberedHistory(rows []historyEntry, page int, query, locate
 }
 
 func (w *Workspace) historyMatches(v historyEntry, needle string, authors map[string]bool) bool {
+	rs := newHistoryReadSession(w.manager)
+	defer rs.close()
+	return w.historyMatchesWithSession(v, needle, authors, rs)
+}
+
+func (w *Workspace) historyMatchesWithSession(v historyEntry, needle string, authors map[string]bool, rs *historyReadSession) bool {
 	if v.Kind != "message" {
 		return false
 	}
@@ -1012,7 +1155,7 @@ func (w *Workspace) historyMatches(v historyEntry, needle string, authors map[st
 	}
 	text := v.Text
 	if text == "" && v.input.size > 0 {
-		in, _, err := w.receiptText(v)
+		in, err := rs.inputText(v)
 		if err != nil {
 			return false
 		}
@@ -1021,7 +1164,7 @@ func (w *Workspace) historyMatches(v historyEntry, needle string, authors map[st
 			text, _ = historyUserDisplay(in)
 		}
 	}
-	return strings.Contains(strings.ToLower(w.manager.redact(text)), needle)
+	return strings.Contains(strings.ToLower(rs.redact(text)), needle)
 }
 
 // Search reads the same visible dialogue as the history view: user messages and
@@ -1033,6 +1176,12 @@ const (
 )
 
 func (w *Workspace) searchHistoryRows(rows []historyEntry, query string, limit int, authors map[string]bool) ([]historyEntry, string) {
+	rs := newHistoryReadSession(w.manager)
+	defer rs.close()
+	return w.searchHistoryRowsWithSession(rows, query, limit, authors, rs)
+}
+
+func (w *Workspace) searchHistoryRowsWithSession(rows []historyEntry, query string, limit int, authors map[string]bool, rs *historyReadSession) ([]historyEntry, string) {
 	needle := strings.ToLower(query)
 	found := make([]historyEntry, 0, limit)
 	i, scanned := len(rows)-1, 0
@@ -1042,7 +1191,7 @@ func (w *Workspace) searchHistoryRows(rows []historyEntry, query string, limit i
 			continue
 		}
 		scanned++
-		if w.historyMatches(v, needle, authors) {
+		if w.historyMatchesWithSession(v, needle, authors, rs) {
 			found = append(found, v)
 		}
 	}

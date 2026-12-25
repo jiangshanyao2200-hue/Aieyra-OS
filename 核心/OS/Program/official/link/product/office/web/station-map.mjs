@@ -525,8 +525,9 @@ export function deskGroups(regions, seats, all = false) {
     const lost = rows.filter(s => s.state==='lost').length;
     const deferred = rows.filter(s => s.state==='deferred').length;
     const offline = rows.filter(s => s.state==='offline').length;
+    const closed = rows.filter(s => s.state==='offline'&&s.runtime?.session_state==='closed').length;
     const count = rows.length;
-    return [{id: group.id, name: group.name, count, active: active.length, alert: alert.length,expired,paused,revoked,lost,deferred,offline,
+    return [{id: group.id, name: group.name, count, active: active.length, alert: alert.length,expired,paused,revoked,lost,deferred,offline,closed,
       state: alert.length ? 'waiting' : active.length ? 'working' : revoked===count ? 'revoked' : lost===count ? 'lost' :
         offline===count ? 'offline' : expired===count ? 'expired' : paused===count ? 'paused' :
         expired ? 'expired' : paused ? 'paused' : deferred ? 'deferred' : 'idle',
@@ -535,6 +536,7 @@ export function deskGroups(regions, seats, all = false) {
 }
 
 export function groupStatus(group){
+  const disconnected=(group.offline||0)-(group.closed||0);
   return [
     group.alert&&group.alert+' 需关注',
     group.active&&group.active+' 工作中',
@@ -543,7 +545,8 @@ export function groupStatus(group){
     group.deferred&&group.deferred+' 待回报',
     group.revoked&&group.revoked+' 已撤权',
     group.lost&&group.lost+' 失联',
-    group.offline&&group.offline+' 连接已断开',
+    group.closed&&group.closed+' 主动断开',
+    disconnected>0&&disconnected+' 连接已断开',
   ].filter(Boolean).join(' · ')||'待命';
 }
 

@@ -137,7 +137,7 @@ export function bindGrowthOffice(api,doc=document,{createRoleRing,paintRoleRing,
  const visible=()=>!doc.hidden&&active;
  const selectedIssue=()=>snapshot?.issues.find(item=>item.id===selected);
  const reveal=()=>{if(selectedPeerSeat)closeStation();panel.hidden=false;};
- function closeDetails(){panel.hidden=true;draft?.cancelCheck?.();closeSeatPopover();if(validating)void availability();}
+ function closeDetails(){panel.hidden=true;draft?.cancelCheck?.();closeSeatPopover();if(validating&&!canRenewEditor())void availability();}
  detailsButton.onclick=reveal;
  moreButton.onclick=async()=>{
   if(moreButton.disabled||moreButton.hidden)return;
@@ -206,15 +206,19 @@ export function bindGrowthOffice(api,doc=document,{createRoleRing,paintRoleRing,
 
  async function write(action,data,notice,composer){
   const stamp=token;
-  const review=action==='review'||action==='merge'?draft:null,evidence=review?.note.value;
+  const review=action==='review'||action==='merge'?draft:null;
+  // Merge only names the verified change. Edits made even before clicking
+  // Merge are local, unlike a review whose payload includes the new note.
+  const evidence=action==='merge'?review.initialEvidence:data.evidence;
   const payload={action,...data,seat};
   const key=JSON.stringify(payload);
   if(pending?.key!==key)pending={key,id:win.crypto.randomUUID()};
+  if(review)review.sent={evidence,stage:action==='merge'?'merged':data.pass?'verified':'returned'};
   const result=await send({...payload,request:pending.id});
   if(stamp!==token)return;
   pending=null;
   if(review&&review.note.value!==evidence){
-   review.stop('已收到原单回执，之后编辑的内容没有提交');
+   review.stop(action==='merge'?'已收到合并回执，复核通过之后编辑的内容没有提交':'已收到原单回执，之后编辑的内容没有提交');
    return;
   }
   if(composer&&composer.value!==data.content){
@@ -463,7 +467,9 @@ export function bindGrowthOffice(api,doc=document,{createRoleRing,paintRoleRing,
   form.onsubmit=async ev=>{
    ev.preventDefault();
    const stamp=token,text=input.value.trim();if(validating||!text||sendBtn.disabled||refreshPeer!==loadPeer)return;
-   const payload={action:'peer_send',seat,to:member.id,kind:cb.checked?'invite':'chat',issue:selected||undefined,content:text};
+   // Only invitations belong to the selected issue. Polling can change it
+   // while an ordinary message is waiting for an explicit retry.
+   const payload={action:'peer_send',seat,to:member.id,kind:cb.checked?'invite':'chat',issue:cb.checked&&selected||undefined,content:text};
    const key=JSON.stringify(payload);
    if(pendingChat?.key!==key)pendingChat={key,request:win.crypto.randomUUID()};
    sendBtn.disabled=input.readOnly=cb.disabled=true;
@@ -564,6 +570,17 @@ export function bindGrowthOffice(api,doc=document,{createRoleRing,paintRoleRing,
    next.stage===task.stage&&next.change===task.change&&next.digest===task.digest;
  }
 
+ // A committed review advances the revision even while its receipt is in flight.
+ // Keep later edits for copying only, never as consent for the new revision.
+ function continuedReview(item){
+  const {sent,ref,note,task}=draft||{};
+  if(!sent||note.value===sent.evidence||ref.issue!==selected||
+     !Number.isSafeInteger(item?.revision)||item.revision<=ref.revision)return;
+  const next=item.tasks?.find(t=>t.id===ref.task);
+  if(next?.stage===sent.stage&&next.seat===task.seat&&next.change===ref.change&&next.digest===ref.digest&&
+     (sent.stage==='merged'?next.mergedBy:next.reviewer)===seat)return next;
+ }
+
  function sameCandidate(candidate,t,ref){
   return t.digest&&candidate?.digest===t.digest&&
    (candidate.id===undefined||candidate.id===t.change)&&(candidate.issue===undefined||candidate.issue===ref.issue)&&
@@ -571,8 +588,16 @@ export function bindGrowthOffice(api,doc=document,{createRoleRing,paintRoleRing,
    (candidate.state===undefined||candidate.state===t.stage);
  }
 
+ function sameReviewer(detail){
+  return (detail.seat===undefined||detail.seat===seat)&&(detail.admin===undefined||detail.admin===admin)&&
+   (detail.canMerge===undefined||detail.canMerge===snapshot.canMerge)&&
+   (detail.joined===undefined||detail.joined===snapshot.joined);
+ }
+
  async function review(t,scope){
-  const {candidate}=await send({action:'inspect',change:t.change});
+  const detail=await send({action:'inspect',change:t.change});
+  if(!sameReviewer(detail))return availability();
+  const {candidate}=detail;
   if(!sameCandidate(candidate,t,scope))throw Error('候选已变化，请刷新');
   edit('独立复核 · 变更 #'+t.change);
   el('small',editor,'提交工位 #'+t.seat+' · 候选摘要 '+t.digest.slice(0,16));
@@ -595,9 +620,10 @@ export function bindGrowthOffice(api,doc=document,{createRoleRing,paintRoleRing,
   el('p',editor,'请在独立沙盒复验候选改动。提交材料仅作文本保存，绝不在服务端自动执行。','gl-hint');
   const ref={...scope,change:t.change,digest:t.digest};
   const note=field(editor,'复核依据或退回原因',240,t.review||'');
+  if(t.stage==='verified'&&snapshot.canMerge)el('small',editor,'合并沿用已复核的依据。这里的修改只在退回时提交。','gl-hint');
   if(t.seat===seat){status.textContent='本人提交不可自审自合，请由另一位开发者复核';return;}
   let checkId=0,checking=false;
-  const current=draft={ref,task:t,note,verdict:candidate.nova?.state,stop,check,cancelCheck(){
+  const current=draft={ref,task:t,note,initialEvidence:note.value,verdict:candidate.nova?.state,stop,check,cancelCheck(){
    checkId++;
    if(checking)status.textContent='核对已中断，请重新确认';
    checking=false;
@@ -612,7 +638,7 @@ export function bindGrowthOffice(api,doc=document,{createRoleRing,paintRoleRing,
   // Inspect may still return a historical change. Read the selected issue last,
   // without a cached sequence, before assigning a request ID or retrying one.
   async function check(kind){
-   if(current!==draft||panel.hidden||current.stale)return;
+   if(current!==draft||panel.hidden||!visible()||current.stale)return;
    const id=++checkId,stamp=token;
    const active=()=>stamp===token&&id===checkId&&current===draft&&!current.stale;
    checking=kind!=='poll';
@@ -631,7 +657,7 @@ export function bindGrowthOffice(api,doc=document,{createRoleRing,paintRoleRing,
     if(item?.phase==='published'||item?.phase==='merged')return stop('议题已结束');
     if(data.admin!==true||data.canMerge!==snapshot.canMerge||
        data.joined!==undefined&&data.joined!==snapshot.joined||
-       detail&&(detail.admin===false||detail.canMerge!==undefined&&detail.canMerge!==snapshot.canMerge))
+       detail&&!sameReviewer(detail))
      return stop('工位权限已变化');
     if(!Number.isSafeInteger(ref.revision)||!sameTask(current,item)||item.phase!==selectedIssue()?.phase)
      return stop('议题修订、任务或候选已变化');
@@ -655,7 +681,8 @@ export function bindGrowthOffice(api,doc=document,{createRoleRing,paintRoleRing,
   }
   async function submit(action,pass){
    const stamp=token,evidence=note.value;
-   if(!await check('submit')||stamp!==token||draft!==current||panel.hidden||current.stale)return;
+   const result=check('submit'),id=checkId;
+   if(!await result||id!==checkId||stamp!==token||draft!==current||panel.hidden||!visible()||current.stale)return;
    if(note.value!==evidence)throw Error('复核依据已编辑，请确认后再提交');
    if(pass!==false&&current.verdict!=='approved')return stop('中枢尚未通过');
    // The same request can return an earlier receipt even after withdrawal.
@@ -874,7 +901,11 @@ export function bindGrowthOffice(api,doc=document,{createRoleRing,paintRoleRing,
  select.onchange=()=>{selected=Number(select.value);paint();};
  $('[data-close]').onclick=closeDetails;
  // While the draft is hidden, keep its keyboard path on the notice and Close.
- let confirmation=null;
+ let confirmation=null,editorRenewal=null;
+ function isDiscussion(){return draft&&'discussion' in draft;}
+ // Collapsing details keeps the same editor. Only drafts with full identity
+ // and target checks may survive a renewal, even if closed during the check.
+ function canRenewEditor(){return Boolean(draft?.check||isDiscussion());}
  function cycleConfirmation(e){
   if(!confirmation||e.key!=='Tab'||e.isComposing||e.altKey||e.ctrlKey||e.metaKey)return;
   const {notice,close}=confirmation;
@@ -910,7 +941,7 @@ export function bindGrowthOffice(api,doc=document,{createRoleRing,paintRoleRing,
  // Only a signed-in notification on a live, uninterrupted view can renew an
  // editor. The first sign-out or failed check discards it and its request IDs.
  function lockDraft(value){
-  if(!value)confirmation=null;
+  if(!value)confirmation=editorRenewal=null;
   validating=busy=list.inert=detailsButton.disabled=moreButton.disabled=editor.hidden=value;
   const body=seatPopover.querySelector('.gl-pop-body');
   if(body)body.style.visibility=value?'hidden':'';
@@ -918,14 +949,21 @@ export function bindGrowthOffice(api,doc=document,{createRoleRing,paintRoleRing,
  }
  async function identityChanged(signedIn){
   const peer=selectedPeerSeat,revision=selectedIssue()?.revision,joined=snapshot?.joined;
-  if(signedIn!==true||!synced||validating||area.dataset.state!=='live'||!Number.isSafeInteger(seat)||seat<1||
-     (peer?dirty||!refreshPeer:!dirty||!draft||panel.hidden))return availability();
-  const stamp=++token,interrupted=busy,focus=doc.activeElement;
+  // A second signed-in notification must repeat every check. Keep the original
+  // editor locked until the newest response confirms the seat and candidate.
+  const renewable=canRenewEditor(),previous=validating&&renewable&&editorRenewal;
+  if(signedIn!==true||(!previous&&(!synced||validating))||area.dataset.state!=='live'||!Number.isSafeInteger(seat)||seat<1||
+     (peer?dirty||!refreshPeer:!dirty||!draft||panel.hidden&&!renewable))return availability();
+  const stamp=++token;
   access++;directoryRead++;reading=synced=false;
   win.clearTimeout(timer);win.clearTimeout(leaseTimer);
-  const notice=el('div',peer?seatPopover.querySelector('.gl-seat-notice'):status,'正在确认当前工位…');
+  const {interrupted,focus,notice}=previous||{
+   interrupted:busy,focus:doc.activeElement,
+   notice:el('div',peer?seatPopover.querySelector('.gl-seat-notice'):status,'正在确认当前工位…')
+  };
+  if(renewable)editorRenewal={interrupted,focus,notice};
   const close=peer?seatPopover.querySelector('.gl-pop-close'):$('[data-close]');
-  if(focus===close||(peer?seatPopover:editor).contains(focus)){
+  if(!previous&&(focus===close||(peer?seatPopover:editor).contains(focus))){
    confirmation={notice,close};
    notice.tabIndex=-1;
    if(focus!==close)notice.focus({preventScroll:true});
@@ -937,20 +975,23 @@ export function bindGrowthOffice(api,doc=document,{createRoleRing,paintRoleRing,
    const item=data.issues?.find(i=>i.id===selected);
    if(data.seat!==seat||data.admin!==admin||data.canMerge!==snapshot.canMerge||data.joined!==undefined&&data.joined!==joined||
       !Array.isArray(data.issues))return availability();
+   const continued=continuedReview(item);
    // A room-wide draft has no issue. The selection behind it may have changed.
-   if(draft?.discussion!==null&&selected&&(!Number.isSafeInteger(revision)||item?.revision!==revision||
+   if(draft?.discussion!==null&&selected&&(!Number.isSafeInteger(revision)||(!continued&&item?.revision!==revision)||
       ['published','withdrawn'].includes(item.phase)))return availability();
    let verdict;
    if(draft&&'discussion' in draft){
     if(draft.discussion!==null&&draft.discussion!==selected)return availability();
    }else if(draft){
     const {task:t,ref}=draft;
-    if(draft.stale||!sameTask(draft,item))return availability();
+    if(!continued&&(draft.stale||!sameTask(draft,item)))return availability();
     if('verdict' in draft){
-     const {candidate}=await send({action:'inspect',change:t.change});
+     const detail=await send({action:'inspect',change:t.change});
      if(stamp!==token)return;
-     if(!sameCandidate(candidate,t,ref)||!draft.verdict||!candidate.nova?.state)return availability();
-     if(candidate.nova.state!==draft.verdict){
+     if(!sameReviewer(detail))return availability();
+     const {candidate}=detail;
+     if(!sameCandidate(candidate,continued||t,ref)||!draft.verdict||!candidate.nova?.state)return availability();
+     if(!continued&&candidate.nova.state!==draft.verdict){
       if(draft.verdict!=='pending'||!['approved','rejected'].includes(candidate.nova.state))return availability();
       verdict=candidate;
      }
@@ -960,20 +1001,27 @@ export function bindGrowthOffice(api,doc=document,{createRoleRing,paintRoleRing,
    await Promise.all([directory(),authorizations()]);
    if(stamp!==token)return;
    if(peer!==selectedPeerSeat||!synced||snapshot.joined!==joined)return availability();
-   const restore=doc.activeElement===notice;
+   const restore=(peer||!panel.hidden)&&doc.activeElement===notice;
+   const wasEnabled=restore&&continued&&editor.contains(focus)&&!focus.disabled;
    notice.remove();
    if(peer)void refreshPeer();
    if(verdict)draft.updateVerdict(verdict);
-   if(interrupted)status.textContent=pending?'上次提交结果待核对，请确认后再重试':'';
+   if(continued)draft.stop(draft.sent.stage==='merged'?'合并状态已更新，复核通过之后编辑的内容没有提交':'原单状态已更新，之后编辑的内容没有提交');
+   else if(interrupted)status.textContent=pending?'上次提交结果待核对，请确认后再重试':'';
    lockDraft(false);
-   if(restore&&focus?.isConnected&&(panel.contains(focus)||seatPopover.contains(focus)))focus.focus({preventScroll:true});
+   // Removing the focused notice leaves focus on the body. If stop just
+   // disabled the old submit button, refocus the note with its original range.
+   const target=wasEnabled&&focus.disabled&&visible()&&doc.activeElement===doc.body?draft.note:focus;
+   if(restore&&target?.isConnected&&(panel.contains(target)||seatPopover.contains(target)))target.focus({preventScroll:true});
    schedule();
   }catch{if(stamp===token)return availability();}
  }
  const off=typeof api?.onIdentityChanged==='function'?api.onIdentityChanged(identityChanged):api?.onGrowthChanged?.(availability);
  function resume(){
   win.clearTimeout(leaseTimer);
-  if(visible()&&dirData.seats.length)paintSpatialCanvas();
+  // Cancel only preflight. A write already sent still owns its receipt.
+  if(!visible())draft?.cancelCheck?.();
+  else if(dirData.seats.length)paintSpatialCanvas();
   schedule();
  }
  const hide=api?.onVisibility?.(value=>{active=value;resume();});

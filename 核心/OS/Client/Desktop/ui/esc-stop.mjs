@@ -52,9 +52,10 @@ export function bindEscStop({doc=document,stop,token=()=>'',blocked=()=>false,ho
  // 任务结束、换页、失焦：立即作废，提示照常淡出。
  function clear(){const was=armed;armed=null;if(was&&hint.dataset.state==='armed')leave();}
  // 返回 true 表示这次 Esc 已用来停止（调用方应吞掉它）。
- function press(){
-  if(!running()){clear();return false;}
+ function press(expectedKey){
+  if(doc.hidden||!running()){clear();return false;}
   const now=win.performance.now(),key=String(token()||'');
+  if(expectedKey!==undefined&&String(expectedKey)!==key)return false;
   if(armed&&armed.key===key){
    armed=null;show('正在停止…','stopping',900);stopButton.click();return true;
   }
@@ -72,7 +73,9 @@ export function bindEscStop({doc=document,stop,token=()=>'',blocked=()=>false,ho
  const observer=new win.MutationObserver(()=>{if(!running())clear();});
  observer.observe(stopButton,{attributes:true,attributeFilter:['hidden','disabled']});
  const changed=()=>{if(armed&&win.performance.now()-armed.at>400)clear();};
+ const visibility=()=>{if(doc.hidden)clear();};
  doc.addEventListener('workspace-view-change',changed);
+ doc.addEventListener('visibilitychange',visibility);
  win.addEventListener('blur',clear);
- return {press,clear,element:hint,close(){win.removeEventListener('keydown',keydown,true);observer.disconnect();doc.removeEventListener('workspace-view-change',changed);win.removeEventListener('blur',clear);win.clearTimeout(timer);win.clearTimeout(leaveTimer);hint.remove();}};
+ return {press,clear,element:hint,close(){win.removeEventListener('keydown',keydown,true);observer.disconnect();doc.removeEventListener('workspace-view-change',changed);doc.removeEventListener('visibilitychange',visibility);win.removeEventListener('blur',clear);win.clearTimeout(timer);win.clearTimeout(leaveTimer);hint.remove();}};
 }

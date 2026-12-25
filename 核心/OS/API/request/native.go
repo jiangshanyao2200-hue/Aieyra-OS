@@ -209,27 +209,51 @@ func BuildNativeWithImages(s Profile, messages []Message, stream bool, tools []T
 	// Anthropic Messages prompt caching (Claude Code 3-breakpoint strategy):
 	// 1) Last tool definition freezes the sorted tool schema block.
 	// 2) Static system prompt block freezes identity/rules.
-	// 3) Last stable history turn caches accumulated multi-turn tool context.
+	// 3) Last cacheable history block caches accumulated multi-turn tool context.
+	// Anthropic rejects cache_control on thinking, redacted_thinking, and empty
+	// text blocks with HTTP 400; walk backward to the latest eligible block.
 	ephemeralCache := func() map[string]any { return map[string]any{"type": "ephemeral"} }
+	cacheableBlock := func(block map[string]any) bool {
+		kind, _ := block["type"].(string)
+		switch kind {
+		case "", "thinking", "redacted_thinking":
+			return false
+		case "text":
+			txt, _ := block["text"].(string)
+			return txt != ""
+		default:
+			return true
+		}
+	}
 	if len(turns) >= 2 {
-		// Place rolling cache breakpoint on the second-to-last turn's last content block
-		// (or the last turn when multi-turn history exists) so all completed history hits cache.
-		anchorIdx := len(turns) - 2
-		if anchor, ok := turns[anchorIdx].(map[string]any); ok {
-			if blocks, ok := anchor["content"].([]any); ok && len(blocks) > 0 {
-				if lastBlock, ok := blocks[len(blocks)-1].(map[string]any); ok {
-					if _, has := lastBlock["cache_control"]; !has {
-						lastBlock["cache_control"] = ephemeralCache()
-					}
+		placed := false
+		for ti := len(turns) - 2; ti >= 0 && !placed; ti-- {
+			anchor, ok := turns[ti].(map[string]any)
+			if !ok {
+				continue
+			}
+			blocks, ok := anchor["content"].([]any)
+			if !ok {
+				continue
+			}
+			for bi := len(blocks) - 1; bi >= 0; bi-- {
+				block, ok := blocks[bi].(map[string]any)
+				if !ok || !cacheableBlock(block) {
+					continue
 				}
+				if _, has := block["cache_control"]; !has {
+					block["cache_control"] = ephemeralCache()
+				}
+				placed = true
+				break
 			}
 		}
 	}
 	body := map[string]any{"model": s.Model, "messages": turns, "max_tokens": s.OutputLimit, "stream": stream}
-	if len(system) > 0 {
+	if sysText := strings.Join(system, "\n\n"); sysText != "" {
 		body["system"] = []any{map[string]any{
 			"type":          "text",
-			"text":          strings.Join(system, "\n\n"),
+			"text":          sysText,
 			"cache_control": ephemeralCache(),
 		}}
 	}

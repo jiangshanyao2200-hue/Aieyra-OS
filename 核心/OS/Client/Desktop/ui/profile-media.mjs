@@ -71,9 +71,10 @@ export function setupProfileMedia(api,check,{notice,changed=()=>{}}){
    const background=key==='background',result=check(await (background?api.chooseBackground():api.chooseAvatar()));
    if(result.cancelled||stamp!==generations[key])return;
    // AI-CHAIN: settings.profile -> ui.crop | cropImage | appearance | appearance.crop
+   const stillCurrent=()=>stamp===generations[key];
    const cropped=background
-    ?await cropImage(result.background,{title:'裁切背景',frame:[480,300],output:[1920,1200],type:'image/jpeg',quality:.89})
-    :await cropImage(result.avatar,{title:'调整你的选择',frame:[320,320],round:true,output:[160,160]});
+    ?await cropImage(result.background,{title:'裁切背景',frame:[480,300],output:[1920,1200],type:'image/jpeg',quality:.89,current:stillCurrent})
+    :await cropImage(result.avatar,{title:'调整你的选择',frame:[320,320],round:true,output:[160,160],current:stillCurrent});
    if(cropped&&stamp===generations[key])resetMedia(key,'custom',cropped);
   }catch(error){if(stamp===generations[key])notice(error.message,true);}finally{finish(key);}
  }

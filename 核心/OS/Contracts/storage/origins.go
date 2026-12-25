@@ -12,6 +12,7 @@ package storage
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path"
 	"path/filepath"
@@ -78,6 +79,9 @@ func ValidateOrigins(d OriginDocument, id string) error {
 }
 
 func readOrigins(root, id string) (*originSet, error) {
+	if err := CheckProfilePath(root); err != nil {
+		return nil, fmt.Errorf("invalid migration path mapping file")
+	}
 	file := filepath.Join(root, OriginsFile)
 	st, err := os.Lstat(file)
 	if os.IsNotExist(err) {
@@ -89,7 +93,21 @@ func readOrigins(root, id string) (*originSet, error) {
 	if IsRedirectedEntry(file, st) || !st.Mode().IsRegular() || st.Size() > 8<<20 {
 		return nil, fmt.Errorf("invalid migration path mapping file")
 	}
-	data, err := os.ReadFile(file)
+	dir, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, err
+	}
+	defer dir.Close()
+	f, err := dir.Open(OriginsFile)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil || !os.SameFile(st, opened) {
+		return nil, fmt.Errorf("invalid migration path mapping file")
+	}
+	data, err := io.ReadAll(io.LimitReader(f, (8<<20)+1))
 	if err != nil {
 		return nil, err
 	}

@@ -1,6 +1,36 @@
 'use strict';
+// One listener keeps uncertain delivery IDs until shutdown, never evicting an
+// unresolved ID just to make room for another callback.
+const MAX_UNCERTAIN=256,MAX_PENDING=8;
+const bindingChanged=e=>e==='window_binding_changed'||e?.code==='window_binding_changed'||e?.message==='window_binding_changed';
+
+// A late host reply can no longer create a receipt for an expired claim.
+// Keep the timeout local so old callbacks that ignore cancellation also work.
+async function within(pending,ms,work){
+ const controller=new AbortController();
+ let timer;
+ const timeout=new Promise(resolve=>{
+  timer=setTimeout(()=>{resolve(null);controller.abort();},ms);
+ });
+ try{
+  const job=Promise.resolve(work(controller.signal));
+  pending.add(controller);
+  const settled=()=>pending.delete(controller);
+  job.then(settled,settled);
+  return await Promise.race([job,timeout]);
+ }
+ finally{clearTimeout(timer);}
+}
+
+// Only pass an AbortSignal to callbacks that declare the optional parameter.
+// Older hosts may forward their entire argument list to the command line.
+function invoke(fn,signal,...args){
+ return fn.length>args.length?fn(...args,signal):fn(...args);
+}
+
 // The host supplies its own in-process callback. A command-line process
 // cannot steer an embedded TUI by opening a separate daemon.
+// AI-CHAIN: link.adapter -> link.channel | 原窗口回调、同号通知和有界等待 | link | link.channel, link.presence
 async function runWindow({threadId,run,sendMessageToThread,keepListening=()=>true,onResult=()=>{},
                           readThreadStatus,reportActive,onStatusError=()=>{}}){
  if(typeof threadId!=='string'||!threadId||typeof run!=='function'||typeof sendMessageToThread!=='function')
@@ -8,8 +38,13 @@ async function runWindow({threadId,run,sendMessageToThread,keepListening=()=>tru
  // Only the owning host can attest the exact active thread. Do not refresh
  // an old work report from a listener lease or a queued notification.
  let nextReport=0,sampling=null,stopped=false;
- function unconfirmed(){
-  try{Promise.resolve(onStatusError('window_activity_unconfirmed')).catch(()=>{});}catch{}
+ const uncertainIds=new Set(),pending=new Set();
+ let diagnostic=false;
+ function unconfirmed(code='window_activity_unconfirmed'){
+  if(diagnostic)return;
+  diagnostic=true;
+  const settled=()=>{diagnostic=false;};
+  try{Promise.resolve(onStatusError(code)).then(settled,settled);}catch{settled();}
  }
  // Observe without ever putting a status request in the inbox's wait chain.
  // Keep one outstanding sample even if the adapter ignores cancellation.
@@ -22,8 +57,10 @@ async function runWindow({threadId,run,sendMessageToThread,keepListening=()=>tru
    const live=await readThreadStatus(threadId,signal);
    if(stopped||signal.aborted||!keepListening())return;
    if(live?.id===threadId&&live.status==='active'){
-    await reportActive(threadId,signal);
-    if(!signal.aborted)nextReport=performance.now()+90000;
+    // Once dispatched, a timeout may hide an accepted report. Space the
+    // next attempt from settlement even if the host ignored cancellation.
+    try{await reportActive(threadId,signal);}
+    finally{nextReport=performance.now()+90000;}
    }
   }catch{
    if(!signal.aborted)unconfirmed();
@@ -33,32 +70,44 @@ async function runWindow({threadId,run,sendMessageToThread,keepListening=()=>tru
  }
  try{
  while(keepListening()){
+  // Reserve space for both delivery and observation before claiming an ID.
+  // Uncooperative callbacks must not cause an unbounded queue of abandoned work.
+  if(pending.size+2>MAX_PENDING||uncertainIds.size>=MAX_UNCERTAIN)throw Error('window_callback_capacity');
   if(!sampling&&performance.now()>=nextReport&&typeof readThreadStatus==='function'&&typeof reportActive==='function')void sample();
   const event=await run('listen');
   if(event?.thread!==threadId)throw Error('window_binding_changed');
-  if(!event.id)continue;
+  if(!event.id||uncertainIds.has(event.id))continue;
   if(!/^[a-f0-9]{64}$/.test(event.id))throw Error('window_id_invalid');
   // Only the delivery ID enters the host instruction. Untrusted message
   // content and the original receipt stay in the owner's local window.
   const prompt='【Link 本人工位来件】投递编号 '+event.id+
    '。请用本人工位 codex-window.py read --id 读取原件，核对后本人 ack。仅作通知，不要重复执行。';
-  let accepted=false,uncertain=false;
+  // The adapter waits 5.5 s. Share one budget across submission and
+  // acceptance; neither a timeout nor a lost receipt permits a second send.
+  let outcome;
   try{
-   const reply=await sendMessageToThread({threadId,prompt});
-   const result=reply?.structuredContent??(reply?.content?.[0]?.text?JSON.parse(reply.content[0].text):reply);
-   accepted=!reply?.isError&&result?.threadId===threadId;
-  }catch{uncertain=true;}
-  // A timeout may be a late success. Keep the claimed original available
-  // and let Link offer the same id as a fallback. Never submit it twice.
-  if(!uncertain){
-   const state=accepted?'accepted':'rejected';
-   const receipt=await run(state,event.id);
-   if(receipt?.result!==state)uncertain=true;
+   outcome=await within(pending,4500,async signal=>{
+    const reply=await invoke(sendMessageToThread,signal,{threadId,prompt});
+    if(signal.aborted)return;
+    const result=reply?.structuredContent??(reply?.content?.[0]?.text?JSON.parse(reply.content[0].text):reply);
+    if(!reply?.isError&&!result?.threadId)return;
+    const state=!reply?.isError&&result?.threadId===threadId?'accepted':'rejected';
+    const receipt=await invoke(run,signal,state,event.id);
+    if(receipt?.result===state)return state;
+   });
+  }catch(error){
+   if(bindingChanged(error))throw error;
   }
-  await onResult({id:event.id,accepted:accepted&&!uncertain,uncertain});
+  if(!outcome)uncertainIds.add(event.id);
+  try{
+   await within(pending,1000,signal=>invoke(onResult,signal,{id:event.id,accepted:outcome==='accepted',uncertain:!outcome}));
+  }catch(error){
+   if(bindingChanged(error))throw error;
+   unconfirmed('window_result_unconfirmed');
+  }
  }
  }finally{
-  stopped=true;sampling?.abort();
+  stopped=true;sampling?.abort();uncertainIds.clear();pending.clear();
  }
 }
 module.exports={runWindow};

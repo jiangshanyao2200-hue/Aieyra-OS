@@ -241,9 +241,17 @@ export function mountThemeLibrary(host,{call,category:initial='background',locke
   pendingCapacity=0;
   const anchor=pageState.offset;catalogue.resize(capacity);void load(Math.floor(anchor/capacity));
  }
- const gridObserver=new ResizeObserver(()=>resizePages(pageCapacity(category,grid.clientWidth)));gridObserver.observe(grid);
+ let gridFrame=0;
+ const scheduleGridResize=()=>{
+  if(closed||gridFrame)return;
+  const win=host.ownerDocument?.defaultView;
+  if(typeof win?.requestAnimationFrame==='function'){
+   gridFrame=win.requestAnimationFrame(()=>{gridFrame=0;if(!closed)resizePages(pageCapacity(category,grid.clientWidth));});
+  }else resizePages(pageCapacity(category,grid.clientWidth));
+ };
+ const gridObserver=new ResizeObserver(scheduleGridResize);gridObserver.observe(grid);
  search.oninput=()=>{clearTimeout(searchTimer);searchTimer=setTimeout(()=>{query=search.value.trim();reset();},250);};reset();
- return {refresh:()=>reset(),accountChanged(){catalogueCache.delete(call);reset(true);},visibility(value){visible=value===true;host.dataset.visible=String(visible);if(!visible&&viewer.open)viewer.close();if(visible){void drain();resizePages(pageCapacity(category,grid.clientWidth));}},close(){closed=true;generation++;viewerGeneration++;pendingCapacity=0;clearTimeout(searchTimer);observer.disconnect();gridObserver.disconnect();imageQueue=[];if(viewer.open)viewer.close();viewport.destroy();viewer.remove();}};
+ return {refresh:()=>reset(),accountChanged(){catalogueCache.delete(call);reset(true);},visibility(value){visible=value===true;host.dataset.visible=String(visible);if(!visible&&viewer.open)viewer.close();if(visible){void drain();resizePages(pageCapacity(category,grid.clientWidth));}},close(){closed=true;generation++;viewerGeneration++;pendingCapacity=0;clearTimeout(searchTimer);if(gridFrame){host.ownerDocument?.defaultView?.cancelAnimationFrame?.(gridFrame);gridFrame=0;}observer.disconnect();gridObserver.disconnect();imageQueue=[];if(viewer.open)viewer.close();viewport.destroy();viewer.remove();}};
 }
 
 export function pickTheme(api,{target='avatar'}={}){return new Promise(resolve=>{

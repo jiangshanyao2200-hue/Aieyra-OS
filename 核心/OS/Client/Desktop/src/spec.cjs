@@ -326,12 +326,20 @@ function validate(s, {requireKey=true}={}) {
   if (requireKey && !String(s.api_key || '').trim()) errs.push('API Key 为空，请填写后再保存');
   const base = String(s.base_url || '').trim();
   if (!base) errs.push('Base URL 为空');
-  else if (!/^https?:\/\//.test(base)) errs.push('Base URL 必须以 http:// 或 https:// 开头');
-  // 与 Go 端 Validate 一致：明文 http 只允许本地回环（Bearer Key 会裸奔）。
-  else if (/^http:\/\//.test(base)) {
-    const host = base.replace(/^http:\/\//, '').split(/[/:?]/)[0].toLowerCase();
-    if (host !== 'localhost' && host !== '127.0.0.1' && host !== '::1') {
-      errs.push(`Base URL 为明文 http（${base}）：只允许 localhost/127.0.0.1，自建网关请用 https 或本地代理`);
+  else if (!/^https?:\/\//i.test(base)) errs.push('Base URL 必须以 http:// 或 https:// 开头');
+  else {
+    let parsed = null;
+    try {
+      if (!/[\\\s]/.test(base) && !/^https?:\/\/[^/?#]*@/i.test(base)) parsed = new URL(base);
+    } catch {}
+    if (!parsed || !['http:', 'https:'].includes(parsed.protocol) || !parsed.hostname || parsed.username || parsed.password || parsed.search || parsed.hash) {
+      errs.push(`Base URL 格式无效：不支持内嵌凭据、查询参数或片段（${base}）`);
+    } else if (parsed.protocol === 'http:') {
+      // 与 Go 端 Validate 一致：明文 http 只允许本地回环（Bearer Key 会裸奔）。
+      const host = parsed.hostname.toLowerCase();
+      if (host !== 'localhost' && host !== '127.0.0.1' && host !== '[::1]' && host !== '::1') {
+        errs.push(`Base URL 为明文 http（${base}）：只允许 localhost/127.0.0.1/::1，自建网关请用 https 或本地代理`);
+      }
     }
   }
 

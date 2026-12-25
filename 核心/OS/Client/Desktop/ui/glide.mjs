@@ -13,7 +13,10 @@
 import {motionAllowed} from './motion.mjs';
 export function hoverGlide(container,selector,{doc=container.ownerDocument,cls=''}={}){
  const plate=doc.createElement('span');plate.className=('glide '+cls).trim();plate.setAttribute('aria-hidden','true');
- let current=null,shown=false,frame=0;
+ const view=()=>doc?.defaultView||globalThis;
+ const cancelFrame=id=>{if(id)view().cancelAnimationFrame?.(id);};
+ const requestFrame=fn=>view().requestAnimationFrame?.(fn)||0;
+ let current=null,shown=false,frame=0,closed=false;
  const attach=()=>{if(plate.parentNode!==container)container.prepend(plate);};
  function place(item){
   attach();if(!item?.isConnected||!container.contains(item)||item.matches(':disabled,[aria-disabled=true]'))return hide();
@@ -36,8 +39,8 @@ export function hoverGlide(container,selector,{doc=container.ownerDocument,cls='
  attach();
  return {
   // After a repaint the hovered node may be new; follow whatever is under the pointer now.
-  refresh(){cancelAnimationFrame(frame);frame=requestAnimationFrame(()=>{attach();const hovered=[...container.querySelectorAll(selector)].find(n=>n.matches(':hover'))||(current?.isConnected?current:null);hovered?place(hovered):hide();});},
+  refresh(){if(closed)return;cancelFrame(frame);frame=requestFrame(()=>{frame=0;if(closed)return;attach();const hovered=[...container.querySelectorAll(selector)].find(n=>n.matches(':hover'))||(current?.isConnected?current:null);hovered?place(hovered):hide();});},
   hide,
-  close(){cancelAnimationFrame(frame);container.removeEventListener('pointerover',over);container.removeEventListener('pointerleave',leave);container.removeEventListener('focusin',focusin);container.removeEventListener('focusout',focusout);plate.remove();},
+  close(){closed=true;cancelFrame(frame);frame=0;container.removeEventListener('pointerover',over);container.removeEventListener('pointerleave',leave);container.removeEventListener('focusin',focusin);container.removeEventListener('focusout',focusout);plate.remove();},
  };
 }

@@ -144,6 +144,10 @@ func dispatchSchema(programs []string) ToolDefinition {
 // The member is the program's own persistent session, never an invitation copy.
 // The caller has already acquired the real mother's admission fence and audit.
 func (w *Workspace) motherProgramCall(ctx context.Context, real AgentRecord, scope string, raw json.RawMessage) (any, error) {
+	return w.motherProgramCallWithSession(ctx, real, scope, "", false, raw)
+}
+
+func (w *Workspace) motherProgramCallWithSession(ctx context.Context, real AgentRecord, scope, homeSession string, hasHomeSession bool, raw json.RawMessage) (any, error) {
 	var p struct {
 		Action, Program, Message, Reason, Brief string
 		RequestID                               string `json:"request_id"`
@@ -169,9 +173,14 @@ func (w *Workspace) motherProgramCall(ctx context.Context, real AgentRecord, sco
 	if p.Program == "workstation" {
 		// The assistant uses the same home binding the desktop observes. Never
 		// silently fall back to a generic Vera with independent memory and grants.
-		w.mu.Lock()
-		lookup["home_session"] = w.state.ID
-		w.mu.Unlock()
+		// Capture homeSession before releasing w.mu in motherConversationCall to
+		// avoid acquiring w.mu while w.manager.linkOperation is already held.
+		if !hasHomeSession {
+			w.mu.Lock()
+			homeSession = w.state.ID
+			w.mu.Unlock()
+		}
+		lookup["home_session"] = homeSession
 		ctx = context.WithValue(ctx, homeDispatchKey{}, w)
 	}
 	value, err := w.host.programAgentCall(ctx, cm, rawJSON(lookup))
@@ -662,13 +671,17 @@ func (p programAgentContext) partnerDelegate(ctx context.Context, args map[strin
 			return nil, fmt.Errorf("只能读取本 Nova 会话委派的 Vex 代次")
 		}
 		if timeoutMS > 0 && activeAgent(target.State) {
-			target, err = cm.Wait(ctx, cm.owner, target.ID, timeoutMS)
+			// Preserve targetID across Wait errors: Wait returns a zero AgentRecord
+			// on context cancellation, which previously blanked target.ID and broke
+			// cascading cancellation of Vex.
+			waited, err := cm.Wait(ctx, cm.owner, targetID, timeoutMS)
 			if err != nil {
 				if ctx.Err() != nil {
-					_ = cm.CancelGeneration(cm.owner, target.ID, *genPtr)
+					_ = cm.CancelGeneration(cm.owner, targetID, *genPtr)
 				}
 				return nil, err
 			}
+			target = waited
 			if target.Generation != *genPtr {
 				return nil, fmt.Errorf("Vex 代次在等待期间已切换")
 			}

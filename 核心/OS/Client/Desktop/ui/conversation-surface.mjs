@@ -10,28 +10,53 @@
 import {surfaceCovered} from './usage-surface.mjs';
 
 import {workspaceBounds} from './workspace-slide.mjs';
+import {visibleViewportBounds} from './settings-page.mjs';
 // Native conversation views share the ordinary page rectangle. The contacts
 // sidebar owns session discovery; this host has no avatar rail or polling loop.
 export function setupConversationSurface(api,navigation,{doc=document,title=()=> '智能体',onError=()=>{}}={}){
  const host=doc.getElementById('conversation-surface'),win=doc.defaultView;
- const waiting=new Map();let current='',closed=false,frame=0,sending=false,signature='',label='';
+ const waiting=new Map();let current='',closed=false,frame=0,sending=false,signature='',label='',viewportRevision=0;
  const check=value=>{if(value?.ok===false)throw Error(value.error||'会话视图不可用');return value;};
  async function send(payload){
   waiting.set(payload.key,payload);if(sending)return;sending=true;
-  try{while(waiting.size){const [key,next]=waiting.entries().next().value;waiting.delete(key);try{check(await api.extensionSurface(next));}catch(e){signature='';if(!closed)onError(e.message);}}}
+  try{
+   while(waiting.size){
+    const [key,next]=waiting.entries().next().value;waiting.delete(key);
+    const revision=viewportRevision;
+    try{
+     const result=check(await api.extensionSurface(next));
+     if(result?.skipped&&next.visible&&!closed&&next.key==='conversation:'+current&&navigation.is('conversation-view')){
+      if(!waiting.has(next.key))signature='';
+      // Re-measure only if viewport state changed while this reply was in flight.
+      if(result.pendingBounds&&revision!==viewportRevision)schedule();
+     }
+    }catch(e){signature='';if(!closed)onError(e.message);}
+   }
+  }
   finally{sending=false;}
  }
  function layout(){
   frame=0;if(closed||!current)return;
+  const wantsVisible=!doc.hidden&&!surfaceCovered(doc)&&navigation.is('conversation-view');
+  if(!wantsVisible){
+   const next='hidden:'+current;
+   if(next!==signature){signature=next;void send({key:'conversation:'+current,visible:false});}
+   return;
+  }
   // A transient theme transform on the incoming page must not be baked
   // into a native rectangle. The OS bar owns the only top inset.
   const r=workspaceBounds(host);
   const bar=doc.getElementById('status-anchor')?.getBoundingClientRect().bottom;
   if(Number.isFinite(bar)&&bar>0){r.y=bar;r.height=win.innerHeight-bar;}
-  const payload={key:'conversation:'+current,visible:!doc.hidden&&!surfaceCovered(doc)&&navigation.is('conversation-view'),bounds:{x:r.x,y:r.y,width:r.width,height:r.height}};
+  const bounds=visibleViewportBounds(r,win);
+  if(!bounds){
+   signature='';return;
+  }
+  const payload={key:'conversation:'+current,visible:true,bounds};
   const next=JSON.stringify(payload);if(next===signature)return;signature=next;void send(payload);
  }
  const schedule=()=>{if(current&&!closed&&!frame)frame=win.requestAnimationFrame(layout);};
+ const remeasure=()=>{viewportRevision++;schedule();};
  const stopNav=api.onNavigate?.(({page})=>{
   if(closed||!page?.startsWith('conversation:'))return;
   const id=page.slice(13);if(current&&current!==id)void send({key:'conversation:'+current,visible:false});
@@ -42,9 +67,11 @@ export function setupConversationSurface(api,navigation,{doc=document,title=()=>
    if(!navigation.dismissSession?.())navigation.home();
   }
  });
- const resize=new win.ResizeObserver(schedule);resize.observe(host);
- for(const event of ['workspace-view-change','workspace-modal-change','visibilitychange'])doc.addEventListener(event,schedule);
- win.addEventListener('resize',schedule);
+ const resize=new win.ResizeObserver(remeasure);resize.observe(host);
+ for(const event of ['workspace-view-change','workspace-modal-change'])doc.addEventListener(event,schedule);
+ doc.addEventListener('visibilitychange',remeasure);
+ win.addEventListener('resize',remeasure);
+ win.addEventListener('focus',remeasure);
  return {refresh(){
   if(!current||closed||!navigation.is('conversation-view'))return;
   const next=title(current);
@@ -54,7 +81,11 @@ export function setupConversationSurface(api,navigation,{doc=document,title=()=>
   if(!signature)schedule();
  },close(){
   if(closed)return;closed=true;win.cancelAnimationFrame(frame);resize.disconnect();stopNav?.();stopState?.();
-  for(const event of ['workspace-view-change','workspace-modal-change','visibilitychange'])doc.removeEventListener(event,schedule);
-  win.removeEventListener('resize',schedule);if(current)void send({key:'conversation:'+current,visible:false});
+  for(const event of ['workspace-view-change','workspace-modal-change'])doc.removeEventListener(event,schedule);
+  doc.removeEventListener('visibilitychange',remeasure);
+  win.removeEventListener('resize',remeasure);
+  win.removeEventListener('focus',remeasure);
+  waiting.clear();
+  if(current)void send({key:'conversation:'+current,visible:false});
  }};
 }

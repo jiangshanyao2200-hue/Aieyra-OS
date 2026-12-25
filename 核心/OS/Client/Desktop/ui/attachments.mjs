@@ -76,49 +76,132 @@ export function renderAttachmentList(list,entries,onRemove,{preview,thumbnail,me
   }));
   if(focused>=0){const rows=[...list.children],row=rows.find(n=>n.dataset.sha===identity)||rows[Math.min(focused,rows.length-1)],target=row?.querySelector('.'+action+':not(:disabled)')||row?.querySelector('button:not(:disabled)')||list.ownerDocument.getElementById('message');target?.focus({preventScroll:true});}
 }
-export function setupAttachments(list,button,{choose,album,compact,role,stagePaths,stageBytes,stageFileBytes,preview,thumbnail,onChange,onError,onSettled}){
- let entries=[],epoch=0,pendingCount=0,chain=Promise.resolve();
- const remove=index=>{entries=entries.filter((_,i)=>i!==index);render();onChange();};
- const render=()=>renderAttachmentList(list,entries,(_a,index)=>remove(index),{preview,thumbnail});
+export function setupAttachments(list,button,{choose,album,compact,role,stagePaths,stageBytes,stageFileBytes,preview,thumbnail,onChange,onError,onSettled,onIdle}){
+ let entries=[],chain=Promise.resolve();
+ const pending=new Set();
+ const remove=entry=>{
+  if(!entry||!entries.includes(entry))return;
+  // A late duplicate must not undo removal. A later explicit add is independent.
+  for(const batch of pending)batch.removed.add(entry.sha256);
+  entries=entries.filter(a=>a!==entry);render();onChange();
+ };
+ const render=()=>renderAttachmentList(list,entries,remove,{preview,thumbnail});
+ // A retired read may still be awaiting browser bytes or a host reply.
+ // Keep serialization within each draft without making the next one wait.
+ const transfers=new Map();
+ const reset=()=>{
+  pending.clear();chain=Promise.resolve();list.setAttribute('aria-busy','false');button.disabled=false;entries=[];
+  for(const transfer of transfers.values())transfer.finish(null);
+ };
  const add=load=>{
-  const own=epoch;pendingCount++;list.setAttribute('aria-busy','true');
+  const batch={removed:new Set()},current=()=>pending.has(batch);
+  pending.add(batch);list.setAttribute('aria-busy','true');
   const run=async()=>{let result;
-   try{if(own!==epoch)return;result=await load();if(own!==epoch)return;if(result?.ok===false)throw Error(result.error||'附件添加失败');if(result?.cancelled)return;
-    const warnings=[...(result?.warnings||[])];for(const a of result.attachments||[]){if(entries.some(x=>x.sha256===a.sha256))continue;try{entries=validateAttachments([...entries,a]);if(a.preview_unavailable)warnings.push(a.name+' 已作为普通文件添加，模型需用文件工具读取。');}catch(e){warnings.push(a.name+'：'+e.message);}}
-    render();onChange();if(warnings.length)onError(warnings.join('\n'));return {accepted:(result.attachments||[]).some(a=>entries.some(x=>x.sha256===a.sha256)),warnings};
-   }catch(error){if(own===epoch)onError(error.message);}
-   finally{for(const receipt of result?.receipts||[result?.receipt].filter(Boolean))onSettled?.(receipt);if(own===epoch){pendingCount--;list.setAttribute('aria-busy',String(pendingCount>0));button.disabled=false;}}
+   try{
+    if(!current())return;
+    result=await load(current);
+    if(!current())return;
+    if(result?.ok===false)throw Error(result.error||'附件添加失败');
+    if(result?.cancelled)return;
+    const before=entries.length,warnings=[...(result?.warnings||[])];
+    for(const a of result.attachments||[]){
+     if(batch.removed.has(a.sha256)||entries.some(x=>x.sha256===a.sha256))continue;
+     try{entries=validateAttachments([...entries,a]);if(a.preview_unavailable)warnings.push(a.name+' 已作为普通文件添加，模型需用文件工具读取。');}
+     catch(e){warnings.push(a.name+'：'+e.message);}
+    }
+    // onChange relinquishes ownership of an unconfirmed message.
+    if(entries.length!==before){render();onChange();}
+    if(warnings.length)onError(warnings.join('\n'));
+    return {accepted:(result.attachments||[]).some(a=>entries.some(x=>x.sha256===a.sha256)),warnings};
+   }catch(error){if(current())onError(error.message);}
+   finally{
+    const owned=pending.delete(batch);
+    if(owned){list.setAttribute('aria-busy',String(pending.size>0));button.disabled=false;}
+    for(const receipt of result?.receipts||[result?.receipt].filter(Boolean))onSettled?.(receipt);
+    if(owned&&!pending.size)onIdle?.();
+   }
   };const p=chain.then(run,run);chain=p.catch(()=>{});return p;
  };
+ // A single queue entry owns this entire gesture, including browser reads.
+ // Clearing/restoring a draft retires it before any later bytes arrive.
+ const stageParts=async(parts,current)=>{
+  const attachments=[],receipts=[],warnings=[];
+  for(const {file,paths} of parts){
+   if(!current())break;
+   try{
+    let result;
+    if(paths)result=await stagePaths({paths});
+    else{
+     if((file.size??file.bytes?.byteLength)>32*1024*1024)throw Error('单个文件最多 32 MiB');
+     const bytes=file.bytes instanceof Uint8Array?file.bytes:new Uint8Array(await file.arrayBuffer());
+     if(!current())break;
+     result=await (stageFileBytes||stageBytes)({name:file.name||'附件',bytes});
+    }
+    if(result?.ok===false)throw Error(result.error||'添加失败');
+    attachments.push(...result.attachments||[]);
+    receipts.push(...result.receipts||[result.receipt].filter(Boolean));
+    warnings.push(...result.warnings||[]);
+   }catch(e){warnings.push((file?.name||'附件')+'：'+e.message);}
+  }
+  return {attachments,receipts,warnings};
+ };
+ function addDrop(p,open){
+  const {ticket}=p;
+  if(p.prepare){
+   if(!ticket||transfers.has(ticket))return;
+   let resolve;
+   const ready=new Promise(done=>{resolve=done;});
+   // The file still belongs to this draft, but later navigation owns focus.
+   const doc=button.ownerDocument;
+   const stay=()=>{transfer.reveal=false;};
+   const finish=parts=>{
+    clearTimeout(timer);doc.removeEventListener?.('workspace-view-request',stay);
+    transfers.delete(ticket);resolve(parts);
+   };
+   const timer=setTimeout(()=>{finish(null);onError('附件读取超时，请重新拖入');},30000);
+   const job=add(async current=>{const parts=await ready;return parts?stageParts(parts,current):{cancelled:true};});
+   const transfer={finish,job,reveal:true};
+   transfers.set(ticket,transfer);
+   doc.addEventListener?.('workspace-view-request',stay,{once:true});return;
+  }
+  const transfer=transfers.get(ticket);
+  if(ticket!==undefined&&!transfer)return;
+  if(p.cancel){transfer?.finish(null);return;}
+  const parts=p.parts||[...(p.paths?.length?[{paths:p.paths}]:[]),...(p.files||[]).map(file=>({file}))];
+  if(transfer){transfer.finish(parts);if(transfer.reveal)open?.();return transfer.job;}
+  open?.();
+  return add(current=>stageParts(parts,current));
+ }
  const chooseKind=kind=>add(()=>choose(kind));
  bindComposerMenu(button.ownerDocument,{file:()=>chooseKind('file'),media:()=>chooseKind('media'),album,compact,role});
  return {
   choose:chooseKind,
-  remove:sha=>{const index=entries.findIndex(a=>a.sha256===sha);if(index>=0)remove(index);},
+  remove:sha=>remove(entries.find(a=>a.sha256===sha)),
   addPaths:paths=>add(()=>stagePaths({paths})),
-  addResult:load=>add(load),
-  addFiles:files=>add(async()=>{
-   const attachments=[],receipts=[],warnings=[];
-   for(const f of files){try{
-    if(f.size>32*1024*1024)throw Error('单个文件最多 32 MiB');
-    const load=stageFileBytes||stageBytes,result=await load({name:f.name||'附件',bytes:new Uint8Array(await f.arrayBuffer())});
-    if(result?.ok===false)throw Error(result.error||'添加失败');attachments.push(...(result.attachments||[]));receipts.push(...result.receipts||[result.receipt].filter(Boolean));warnings.push(...result.warnings||[]);
-   }catch(e){warnings.push((f.name||'附件')+'：'+e.message);}}
-   return {attachments,receipts,warnings};
-  }),
-  addImages:files=>add(async()=>{
+  addResult:load=>add(()=>load()),
+  addDrop,
+  addFiles:files=>add(current=>stageParts(Array.from(files,file=>({file})),current)),
+  addImages:files=>add(async current=>{
    if(files.length+entries.length>10)throw Error('每条消息最多添加 10 个附件。');
    let total=entries.filter(a=>a.kind==='image').reduce((n,a)=>n+a.bytes,0);
    for(const f of files){if(!['image/png','image/jpeg','image/gif'].includes(f.type)||f.size>8*1024*1024)throw Error('图片只支持 8 MiB 以内的 PNG、JPEG 或 GIF。');total+=f.size;}
    if(total>24*1024*1024)throw Error('图片合计最多 24 MiB。');
    const attachments=[],receipts=[];
-   try{for(const f of files){const clock=new Date().toTimeString().slice(0,8).replaceAll(':','-'),extension=({'image/png':'png','image/jpeg':'jpg','image/gif':'gif'})[f.type];const result=await stageBytes({name:`截图 ${clock}.${extension}`,bytes:new Uint8Array(await f.arrayBuffer())});if(result?.ok===false)throw Error(result.error||'图片添加失败');attachments.push(...(result.attachments||[]));if(result.receipt)receipts.push(result.receipt);}
+   try{
+    for(const f of files){
+     if(!current())break;
+     const bytes=await f.arrayBuffer();if(!current())break;
+     const clock=new Date().toTimeString().slice(0,8).replaceAll(':','-'),extension=({'image/png':'png','image/jpeg':'jpg','image/gif':'gif'})[f.type];
+     const result=await stageBytes({name:`截图 ${clock}.${extension}`,bytes:new Uint8Array(bytes)});
+     if(result?.ok===false)throw Error(result.error||'图片添加失败');
+     attachments.push(...(result.attachments||[]));if(result.receipt)receipts.push(result.receipt);
+    }
     return {attachments,receipts};
    }catch(error){for(const receipt of receipts)onSettled?.(receipt);throw error;}
   }),
-  get pending(){return pendingCount>0;},get length(){return entries.length;},values:()=>entries.map(a=>({...a})),save:()=>JSON.stringify(entries),
-  restore(metadata){epoch++;pendingCount=0;list.setAttribute('aria-busy','false');button.disabled=false;entries=[];try{entries=validateAttachments(JSON.parse(metadata||'[]'));}catch(error){onError(error.message);}render();},
-  clear(){epoch++;pendingCount=0;list.setAttribute('aria-busy','false');button.disabled=false;entries=[];render();onChange();},
+  get pending(){return pending.size>0;},get length(){return entries.length;},values:()=>entries.map(a=>({...a})),save:()=>JSON.stringify(entries),
+  restore(metadata){reset();try{entries=validateAttachments(JSON.parse(metadata||'[]'));}catch(error){onError(error.message);}render();},
+  clear(){reset();render();onChange();},
  };
 }
 
@@ -149,7 +232,9 @@ export function setupAttachmentIntake(input,{api,attachments,paste,open,onError}
   if(files.length){
    open();let paths=[];try{paths=api.pathsForFiles?.(files)||[];}catch{/* Browser-created File objects have no native path. */}
    if(paths.length===files.length&&paths.every(Boolean)){await attachments.addPaths(paths);return;}
-   if(paths.some(Boolean)){for(let i=0;i<files.length;i++){if(paths[i])await attachments.addPaths([paths[i]]);else await attachments.addFiles([files[i]]);}return;}
+   // Enqueue the entire gesture before the first await. The attachment queue
+   // reads serially, and restoring a different draft cancels every old item.
+   if(paths.some(Boolean)){await Promise.all(files.map((file,i)=>paths[i]?attachments.addPaths([paths[i]]):attachments.addFiles([file])));return;}
    await (attachments.addFiles?attachments.addFiles(files):attachments.addImages(files));return;
   }
   const text=transfer?.getData('text/plain');if(text){open();paste.insert(text);}

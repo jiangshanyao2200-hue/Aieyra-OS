@@ -355,7 +355,9 @@ func (j *shellJob) userInput(ctx context.Context, p workspaceTerminalRequest) Sh
 	if p.PressEnter {
 		input = append(input, '\r')
 	}
+	j.inputWG.Add(1)
 	go func() {
+		defer j.inputWG.Done()
 		defer clear(input)
 		j.inputMu.Lock()
 		defer j.inputMu.Unlock()

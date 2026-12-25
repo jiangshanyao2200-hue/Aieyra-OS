@@ -1002,3 +1002,34 @@ func TestCanvasPromptStockUpgradesPreservePersonalText(t *testing.T) {
 		}
 	}
 }
+
+func TestFirstRingProgramAgentCallResolvesPageAliases(t *testing.T) {
+	useTestStage(t, ReleaseStage{OSFirstRing: true, ShellOnly: true, PortableToolbox: true})
+	m, _ := matrixTestManager(t, func(http.ResponseWriter, *http.Request) { t.Error("open ran a model") })
+	h := NewWorkspaceHost(m.config, "", "")
+	defer h.Close()
+
+	// Aliased pages whose owning specialists (center, link) are enabled in FirstRingOnly must open cleanly.
+	for page, owner := range map[string]string{"contacts": "center", "servers": "link"} {
+		v, err := h.conversationCall(context.Background(), rawJSON(map[string]any{"action": "program_open", "program": page}))
+		if err != nil {
+			t.Fatalf("FirstRingOnly program_open(%s -> %s) unexpectedly failed: %v", page, owner, err)
+		}
+		row := v.(map[string]any)
+		contact := row["contact"].(map[string]any)
+		if contact["id"] != programContactID(owner) {
+			t.Fatalf("program_open(%s) resolved contact %v, want %s", page, contact["id"], programContactID(owner))
+		}
+	}
+
+	// Counterexample 1: unknown program still fails in FirstRingOnly.
+	if _, err := h.conversationCall(context.Background(), rawJSON(map[string]any{"action": "program_open", "program": "unknown_page_xyz"})); err == nil {
+		t.Fatal("unknown program unexpectedly succeeded in FirstRingOnly")
+	}
+
+	// Counterexample 2: alias whose owning module is disabled in edition env must be rejected.
+	t.Setenv("AIEYRA_EDITION_MODULES", "core,shell,home,contacts")
+	if _, err := h.conversationCall(context.Background(), rawJSON(map[string]any{"action": "program_open", "program": "servers"})); err == nil {
+		t.Fatal("servers alias succeeded even though owning link module is disabled")
+	}
+}

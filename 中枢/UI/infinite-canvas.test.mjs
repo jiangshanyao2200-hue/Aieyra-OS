@@ -598,3 +598,44 @@ test('createSpatialDomain avoids getComputedStyle from rest/hidden and attachPan
  handle.destroy();
  assert.equal(handle.grip.removed,true);
 });
+
+test('bindCanvasPan guards missing hasPointerCapture, expires stale suppressClick after drag, and CSS honors body.reduce-motion',async()=>{
+ const fs=await import('node:fs');
+ const listeners=[];
+ const surface={
+  ownerDocument:{defaultView:{addEventListener(){},removeEventListener(){}},addEventListener(){},removeEventListener(){}},
+  addEventListener(type,fn,opts){
+   const rec={type,fn,capture:!!opts?.capture};
+   listeners.push(rec);
+   opts?.signal?.addEventListener?.('abort',()=>{const i=listeners.indexOf(rec);if(i>=0)listeners.splice(i,1);});
+  },
+ };
+ const emit=(type,extra={})=>{
+  const e={type,target:surface,pointerId:1,pointerType:'mouse',button:0,buttons:1,clientX:0,clientY:0,detail:1,defaultPrevented:false,preventDefault(){this.defaultPrevented=true;},stopImmediatePropagation(){},...extra};
+  for(const l of listeners.filter(x=>x.type===type))l.fn(e);
+  return e;
+ };
+ const cam=createCanvasCamera({min:0.2,max:4,paint(){}});
+ const pan=bindCanvasPan(surface,cam,{point:p=>p});
+
+ // 1. pointerleave / lostpointercapture without hasPointerCapture must not throw.
+ assert.doesNotThrow(()=>emit('pointerleave'));
+ assert.doesNotThrow(()=>emit('lostpointercapture'));
+
+ // 2. Immediate synthetic click right after drag IS suppressed (counterexample).
+ emit('pointerdown',{clientX:10,clientY:10});
+ emit('pointermove',{clientX:30,clientY:10});
+ emit('pointerup',{clientX:30,clientY:10});
+ assert.equal(emit('click',{detail:1}).defaultPrevented,true,'immediate post-drag synthetic click is suppressed');
+
+ // 3. Drag ending without synthetic click expires suppressClick on the next macrotask so a later child button click is NOT swallowed.
+ emit('pointerdown',{clientX:10,clientY:10});
+ emit('pointermove',{clientX:30,clientY:10});
+ emit('pointerup',{clientX:30,clientY:10});
+ await new Promise(r=>setTimeout(r,10));
+ assert.equal(emit('click',{detail:1}).defaultPrevented,false,'later real click after drag with no synthetic click must not be swallowed');
+
+ pan.destroy();
+ const css=fs.readFileSync(new URL('./infinite-canvas.css',import.meta.url),'utf8');
+ assert.match(css,/body\.reduce-motion \[data-spatial-card\]\{transition:none!important;animation:none!important\}/);
+});

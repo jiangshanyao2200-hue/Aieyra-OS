@@ -85,7 +85,7 @@ if (mode === 'runtime') {
   console.log('Syntax checked ' + sources.length + ' files.');
 } else if (mode === 'test') {
   const tests = files('test', name => /\.test\.[cm]js$/.test(name));
-  tests.push(...files('../../scripts',name=>/\/workspace-[^/]+\.test\.[cm]js$/.test(name.replaceAll('\\','/'))));
+  tests.push(...files('../../scripts',name=>/\/(?:workspace-[^/]+|link-growth-review)\.test\.[cm]js$/.test(name.replaceAll('\\','/'))));
   for(const dir of ['../../Halo/test','../../Tool/base/official','../../Tool/toolbox/official','../../Tool/presentation','../../Tool/workbox','../../Agent/official'])if(fs.existsSync(path.join(root,dir)))tests.push(...files(dir,name=>name.endsWith('.test.cjs')));
   if (!tests.length) throw Error('No tests found.');
   // Never let a default-path test discover the portable production config.

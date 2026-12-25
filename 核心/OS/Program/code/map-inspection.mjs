@@ -38,6 +38,8 @@ export function setupMapInspection(viewport,read,active,signal){
   },
   hide(){hot='';preview.clear();read()?.trace(file(selected));}
  });
+ const cancelFrame=()=>{if(frame){win.cancelAnimationFrame?.(frame);frame=0;}};
+ signal?.addEventListener('abort',cancelFrame,{once:true});
  function schedule(){
   if((selected||hot)&&!frame)frame=win.requestAnimationFrame(()=>{frame=0;paint();});
  }
@@ -46,9 +48,11 @@ export function setupMapInspection(viewport,read,active,signal){
   if(!source||!active())return;
   const box=selected?panel:tip;
   const root=viewport.getBoundingClientRect();
+  const v=area();
+  if(!v.width||!v.height||!root.width||!root.height)return;
   const node=source.querySelector('.map-kind')||source;
   const r=node.getBoundingClientRect(),label=source.querySelector('.map-label')?.getBoundingClientRect();
-  const v=area(),sx=v.width/root.width||1,sy=v.height/root.height||1;
+  const sx=v.width/root.width||1,sy=v.height/root.height||1;
   const left=label?.width?Math.min(label.left,r.left):r.left;
   const right=label?.width?Math.max(label.right,r.right):r.right;
   const anchor={x:(left-root.left)*sx,y:(r.top-root.top)*sy,width:(right-left)*sx,height:r.height*sy};
@@ -77,6 +81,7 @@ export function setupMapInspection(viewport,read,active,signal){
   box.style.left=Math.round(result.left)+'px';box.style.top=Math.round(result.top)+'px';
  }
  function reset(focus=false){
+  cancelFrame();
   const old=target(selected);
   hover.cancel();drag.reset();resize.cancel();
   old?.setAttribute('aria-expanded','false');

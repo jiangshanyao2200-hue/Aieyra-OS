@@ -20,11 +20,13 @@ function addressProtocol(raw) {
 
 // 设置入口验证地址和回环 HTTP。发送及模型身份沿用兼容的供应商路径归一化规则。
 function baseURL(raw) {
-  const u = new URL(String(raw || '').trim());
+  const text = String(raw || '').trim();
+  if (!/^https?:\/\//i.test(text) || /[\\\s]/.test(text) || /^https?:\/\/[^/?#]*@/i.test(text)) throw Error('接口地址必须为无凭据、无查询参数的 HTTPS 地址');
+  const u = new URL(text);
   const route = routes.find(([,suffix])=>suffix.test(u.pathname));
   if (route?.[0]==='google_generate' && u.search==='?alt=sse') u.search='';
-  if (!['https:', 'http:'].includes(u.protocol) || u.username || u.password || u.search || u.hash) throw Error('接口地址必须为无凭据、无查询参数的 HTTPS 地址');
-  if (u.protocol === 'http:' && !['localhost', '127.0.0.1', '[::1]'].includes(u.hostname)) throw Error('HTTP 仅允许本地回环地址');
+  if (!['https:', 'http:'].includes(u.protocol) || !u.hostname || u.username || u.password || u.search || u.hash) throw Error('接口地址必须为无凭据、无查询参数的 HTTPS 地址');
+  if (u.protocol === 'http:' && !['localhost', '127.0.0.1', '[::1]'].includes(u.hostname.toLowerCase())) throw Error('HTTP 仅允许本地回环地址');
   if(route)u.pathname=u.pathname.replace(route[1],'');
   u.pathname=u.pathname.replace(/\/+$/,'');
   return u.toString().replace(/\/+$/, '');
@@ -32,8 +34,11 @@ function baseURL(raw) {
 
 function isLoopbackURL(raw) {
   try {
-    const u = new URL(String(raw || '').trim());
-    return ['http:', 'https:'].includes(u.protocol) && ['localhost', '127.0.0.1', '[::1]', '::1'].includes(u.hostname.toLowerCase());
+    const text = String(raw || '').trim();
+    if (!/^https?:\/\//i.test(text) || /[\\\s]/.test(text) || /^https?:\/\/[^/?#]*@/i.test(text)) return false;
+    const u = new URL(text);
+    if (!['http:', 'https:'].includes(u.protocol) || !u.hostname || u.username || u.password || u.search || u.hash) return false;
+    return ['localhost', '127.0.0.1', '[::1]', '::1'].includes(u.hostname.toLowerCase());
   } catch { return false; }
 }
 

@@ -41,15 +41,16 @@ test('an old generation cannot supply the pending paragraph, tool or status',asy
 
 function mountedTranscript(){
  let attached=false,observe,serial=0;
- const frames=new Map();
+ const frames=new Map(),canceled=[];
  const doc={body:{dataset:{thoughtAnimation:'none'}},defaultView:{
   ResizeObserver:class{constructor(fn){observe=fn;}observe(){}unobserve(){}disconnect(){}},
   requestAnimationFrame(fn){frames.set(++serial,fn);return serial;},
-  cancelAnimationFrame(id){frames.delete(id);},
+  cancelAnimationFrame(id){if(frames.delete(id))canceled.push(id);},
  },createTextNode:text=>({textContent:text,childNodes:[]})};
  doc.createElement=()=>Object.assign(new EventTarget(),{
   ownerDocument:doc,dataset:{},children:[],classList:{add(){},remove(){}},
   closest(){return null;},setAttribute(){},removeAttribute(){},remove(){},
+  getBoundingClientRect(){return {top:0,bottom:20,left:0,right:300,width:300,height:20};},
   append(...items){this.children.push(...items);},replaceChildren(...items){this.children=items;},
  });
  const make=doc.createElement;
@@ -61,7 +62,9 @@ function mountedTranscript(){
  root.scrollHeight=root.clientHeight=120;
  return {root,resize(){attached=true;observe([root,...root.children].map(target=>({target,contentRect:{width:300,height:48}})));},
   paint(){for(const [id,fn]of [...frames]){frames.delete(id);fn();}},
-  get pending(){return frames.size;}};
+  get pending(){return frames.size;},
+  get activeIds(){return [...frames.keys()];},
+  get canceledIds(){return [...canceled];}};
 }
 
 test('a newly mounted thought waits until after observer delivery, even without another delta',async()=>{
@@ -75,7 +78,13 @@ test('a newly mounted thought waits until after observer delivery, even without 
   assert.equal(page.pending,1);
   page.paint();
   assert.equal(page.root.textContent,'核对进度');
-  page.resize();assert.equal(page.pending,0);
+  // Resize delivery queues one layout restore. The thought itself must not
+  // be written again, and the restore must not start a frame loop.
+  const text=page.root.children[0].childNodes[0];
+  page.resize();page.resize();assert.equal(page.pending,1);
+  page.paint();assert.equal(page.pending,0);
+  assert.equal(page.root.children[0].childNodes[0],text);
+  assert.equal(page.root.textContent,'核对进度');
  }finally{view.close();}
 });
 
@@ -89,5 +98,53 @@ test('closing a transcript cancels the deferred first write',async()=>{
  view.close();page.paint();
  assert.equal(block.textContent,'');
  assert.equal(page.pending,0);
+});
+
+test('transcript cancels pending rAF frames on visibility(false) and scope switch, and preserves brief opSig deduplication',async()=>{
+ const {createWorkTranscript,WorkTranscript}=await transcript();
+ const page=mountedTranscript();
+ page.root.getBoundingClientRect=()=>({top:0,bottom:120,left:0,right:300,width:300,height:120});
+ const view=createWorkTranscript(page.root);
+ try{
+  view.update({key:'s1',phase:'thinking',journal:{key:'s1',revision:1,rows:[{id:'t1',kind:'thinking',text:'第一会话'}]}});
+  page.resize();
+  assert.equal(page.pending,1);
+  view.visibility(false);
+  assert.equal(page.pending,0,'visibility(false) must cancel pending restore rAF');
+
+  view.visibility(true);
+  page.resize();
+  assert.equal(page.pending,1);
+  const [s1FrameId]=page.activeIds;
+  // Switching to s2 with an initial journal cancels s1's frame and schedules a distinct s2 restore frame.
+  view.update({key:'s2',phase:'body',journal:{key:'s2',revision:1,rows:[]}});
+  assert.ok(page.canceledIds.includes(s1FrameId),'s1 pending rAF must be canceled on scope switch to s2');
+  assert.equal(page.pending,1,'initial s2 journal queues its own fresh restore rAF');
+  const [s2FrameId]=page.activeIds;
+  assert.notEqual(s2FrameId,s1FrameId,'s2 must hold a fresh rAF id distinct from canceled s1 id');
+  // Switching to non-journal s3 cancels s2's frame and leaves zero pending frames.
+  view.update({key:'s3',phase:'waiting'});
+  assert.ok(page.canceledIds.includes(s2FrameId),'s2 pending rAF must be canceled on scope switch to s3');
+  assert.equal(page.pending,0,'non-journal scope switch leaves zero pending frames');
+ }finally{view.close();}
+
+ // Verify WorkTranscript deduplicates unchanged tool briefs and catches changes.
+ const wt=new WorkTranscript();
+ wt.update({key:'k1',phase:'tool',briefs:[{id:'b1',tool:'read_file',state:'running',brief:'读取 a.js',revision:1}]});
+ const rev1=wt.revision;
+ wt.update({key:'k1',phase:'tool',briefs:[{id:'b1',tool:'read_file',state:'running',brief:'读取 a.js',revision:1}]});
+ assert.equal(wt.revision,rev1,'identical brief must not bump revision');
+ wt.update({key:'k1',phase:'tool',briefs:[{id:'b1',tool:'read_file',state:'done',brief:'读取 a.js',revision:2}]});
+ assert.equal(wt.revision,rev1+1,'changed brief revision bumps revision');
+});
+
+test('stage cleans up BriefPacer timers, FLIP rAF and lastActive across hide, scope change and close',()=>{
+ const fs=require('node:fs'),path=require('node:path');
+ const src=fs.readFileSync(path.join(__dirname,'../ui/stage.mjs'),'utf8');
+ assert.match(src,/p\.briefs\?\.\s*close\(\)/);
+ assert.match(src,/cancelLayoutFrame\(\)/);
+ assert.match(src,/lastActive\.clear\(\)/);
+ assert.match(src,/grouped\.get\(kind\)\|\|\[\]/);
+ assert.match(src,/later:\(fn,ms\)=>\(win\?\.setTimeout\|\|setTimeout\)\(fn,ms\)/);
 });
 

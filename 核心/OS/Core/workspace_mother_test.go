@@ -129,3 +129,84 @@ func TestMotherInterventionIsAttributedScopedAndAudited(t *testing.T) {
 		t.Fatal("mother audit made the conversation impossible to reopen", err)
 	}
 }
+
+func TestMotherWorkstationDelegationAvoidsLockOrderDeadlock(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	m, dir := matrixTestManager(t, func(rw http.ResponseWriter, req *http.Request) {
+		close(entered)
+		select {
+		case <-release:
+		case <-req.Context().Done():
+			return
+		}
+		fixtureAnswer(rw, "mother", "done", nil)
+	})
+	h, home := openCoreLinkHome(t, m.config, dir)
+	defer h.Close()
+	defer once.Do(func() { close(release) })
+	if _, err := home.Send("task", "start-mother"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("mother did not start")
+	}
+	home.mu.Lock()
+	actor := home.state.Roles[WorkspaceMatrix]
+	home.mu.Unlock()
+	ctx := context.WithValue(context.Background(), conversationLinkCallerKey{}, conversationLinkCaller{ID: actor, Generation: 1})
+	workstationArgs := rawJSON(map[string]any{
+		"kind":       "conversation",
+		"action":     "program_result",
+		"program":    "workstation",
+		"generation": 0,
+	})
+	peerArgs := rawJSON(map[string]any{
+		"kind":   "conversation",
+		"action": "programs",
+	})
+	var completed atomic.Int32
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		var wg sync.WaitGroup
+		for range 3 {
+			wg.Add(3)
+			go func() {
+				defer wg.Done()
+				for range 12 {
+					_, _ = home.manager.Call(ctx, actor, workstationArgs)
+					completed.Add(1)
+				}
+			}()
+			go func() {
+				defer wg.Done()
+				for range 12 {
+					_, _ = home.manager.Call(ctx, actor, peerArgs)
+					completed.Add(1)
+				}
+			}()
+			go func() {
+				defer wg.Done()
+				// Mirrors enqueueCoreLink/resumeCoreLink/dispatchLocked lock order (w.mu -> linkOperation).
+				for range 40 {
+					home.mu.Lock()
+					home.manager.linkOperation.Lock()
+					home.manager.linkOperation.Unlock()
+					home.mu.Unlock()
+				}
+			}()
+		}
+		wg.Wait()
+	}()
+	select {
+	case <-done:
+		if completed.Load() != 72 {
+			t.Fatalf("unexpected completed call count: %d", completed.Load())
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatalf("AB-BA deadlock detected between w.mu and w.manager.linkOperation (completed=%d)", completed.Load())
+	}
+}

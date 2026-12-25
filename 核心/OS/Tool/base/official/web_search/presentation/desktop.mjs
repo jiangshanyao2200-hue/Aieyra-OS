@@ -12,10 +12,15 @@ const LENS='M10.5 5a5.5 5.5 0 1 1 0 11 5.5 5.5 0 0 1 0-11zM15 15l4.5 4.5';
 function typeInto(node,text,reduced,win,motionAllowed){
   if(node.dataset.text===text)return;
   const chars=Array.from(text),from=node.dataset.text&&text.startsWith(node.dataset.text)?Array.from(node.dataset.text).length:0;
-  node.dataset.text=text;win.clearInterval(node._typing);
+  node.dataset.text=text;win.clearInterval(node._typing);node._typing=0;
   if(reduced||!motionAllowed(node)||chars.length-from<2){node.textContent=text;return;}
   let shown=from;const step=Math.max(1,Math.ceil((chars.length-from)/16));
-  node._typing=win.setInterval(()=>{shown=motionAllowed(node)?Math.min(chars.length,shown+step):chars.length;node.textContent=chars.slice(0,shown).join('');if(shown>=chars.length)win.clearInterval(node._typing);},28);
+  node._typing=win.setInterval(()=>{
+    if(!node.isConnected){win.clearInterval(node._typing);node._typing=0;return;}
+    shown=motionAllowed(node)?Math.min(chars.length,shown+step):chars.length;
+    node.textContent=chars.slice(0,shown).join('');
+    if(shown>=chars.length){win.clearInterval(node._typing);node._typing=0;}
+  },28);
 }
 
 export function setupSearchView({doc,make,reduced,motionAllowed,activityOutcome}){
@@ -42,7 +47,24 @@ export function setupSearchView({doc,make,reduced,motionAllowed,activityOutcome}
     for(const [key,g] of p.groups)if(!keys.has(key)){doc.defaultView.clearInterval(g.text._typing);g.root.remove();p.groups.delete(key);}
     if(!p.searchList){
       p.searchList=make('div','search-pane');p.body.replaceChildren(p.searchList);
-      if(doc.defaultView.ResizeObserver)p.searchObserver=new doc.defaultView.ResizeObserver(([entry])=>p.searchList.classList.toggle('compact',entry.contentRect.height<160));
+      if(doc.defaultView.ResizeObserver){
+        const win=doc.defaultView;
+        const syncCompact=()=>{
+          p.searchFrame=0;
+          if(p.searchSuspended||!p.body?.isConnected)return;
+          const r=p.body.getBoundingClientRect();
+          if(r.width<=0&&r.height<=0)return;
+          p.searchList.classList.toggle('compact',r.height<160);
+        };
+        const scheduleCompact=()=>{
+          if(p.searchSuspended)return;
+          if(typeof win.requestAnimationFrame!=='function'){syncCompact();return;}
+          if(!p.searchFrame)p.searchFrame=win.requestAnimationFrame(syncCompact);
+        };
+        p.searchObserver=new win.ResizeObserver(scheduleCompact);
+        p.searchFrame=0;
+        p.cancelSearchFrame=()=>{if(p.searchFrame){win.cancelAnimationFrame?.(p.searchFrame);p.searchFrame=0;}};
+      }
       p.searchSuspended=true;
     }
     if(p.searchSuspended){p.searchObserver?.observe(p.body);p.searchSuspended=false;}
@@ -74,6 +96,13 @@ export function setupSearchView({doc,make,reduced,motionAllowed,activityOutcome}
     if(grew)p.searchList.scrollTop=p.searchList.scrollHeight;
   }
 
- function suspend(p){p.searchSuspended=true;p.searchObserver?.disconnect();for(const g of p.groups?.values()||[]){doc.defaultView.clearInterval(g.text._typing);if(g.text.dataset.text!=null)g.text.textContent=g.text.dataset.text;}}
- return {fill:fillSearch,suspend,close:suspend};
+ function suspend(p){p.searchSuspended=true;p.cancelSearchFrame?.();p.searchObserver?.disconnect();for(const g of p.groups?.values()||[]){doc.defaultView.clearInterval(g.text._typing);g.text._typing=0;if(g.text.dataset.text!=null)g.text.textContent=g.text.dataset.text;}}
+ function close(p){
+  suspend(p);
+  for(const g of p.groups?.values()||[]){g.answer.onclick=null;g.root.remove();}
+  p.groups?.clear();
+  p.searchScope=undefined;
+  p.searchList?.remove();p.searchList=null;p.searchObserver=null;p.cancelSearchFrame=null;
+ }
+ return {fill:fillSearch,suspend,close};
 }

@@ -10,15 +10,49 @@
 'use strict';
 const fs=require('node:fs/promises'),path=require('node:path'),crypto=require('node:crypto');
 const hashPattern=/^[a-f0-9]{64}$/u;
+const TRANSIENT=new Set(['EPERM','EACCES','EBUSY','ETXTBSY']);
+const isTransient=error=>TRANSIENT.has(String(error?.code||'').toUpperCase());
+const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+const digest=bytes=>crypto.createHash('sha256').update(bytes).digest('hex');
 async function ordinaryDirectory(dir){
  await fs.mkdir(dir,{recursive:true});
  const st=await fs.lstat(dir);
  if(!st.isDirectory()||st.isSymbolicLink()||path.resolve(await fs.realpath(dir))!==path.resolve(dir))throw Error('附件存储目录已重定向，原文件已保留。');
 }
+async function readRefFileOnce(file){
+ try{
+  const st=await fs.lstat(file);
+  if(!st.isFile()||st.isSymbolicLink()||st.size>4*1024*1024)throw Error('附件引用记录损坏，原文件已保留。');
+  return await fs.readFile(file);
+ }catch(error){
+  if(error.code==='ENOENT')return null;
+  throw error;
+ }
+}
+async function readRefFile(file){
+ for(let attempt=0;;attempt++){
+  try{return await readRefFileOnce(file);}
+  catch(error){if(!isTransient(error)||attempt>=4)throw error;await pause(Math.min(160,20*2**attempt));}
+ }
+}
 async function durableJSON(file,value){
  const dir=path.dirname(file);await ordinaryDirectory(dir);
+ const beforeBytes=await readRefFile(file);
+ const beforeSha=beforeBytes?digest(beforeBytes):'missing';
  const temp=path.join(dir,'.reference-'+crypto.randomUUID()+'.tmp');let handle;
- try{handle=await fs.open(temp,'wx',0o600);await handle.writeFile(JSON.stringify(value));await handle.sync();await handle.close();handle=null;await fs.rename(temp,file);}
+ try{
+  handle=await fs.open(temp,'wx',0o600);await handle.writeFile(JSON.stringify(value));await handle.sync();await handle.close();handle=null;
+  for(let attempt=0;;attempt++){
+   if(attempt>0){
+    let currentBytes;
+    try{currentBytes=await readRefFileOnce(file);}
+    catch(error){if(!isTransient(error)||attempt>=4)throw error;await pause(Math.min(160,20*2**attempt));continue;}
+    if((currentBytes?digest(currentBytes):'missing')!==beforeSha)throw Object.assign(Error('附件引用记录已在别处更新，原记录已保留。'),{code:'ATTACHMENT_REF_CONFLICT'});
+   }
+   try{await fs.rename(temp,file);break;}
+   catch(error){if(!isTransient(error)||attempt>=4)throw error;await pause(Math.min(160,20*2**attempt));}
+  }
+ }
  finally{await handle?.close();await fs.unlink(temp).catch(()=>{});}
 }
 function hashes(values){
@@ -31,7 +65,8 @@ function createAttachmentReferences(config,owner){
  let state,tail=Promise.resolve(),token='',sequence=0;
  async function load(){
   if(state)return;
-  let data;try{const st=await fs.lstat(file);if(!st.isFile()||st.isSymbolicLink()||st.size>4*1024*1024)throw Error('附件引用记录损坏，原文件已保留。');data=JSON.parse(await fs.readFile(file,'utf8'));}catch(error){if(error.code!=='ENOENT')throw error;}
+  const raw=await readRefFile(file);
+  const data=raw?JSON.parse(raw.toString('utf8')):undefined;
   const loaded=data||{version:2,owner,refs:[],pending:{},sends:{}};
   if(loaded.version!==2||loaded.owner!==owner||!loaded.pending||typeof loaded.pending!=='object'||Array.isArray(loaded.pending)||!loaded.sends||typeof loaded.sends!=='object'||Array.isArray(loaded.sends))throw Error('附件引用记录损坏，原文件已保留。');
   hashes(loaded.refs);for(const h of [...Object.values(loaded.pending),...Object.values(loaded.sends)])hashes(h);

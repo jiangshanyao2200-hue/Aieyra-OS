@@ -125,7 +125,7 @@ func (d *Document) word(ctx context.Context, b []byte) error {
 			switch v.Name.Local {
 			case "body":
 				body = depth
-			case "del", "moveFrom", "drawing", "object", "altChunk":
+			case "del", "moveFrom", "drawing", "object", "altChunk", "pict", "txbxContent":
 				skip = depth
 				d.Partial = true
 			case "p":

@@ -40,39 +40,50 @@ export function revealStep({shown,length,done,dt,doneFor=0,text=''},{lagMs=TYPE.
 }
 
 export function createTypewriter({render,win=globalThis.window,now=()=>performance.now()}){
- let el=null,text='',shown=0,done=false,doneAt=0,frame=0,last=0,rendered='',lastRender=0,stopMotion=null;
- const instant=()=>!motionAllowed(win?.document)||win?.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
- const settle=allowed=>{if(allowed||!el)return;if(frame)win.cancelAnimationFrame(frame);frame=0;last=0;shown=text.length;draw(true);};
+ let el=null,text='',shown=0,done=false,doneAt=0,frame=0,last=0,rendered='',lastRender=0,stopMotion=null,observedDoc=null;
+ const targetDoc=target=>target?.ownerDocument||win?.document;
+ const targetWin=target=>target?.ownerDocument?.defaultView||win;
+ const instant=(target=el)=>{const d=targetDoc(target),w=targetWin(target);return !motionAllowed(d)||w?.matchMedia?.('(prefers-reduced-motion: reduce)').matches;};
+ const cancelFrame=()=>{if(frame){win.cancelAnimationFrame(frame);frame=0;}last=0;};
+ const settle=allowed=>{if(allowed||!el)return;if(el.isConnected===false){cancelFrame();el.classList?.remove('typing');return;}cancelFrame();shown=text.length;draw(true);};
  function draw(force){
+  const target=el;if(!target||target.isConnected===false)return;
   const t=now();if(!force&&t-lastRender<TYPE.renderMs&&shown<text.length)return;
   const visible=text.slice(0,shown);
-  if(rendered!==visible){lastRender=t;rendered=visible;render(el,visible);}
-  el.classList.toggle('typing',shown<text.length||!done);
+  if(rendered!==visible){lastRender=t;rendered=visible;render(target,visible);}
+  if(el===target)target.classList?.toggle('typing',shown<text.length||!done);
  }
  function tick(){
-  frame=0;if(!el)return;const t=now(),dt=last?Math.min(100,t-last):16;last=t;
-  shown=instant()?text.length:revealStep({shown,length:text.length,done,dt,doneFor:done?t-doneAt:0,text});
+  frame=0;
+  if(!el||el.isConnected===false){el?.classList?.remove('typing');last=0;return;}
+  const t=now(),dt=last?Math.min(100,t-last):16;last=t;
+  shown=instant(el)?text.length:revealStep({shown,length:text.length,done,dt,doneFor:done?t-doneAt:0,text});
   draw(shown>=text.length);
-  if(shown<text.length)frame=win.requestAnimationFrame(tick);else last=0;
+  if(el&&el.isConnected!==false&&shown<text.length)frame=win.requestAnimationFrame(tick);else last=0;
  }
- const start=()=>{if(!frame)frame=win.requestAnimationFrame(tick);};
+ const start=()=>{if(!frame&&el&&el.isConnected!==false)frame=win.requestAnimationFrame(tick);};
  return {
   // 显示 next 到 target。同一元素、新文本是旧文本的延续时接着打；换了元素可用 from 指定已显示的长度（回复落进聊天时接着打）。
   show(target,next,{done:finished=false,from=null}={}){
    if(target===el&&next===text&&done===finished)return;
-   if(!stopMotion)stopMotion=observeMotion(win?.document,settle);
+   const doc=targetDoc(target);
+   if(doc!==observedDoc){stopMotion?.();stopMotion=observeMotion(doc,settle);observedDoc=doc;}
    const continues=target===el&&next.startsWith(text.slice(0,shown));
-   if(!continues){if(el&&el!==target)el.classList.remove('typing');el=target;rendered=null;shown=from===null?0:Math.min(from,next.length);done=false;doneAt=0;}
+   if(!continues){
+    cancelFrame();
+    if(el&&el!==target)el.classList?.remove('typing');
+    el=target;rendered=null;shown=from===null?0:Math.min(from,next.length);done=false;doneAt=0;
+   }
    text=next;
-   if(instant()){if(frame)win.cancelAnimationFrame(frame);frame=0;shown=text.length;last=0;}
+   if(instant(target)){cancelFrame();shown=text.length;}
    // 换了元素时当帧就画出已显示的部分，不让旧内容闪一帧。
    if(!continues&&shown<text.length)draw(true);
    if(finished&&!done){done=true;doneAt=now();}else if(!finished){done=false;}
-   if(shown<text.length)start();else draw(true);
+   if(shown<text.length)start();else{cancelFrame();draw(true);}
   },
   // 交出当前进度（供落进聊天的回复接着打）。
   progress(){return {text:text.slice(0,shown),full:text,el};},
-  detach(){if(frame)win.cancelAnimationFrame(frame);stopMotion?.();stopMotion=null;frame=0;el?.classList.remove('typing');el=null;text='';rendered='';shown=0;done=false;last=0;},
-  get active(){return !!el&&shown<text.length;},
+  detach(){cancelFrame();stopMotion?.();stopMotion=null;observedDoc=null;el?.classList?.remove('typing');el=null;text='';rendered='';shown=0;done=false;},
+  get active(){return !!el&&el.isConnected!==false&&shown<text.length;},
  };
 }

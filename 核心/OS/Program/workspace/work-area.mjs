@@ -19,7 +19,15 @@ export function copyFrame(s,copy,lens,{width,height,scale}){
     const b=rect(p),x=Math.min(a.x,b.x),y=Math.min(a.y,b.y);
     const w=Math.max(a.right,b.right)-x,h=Math.max(a.bottom,b.bottom)-y;
     const fit=Math.min(width/w,height/h);
-    if(fit<.65||best&&fit<=best.fit)continue;
+    if(best&&fit<=best.fit)continue;
+    // The full reader can leave less than two card widths at the side.
+    // Keep a nearby pair together while both images are still usable.
+    // Never frame a remote sibling or go below the camera's minimum.
+    if(fit<.65){
+      const shortEdge=Math.min(a.right-a.x,a.bottom-a.y,b.right-b.x,b.bottom-b.y);
+      if(fit<.25||shortEdge*fit<40||w>4*Math.max(a.right-a.x,b.right-b.x)||
+         h>4*Math.max(a.bottom-a.y,b.bottom-b.y))continue;
+    }
     best={x:x+w/2,y:y+h/2,fit,scale:Math.min(fit,Math.min(1.5,Math.max(.65,scale)))};
   }
   return best||null;

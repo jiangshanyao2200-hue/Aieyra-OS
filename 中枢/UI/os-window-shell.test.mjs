@@ -93,6 +93,7 @@ function createWindowDom(){
   contains(n){for(let c=n;c;c=c.parentNode)if(c===this)return true;return false;}
   closest(sel){
    for(let c=this;c;c=c.parentNode){
+    if(sel.includes('[role=button]')&&c.attributes.get('role')==='button')return c;
     if(sel.includes('button')&&c.tagName==='BUTTON')return c;
     if(sel.includes('[hidden]')&&c.hidden)return c;
     if(sel.includes('[inert]')&&c.inert)return c;
@@ -114,6 +115,7 @@ function createWindowDom(){
    const e={type,fn};this._listeners.push(e);
    opts?.signal?.addEventListener?.('abort',()=>{const i=this._listeners.indexOf(e);if(i>=0)this._listeners.splice(i,1);});
   }
+  dispatchEvent(){}
   emit(type,ev={}){for(const l of [...this._listeners])if(l.type===type)l.fn({type,target:this,preventDefault(){},stopPropagation(){},...ev});}
  }
  const doc={
@@ -127,7 +129,7 @@ function createWindowDom(){
   emit(type,ev={}){for(const l of [...docListeners])if(l.type===type)l.fn({type,preventDefault(){},stopPropagation(){},...ev});},
  };
  const win={
-  AbortController,Event,
+  AbortController,Event,setTimeout,clearTimeout,
   requestAnimationFrame(fn){raf=fn;return 1;},
   cancelAnimationFrame(){raf=null;},
   addEventListener(type,fn,opts){
@@ -233,4 +235,99 @@ test('OSWindowShell modal focus trap skips disabled controls and restores siblin
  modal.destroy(true);
  assert.equal(sibling.inert,false);
  assert.equal(doc.activeElement,opener);
+});
+
+test('floatingWindow collapse badge is never swallowed after titlebar drag, resize, cancel or synthetic-clickless badge drag',async()=>{
+ const {doc}=createWindowDom();
+ let minimized=0;
+ const host=floatingWindow({
+  parent:doc.root,label:'文档',content:doc.createElement('div'),icon:doc.createElement('span'),
+  area:()=>area,anchor:()=>({direction:'down',x:120,y:40}),canvasScale:()=>1,
+  previous:{version:1,free,maximized:false},minimize:()=>{minimized++;},
+ });
+ const clickBadge=()=>{let prevented=false;host.badge.onclick({detail:1,preventDefault(){prevented=true;}});return prevented;};
+
+ // 1) Dragging titlebar (head) must never suppress a subsequent click on the collapse badge.
+ host.head.emit('pointerdown',{button:0,isPrimary:true,pointerId:10,clientX:200,clientY:100});
+ host.head.emit('pointermove',{pointerId:10,clientX:240,clientY:120});
+ host.head.emit('pointerup',{pointerId:10,clientX:240,clientY:120});
+ assert.equal(clickBadge(),false);
+ assert.equal(minimized,1,'badge click after titlebar drag must collapse window');
+
+ // 2) Resizing via an edge grip must never suppress a subsequent click on the collapse badge.
+ const eastGrip=host.surface.children.find(n=>n.dataset?.edge==='e');
+ assert.ok(eastGrip,'expected east resize grip');
+ eastGrip.emit('pointerdown',{button:0,isPrimary:true,pointerId:11,clientX:500,clientY:200});
+ eastGrip.emit('pointermove',{pointerId:11,clientX:540,clientY:200});
+ eastGrip.emit('pointerup',{pointerId:11,clientX:540,clientY:200});
+ assert.equal(clickBadge(),false);
+ assert.equal(minimized,2,'badge click after edge resize must collapse window');
+
+ // 3) Cancelling a badge drag with Escape must never suppress the next real click on badge.
+ host.badge.emit('pointerdown',{button:0,isPrimary:true,pointerId:12,clientX:100,clientY:80});
+ host.badge.emit('pointermove',{pointerId:12,clientX:140,clientY:110});
+ doc.emit('keydown',{key:'Escape'});
+ assert.equal(clickBadge(),false);
+ assert.equal(minimized,3,'badge click after cancelled drag must collapse window');
+
+ // 4) Immediate synthetic click right after committed badge drag IS suppressed (no accidental collapse).
+ host.badge.emit('pointerdown',{button:0,isPrimary:true,pointerId:13,clientX:100,clientY:80});
+ host.badge.emit('pointermove',{pointerId:13,clientX:140,clientY:110});
+ host.badge.emit('pointerup',{pointerId:13,clientX:140,clientY:110});
+ assert.equal(clickBadge(),true,'immediate click after dragging badge must be suppressed');
+ assert.equal(minimized,3);
+
+ // 5) Committed badge drag where browser emits no synthetic click (e.g. pointer released outside badge)
+ //    must clear suppression before the user clicks badge later.
+ host.badge.emit('pointerdown',{button:0,isPrimary:true,pointerId:14,clientX:100,clientY:80});
+ host.badge.emit('pointermove',{pointerId:14,clientX:160,clientY:120});
+ host.badge.emit('pointerup',{pointerId:14,clientX:160,clientY:120});
+ await new Promise(r=>setTimeout(r,10));
+ assert.equal(clickBadge(),false,'stale badge suppression must auto-clear before next click');
+ assert.equal(minimized,4);
+ host.destroy();
+});
+
+test('floatingWindow preserves saved bounds across 0x0 host collapse and guards reveal(true/false) on zero view',()=>{
+ const {doc}=createWindowDom();
+ // 1) Init with saved 800x500 while host is temporarily collapsed (0x0) under canvasScale
+ let currentArea={width:0,height:0};
+ const hostA=floatingWindow({
+  parent:doc.root,label:'文档',content:doc.createElement('div'),icon:doc.createElement('span'),
+  area:()=>currentArea,canvasScale:()=>1,
+  previous:{version:1,free,maximized:false},
+ });
+ assert.equal(hostA.rect.width,800);assert.equal(hostA.rect.height,500);
+ currentArea={width:1200,height:700};hostA.place();
+ assert.equal(hostA.rect.width,800);assert.equal(hostA.rect.height,500);
+ hostA.destroy();
+
+ // 2) Active non-canvas window keeps positive frame size when host collapses to 0x0
+ let areaB={width:1200,height:700};
+ const hostB=floatingWindow({
+  parent:doc.root,label:'任务',content:doc.createElement('div'),icon:doc.createElement('span'),
+  area:()=>areaB,previous:{version:1,free,maximized:false},
+ });
+ assert.equal(hostB.frame.style.width,'800px');assert.equal(hostB.frame.style.height,'500px');
+ areaB={width:0,height:0};hostB.place();
+ assert.equal(hostB.frame.style.width,'800px','0x0 collapse must not crush frame to 0px');
+ assert.equal(hostB.frame.style.height,'500px');
+ hostB.destroy();
+
+ // 3) reveal(true) on 0x0 area and reveal(false) on 0x0 .canvas-surface must not zero or teleport restoreRect
+ let areaC={width:1200,height:700};
+ const origClosest=doc.root.closest.bind(doc.root);
+ doc.root.closest=sel=>sel==='.canvas-surface'?{getBoundingClientRect:()=>({left:0,top:0,width:0,height:0})}:origClosest(sel);
+ const hostC=floatingWindow({
+  parent:doc.root,label:'终端',content:doc.createElement('div'),icon:doc.createElement('span'),
+  area:()=>areaC,canvasScale:()=>1,previous:{version:1,free,maximized:false},
+ });
+ areaC={width:0,height:0};
+ hostC.reveal(true);
+ assert.deepEqual(hostC.rect,{x:180,y:48,width:800,height:500});
+ areaC={width:1200,height:700};
+ hostC.reveal(false);
+ assert.deepEqual(hostC.rect,{x:180,y:48,width:800,height:500});
+ doc.root.closest=origClosest;
+ hostC.destroy();
 });

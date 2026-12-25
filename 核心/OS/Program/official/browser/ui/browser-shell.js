@@ -37,8 +37,8 @@ function activity(event){
 for(const type of ['pointermove','pointerdown','pointerup','pointercancel','wheel','keydown','input','compositionstart','compositionend','dragover','drop'])
  document.addEventListener(type,activity,{capture:true,passive:true});
 window.addEventListener('blur',()=>{heldPointers.clear();lastPoint=null;idle.check();});
-window.addEventListener('pagehide',()=>idle.close(),{once:true});
-document.addEventListener('visibilitychange',()=>idle.check());
+window.addEventListener('pagehide',()=>{clearTimeout(barFinish);barMotion?.cancel();barMotion=null;for(const entry of [...activeTransitions])entry.settle();idle.close();},{once:true});
+document.addEventListener('visibilitychange',()=>{if(document.hidden){for(const entry of [...activeTransitions])entry.settle();}idle.check();});
 function presentBar(){
  // Keep navigation reachable on a legacy surface that lacks the floating button.
  // Mount changes must never overwrite the user's choice.
@@ -53,7 +53,7 @@ function showBar(open){
  barOpen=open;presentBar();
  if(open)idle.open();else idle.close();
  const to=navBar.inert?0:navBar.offsetHeight;
- if(!reduced()&&Math.abs(from-to)>.5){
+ if(!reduced()&&state.visible!==false&&!document.hidden&&Math.abs(from-to)>.5){
   const a=barMotion=track.animate([{height:from+'px'},{height:to+'px'}],
    {duration:Math.max(80,(open?225:185)*Math.abs(to-from)/navBar.offsetHeight),easing:ease});
   // Once the live page covers the entire shell Chromium may stop sending
@@ -84,25 +84,41 @@ function layout(){
 }
 // Keep the shell above the site through the last exit frame. On reversal read
 // the presented transform before cancelling, so neither focus nor paint jumps.
-const transitions=new WeakMap();
+// Hidden surfaces suspend WAAPI frames, so settle synchronously when hidden and
+// back every visible animation with a bounded fallback timer.
+const transitions=new WeakMap(),activeTransitions=new Set();
 function present(node,open,away,finish=()=>{}){
  const previous=transitions.get(node),rest={opacity:1,transform:'none'};
  const end=open?rest:away;
  let start=open?away:rest;
  if(previous){
   const seen=getComputedStyle(node);start={opacity:seen.opacity,transform:seen.transform};
-  previous.cancel();transitions.delete(node);
+  clearTimeout(previous.timer);
+  previous.animation.cancel();
+  activeTransitions.delete(previous);
+  transitions.delete(node);
  }
  if(open)node.hidden=false;
  node.inert=!open;
  const done=()=>{node.hidden=!open;finish();};
- if(reduced()||!node.animate){done();return;}
- const a=node.animate([start,end],{duration:open?215:155,easing:open?ease:'cubic-bezier(.4,0,.8,.5)',fill:'both'});
- transitions.set(node,a);
- a.onfinish=()=>{
-  if(transitions.get(node)!==a)return;
-  transitions.delete(node);node.hidden=!open;a.cancel();finish();
+ if(reduced()||!node.animate||state.visible===false||document.hidden){done();return;}
+ const duration=open?215:155;
+ const a=node.animate([start,end],{duration,easing:open?ease:'cubic-bezier(.4,0,.8,.5)',fill:'both'});
+ const entry={animation:a,timer:null,settle:null};
+ const settle=()=>{
+  if(transitions.get(node)!==entry)return;
+  clearTimeout(entry.timer);
+  activeTransitions.delete(entry);
+  transitions.delete(node);
+  node.hidden=!open;
+  a.cancel();
+  finish();
  };
+ entry.settle=settle;
+ entry.timer=setTimeout(settle,duration+120);
+ transitions.set(node,entry);
+ activeTransitions.add(entry);
+ a.onfinish=settle;
 }
 const popAway={opacity:0,transform:'translateY(-8px) scale(.985)'};
 let fittedRange='';
@@ -130,10 +146,19 @@ function fitTabs(force=false){
  }
  if(restoreFocus)list.querySelector('[aria-selected=true]')?.focus({preventScroll:true});
 }
-const resize=new ResizeObserver(entries=>{
- if(entries.some(entry=>entry.target===$('browser-tabs-bar')))fitTabs();
+let resizeFrame=0,pendingTabsFit=false;
+const flushResize=()=>{
+ resizeFrame=0;
+ const refit=pendingTabsFit;pendingTabsFit=false;
+ if(refit)fitTabs();
  layout();
+};
+const resize=new ResizeObserver(entries=>{
+ if(entries.some(entry=>entry.target===$('browser-tabs-bar')))pendingTabsFit=true;
+ if(typeof requestAnimationFrame!=='function'){flushResize();return;}
+ if(!resizeFrame)resizeFrame=requestAnimationFrame(flushResize);
 });resize.observe($('chrome'));resize.observe($('downloads'));resize.observe($('browser-tabs-bar'));
+window.addEventListener('pagehide',()=>{if(resizeFrame){cancelAnimationFrame(resizeFrame);resizeFrame=0;}resize.disconnect();},{once:true});
 
 const addressTrack=$('address-track');
 let addressTarget='',pendingAddress='';
@@ -419,7 +444,7 @@ function paint(s){
   for(const row of existing.values())row.remove();fitTabs(true);
   if(focused&&![...container.querySelectorAll('[data-identity]')].some(el=>el.dataset.identity===focused))container.querySelector('.selected button')?.focus();tabSignature=nextTabs;
  }
- if(s.visible===false||s.permission||s.dialog){closeFind(false);if(s.visible===false)panels.close({restore:false});if(addressVisible()||pendingAddress)addressOpen(false);}
+ if(s.visible===false||s.permission||s.dialog){closeFind(false);if(s.visible===false){panels.close({restore:false});for(const entry of [...activeTransitions])entry.settle();}if(addressVisible()||pendingAddress)addressOpen(false);}
  else if(pendingAddress&&pendingAddress===activeTab){pendingAddress='';addressOpen(true);}
  else if(pendingAddress&&!s.tabs?.some(t=>t.tab_id===pendingAddress))pendingAddress='';
  const nextDownloads=JSON.stringify([s.language,s.downloads]);if(nextDownloads!==downloadSignature){const footer=$('downloads');footer.replaceChildren();const labels=eng?{completed:'Completed',progressing:'Downloading',cancelled:'Cancelled',interrupted:'Interrupted'}:{completed:'已完成',progressing:'下载中',cancelled:'已取消',interrupted:'已中断'};for(const d of (s.downloads||[]).filter(d=>!hiddenDownloads.has(d.download_id)).slice(-3)){const row=document.createElement('span');row.className='download';const name=document.createElement('span');name.className='filename';name.textContent=d.name;name.title=d.name;const status=document.createElement('span');status.textContent=(labels[d.state]||d.state)+' · '+Math.ceil(d.received_bytes/1024)+' KB';row.append(name,status);if(d.state==='completed'){const reveal=document.createElement('button');reveal.textContent=eng?'Show file':'查看文件';reveal.onclick=()=>command({action:'download_reveal',download_id:d.download_id});row.append(reveal);}else if(['progressing','interrupted'].includes(d.state)){const cancel=document.createElement('button');cancel.textContent=eng?'Cancel':'取消';cancel.onclick=()=>command({action:'download_cancel',download_id:d.download_id});row.append(cancel);}if(d.state!=='progressing'){const close=document.createElement('button');close.innerHTML='<svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg>';close.setAttribute('aria-label',eng?'Hide finished download':'收起已结束下载');close.onclick=()=>{hiddenDownloads.add(d.download_id);row.remove();footer.hidden=!footer.children.length;layout();};row.append(close);}footer.append(row);}footer.hidden=!footer.children.length;downloadSignature=nextDownloads;}

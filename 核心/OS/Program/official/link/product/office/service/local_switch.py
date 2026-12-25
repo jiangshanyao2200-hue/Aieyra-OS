@@ -629,7 +629,7 @@ class LocalSwitch:
                         ),
                     )
         self.wake.set()
-        return self.receipt(sender, rid)
+        return {**self.receipt(sender, rid), "replayed": prior is not None}
 
     @staticmethod
     def task_contact(db, task_id, sender, target):
@@ -871,7 +871,7 @@ class LocalSwitch:
                     raise Problem("office_request_conflict", "该请求编号已用于另一份交接记录。", 409)
                 replay = dict(previous)
                 del replay["document"]
-                return {"checkpoint":{**replay, **saved}}
+                return {"checkpoint":{**replay, **saved}, "replayed": True}
             if task["status"] not in ("doing", "blocked", "delivered"):
                 raise Problem("task_not_reportable", "交接记录适用于进行中或待补自验的工单。", 409)
             version = head["version"] if head else 0
@@ -883,7 +883,7 @@ class LocalSwitch:
             summary = {"ready": document["next_step"], "paused": "已暂停 · " + document["blocker"],
                        "blocked": "受阻 · " + document["blocker"]}[state]
             self.record_task_activity(db, binding, f"checkpoint/{task_id}/{version+1}", task_id, summary)
-            return {"checkpoint":self.checkpoint_head(db, task_id)}
+            return {"checkpoint":self.checkpoint_head(db, task_id), "replayed": False}
 
     @staticmethod
     def require_checkpoint_ready(db, task_id):
@@ -905,7 +905,11 @@ class LocalSwitch:
         # A pre-upgrade task-report may already have used rid for center/task-update on the same task.
         body["request_id"] = notice_key
 
+        # The hub invokes this transaction callback only on a new task write.
+        # Notification retries and a successful readback do not prove a new report.
+        recorded = False
         def persist_notice(db, actor, payload, task, now):
+            nonlocal recorded
             if verify:
                 db.execute("UPDATE task_verifiers SET finished=1 WHERE task=? AND actor=?", (task_id,actor["id"]))
                 label = "联动执行方已自验"
@@ -936,6 +940,7 @@ class LocalSwitch:
             db.execute("""INSERT INTO task_report_notices(id,task,actor,credential,body,brief,priority,next_try,sequence)
                           VALUES(?,?,?,?,?,?,?,0,?)""", (notice_key,task_id,actor["id"],peer["id"],description,brief,
                           "urgent" if task["status"]=="blocked" else "normal",task["version"]))
+            recorded = True
         try:
             task = self.office.app.hub.client.call(peer["identity"], "/v1/task-verify" if verify else "/v1/task-report",
                         body, report_origin=binding_stamp(binding), on_report=persist_notice)
@@ -948,7 +953,7 @@ class LocalSwitch:
         self.office.app.sync_wake.set()
         with self.db() as db:
             row = db.execute("SELECT notice,error FROM task_report_notices WHERE id=?", (notice_key,)).fetchone()
-        return {"task":task,"report_request":notice_key,"notification":row["notice"],
+        return {"task":task,"report_request":notice_key,"replayed":not recorded,"notification":row["notice"],
                 "notification_state":"queued" if row["notice"] else "awaiting_leader","notification_error":row["error"]}
 
     def dispatch_report_notice(self, key=None):

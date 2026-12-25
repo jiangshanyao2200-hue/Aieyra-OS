@@ -69,6 +69,10 @@ export function setupUpdates(api,doc){
    Object.assign(p,assist);
   }
   if(['quick','defer','review'].includes(action))p.release_id=state?.release?.id;
+  // Bind a one-click decision to the review visible in this window.
+  if(action==='quick'||action==='defer')Object.assign(p,{
+   expected_phase:state.phase,review_round:state.reviewRound||'',review_digest:state.reviewDigest||'',candidate_digest:state.candidateDigest||''
+  });
   if(action!=='status')$('release-message').textContent=action==='review'?'正在下载和核对文件…':'正在处理…';
   try{
    const r=await api.settingsUpdates(p);
@@ -81,6 +85,14 @@ export function setupUpdates(api,doc){
    if(r.accepted){$('release-message').textContent='已交给 Sera，可在设置会话中查看核对结果。';}
   }catch(err){
    if(closed||!visible||refreshPending)return;
+   // On refusal, refresh the evidence under the buttons without replaying the decision.
+   if(action==='quick'||action==='defer'){
+    try{
+     const current=await api.settingsUpdates({action:'status'});
+     if(current&&current.ok!==false)state=current;
+    }catch{}
+    if(closed||!visible||refreshPending)return;
+   }
    if(state)paint(state);else button('check').disabled=false;
    $('release-message').textContent=err.message;
   }finally{

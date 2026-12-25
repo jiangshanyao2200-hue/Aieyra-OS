@@ -5,7 +5,7 @@ import {createEmptyChatIdentity} from '../../../../中枢/UI/role-identity.mjs';
 import {artistAlias,artistName} from './artist-identity.mjs';
 import {el,button} from './elements.mjs';
 import {expertHeading,insertStyle} from './expert-heading.mjs';
-import {acceptResult,domainId,artworkMentions,getGroup,gridAt,getVersion,resolveReference,reference,slot,uid,underway} from './scene.mjs';
+import {acceptResult,domainId,artworkMentions,getGroup,gridAt,getVersion,resolveReference,reference,uid,underway} from './scene.mjs';
 import {mentionToken,cardAddress,codeOf,referenceCode,jobNumber} from './address.mjs';
 import {canvasModelGroups,canvasModelInfo,duplicateOrder,imageCapability,retrySource,usageNote} from './studio-status.mjs';
 import {irisScene,bundle,refsOf,refKey,checkRefs,referenceImage,feedbackText,modes} from './image-workflow.mjs';
@@ -18,7 +18,7 @@ export function createStudio(ctx){
   const {mark,request,run,redraw,flush,tell,receive}=ctx;
   let dock,text,send,log,link,hint,lookup,modelsButton,agentButton,modelLabel,composing=false,loading=false,options=[],fault='',epoch=0;
   let reading,blocked=false,model,access,pending,matched=[],picked=0,tokenAt=0;
-  let heading,profile,inbox,inboxId,welcome,composerResize,layoutInput,stopBatch;
+  let heading,profile,inbox,inboxId,welcome,composerResize,layoutInput,stopBatch,veil,fold;
   const chatIdentity=()=>({...ctx.irisContact?.identity,name:displayName(),role:'conversation'});
   const userProfile=()=>{
     const profile=ctx.irisContact?.profile||{};
@@ -359,7 +359,7 @@ export function createStudio(ctx){
     const dialogue=j.dialogue?j:s.irisTurns?.find(t=>t.orderId===id);
     const visible=dialogue?.prompt??j.prompt??'绘图记录';
     const record={prompt:visible,batch:dialogue?.batch?.id,answer:'',refs,actions:response};
-    for(const r of refsOf(j.reference))refs.append(button(label(r),()=>ctx.locate(r),'quiet ws-old-ref'));
+    for(const r of refsOf(j.reference))refs.append(button(label(r),()=>ctx.locate(r,{reveal:true}),'quiet ws-old-ref'));
     if(j.recordUnavailable){
       record.answer='这条记录暂时不可用';
       response.append(el('small','ws-request',id),button('重新读取',run(()=>control(j,'status'))));
@@ -409,13 +409,13 @@ export function createStudio(ctx){
       if(!location){
         state.textContent='已完成，待放置';
         action('放到当前视口',()=>{
-          const next=acceptResult(s,j,slot(s,ctx.middle()));
-          if(next){mark();redraw();ctx.locate(reference(s,next));}else tell('该作品无法放置，图片已暂存');
+          const next=acceptResult(s,j,ctx.artist.firstSlot());
+          if(next){mark();redraw();ctx.locate(reference(s,next),{reveal:true});}else tell('该作品无法放置，图片已暂存');
         });
       }else if(p){
         const ref={...reference(s,p),versionId:location.versionId,coordAtSend:j.coord};
         state.textContent='已完成 · '+cardAddress(s,p);
-        action('定位',()=>ctx.locate(ref));
+        action('定位',()=>ctx.locate(ref,{reveal:true}));
       }else state.textContent='已完成，原摆放已移除';
       if(j.accountingPending){
         state.textContent+='  用量待补记';
@@ -455,7 +455,7 @@ export function createStudio(ctx){
       for(const [i,r] of refs.entries()){
         const img=referenceImage(s,r),summary=feedbackText(img);
         const row=el('div','ws-ref-item');
-        const jump=button((refs.length>1?(i+1)+' · ':'')+label(r)+(summary?' · '+summary:''),()=>ctx.locate(r));
+        const jump=button((refs.length>1?(i+1)+' · ':'')+label(r)+(summary?' · '+summary:''),()=>ctx.locate(r,{reveal:true}));
         jump.title=label(r)+(summary?'\n'+summary:'');
         const clear=button('×',()=>{
           const remaining=refs.filter((_,index)=>index!==i);
@@ -510,6 +510,8 @@ export function createStudio(ctx){
     inbox.hidden=true;
     portrait.summary.prepend(heading.title,heading.control);
     log=mountReceiptLog(receipt,reading,userProfile,chatIdentity);
+    // Recompute the shared avatar column from this reader's local sizes.
+    log.root.querySelector('.ws-log').classList.add('chat-viewport');
     hint=el('div','ws-hint');link=el('div','ws-ref');lookup=el('div','ws-search ws-glass');lookup.hidden=true;
     hint.setAttribute('role','status');
     const add=button('@',()=>{focus();text.setRangeText('@',text.selectionStart,text.selectionEnd,'end');sync();search();});
@@ -530,7 +532,12 @@ export function createStudio(ctx){
     });
     dock=shell.root;dock.classList.add('ws-studio','iris-conversation');
     dock.dataset.canvasInput='';dock.dataset.surface='artist-chat';
-    shell.head.classList.add('ws-studio-head');shell.collapse.classList.add('ws-fold');
+    shell.head.classList.add('ws-studio-head');
+    // Keep the fold control at the window edge even when the reader moves.
+    veil=el('div','chat-layer-veil');veil.setAttribute('aria-hidden','true');
+    fold=shell.collapse;fold.classList.add('ws-fold','chat-layer-fold');
+    fold.dataset.canvasInput='';
+    fold.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="6"/></svg>';
     shell.composer.classList.add('ws-write');shell.row.classList.add('ws-send-row');
     welcome=createEmptyChatIdentity(ctx.doc);
     shell.welcome.replaceChildren(welcome.node);
@@ -565,22 +572,28 @@ export function createStudio(ctx){
       }
       if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();run(submit)();}
     };
-    region.prepend(dock);
+    region.prepend(veil,dock,fold);
     // Scope the existing desktop composer to this panel without duplicate OS IDs.
     const surface={documentElement:dock,defaultView:ctx.win,get activeElement(){return ctx.doc.activeElement;},
       getElementById:id=>id==='message'?shell.input:shell.composer};
     layoutInput=()=>composerLayout(surface,{viewportHeight:shell.root.clientHeight,folded:true});
-    // Use the shared settings at the available panel width. Leave the
-    // full-size lower-left portrait and the user's global settings untouched.
+    // The header shares the top corners with the library and the fold control.
+    // Reserve the navigation row only where it meets the composer.
+    const nav=ctx.overlay.querySelector('.ws-nav');
     const layoutMessages=()=>{
       const width=shell.root.clientWidth,user=normalizeChatLayout(userProfile().chatLayout);
-      const face=Math.max(50,Math.round(width*.14)),name=Math.max(14,Math.round(width*.04));
+      const left=shell.root.offsetLeft,right=region.clientWidth-left-width;
+      const foot=nav&&right<nav.offsetWidth+24?region.clientHeight-nav.offsetTop+6:26;
+      shell.head.style.paddingInline=Math.max(0,64-left)+'px '+Math.max(0,64-right)+'px';
+      shell.composer.style.marginBottom=Math.max(0,foot-26)+'px';
+      const face=Math.max(48,Math.round((width-128)*.35)),name=Math.max(14,Math.round(width*.06));
       applyChatLayout(log.root.style,{...user,eyraAvatar:Math.min(face,user.eyraAvatar),
         userAvatar:Math.min(face,user.userAvatar),eyraName:Math.min(name,user.eyraName),
         userName:Math.min(name,user.userName)},1,width);
       layoutInput();
     };
     composerResize=new ResizeObserver(layoutMessages);composerResize.observe(dock);
+    composerResize.observe(region);if(nav)composerResize.observe(nav);
     text.addEventListener('focus',layoutInput);text.addEventListener('blur',layoutInput);
     layoutMessages();
     render();
@@ -589,6 +602,7 @@ export function createStudio(ctx){
   function release(){
     if(!dock)return;
     composerResize.disconnect();composerResize=layoutInput=null;
+    veil.remove();fold.remove();veil=fold=null;
     heading.title.remove();heading.control.remove();welcome=null;
     ++epoch;reading=log.suspend();dock.remove();dock=text=log=lookup=null;composing=false;
     stopBatch=null;

@@ -5,7 +5,7 @@ import {
 } from './role-identity.mjs';
 import {pageNumbers,bindPageNumbers} from './pagination.mjs';
 import {createSessionReturn} from './session-return.mjs';
-import {cropBounds} from './image-crop.mjs';
+import {cropBounds,cropImage} from './image-crop.mjs';
 import {animateUI,cancelMotion,setupMotion} from '../../核心/OS/Client/Desktop/ui/motion.mjs';
 import {positionMenu,menuKey} from '../../核心/OS/Client/Desktop/ui/interaction.mjs';
 import {tipPlacement} from '../../核心/OS/Client/Desktop/ui/tooltip.mjs';
@@ -227,4 +227,134 @@ test('positionMenu, tipPlacement and cropBounds prevent overflow in narrow viewp
  const b=cropBounds(400,200,1.5,999,-999,200,200);
  assert.equal(b.scale,1.5);
  assert(Math.abs(b.x)<=200&&Math.abs(b.y)<=50);
+});
+
+test('cropImage re-checks current() on apply and dismisses cleanly on workspace-view-before-change',async()=>{
+ const OrigImage=globalThis.Image;
+ const createdImages=[];
+ globalThis.Image=class FakeImage{
+  constructor(){this.width=320;this.height=320;createdImages.push(this);}
+  set src(v){this._src=v;queueMicrotask(()=>this.onload?.());}
+ };
+ function makeCropDoc(){
+  const docListeners=[];
+  class El{
+   constructor(tag){
+    this.tagName=tag.toUpperCase();this.children=[];this.parentNode=null;this.style={};this.open=false;
+    this.className='';this.textContent='';this.attributes=new Map();this._listeners=[];
+    this.classList={add(){},remove(){}};
+   }
+   append(...ns){for(const n of ns){n.parentNode=this;this.children.push(n);}}
+   remove(){if(this.parentNode){const i=this.parentNode.children.indexOf(this);if(i>=0)this.parentNode.children.splice(i,1);this.parentNode=null;}}
+   setAttribute(k,v){this.attributes.set(k,v);}
+   addEventListener(t,fn){this._listeners.push({t,fn});}
+   showModal(){this.open=true;}
+   close(){this.open=false;}
+   focus(){doc.activeElement=this;}
+   getContext(){return {clearRect(){},drawImage(){}};}
+   toDataURL(){return 'data:image/png;base64,STALE_CROP';}
+   findButton(label){
+    if(this.tagName==='BUTTON'&&this.textContent===label)return this;
+    for(const c of this.children){const hit=c.findButton?.(label);if(hit)return hit;}
+    return null;
+   }
+  }
+  const doc={
+   hidden:false,activeElement:null,body:new El('body'),
+   defaultView:{AbortController,addEventListener(){}},
+   createElement(tag){return new El(tag);},
+   addEventListener(type,fn,opts){
+    const e={type,fn};docListeners.push(e);
+    opts?.signal?.addEventListener?.('abort',()=>{const i=docListeners.indexOf(e);if(i>=0)docListeners.splice(i,1);});
+   },
+   emit(type){for(const l of [...docListeners])if(l.type===type)l.fn({type});},
+  };
+  return doc;
+ }
+ try{
+  // 1) Owner becomes stale before user clicks "使用" -> must return null instead of publishing stale crop.
+  const doc1=makeCropDoc();
+  let active=true;
+  const p1=cropImage('data:image/png;base64,SRC',{doc:doc1,current:()=>active});
+  await new Promise(r=>setTimeout(r,5));
+  const dialog1=doc1.body.children[0];
+  assert.equal(dialog1?.open,true);
+  active=false;
+  dialog1.findButton('使用').onclick();
+  assert.equal(await p1,null,'stale owner must receive null even when apply is clicked');
+  assert.equal(dialog1.open,false);
+
+  // 2) View switch while crop dialog is open -> must dismiss modal and resolve null (not stay orphaned).
+  const doc2=makeCropDoc();
+  const p2=cropImage('data:image/png;base64,SRC',{doc:doc2,current:()=>true});
+  await new Promise(r=>setTimeout(r,5));
+  const dialog2=doc2.body.children[0];
+  assert.equal(dialog2?.open,true);
+  doc2.emit('workspace-view-before-change');
+  assert.equal(await Promise.race([p2,new Promise(r=>setTimeout(()=>r('TIMEOUT'),50))]),null,'workspace-view-before-change must close crop dialog and resolve null');
+  assert.equal(dialog2.open,false);
+  assert.equal(doc2.body.children.length,0);
+ }finally{
+  globalThis.Image=OrigImage;
+ }
+});
+
+test('cropBounds handles zero/non-finite dimensions safely and late onload after cancel never reopens dialog',async()=>{
+ assert.deepEqual(cropBounds(0,200,1,10,10,200,200),{scale:1,x:0,y:0});
+ assert.deepEqual(cropBounds(200,0,1,10,10,200,200),{scale:1,x:0,y:0});
+ assert.deepEqual(cropBounds(NaN,200,NaN,Infinity,-Infinity,200,200),{scale:1,x:0,y:0});
+ const finite=cropBounds(400,200,NaN,NaN,Infinity,200,200);
+ assert.equal(finite.scale,1);
+ assert.equal(finite.x,0);
+ assert.equal(finite.y,0);
+
+ const OrigImage=globalThis.Image;
+ let pendingImg=null;
+ globalThis.Image=class ManualImage{
+  constructor(){this.width=320;this.height=320;pendingImg=this;}
+  set src(v){this._src=v;}
+ };
+ const docListeners=[];
+ let showModalCalls=0;
+ class El{
+  constructor(tag){
+   this.tagName=tag.toUpperCase();this.children=[];this.parentNode=null;this.style={};this.open=false;
+   this.className='';this.textContent='';this.attributes=new Map();this.classList={add(){},remove(){}};
+  }
+  get isConnected(){return this.parentNode!==null;}
+  append(...ns){for(const n of ns){n.parentNode=this;this.children.push(n);}}
+  remove(){if(this.parentNode){const i=this.parentNode.children.indexOf(this);if(i>=0)this.parentNode.children.splice(i,1);this.parentNode=null;}}
+  setAttribute(k,v){this.attributes.set(k,v);}
+  addEventListener(){}
+  showModal(){showModalCalls++;this.open=true;}
+  close(){this.open=false;}
+  focus(){}
+  getContext(){return {clearRect(){},drawImage(){}};}
+ }
+ const doc={
+  hidden:false,activeElement:null,body:new El('body'),
+  defaultView:{AbortController,addEventListener(){}},
+  createElement(tag){return new El(tag);},
+  addEventListener(t,fn,opts){
+   const e={t,fn};docListeners.push(e);
+   opts?.signal?.addEventListener?.('abort',()=>{const i=docListeners.indexOf(e);if(i>=0)docListeners.splice(i,1);});
+  },
+  emit(t){for(const l of [...docListeners])if(l.t===t)l.fn({type:t});},
+ };
+ try{
+  const promise=cropImage('data:image/png;base64,LATE',{doc,current:()=>true});
+  doc.emit('workspace-view-before-change');
+  assert.equal(await promise,null);
+  pendingImg.onload?.();
+  assert.equal(showModalCalls,0,'late onload after cancellation must never call showModal');
+
+  // Zero-dimension image rejects cleanly instead of producing NaN canvas coordinates.
+  const zeroPromise=cropImage('data:image/png;base64,ZERO',{doc,current:()=>true});
+  pendingImg.width=0;pendingImg.height=0;
+  pendingImg.onload?.();
+  await assert.rejects(zeroPromise,/无法读取这张图片/);
+  assert.equal(showModalCalls,0);
+ }finally{
+  globalThis.Image=OrigImage;
+ }
 });

@@ -173,15 +173,25 @@ export function setupHistory(api,check,notice,openDocument,getProfile=()=>({})){
   }
   box.append(summary,steps);return box;
  }
+ function profileDigest(profile){
+  if(!profile)return '';
+  const media=v=>typeof v==='string'?v.length+':'+v.slice(0,24)+':'+v.slice(-16):'';
+  const roles=profile.roles?Object.keys(profile.roles).sort().map(k=>{
+   const r=profile.roles[k];return [k,r?.name||'',r?.ring||'',media(r?.avatar)];
+  }):null;
+  return JSON.stringify([profile.version??'',profile.name||'',profile.eyraName||'',media(profile.avatar),media(profile.eyraAvatar),profile.userRingColor||'',profile.eyraRingColor||'',roles]);
+ }
+ let renderProfileKey='';
  function cached(row,make){
-  const profile=getProfile(),key=JSON.stringify([row,profile.name,profile.eyraName,profile.avatar,profile.eyraAvatar,profile.userRingColor,profile.eyraRingColor,profile.roles]);let c=nodes.get(row.id);
+  const pKey=renderProfileKey||profileDigest(getProfile()),key=JSON.stringify([row,pKey]);let c=nodes.get(row.id);
   // 正在阅读的回执保持不动，即使对应工具刚刚完成。
   if(!c||c.key!==key&&!c.node.querySelector('details[open]')){if(c)disposeNode(c.node);c={key,node:make(row)};nodes.set(row.id,c);}
   return c.node;
  }
  let paintedGroups=new Set(),paintedState='';
  function render(saved,mode){
-  const state=JSON.stringify([pager.scope,pager.rows,getProfile()]);
+  renderProfileKey=profileDigest(getProfile());
+  const state=JSON.stringify([pager.scope,pager.rows,renderProfileKey]);
   // Polling unchanged history must not detach the summary being focused or
   // the text being selected. Rebuild only when rows or their identity change.
   if(search.active){paintedState='';status();return;}

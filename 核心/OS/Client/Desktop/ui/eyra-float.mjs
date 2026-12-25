@@ -13,14 +13,21 @@ const BALL=52,MARGIN=24,GAP=14;
 
 // 纯函数：给定屏幕尺寸、小球中心与输入条高度，算出锚点、方向与气泡可用空间。
 export function eyraLayout({width,height,center,lift=0}){
- const r=BALL/2,floor=height-MARGIN-lift;
- const x=Math.min(Math.max(center?.x??MARGIN+r,MARGIN+r),width-MARGIN-r);
- const y=Math.min(Math.max(center?.y??floor-r,MARGIN+r),floor-r);
- const v=y-r>height*.36?'above':'below',h=x<width*.62?'left':'right';
- return {x,y,v,h,
-  ax:h==='left'?x-r:x+r, ay:v==='above'?y+r:y-r,
-  room:Math.max(80,Math.floor(v==='above'?y-r-GAP-MARGIN:floor-(y+r)-GAP)),
-  wroom:Math.max(200,Math.floor(h==='left'?width-(x-r)-MARGIN:x+r-MARGIN))};
+ const w=Math.max(0,Number(width)||0),h=Math.max(0,Number(height)||0);
+ const r=BALL/2;
+ const padX=Math.min(MARGIN,Math.max(0,(w-BALL)/2)),padY=Math.min(MARGIN,Math.max(0,(h-BALL)/2));
+ const minX=padX+r,maxX=Math.max(minX,w-padX-r);
+ const floor=Math.max(padY+BALL,h-padY-Math.max(0,Number(lift)||0));
+ const minY=padY+r,maxY=Math.max(minY,Math.min(h-padY-r,floor-r));
+ const x=Math.min(Math.max(center?.x??minX,minX),maxX);
+ const y=Math.min(Math.max(center?.y??maxY,minY),maxY);
+ const v=y-r>h*.36?'above':'below',side=x<w*.62?'left':'right';
+ const ax=side==='left'?x-r:x+r,ay=v==='above'?y+r:y-r;
+ const rawRoom=Math.floor(v==='above'?y-r-GAP-padY:floor-(y+r)-GAP);
+ const rawWroom=Math.floor(side==='left'?w-ax-padX:ax-padX);
+ return {x,y,v,h:side,ax,ay,
+  room:Math.max(Math.min(80,Math.max(0,Math.floor(h-padY*2))),Math.max(0,rawRoom)),
+  wroom:Math.max(Math.min(200,Math.max(0,Math.floor(w-padX*2))),Math.max(0,rawWroom))};
 }
 
 export function setupEyraFloat({screen,body,storage=globalThis.sessionStorage,win=globalThis.window}){
@@ -48,7 +55,9 @@ export function setupEyraFloat({screen,body,storage=globalThis.sessionStorage,wi
   // A native program overlay paints its own avatar. Its hidden DOM peer
   // has no useful bounds until handoff removes the class (observed below).
   if(body.classList.contains('native-eyra-overlay'))return;
-  const rect=screen.getBoundingClientRect(),point=pinned()?null:dragging||(center?{x:center.fx*rect.width,y:center.fy*rect.height}:null);
+  const rect=screen.getBoundingClientRect();
+  if(!rect.width||!rect.height)return;
+  const point=pinned()?null:dragging||(center?{x:center.fx*rect.width,y:center.fy*rect.height}:null);
   const raised=lift(),l=eyraLayout({width:rect.width,height:rect.height,center:point,lift:raised});
   for(const [key,value] of Object.entries({eyraFree:'true',eyraV:l.v,eyraH:l.h,eyraDragging:String(!!dragging)}))if(body.dataset[key]!==value)body.dataset[key]=value;
   const s=body.style;for(const [key,value] of Object.entries({'--composer-lift':raised,'--eyra-ax':l.ax,'--eyra-ay':l.ay,'--eyra-room':l.room,'--eyra-wroom':l.wroom}))if(s.getPropertyValue(key)!==value+'px')s.setProperty(key,value+'px');
@@ -66,9 +75,9 @@ export function setupEyraFloat({screen,body,storage=globalThis.sessionStorage,wi
  return {
   // 拖动：只在工作态/其他页面生效；中央闲聊时小球保持居中。
   drag:{
-   start(){if(!compact()||pinned())return;const rect=screen.getBoundingClientRect(),l=eyraLayout({width:rect.width,height:rect.height,center:center?{x:center.fx*rect.width,y:center.fy*rect.height}:null,lift:lift()});dragging={x:l.x,y:l.y,ox:l.x,oy:l.y};schedule();},
+   start(){if(!compact()||pinned())return;const rect=screen.getBoundingClientRect();if(!rect.width||!rect.height)return;const l=eyraLayout({width:rect.width,height:rect.height,center:center?{x:center.fx*rect.width,y:center.fy*rect.height}:null,lift:lift()});dragging={x:l.x,y:l.y,ox:l.x,oy:l.y};schedule();},
    move(_e,dx,dy){if(!dragging)return;dragging={...dragging,x:dragging.ox+dx,y:dragging.oy+dy};schedule();},
-   end(){if(!dragging)return;const rect=screen.getBoundingClientRect(),l=eyraLayout({width:rect.width,height:rect.height,center:dragging,lift:lift()});center={fx:l.x/rect.width,fy:l.y/rect.height};dragging=null;try{storage?.setItem('eyra:float',JSON.stringify(center));}catch{}schedule();},
+   end(){if(!dragging)return;const rect=screen.getBoundingClientRect();if(rect.width>0&&rect.height>0){const l=eyraLayout({width:rect.width,height:rect.height,center:dragging,lift:lift()});center={fx:l.x/rect.width,fy:l.y/rect.height};try{storage?.setItem('eyra:float',JSON.stringify(center));}catch{}}dragging=null;schedule();},
   },
   reset(){center=null;try{storage?.removeItem('eyra:float');}catch{}schedule();},
   refresh:schedule,

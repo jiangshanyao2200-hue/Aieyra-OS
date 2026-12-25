@@ -61,7 +61,7 @@ export function positionNotice(node,root,viewer){
   const base=root.getBoundingClientRect(),controls=[];
   let card,dock;
   const width=base.width;
-  if(!viewer)for(const el of root.querySelectorAll('.ws-nav,.ws-toolbar,.ws-studio,.ws-menu,.ws-card.is-selected')){
+  if(!viewer)for(const el of root.querySelectorAll('.ws-nav,.ws-toolbar,.ws-studio,.ws-fold,.ws-map:not([hidden]),.ws-menu,.ws-card.is-selected')){
     if(el.inert||el.style.visibility==='hidden')continue;
     const r=el.getBoundingClientRect();
     if(!r.width||!r.height)continue;
@@ -72,7 +72,8 @@ export function positionNotice(node,root,viewer){
       if(el.classList.contains('ws-studio'))dock=b;
     }
   }
-  const max=Math.min(600,width-gap*2,Math.max(220,(dock?.x??width)-gap*2))+'px';
+  const room=dock?Math.max(dock.x,width-dock.x-dock.width):width;
+  const max=Math.min(600,width-gap*2,Math.max(220,room-gap*2))+'px';
   if(node.style.maxWidth!==max)node.style.maxWidth=max;
   const pos=noticePoint(node.getBoundingClientRect(),base,controls,card);
   if(node.style.left!==pos.x+'px')node.style.left=pos.x+'px';

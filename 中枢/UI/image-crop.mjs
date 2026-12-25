@@ -6,9 +6,14 @@
 
 // 防止缩放或拖动后露出取景框边缘。
 export function cropBounds(width,height,zoom,x,y,frameW,frameH){
- const scale=Math.max(frameW/width,frameH/height)*Math.max(1,zoom);
+ if(!(width>0&&height>0&&frameW>0&&frameH>0&&Number.isFinite(width)&&Number.isFinite(height)&&Number.isFinite(frameW)&&Number.isFinite(frameH))){
+  return {scale:1,x:0,y:0};
+ }
+ const z=Number.isFinite(zoom)?Math.max(1,zoom):1;
+ const scale=Math.max(frameW/width,frameH/height)*z;
  const maxX=Math.max(0,width*scale-frameW)/2,maxY=Math.max(0,height*scale-frameH)/2;
- return {scale,x:Math.min(maxX,Math.max(-maxX,x)),y:Math.min(maxY,Math.max(-maxY,y))};
+ const nx=Number.isFinite(x)?x:0,ny=Number.isFinite(y)?y:0;
+ return {scale,x:Math.min(maxX,Math.max(-maxX,nx)),y:Math.min(maxY,Math.max(-maxY,ny))};
 }
 
 function compose(ctx,image,b,frameW,frameH,k){
@@ -28,7 +33,8 @@ export async function cropAvatarFile(file,{doc=document,current=()=>true}={}){
 // AI-SPEC: media.crop-owner | 裁切只返回结果；已离开的目标不发布迟到的头像或背景 | 知识库/素材库/元件/id.image-crop.md
 export function cropImage(source,{title='裁切',frame=[320,320],round=false,output=[160,160],type='image/png',quality=.9,doc=document,current=()=>true}={}){
  return new Promise((resolve,reject)=>{
-  const [fw,fh]=frame,dialog=doc.createElement('dialog'),image=new Image();
+  const ImageCtor=doc.defaultView?.Image||Image;
+  const [fw,fh]=frame,dialog=doc.createElement('dialog'),image=new ImageCtor();
   dialog.className='image-crop'+(round?' round':'');dialog.setAttribute('aria-label',title);
   const heading=doc.createElement('h2');heading.textContent=title;
   const body=doc.createElement('div');body.className='crop-body';
@@ -51,7 +57,7 @@ export function cropImage(source,{title='裁切',frame=[320,320],round=false,out
    try{if(canvas.hasPointerCapture?.(id))canvas.releasePointerCapture(id);}catch{}
   };
   const finish=value=>{
-   if(done)return;done=true;stopDrag();abort?.abort();
+   if(done)return;done=true;image.onload=image.onerror=null;stopDrag();abort?.abort();
    if(dialog.open)dialog.close();dialog.remove();
    if(prior?.isConnected&&!prior.disabled&&!prior.closest?.('[hidden],[inert]')&&(!doc.activeElement||doc.activeElement===doc.body))prior.focus({preventScroll:true});
    resolve(value);
@@ -69,6 +75,7 @@ export function cropImage(source,{title='裁切',frame=[320,320],round=false,out
   if(abort){
    win?.addEventListener?.('blur',stopDrag,{signal:abort.signal});
    doc.addEventListener?.('visibilitychange',()=>{if(doc.hidden)stopDrag();},{signal:abort.signal});
+   doc.addEventListener?.('workspace-view-before-change',()=>finish(null),{signal:abort.signal});
   }
   canvas.onwheel=e=>{e.preventDefault();if(e.deltaY)resize(zoom+(e.deltaY<0?.08:-.08));};
   dialog.addEventListener('keydown',e=>{if(e.key==='Escape'&&!e.isComposing){e.preventDefault();e.stopPropagation();finish(null);}});
@@ -78,14 +85,19 @@ export function cropImage(source,{title='裁切',frame=[320,320],round=false,out
    if(m){e.preventDefault();x+=m[0];y+=m[1];draw();}
   };
   apply.onclick=()=>{
+   if(!current())return finish(null);
    const out=doc.createElement('canvas');[out.width,out.height]=output;
    // 输出按原图取样：同一构图按输出尺寸重画，不从预览画布放大。
    compose(out.getContext('2d'),image,cropBounds(image.width,image.height,zoom,x,y,fw,fh),fw,fh,output[0]/fw);
    finish(out.toDataURL(type,quality));
   };
   cancel.onclick=()=>finish(null);dialog.oncancel=e=>{e.preventDefault();finish(null);};
-  image.onload=()=>{if(!current())return finish(null);draw();dialog.showModal();canvas.focus();};
-  image.onerror=()=>{abort?.abort();dialog.remove();reject(Error('无法读取这张图片'));};
+  image.onload=()=>{
+   if(done||dialog.isConnected===false||!dialog.parentNode||!current())return finish(null);
+   if(!(image.width>0&&image.height>0))return image.onerror?.();
+   draw();dialog.showModal();canvas.focus();
+  };
+  image.onerror=()=>{if(done)return;done=true;image.onload=image.onerror=null;stopDrag();abort?.abort();if(dialog.open)dialog.close();dialog.remove();reject(Error('无法读取这张图片'));};
   image.src=source;
  });
 }

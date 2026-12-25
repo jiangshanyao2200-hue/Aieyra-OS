@@ -1370,33 +1370,63 @@ func (h *WorkspaceHost) groupCall(ctx context.Context, m *AgentManager, action s
 
 // groupSetMembers adds new members with fresh group sessions and drops removed ones.
 func (m *AgentManager) groupSetMembers(ctx context.Context, g *conversationGroup, contacts []string) error {
-	if len(contacts) < 1 || len(contacts) > groupMemberLimit {
+	if len(contacts) < 1 {
 		return fmt.Errorf("群聊需要 1 到 %d 位成员", groupMemberLimit)
 	}
-	if g.HostContact != "" && !slices.Contains(contacts, g.HostContact) {
-		return fmt.Errorf("初始主持的群内会话需要保留")
+	type resolvedMember struct {
+		contact  conversationContact
+		sessions []AgentRecord
+		existing *groupMember
+		template AgentRecord
 	}
-	if g.coordinatorContact() != "" && !slices.Contains(contacts, g.coordinatorContact()) {
-		return fmt.Errorf("不能移除当前主持")
-	}
-	keep := []groupMember{}
-	added := []string{}
+	seen := map[string]bool{}
+	resolved := make([]resolvedMember, 0, len(contacts))
+	// Resolve, deduplicate by canonical contact ID, and validate templates before
+	// creating any member session so duplicate IDs or session aliases cannot
+	// corrupt persisted group state or leave stranded Await/Pending entries.
 	for _, raw := range contacts {
 		c, sessions, err := m.liveContact(raw)
 		if err != nil {
 			return err
 		}
-		if c.ID == g.HostContact {
+		if seen[c.ID] {
 			continue
 		}
-		if old := g.member(c.ID); old != nil {
-			keep = append(keep, *old)
+		seen[c.ID] = true
+		entry := resolvedMember{contact: c, sessions: sessions}
+		if c.ID != g.HostContact {
+			if old := g.member(c.ID); old != nil {
+				entry.existing = old
+			} else {
+				latest, err := m.groupContactTemplate(c, sessions, g.ID)
+				if err != nil {
+					return err
+				}
+				entry.template = latest
+			}
+		}
+		resolved = append(resolved, entry)
+	}
+	if len(resolved) < 1 || len(resolved) > groupMemberLimit {
+		return fmt.Errorf("群聊需要 1 到 %d 位成员", groupMemberLimit)
+	}
+	if g.HostContact != "" && !seen[g.HostContact] {
+		return fmt.Errorf("初始主持的群内会话需要保留")
+	}
+	if g.coordinatorContact() != "" && !seen[g.coordinatorContact()] {
+		return fmt.Errorf("不能移除当前主持")
+	}
+	keep := []groupMember{}
+	added := []string{}
+	for _, item := range resolved {
+		if item.contact.ID == g.HostContact {
 			continue
 		}
-		latest, err := m.groupContactTemplate(c, sessions, g.ID)
-		if err != nil {
-			return err
+		if item.existing != nil {
+			keep = append(keep, *item.existing)
+			continue
 		}
+		c, sessions, latest := item.contact, item.sessions, item.template
 		r, err := m.Create(groupMemberPermissions(ctx, g.ID, c), m.owner, AgentSpec{Kind: "conversation", ProfileID: c.ID, GroupID: g.ID, RequestID: fmt.Sprintf("group:%s:%s:%d", g.ID, c.ID, g.Seq),
 			ModelID: latest.Spec.ModelID, ModelParameters: latest.Spec.ModelParameters, Title: m.contactView(c, sessions)["name"].(string), Workdir: latest.Spec.Workdir, Tools: append(slices.Clone(latest.Spec.Tools), "group")})
 		if err != nil {

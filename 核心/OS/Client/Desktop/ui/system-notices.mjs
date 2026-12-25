@@ -399,8 +399,10 @@ export function setupSystemNotices({load,markRead,dismiss=async()=>false,nativeO
       if(!documents.length)return;
       if(!popover.hidden)hide(false,true);
       onOpen();bubble.setAttribute('aria-expanded','true');
-      const ticket=revision,docs=[...documents].sort((a,b)=>Number(b.id===id)-Number(a.id===id)),request_id=crypto.randomUUID();let active=true;
+      const ticket=revision,docs=[...documents].sort((a,b)=>Number(b.id===id)-Number(a.id===id)),request_id=crypto.randomUUID();let active=true,flushTimer=0;
+      const batch=[];
       const request=nativeBusy={windowId:external?.windowId,request_id};
+      const current=()=>active&&nativeBusy===request&&ticket===revision;
       try{
         const rows=docs.slice(0,200).map(doc=>{
           const info=classifyNotice({title:doc.title||'',text:doc.preview||doc.title||'',error:doc.error!==false});
@@ -410,19 +412,30 @@ export function setupSystemNotices({load,markRead,dismiss=async()=>false,nativeO
         const anchor=external?box.anchor:bubble.getBoundingClientRect().toJSON();
         const opened=nativeOpen({...request,anchor,x:box.left,y:box.top,attachment:{kind:'topbar',width:box.width,maxHeight:box.maxHeight},rows});
         let cursor=0;
-        const hydrate=async()=>{while(active&&nativeBusy===request&&ticket===revision&&cursor<rows.length){
-          const row=rows[cursor++];if(row.content!==null)continue;
+        const flushBatch=()=>{
+          if(flushTimer){clearTimeout(flushTimer);flushTimer=0;}
+          if(!batch.length||!current()){batch.length=0;return;}
+          const chunk=batch.splice(0);
+          void nativeOpen({action:'update',request_id,rows:chunk}).catch(()=>{});
+        };
+        const hydrate=async()=>{while(current()&&cursor<rows.length){
+          const index=cursor++,row=rows[index];if(row.content!==null)continue;
           try{
-            const result=contentCache.get(row.id)||await load(docs.find(d=>d.id===row.id));
+            const result=contentCache.get(row.id)||await load(docs[index]);
+            if(!current())return;
             if(result.document?.id!==row.id)throw Error('信息编号不匹配，请重试');
-            if(ticket===revision)contentCache.set(row.id,result);
+            contentCache.set(row.id,result);
             const raw=redactNoticeText(result.content||'').slice(0,16000);
             const info=classifyNotice({title:result.document?.title||'',text:raw,error:true});
             row.title=info.headline;row.severity=info.severity;row.severityLabel=info.severityLabel;row.color=info.color;row.source=info.source;row.reason=info.reason;row.content=raw;
           }catch(error){row.content=redactNoticeText('读取失败：'+error.message);}
-          if(active&&nativeBusy===request&&ticket===revision)await nativeOpen({action:'update',request_id,rows:[row]}).catch(()=>{});
+          if(current()){
+            batch.push(row);
+            if(batch.length>=16)flushBatch();
+            else if(!flushTimer)flushTimer=setTimeout(flushBatch,32);
+          }
         }};
-        void Promise.all(Array.from({length:Math.min(4,rows.length)},hydrate));
+        void Promise.all(Array.from({length:Math.min(4,rows.length)},hydrate)).finally(flushBatch);
         const action=await opened;
         if(nativeBusy!==request)return;
         if(action?.ok===false)throw Error(action.error);if(ticket!==revision||!action)return;
@@ -430,7 +443,7 @@ export function setupSystemNotices({load,markRead,dismiss=async()=>false,nativeO
         else if(action.startsWith('dismiss:'))await dismiss(action.slice(8));
         else if(action.startsWith('read:'))await markRead(action.slice(5));
       }catch(error){if(nativeBusy===request){bubble.title='系统信息暂未展开：'+error.message;show();}}
-      finally{active=false;if(nativeBusy===request){nativeBusy=null;if(popover.hidden)bubble.setAttribute('aria-expanded','false');}}
+      finally{active=false;if(flushTimer){clearTimeout(flushTimer);flushTimer=0;}batch.length=0;if(nativeBusy===request){nativeBusy=null;if(popover.hidden)bubble.setAttribute('aria-expanded','false');}}
       return;
     }
     popover.hidden||closing?show(id):hide();

@@ -25,7 +25,7 @@ function checkPath(file){
  }
  if(last&&key(fs.realpathSync(last))!==key(last))throw Error('User-data path is redirected');
 }
-function available(root){try{fs.lstatSync(path.join(root,barrier));}catch(e){if(e.code==='ENOENT')return;throw e;}throw Error('Profile migration requires recovery or selection of the destination configuration; original retained');}
+function available(root){checkPath(root);try{fs.lstatSync(path.join(root,barrier));}catch(e){if(e.code==='ENOENT')return;throw e;}throw Error('Profile migration requires recovery or selection of the destination configuration; original retained');}
 function enter(p){
  available(p.root);const id=key(p.root);let lease=leases.get(id);
  if(!lease){

@@ -156,22 +156,36 @@ function indexEdges(list){
  return map;
 }
 function indexCity(city){
- if(!city)return {banks:new Map(),byBlock:new Map(),edges:new Map(),reuse:new Map(),bridges:new Map()};
+ if(!city)return {banks:new Map(),byBlock:new Map(),edges:new Map(),reuse:new Map(),bridges:new Map(),blockEdges:new Map(),blockReuse:new Map(),blockBridges:new Map()};
  let entry=cityLookupCache.get(city);
  if(entry)return entry;
  const banks=new Map((city.blocks||[]).map(b=>[b.id,b]));
- const byBlock=new Map();
+ const byBlock=new Map(),siteBlock=new Map();
  for(const b of city.buildings?.values()||[]){
+  siteBlock.set(b.id,b.block);
   let list=byBlock.get(b.block);
   if(!list){list=[];byBlock.set(b.block,list);}
   list.push(b.id);
  }
+ const indexByBlock=list=>{
+  const map=new Map();
+  const push=(bk,e)=>{let a=map.get(bk);if(!a){a=[];map.set(bk,a);}a.push(e);};
+  for(const e of list||[]){
+   const fb=siteBlock.get(e.from),tb=siteBlock.get(e.to);
+   if(fb)push(fb,e);
+   if(tb&&tb!==fb)push(tb,e);
+  }
+  return map;
+ };
  entry={
   banks,
   byBlock,
   edges:city.edges?indexEdges(city.edges):new Map(),
   reuse:city.reuse?indexEdges(city.reuse):new Map(),
   bridges:city.bridges?indexEdges(city.bridges):new Map(),
+  blockEdges:indexByBlock(city.edges),
+  blockReuse:indexByBlock(city.reuse),
+  blockBridges:indexByBlock(city.bridges),
  };
  cityLookupCache.set(city,entry);
  return entry;
@@ -214,16 +228,18 @@ export function examineBoard(target,{regions,points,city,nodes,edges,meta}){
   if(from)item.outgoing++;else item.incoming++;
   links.set(other,item);
  };
- const scan=(list,adj)=>{
+ const scan=(list,adj,byBank)=>{
   if(!list?.length)return;
-  if(!district&&sites.size===1){
+  if(type==='bank'&&byBank){
+   for(const e of byBank.get(id)||[])check(e);
+  }else if(!district&&sites.size===1){
    for(const e of adj.get(id)||[])check(e);
   }else list.forEach(check);
  };
  if(type==='zone'||node)scan(edges,edges?indexEdges(edges):new Map());
- if(type==='bank'||file)scan(city?.edges,cityIdx.edges);
- if(type==='bank'||component||file||type==='zone'&&id==='dev.library')scan(city?.reuse,cityIdx.reuse);
- if(!component)scan(city?.bridges,cityIdx.bridges);
+ if(type==='bank'||file)scan(city?.edges,cityIdx.edges,cityIdx.blockEdges);
+ if(type==='bank'||component||file||type==='zone'&&id==='dev.library')scan(city?.reuse,cityIdx.reuse,cityIdx.blockReuse);
+ if(!component)scan(city?.bridges,cityIdx.bridges,cityIdx.blockBridges);
  let name,kind,accent,detail,readout,verification;
  if(type==='zone'){
   const m=meta[id],root=district.root;

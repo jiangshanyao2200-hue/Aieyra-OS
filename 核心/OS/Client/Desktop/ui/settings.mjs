@@ -37,11 +37,20 @@ export function setupSettingsWindow(api,extension,{doc=document,notice=()=>{},on
     if(doc.body.dataset.overlayWide!==wide)doc.body.dataset.overlayWide=wide;
     if(doc.body.dataset.overlayNav!==nav)doc.body.dataset.overlayNav=nav;
   }
-  // Cache column geometry after layout. A moving Agent only changes the
-  // overlap calculation. The full surface also observes centred column shifts.
-  const resize=doc.defaultView?.ResizeObserver && new doc.defaultView.ResizeObserver(()=>{columns=null;fitOverlay();});
+  // Cache column geometry after layout. Defer ResizeObserver-driven CSS var
+  // writes to rAF so observed columns never cause a synchronous ResizeObserver loop.
+  let overlayFrame=0;
+  const scheduleOverlay=()=>{
+    columns=null;
+    if(closed||overlayFrame)return;
+    const win=doc.defaultView;
+    if(typeof win?.requestAnimationFrame==='function'){
+      overlayFrame=win.requestAnimationFrame(()=>{overlayFrame=0;if(!closed)fitOverlay();});
+    }else fitOverlay();
+  };
+  const resize=doc.defaultView?.ResizeObserver && new doc.defaultView.ResizeObserver(scheduleOverlay);
   if(resize)for(const node of [$('view-surface'),bodyColumn,navColumn])resize.observe(node);
-  stops.push(()=>resize?.disconnect());
+  stops.push(()=>{if(overlayFrame){doc.defaultView?.cancelAnimationFrame?.(overlayFrame);overlayFrame=0;}resize?.disconnect();});
   function remember(){
     const node=doc.activeElement;
     if(!pane.contains(node)&&!node?.closest?.('dialog[open],.image-crop'))return;

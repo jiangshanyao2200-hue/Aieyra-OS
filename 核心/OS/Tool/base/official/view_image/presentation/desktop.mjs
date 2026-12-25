@@ -24,7 +24,25 @@ export function setupImageView({load,scopeOf,doc,make,activityOutcome}) {
     img.alt='';img.decoding='async';frame.append(img);eye.append(icon(doc,EYE));lens.append(eye.cloneNode(true));view.append(frame,lens,eye,caption);
     p.body.replaceChildren(view);p.view={view,img,lens,eye,caption,src:''};
     // 窗口太小（比如三栏并排）时不硬塞整张图，换成"眼睛"：图在圆里慢慢移动。
-    if(doc.defaultView.ResizeObserver){const observer=new doc.defaultView.ResizeObserver(([entry])=>{const r=entry.contentRect;view.classList.toggle('compact',r.width<280||r.height<170);});observer.observe(p.body);p.view.observer=observer;}
+    // 延后到下一动画帧再切换 compact，避免在 ResizeObserver 回调里同步改高度触发重复布局循环。
+    if(doc.defaultView.ResizeObserver){
+      const win=doc.defaultView;
+      const syncCompact=()=>{
+        p.view.frame=0;
+        if(p.suspended||!p.body?.isConnected)return;
+        const r=p.body.getBoundingClientRect();
+        if(r.width<=0&&r.height<=0)return;
+        view.classList.toggle('compact',r.width<280||r.height<170);
+      };
+      const scheduleCompact=()=>{
+        if(p.suspended)return;
+        if(typeof win.requestAnimationFrame!=='function'){syncCompact();return;}
+        if(!p.view.frame)p.view.frame=win.requestAnimationFrame(syncCompact);
+      };
+      const observer=new win.ResizeObserver(scheduleCompact);
+      observer.observe(p.body);p.view.observer=observer;p.view.frame=0;
+      p.view.cancelFrame=()=>{if(p.view.frame){win.cancelAnimationFrame?.(p.view.frame);p.view.frame=0;}};
+    }
     return p.view;
   }
   function fillImage(p,items,snapshot,STATES){
@@ -48,6 +66,10 @@ export function setupImageView({load,scopeOf,doc,make,activityOutcome}) {
     },error=>{if(!p.suspended&&p.imageRevision===revision)v.caption.textContent='图片快照读取失败：'+error.message;});
   }
 
- function suspend(p){p.suspended=true;p.imageRevision=(p.imageRevision||0)+1;if(p.view)p.signature='';p.view?.observer?.disconnect();}
- return {fill(p,...args){if(p.suspended)p.view?.observer?.observe(p.body);p.suspended=false;return fillImage(p,...args);},suspend,close(p){suspend(p);images.clear();}};
+ function suspend(p){p.suspended=true;p.imageRevision=(p.imageRevision||0)+1;if(p.view)p.signature='';p.view?.cancelFrame?.();p.view?.observer?.disconnect();}
+ function close(p){
+  suspend(p);images.clear();
+  if(p.view){p.view.src='';p.view.key='';p.view.img.removeAttribute('src');p.view.lens.style.setProperty('--src','none');p.view.view.classList.remove('arrived');}
+ }
+ return {fill(p,...args){if(p.suspended)p.view?.observer?.observe(p.body);p.suspended=false;return fillImage(p,...args);},suspend,close};
 }

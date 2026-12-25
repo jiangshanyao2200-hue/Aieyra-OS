@@ -21,15 +21,32 @@ export function mentionToken(a,list){
 }
 export function setupComposerMention(input,{attachments,thumbnail=()=>null,doc=document}){
  if(!input)return {close(){}};
+ const win=doc.defaultView||globalThis;
  const pop=doc.createElement('div');pop.className='cm-pop';pop.hidden=true;pop.setAttribute('role','listbox');pop.setAttribute('aria-label','引用附件');doc.body.append(pop);
  const glide=hoverGlide(pop,'.cm-pick',{doc});
- let picks=[],index=0,range=null,composing=false;
+ let picks=[],index=0,range=null,composing=false,blurTimer=0;
  function query(){
   const at=input.selectionStart;if(at!==input.selectionEnd)return null;
   const m=/(^|[\s，。、,.;；:：!?！？(（])@([^\s@]{0,24})$/u.exec(input.value.slice(0,at));
   return m?{start:at-m[2].length-1,end:at,q:m[2].toLowerCase()}:null;
  }
- function hide(){if(pop.hidden)return;pop.hidden=true;range=null;}
+ function hide(){win.clearTimeout?.(blurTimer);blurTimer=0;if(pop.hidden)return;pop.hidden=true;range=null;}
+ function place(){
+  if(pop.hidden)return;
+  const vp=win.visualViewport;
+  const vw=vp?.width||win.innerWidth||0,vh=vp?.height||win.innerHeight||0;
+  const vLeft=vp?.offsetLeft||0,vTop=vp?.offsetTop||0;
+  if(vw<80||vh<60){hide();return;}
+  const edge=Math.min(8,vw/16),availW=Math.max(0,vw-edge*2);
+  const box=(input.closest('#composer')||input).getBoundingClientRect();
+  pop.style.maxWidth=Math.round(availW)+'px';
+  const popW=Math.min(pop.offsetWidth||availW,availW);
+  const left=Math.max(vLeft+edge,Math.min(vLeft+vw-popW-edge,box.left+12));
+  const bottom=Math.max(edge,Math.min(vh-edge,vTop+vh-box.top+8));
+  const maxH=Math.max(48,Math.floor(box.top-vTop-edge*2));
+  pop.style.left=Math.round(left)+'px';pop.style.bottom=Math.round(bottom)+'px';
+  pop.style.maxHeight=maxH+'px';
+ }
  function paint(){
   const r=query(),list=attachments.values();if(!r||!list.length)return hide();
   const was=pop.hidden;range=r;
@@ -42,8 +59,8 @@ export function setupComposerMention(input,{attachments,thumbnail=()=>null,doc=d
    const text=doc.createElement('span');text.className='cm-text';const token=doc.createElement('b');token.textContent='@'+p.token;const name=doc.createElement('small');name.textContent=p.a.name;text.append(token,name);
    b.append(face,text);b.onpointerdown=e=>e.preventDefault();b.onclick=()=>insert(p);return b;}));
   pop.hidden=false;
-  const box=(input.closest('#composer')||input).getBoundingClientRect();
-  pop.style.left=Math.max(8,box.left+12)+'px';pop.style.bottom=Math.max(8,innerHeight-box.top+8)+'px';
+  place();
+  if(pop.hidden)return;
   glide.refresh();if(was)animateUI(pop,[{opacity:0,translate:'0 6px'},{opacity:1,translate:'0 0'}],{kind:'fast',key:'pop'});
  }
  function insert(p){
@@ -51,19 +68,42 @@ export function setupComposerMention(input,{attachments,thumbnail=()=>null,doc=d
   input.value=v.slice(0,range.start)+text+v.slice(range.end);const caret=range.start+text.length;input.setSelectionRange(caret,caret);
   hide();input.dispatchEvent(new Event('input',{bubbles:true}));input.focus({preventScroll:true});
  }
- input.addEventListener('compositionstart',()=>{composing=true;});
- input.addEventListener('compositionend',()=>{composing=false;paint();});
- input.addEventListener('input',()=>{if(!composing)paint();});
- input.addEventListener('click',()=>paint());
- input.addEventListener('blur',()=>setTimeout(hide,120));
- // Ahead of the composer's own keys (Enter sends), while the list is open.
- (input.closest('#composer')||input.parentElement).addEventListener('keydown',event=>{
+ const host=input.closest('#composer')||input.parentElement;
+ const onCompStart=()=>{composing=true;};
+ const onCompEnd=()=>{composing=false;paint();};
+ const onInput=()=>{if(!composing)paint();};
+ const onClick=()=>paint();
+ const onBlur=()=>{win.clearTimeout?.(blurTimer);blurTimer=win.setTimeout(hide,120);};
+ const onKey=event=>{
   if(pop.hidden||event.target!==input||event.isComposing)return;
   if(event.key==='ArrowDown'||event.key==='ArrowUp'){index=(index+(event.key==='ArrowDown'?1:-1)+picks.length)%picks.length;for(const [i,b] of [...pop.children].filter(n=>n.classList.contains('cm-pick')).entries())b.setAttribute('aria-selected',String(i===index));}
   else if(event.key==='Enter'||event.key==='Tab')insert(picks[index]);
   else if(event.key==='Escape')hide();
   else return;
   event.preventDefault();event.stopImmediatePropagation();
- },true);
- return {close(){glide.close();pop.remove();}};
+ };
+ const onVis=()=>{if(doc.hidden)hide();};
+ input.addEventListener('compositionstart',onCompStart);
+ input.addEventListener('compositionend',onCompEnd);
+ input.addEventListener('input',onInput);
+ input.addEventListener('click',onClick);
+ input.addEventListener('blur',onBlur);
+ // Ahead of the composer's own keys (Enter sends), while the list is open.
+ host?.addEventListener('keydown',onKey,true);
+ win.addEventListener?.('resize',place);
+ doc.addEventListener('visibilitychange',onVis);
+ doc.addEventListener('workspace-view-before-change',hide);
+ return {close(){
+  hide();glide.close();
+  input.removeEventListener('compositionstart',onCompStart);
+  input.removeEventListener('compositionend',onCompEnd);
+  input.removeEventListener('input',onInput);
+  input.removeEventListener('click',onClick);
+  input.removeEventListener('blur',onBlur);
+  host?.removeEventListener('keydown',onKey,true);
+  win.removeEventListener?.('resize',place);
+  doc.removeEventListener('visibilitychange',onVis);
+  doc.removeEventListener('workspace-view-before-change',hide);
+  pop.remove();
+ }};
 }

@@ -22,6 +22,42 @@ const sessionLabel=row=>row?.description || (row?.cmd ? String(row.cmd).split('\
 const stateLabel=row=>!row?'空闲':isActiveSession(row)?(row.state==='starting'?'启动中':'运行中'):isStoppedSession(row)?'已停止':isFailedSession(row)?('失败'+(row.exit_code!=null?' ('+row.exit_code+')':'')):'已完成';
 const shortDir=dir=>{const parts=String(dir||'').split(/[\\/]+/).filter(Boolean);return parts.at(-1)||'';};
 
+// Clamp floating PTY geometry strictly inside the visible viewport so narrow/zoomed
+// windows (e.g. 320x560@1.5x or 160x28) never push header controls off-screen, and
+// transient 0x0 collapses return null instead of overwriting saved desktop bounds.
+export function clampFloatingPtyGeometry(geom,{width:rawW,height:rawH,titlebarHeight=0}={}){
+  const vw=Number.isFinite(rawW)&&rawW>0?rawW:0;
+  const vh=Number.isFinite(rawH)&&rawH>0?rawH:0;
+  if(!vw||!vh)return null;
+  const padX=vw<460?Math.min(8,Math.floor(vw/20)):16;
+  // The desktop caption is above #screen. A pane inside the viewport can still
+  // lose its entire drag handle to that caption.
+  const padBottom=vh<140?Math.min(4,Math.floor(vh/10)):12;
+  // Reserve the caption even on short windows, keeping room for the 32px compact header.
+  const caption=Number.isFinite(titlebarHeight)&&titlebarHeight>0?Math.min(vh-padBottom-32,titlebarHeight+4):0;
+  const padTop=Math.max(vh<140?padBottom:vh<320?8:40,caption);
+  const maxW=Math.max(0,vw-padX*2);
+  const maxH=Math.max(0,vh-padTop-padBottom);
+  const minW=Math.min(420,maxW);
+  const minH=Math.min(260,maxH);
+  const reqW=Number.isFinite(geom?.width)&&geom.width>0?Math.round(geom.width):680;
+  const reqH=Number.isFinite(geom?.height)&&geom.height>0?Math.round(geom.height):420;
+  const w=Math.max(minW,Math.min(reqW,maxW));
+  const h=Math.max(minH,Math.min(reqH,maxH));
+  const defLeft=Math.max(padX,vw-w-Math.min(24,padX));
+  const defTop=Math.max(padTop,vh-h-(vh<320?padBottom:92));
+  const maxLeft=Math.max(padX,vw-w-padX);
+  const maxTop=Math.max(padTop,vh-h-padBottom);
+  const rawLeft=Number.isFinite(geom?.left)?Math.round(geom.left):defLeft;
+  const rawTop=Number.isFinite(geom?.top)?Math.round(geom.top):defTop;
+  return {
+    left:Math.max(padX,Math.min(rawLeft,maxLeft)),
+    top:Math.max(padTop,Math.min(rawTop,maxTop)),
+    width:w,
+    height:h,
+  };
+}
+
 // Interactive PTY controller backed by xterm.js + Core workspace.terminal_{read,input,resize}.
 export function createPtyController(api,host,{doc=document,onReceipt=()=>{},onError=()=>{}}={}){
   const win=doc.defaultView;
@@ -150,7 +186,17 @@ export function createPtyController(api,host,{doc=document,onReceipt=()=>{},onEr
       }
     }
   }
-  const resizeObserver=new win.ResizeObserver(()=>{if(visible&&term&&fit&&ready)try{fit.fit();}catch{}});
+  let fitFrame=0;
+  const scheduleFit=()=>{
+    if(fitFrame||closed)return;
+    fitFrame=win.requestAnimationFrame(()=>{
+      fitFrame=0;
+      if(!closed&&visible&&term&&fit&&ready)try{fit.fit();}catch{}
+    });
+  };
+  const cancelFit=()=>{if(fitFrame){win.cancelAnimationFrame(fitFrame);fitFrame=0;}};
+  // xterm fit() mutates viewport scroll geometry; defer out of the RO delivery turn.
+  const resizeObserver=new win.ResizeObserver(scheduleFit);
   resizeObserver.observe(host);
   return {
     bind(nextScope,nextRow,nextVisible){
@@ -161,6 +207,7 @@ export function createPtyController(api,host,{doc=document,onReceipt=()=>{},onEr
       if(identity&&identity!==currentKey()||show&&!visible&&inputFailed)disposeTerm();
       visible=show;
       if(!visible){
+        cancelFit();
         win.clearInterval(timer);timer=0;
         if(term)term.options.disableStdin=true;
         return;
@@ -174,8 +221,8 @@ export function createPtyController(api,host,{doc=document,onReceipt=()=>{},onEr
     fit(){if(visible&&term&&fit)try{fit.fit();}catch{}},
     focus(){if(visible)term?.focus();},
     scrollToBottom(){term?.scrollToBottom();},
-    reset:disposeTerm,
-    close(){closed=true;win.clearInterval(timer);resizeObserver.disconnect();disposeTerm();},
+    reset(){cancelFit();disposeTerm();},
+    close(){closed=true;cancelFit();win.clearInterval(timer);resizeObserver.disconnect();disposeTerm();},
   };
 }
 
@@ -264,65 +311,102 @@ export function setupShellWorkspace(root,api,{doc=document,readReceipt,readTermi
     const saved=JSON.parse(win.localStorage?.getItem(PTY_GEOM_KEY)||'null');
     if(saved&&Number.isFinite(saved.width)&&Number.isFinite(saved.height))floatGeom={...floatGeom,...saved};
   }catch{}
-  function clampFloatGeom(){
-    const vw=win.innerWidth||1280,vh=win.innerHeight||800;
-    const w=Math.max(420,Math.min(Math.round(floatGeom.width||680),vw-32));
-    const h=Math.max(260,Math.min(Math.round(floatGeom.height||420),vh-64));
-    const defLeft=Math.max(16,vw-w-24),defTop=Math.max(48,vh-h-92);
-    const l=Math.max(12,Math.min(floatGeom.left==null?defLeft:Math.round(floatGeom.left),vw-Math.min(w,180)));
-    const t=Math.max(40,Math.min(floatGeom.top==null?defTop:Math.round(floatGeom.top),vh-64));
-    floatGeom={left:l,top:t,width:w,height:h};
+  const viewportSize=()=>{
+    const vv=win.visualViewport;
+    return {width:vv?.width??win.innerWidth,height:vv?.height??win.innerHeight,
+      titlebarHeight:doc.getElementById('status-anchor')?.offsetHeight||0};
+  };
+  function resolvedFloatGeom(){
+    return clampFloatingPtyGeometry(floatGeom,viewportSize());
   }
   function applyFloatGeom(){
     if(ptyMode!=='floating'){
       ptyPane.style.left='';ptyPane.style.top='';ptyPane.style.width='';ptyPane.style.height='';
       return;
     }
-    clampFloatGeom();
-    ptyPane.style.left=floatGeom.left+'px';
-    ptyPane.style.top=floatGeom.top+'px';
-    ptyPane.style.width=floatGeom.width+'px';
-    ptyPane.style.height=floatGeom.height+'px';
+    const box=resolvedFloatGeom();
+    if(!box)return;
+    ptyPane.style.left=box.left+'px';
+    ptyPane.style.top=box.top+'px';
+    ptyPane.style.width=box.width+'px';
+    ptyPane.style.height=box.height+'px';
   }
   function saveFloatGeom(){
     try{win.localStorage?.setItem(PTY_GEOM_KEY,JSON.stringify(floatGeom));}catch{}
   }
   // Drag floating PTY popup by header bar
   let dragState=null;
-  ptyHead.addEventListener('pointerdown',e=>{
-    if(ptyMode!=='floating'||e.button!==0||e.target.closest('button'))return;
-    e.preventDefault();
-    clampFloatGeom();
-    dragState={kind:'move',sx:e.clientX,sy:e.clientY,ox:floatGeom.left,oy:floatGeom.top};
-    ptyHead.setPointerCapture?.(e.pointerId);
-    ptyPane.dataset.dragging='true';
-  });
-  ptyResizeHandle.addEventListener('pointerdown',e=>{
-    if(ptyMode!=='floating'||e.button!==0)return;
-    e.preventDefault();
-    clampFloatGeom();
-    dragState={kind:'resize',sx:e.clientX,sy:e.clientY,ow:floatGeom.width,oh:floatGeom.height};
-    ptyResizeHandle.setPointerCapture?.(e.pointerId);
-    ptyPane.dataset.dragging='true';
-  });
-  const onPointerMove=e=>{
-    if(!dragState)return;
-    const dx=e.clientX-dragState.sx,dy=e.clientY-dragState.sy;
-    if(dragState.kind==='move'){floatGeom.left=dragState.ox+dx;floatGeom.top=dragState.oy+dy;}
-    else{floatGeom.width=dragState.ow+dx;floatGeom.height=dragState.oh+dy;}
+  const endDrag=()=>{
+    const {handle,id}=dragState;
+    dragState=null;
+    if(handle.hasPointerCapture?.(id))handle.releasePointerCapture(id);
+    delete ptyPane.dataset.dragging;
+  };
+  const cancelDrag=e=>{
+    if(!dragState||e?.pointerId!=null&&e.pointerId!==dragState.id)return;
+    floatGeom=dragState.saved;
+    endDrag();
     applyFloatGeom();
     ptyController.fit();
   };
-  const onPointerUp=()=>{
-    if(!dragState)return;
-    dragState=null;
-    delete ptyPane.dataset.dragging;
-    saveFloatGeom();
+  const startDrag=e=>{
+    if(dragState||ptyMode!=='floating'||e.button!==0||e.target.closest('button'))return;
+    const box=resolvedFloatGeom();
+    if(!box)return;
+    const handle=e.currentTarget;
+    try{
+      handle.setPointerCapture?.(e.pointerId);
+      if(handle.hasPointerCapture?.(e.pointerId)===false)return;
+    }catch{return;}
+    e.preventDefault();
+    dragState={handle,id:e.pointerId,sx:e.clientX,sy:e.clientY,box,saved:floatGeom};
+    ptyPane.dataset.dragging='true';
+  };
+  for(const handle of [ptyHead,ptyResizeHandle]){
+    handle.addEventListener('pointerdown',startDrag);
+    handle.addEventListener('lostpointercapture',cancelDrag);
+  }
+  const onPointerMove=e=>{
+    if(!dragState||e.pointerId!==dragState.id)return;
+    // A native child may take the release. Returning without the primary button cancels.
+    if(e.buttons!==undefined&&(e.buttons&1)===0){cancelDrag();return;}
+    const dx=e.clientX-dragState.sx,dy=e.clientY-dragState.sy;
+    const {handle,box,saved}=dragState;
+    if(handle===ptyHead){floatGeom={...saved,left:box.left+dx,top:box.top+dy};}
+    else{floatGeom={...saved,width:Math.max(1,box.width+dx),height:Math.max(1,box.height+dy)};}
+    applyFloatGeom();
     ptyController.fit();
   };
+  const onPointerUp=e=>{
+    if(!dragState||e.pointerId!==dragState.id)return;
+    const box=resolvedFloatGeom();
+    if(!box){cancelDrag();return;}
+    const {box:before,saved,handle}=dragState;
+    // A click or a drag against an edge must not persist the shrunken viewport
+    // as the user's preferred desktop size.
+    const change=handle===ptyHead?['left','top']:['width','height'];
+    floatGeom={...saved};
+    for(const key of change)if(box[key]!==before[key])floatGeom[key]=box[key];
+    endDrag();
+    if(change.some(key=>box[key]!==before[key]))saveFloatGeom();
+    applyFloatGeom();
+    ptyController.fit();
+  };
+  const onResize=()=>{
+    if(dragState){cancelDrag();return;}
+    if(ptyMode==='floating'&&visible&&!ptyMinimized){applyFloatGeom();ptyController.fit();}
+  };
+  const onVisibility=()=>{if(doc.hidden)cancelDrag();};
+  const onKeyDown=e=>{if(dragState&&e.key==='Escape'){e.preventDefault();e.stopPropagation();cancelDrag();}};
   win.addEventListener('pointermove',onPointerMove);
   win.addEventListener('pointerup',onPointerUp);
-  win.addEventListener('resize',()=>{if(ptyMode==='floating'&&visible&&!ptyMinimized){applyFloatGeom();ptyController.fit();}});
+  win.addEventListener('pointercancel',cancelDrag);
+  win.addEventListener('blur',cancelDrag);
+  win.addEventListener('resize',onResize);
+  win.visualViewport?.addEventListener('resize',onResize);
+  doc.addEventListener('visibilitychange',onVisibility);
+  doc.addEventListener('workspace-view-before-change',cancelDrag);
+  doc.addEventListener('keydown',onKeyDown,{capture:true});
 
   // Floating pill when PTY is minimized so user can re-enter anytime
   const ptyPill=make('button','sw-pty-pill');ptyPill.type='button';ptyPill.hidden=true;
@@ -360,6 +444,7 @@ export function setupShellWorkspace(root,api,{doc=document,readReceipt,readTermi
     // Never resurrect the abandoned right-side foreground terminal split dock when minimizing!
     const effectivePtyMode=hasPty&&!ptyMinimized?(ptyMode==='fullscreen'?'fullscreen':'floating'):'none';
     const layout=!visible?'hidden':effectivePtyMode==='fullscreen'?'pty-full':effectivePtyMode==='floating'?'pty-float':hasPty&&ptyMinimized?'pty-pill':'hidden';
+    if(layout!=='pty-float')cancelDrag();
     if(root.dataset.layout!==layout)root.dataset.layout=layout;
     if(root.dataset.ptyMode!==effectivePtyMode)root.dataset.ptyMode=effectivePtyMode;
     // Never squeeze chat column into the abandoned left/right split dock; only explicit fullscreen hides chat behind PTY.
@@ -650,10 +735,23 @@ export function setupShellWorkspace(root,api,{doc=document,readReceipt,readTermi
       paintPtyPane();
     },
     close(){
+      if(closed)return;
       closed=true;
+      cancelDrag();
+      for(const handle of [ptyHead,ptyResizeHandle]){
+        handle.removeEventListener('pointerdown',startDrag);
+        handle.removeEventListener('lostpointercapture',cancelDrag);
+      }
       win.clearInterval(pollTimer);win.clearTimeout(settleTimer);
       win.removeEventListener('pointermove',onPointerMove);
       win.removeEventListener('pointerup',onPointerUp);
+      win.removeEventListener('pointercancel',cancelDrag);
+      win.removeEventListener('blur',cancelDrag);
+      win.removeEventListener('resize',onResize);
+      win.visualViewport?.removeEventListener('resize',onResize);
+      doc.removeEventListener('visibilitychange',onVisibility);
+      doc.removeEventListener('workspace-view-before-change',cancelDrag);
+      doc.removeEventListener('keydown',onKeyDown,{capture:true});
       ptyController.close();
       delete doc.body.dataset.shellWork;delete doc.body.dataset.shellPty;
       root.replaceChildren();root.hidden=true;

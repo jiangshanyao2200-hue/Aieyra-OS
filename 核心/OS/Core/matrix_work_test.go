@@ -235,3 +235,95 @@ func TestVeraProgramGateway(t *testing.T) {
 		t.Fatal(row)
 	}
 }
+
+func TestMatrixWorkOrinIdentityAndLibraryGrant(t *testing.T) {
+	useTestStage(t, ReleaseStage{OSFirstRing: false, ShellOnly: false})
+	m, dir := matrixTestManager(t, func(w http.ResponseWriter, r *http.Request) {
+		fixtureAnswer(w, "ok", "ready", nil)
+	})
+	h, _ := openCoreLinkHome(t, m.config, dir)
+	defer h.Close()
+
+	cm, err := h.conversationManager()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.conversationCall(context.Background(), rawJSON(map[string]string{"action": "program_open", "program": "operations"})); err != nil {
+		t.Fatal(err)
+	}
+	rec := AgentRecord{
+		ID:                "orin-test-job",
+		Parent:            cm.owner,
+		State:             "running",
+		Generation:        1,
+		ConversationModel: "local-model",
+		Spec:              AgentSpec{ProfileID: programContactID("operations"), ModelID: "local-model"},
+	}
+	cm.mu.Lock()
+	cm.jobs[rec.ID] = &agentJob{record: rec}
+	cm.mu.Unlock()
+	orinCtx := cm.withProgramAgent(context.Background(), rec)
+	w, actor, err := matrixWorkCaller(orinCtx)
+	if err != nil || w == nil || actor != "Orin" {
+		t.Fatalf("matrixWorkCaller(operations) = (w=%v, actor=%q, err=%v), want actor=\"Orin\"", w != nil, actor, err)
+	}
+
+	// Tool library: Orin proposes, user verifies & activates granting Orin,
+	// Orin sees the tool in catalog, and unknown/duplicate roles stay rejected.
+	mc, err := newMatrixComputer("", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mc.close()
+	ctx := context.Background()
+	p := mc.state.Projects["默认项目"]
+	d := sampleMatrixTool()
+	if _, err := mc.library(ctx, p, actor, "propose", matrixToolArgs{Tool: d.ID, Version: d.Version, Draft: &d}); err != nil {
+		t.Fatalf("Orin propose failed: %v", err)
+	}
+	s, err := mc.shelf()
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := s.Versions[d.ID][d.Version]
+	if hash == "" {
+		t.Fatal("proposed tool hash missing")
+	}
+	asset, err := mc.asset(s, d.ID, d.Version)
+	if err != nil || asset.Author != "Orin" {
+		t.Fatalf("expected proposed asset Author=\"Orin\", got asset=%+v err=%v", asset, err)
+	}
+	s.Verified[hash] = "2026-12-25T00:00:00Z"
+	if err := mc.saveShelf(s); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mc.library(ctx, p, "用户", "activate", matrixToolArgs{Tool: d.ID, Version: d.Version, Roles: []string{"Orin"}}); err != nil {
+		t.Fatalf("activate for Orin failed: %v", err)
+	}
+	// Counterexamples: unknown or duplicate roles must still be rejected.
+	if _, err := mc.library(ctx, p, "用户", "activate", matrixToolArgs{Tool: d.ID, Version: d.Version, GrantRevision: 1, Roles: []string{"UnknownRole"}}); err == nil {
+		t.Fatal("expected unknown role to be rejected")
+	}
+	if _, err := mc.library(ctx, p, "用户", "activate", matrixToolArgs{Tool: d.ID, Version: d.Version, GrantRevision: 1, Roles: []string{"Orin", "Orin"}}); err == nil {
+		t.Fatal("expected duplicate role to be rejected")
+	}
+	cat, err := mc.library(ctx, p, "Orin", "catalog", matrixToolArgs{})
+	if err != nil || !strings.Contains(string(rawJSON(cat)), d.ID) {
+		t.Fatalf("expected Orin catalog to include %s, got cat=%v err=%v", d.ID, cat, err)
+	}
+	// Non-empty actor enables user interrupt handoff epoch increment.
+	before := mc.workEpoch(p.Name)
+	cancelled := false
+	mc.cancelMu.Lock()
+	mc.active = "op-orin"
+	mc.actor = actor
+	mc.project = p.Name
+	mc.cancel = func() { cancelled = true }
+	mc.cancelMu.Unlock()
+	if !mc.interrupt("op-orin") || !cancelled {
+		t.Fatal("expected interrupt to cancel active Orin operation")
+	}
+	if after := mc.workEpoch(p.Name); after <= before {
+		t.Fatalf("expected interrupt with actor=%q to advance workEpoch (%d -> %d)", actor, before, after)
+	}
+}

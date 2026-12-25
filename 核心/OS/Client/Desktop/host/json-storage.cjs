@@ -369,7 +369,8 @@ function stagePaths(stage) {
   return { targetPath, tempPath };
 }
 
-function existingFileSnapshot(filePath) {
+function existingFileSnapshotOnce(filePath, options = {}) {
+  const readImpl = typeof options.readFileSync === "function" ? options.readFileSync : readFileSync;
   try {
     const info = lstatSync(filePath);
     if (info.isSymbolicLink() || !info.isFile()) {
@@ -378,12 +379,76 @@ function existingFileSnapshot(filePath) {
         info.isSymbolicLink() ? "目标文件不能是符号链接。" : "目标路径不是普通文件。"
       );
     }
-    const raw = readFileSync(filePath);
+    const raw = readImpl(filePath);
     return { exists: true, raw, sha256: sha256Buffer(raw), byteLength: raw.length };
   } catch (error) {
     if (error?.code === "ENOENT") return { exists: false, raw: null, sha256: "", byteLength: 0 };
     throw error;
   }
+}
+
+function existingFileSnapshot(filePath, options = {}) {
+  const waitImpl = typeof options.waitForRetry === "function" ? options.waitForRetry : waitForTransientReadRetry;
+  let lastError = null;
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    try {
+      return existingFileSnapshotOnce(filePath, options);
+    } catch (error) {
+      lastError = error;
+      if (!transientReadError(error) || attempt >= 4) throw error;
+      waitImpl(attempt);
+    }
+  }
+  throw lastError || storageFailure("JSON_STORAGE_READ_FAILED", "JSON 文件读取失败。");
+}
+
+function assertCasSnapshot(snapshot, expectedInputSha256) {
+  if (expectedInputSha256 === null || expectedInputSha256 === "") {
+    if (snapshot.exists) {
+      throw storageFailure("JSON_STORAGE_CAS_MISMATCH", "目标文件已存在，CAS 提交已拒绝。");
+    }
+    return;
+  }
+  const normalizedExpected = String(expectedInputSha256 || "").trim().toLowerCase();
+  if (!SHA256_PATTERN.test(normalizedExpected)) {
+    throw storageFailure("JSON_STORAGE_CAS_INVALID", "expectedInputSha256 必须是 SHA-256 或 null。");
+  }
+  if (!snapshot.exists || snapshot.sha256 !== normalizedExpected) {
+    throw storageFailure("JSON_STORAGE_CAS_MISMATCH", "目标文件已变化，CAS 提交已拒绝。");
+  }
+}
+
+function renameWithConcurrentGuard(tempPath, targetPath, before, options = {}) {
+  const renameImpl = typeof options.renameSync === "function" ? options.renameSync : renameSync;
+  const waitImpl = typeof options.waitForRetry === "function" ? options.waitForRetry : waitForTransientReadRetry;
+  const hasCas = Object.prototype.hasOwnProperty.call(options, "expectedInputSha256");
+  let lastError = null;
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    if (attempt > 0) {
+      let current;
+      try {
+        current = existingFileSnapshotOnce(targetPath, options);
+      } catch (error) {
+        lastError = error;
+        if (!transientReadError(error) || attempt >= 4) throw error;
+        waitImpl(attempt);
+        continue;
+      }
+      if (hasCas) assertCasSnapshot(current, options.expectedInputSha256);
+      if (current.exists !== before.exists || current.sha256 !== before.sha256) {
+        throw storageFailure("JSON_STORAGE_CAS_MISMATCH", "目标文件在重试期间已被并发修改，已保留后来编辑。");
+      }
+    }
+    try {
+      renameImpl(tempPath, targetPath);
+      return;
+    } catch (error) {
+      lastError = error;
+      if (!transientReadError(error) || attempt >= 4) throw error;
+      waitImpl(attempt);
+    }
+  }
+  throw lastError || storageFailure("JSON_STORAGE_COMMIT_FAILED", "提交 JSON 暂存文件失败。");
 }
 
 function fsyncParentDirectoryBestEffort(filePath) {
@@ -419,22 +484,9 @@ function commitStage(stage, options = {}) {
       throw storageFailure("JSON_STORAGE_STAGE_CHANGED", "暂存文件 SHA-256 在提交前发生变化。");
     }
 
-    const before = existingFileSnapshot(targetPath);
+    const before = existingFileSnapshot(targetPath, options);
     if (Object.prototype.hasOwnProperty.call(options, "expectedInputSha256")) {
-      const expected = options.expectedInputSha256;
-      if (expected === null || expected === "") {
-        if (before.exists) {
-          throw storageFailure("JSON_STORAGE_CAS_MISMATCH", "目标文件已存在，CAS 提交已拒绝。" );
-        }
-      } else {
-        const normalizedExpected = String(expected || "").trim().toLowerCase();
-        if (!SHA256_PATTERN.test(normalizedExpected)) {
-          throw storageFailure("JSON_STORAGE_CAS_INVALID", "expectedInputSha256 必须是 SHA-256 或 null。" );
-        }
-        if (!before.exists || before.sha256 !== normalizedExpected) {
-          throw storageFailure("JSON_STORAGE_CAS_MISMATCH", "目标文件已变化，CAS 提交已拒绝。" );
-        }
-      }
+      assertCasSnapshot(before, options.expectedInputSha256);
     }
 
     invokeCheckpoint(options.checkpoint, "commit-before-rename", {
@@ -443,7 +495,7 @@ function commitStage(stage, options = {}) {
       inputSha256: before.sha256,
       outputSha256: stagedSha256
     });
-    renameSync(tempPath, targetPath);
+    renameWithConcurrentGuard(tempPath, targetPath, before, options);
     renamed = true;
     fsyncParentDirectoryBestEffort(targetPath);
     return {
@@ -504,19 +556,62 @@ function atomicWriteJson(targetPath, value, options = {}) {
   return commitStage(staged, commitOptions);
 }
 
+async function asyncTargetSnapshot(storage, target) {
+  if (typeof storage.lstat !== "function" || typeof storage.readFile !== "function") return null;
+  try {
+    const info = await storage.lstat(target);
+    if (info.isSymbolicLink() || !info.isFile()) {
+      throw storageFailure(
+        info.isSymbolicLink() ? "JSON_STORAGE_SYMLINK_REJECTED" : "JSON_STORAGE_NOT_FILE",
+        info.isSymbolicLink() ? "目标文件不能是符号链接。" : "目标路径不是普通文件。"
+      );
+    }
+    const raw = await storage.readFile(target);
+    return { exists: true, sha256: sha256Buffer(raw) };
+  } catch (error) {
+    if (error?.code === "ENOENT") return { exists: false, sha256: "" };
+    throw error;
+  }
+}
+
 // Async background jobs must wait for durable replacement without blocking the
 // UI. Windows readers/antivirus can briefly deny rename; retry that operation
-// only, never remove the committed file or repeat the producing request.
+// only, never remove the committed file, overwrite a concurrent edit, or repeat
+// the producing request.
 async function atomicWriteBytesAsync(targetPath, bytes, options = {}) {
   const storage = options.storage || require("node:fs/promises");
   const target = resolveFilePath(targetPath);
+  const hasCas = Object.prototype.hasOwnProperty.call(options, "expectedInputSha256");
   await storage.mkdir(path.dirname(target), { recursive: true });
+  let before = null;
+  try {
+    before = await asyncTargetSnapshot(storage, target);
+  } catch (error) {
+    if (!transientReadError(error) || hasCas) throw error;
+  }
+  if (hasCas && before) assertCasSnapshot(before, options.expectedInputSha256);
   const temp = path.join(path.dirname(target), `.${path.basename(target)}.${process.pid}.${randomBytes(8).toString("hex")}.tmp`);
   try {
     await storage.writeFile(temp, normalizeBytes(bytes), { flag: "wx", mode: 0o600 });
     const handle = await storage.open(temp, "r+");
     try { await handle.sync(); } finally { await handle.close(); }
     for (let attempt = 0; ; attempt++) {
+      if (attempt > 0 && (before || hasCas)) {
+        let current = null;
+        try {
+          current = await asyncTargetSnapshot(storage, target);
+        } catch (error) {
+          if (!transientReadError(error) || attempt >= 4) throw error;
+          await new Promise(resolve => setTimeout(resolve, Math.min(160, 20 * 2 ** attempt)));
+          continue;
+        }
+        if (current) {
+          if (hasCas) assertCasSnapshot(current, options.expectedInputSha256);
+          if (before && (current.exists !== before.exists || current.sha256 !== before.sha256)) {
+            throw storageFailure("JSON_STORAGE_CAS_MISMATCH", "目标文件在重试期间已被并发修改，已保留后来编辑。");
+          }
+        }
+      }
       try { await storage.rename(temp, target); break; }
       catch (error) {
         if (!transientReadError(error) || attempt >= 4) throw error;

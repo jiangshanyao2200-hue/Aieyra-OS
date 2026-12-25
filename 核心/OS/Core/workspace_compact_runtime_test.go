@@ -618,3 +618,108 @@ func testWorkspaceCompactRuntime(t *testing.T, mode HostMode, scenario string) {
 	workspaceCompactEvidence(t, "final-record.json", r, false)
 	t.Logf("mode=%q terminal=%v scenario=%s models=%d compactions=%d tools=%d state=%s", mode, mode == HostCLI, scenario, models, compact, r.ToolTurns, r.State)
 }
+
+func TestManualCompactCancelledOnWorkspaceClose(t *testing.T) {
+	arrived := make(chan struct{}, 1)
+	cancelled := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		select {
+		case arrived <- struct{}{}:
+		default:
+		}
+		select {
+		case <-r.Context().Done():
+			select {
+			case cancelled <- struct{}{}:
+			default:
+			}
+		case <-release:
+			http.Error(w, "aborted", http.StatusServiceUnavailable)
+		}
+	}))
+	defer func() {
+		unblock()
+		srv.Close()
+	}()
+
+	dir := t.TempDir()
+	config := filepath.Join(dir, "config.json")
+	s := Defaults()
+	s.SetPath(config)
+	s.ModelPoolVersion, s.ActiveProfile = 1, "local-model"
+	s.MemoryEnabled, s.DreamsEnabled = false, false
+	s.ProviderConnections = []ProviderConnection{{ID: "local", Provider: "custom", BaseURL: srv.URL, APIKey: "fake-key-only", RequestTimeout: 30}}
+	s.APIProfiles = []APIProfile{{ID: "local-model", ConnectionID: "local", Model: "fixture", Adapter: "openai",
+		Protocol: ProtocolResponses, BaseURL: srv.URL, ToolCalls: true, ContextWindow: 128000,
+		Parameters: rawJSON(map[string]any{"stream": false, "max_tokens": 0})}}
+	s.applyPoolProfile()
+	if err := s.Save(); err != nil {
+		t.Fatal(err)
+	}
+	h, w := workspaceCompactHost(t, config, dir, HostOS, "")
+	w.mu.Lock()
+	if err := w.beginContextBookLocked(); err != nil {
+		w.mu.Unlock()
+		t.Fatal(err)
+	}
+	a, err := w.contextArchiveLocked()
+	w.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Start("fixture"); err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	if err := a.Append("message", Message{Role: RoleUser, Content: "first turn user message"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Append("message", Message{Role: RoleAssistant, Content: "first turn assistant reply"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Append("message", Message{Role: RoleUser, Content: "second turn user message"}); err != nil {
+		t.Fatal(err)
+	}
+	w.mu.Lock()
+	res, err := w.startManualCompactLocked()
+	w.mu.Unlock()
+	if err != nil {
+		t.Fatalf("startManualCompactLocked failed: %v", err)
+	}
+	if m, _ := res.(map[string]any); m["started"] != true {
+		t.Fatalf("expected manual compact to start, got %#v", res)
+	}
+	select {
+	case <-arrived:
+	case <-time.After(5 * time.Second):
+		t.Fatal("manual compact HTTP request never reached test server")
+	}
+	closed := make(chan struct{})
+	go func() {
+		h.Close()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(2 * time.Second):
+		unblock()
+		srv.CloseClientConnections()
+		t.Fatal("Workspace.Close() hung while manual compact was in flight")
+	}
+	select {
+	case <-cancelled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("manual compact HTTP request context was not cancelled by Workspace.Close()")
+	}
+	restored, err := a.read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if restored.Compaction == nil || restored.Compaction.State != "cancelled" {
+		t.Fatalf("expected cancelled compaction state after Workspace.Close, got %#v", restored.Compaction)
+	}
+}

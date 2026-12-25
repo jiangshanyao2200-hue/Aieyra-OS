@@ -680,7 +680,7 @@ class OfficeExtensions:
                     row["brief"] = brief
                     self.save_delivery(row, db)
                 require(row.get("brief") == brief, "office_request_conflict")
-                return self.public_delivery(row)
+                return self.public_delivery(row, replayed=True)
             target_binding, target_seat, deferred = self.delivery_destination(
                 peer, target, task, expected_target, registered_only, leader,
                 allow_mail=(self.app.local_link and not check and not self_probe and not status_check
@@ -759,7 +759,7 @@ class OfficeExtensions:
                 else:
                     row.update(state="recorded", delivery_mode="ledger_only", ledger_body=body)
                 self.save_delivery(row,db)
-                return self.public_delivery(row)
+                return self.public_delivery(row, replayed=False)
             self.save_delivery(row,db)
         try:
             result = self.invoke(
@@ -818,11 +818,11 @@ class OfficeExtensions:
                 self.switch.degrade_window(target,target_binding,module["revision"],reason,row["created"])
             if self.app.local_link and not check and row["state"] in ("accepted","acknowledged"):
                 self.switch.record_contact(row)
-            return self.public_delivery(row)
+            return self.public_delivery(row, replayed=False)
 
     # @chain-region OfficeExtensions.public_delivery | calls: row.get, {'unknown': 'office_adapter_result_unavailable', 'submitting': 'office_no_final_result_recorded'}.get
     @staticmethod
-    def public_delivery(row):
+    def public_delivery(row, *, replayed=None):
         result = {
             k: row.get(k)
             for k in ("id", "request_id", "source", "target", "state", "created", "acknowledged", "revision")
@@ -833,6 +833,11 @@ class OfficeExtensions:
             }.get(row.get("state")),
             "replay_allowed": False,
         }
+        # This belongs to the current call, never to stored mail or a later lookup.
+        # replay_allowed is a delivery policy, not proof of a new submission.
+        if (replayed is not None and not row.get("check") and not row.get("status_check")
+                and row["source"] != row["target"]):
+            result["replayed"] = replayed
         if row.get("task"):
             result["target_binding"] = {"actor_id":row["target"], "seat_id":row["target_seat"],
                                         "native_session_id":row["native_session_id"], "version":row["binding_version"]}
@@ -893,7 +898,8 @@ class OfficeExtensions:
                 late_window or (supplied and secrets.compare_digest(supplied,row.get("challenge_hash",""))),
                 "office_receipt_challenge_invalid",
             )
-            if row["state"] != "acknowledged":
+            replayed = row["state"] == "acknowledged"
+            if not replayed:
                 with (self.switch.db() if self.app.local_link else nullcontext()) as db:
                     if db is not None:
                         db.execute("BEGIN IMMEDIATE")
@@ -931,7 +937,7 @@ class OfficeExtensions:
                         self.record_check(
                             row["source"], source_binding, source_module, "peer_out", key
                         )
-            return self.public_delivery(row)
+            return self.public_delivery(row, replayed=replayed)
 
     # @chain-region OfficeExtensions.record_check | calls: any, prior.get, save, self.read, stamp.items
     def record_check(self, actor, binding, module, kind, key):

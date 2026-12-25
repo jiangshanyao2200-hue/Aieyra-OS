@@ -202,3 +202,131 @@ test('a minimized Link waits for real geometry instead of resyncing the page eac
   assert.deepEqual(errors,[]);
  }finally{page.close();}
 });
+
+test('prepareSettingsFrame disables background throttling while preparing and restores it only when idle',async()=>{
+ const throttled=[];
+ let resolveFirst,resolveSecond,rejectSecond;
+ let call=0;
+ const window=Object.assign(new EventEmitter(),{
+  isDestroyed:()=>false,
+  prepareSurface(value){this.preparing=value;},
+  webContents:{
+   isDestroyed:()=>false,
+   setBackgroundThrottling(value){throttled.push(value);},
+   executeJavaScript(){
+    call++;
+    if(call===1)return new Promise(resolve=>{resolveFirst=resolve;});
+    return new Promise((resolve,reject)=>{resolveSecond=resolve;rejectSecond=reject;});
+   }
+  }
+ });
+ const rec={window,loadGeneration:1,placement:'attached'};
+ const first=prepareSettingsFrame(rec,'v1',()=>true);
+ assert.deepEqual(throttled,[false]);
+ await Promise.resolve();
+ const second=prepareSettingsFrame(rec,'v2',()=>true);
+ assert.equal((await first).prepared,false);
+ // First preparation settling must not re-enable throttling while second is still preparing.
+ assert.deepEqual(throttled,[false,false]);
+ await Promise.resolve();
+ resolveFirst(true);
+ await Promise.resolve();
+ assert.deepEqual(throttled,[false,false]);
+ rejectSecond(Error('probe failed'));
+ await assert.rejects(second,/probe failed/);
+ assert.equal(throttled.at(-1),true);
+});
+
+test('setupConversationSurface skips zero or clipped bounds and recovers after minimize without changing size',async t=>{
+ const {setupConversationSurface}=await import('../ui/conversation-surface.mjs');
+ const frames=new Map(),errors=[],calls=[];
+ let seq=0,onNav,resize,minimized=true,barBottom=56,innerHeight=40,rect={x:0,y:56,width:820,height:458};
+ const win=Object.assign(new EventTarget(),{
+  innerWidth:1024,
+  ResizeObserver:class{constructor(fn){resize=fn;}observe(){}disconnect(){}},
+  requestAnimationFrame:fn=>{frames.set(++seq,fn);return seq;},
+  cancelAnimationFrame:id=>frames.delete(id)
+ });
+ Object.defineProperty(win,'innerHeight',{get:()=>innerHeight});
+ const host={ownerDocument:null,getBoundingClientRect:()=>rect};
+ const doc=Object.assign(new EventTarget(),{
+  defaultView:win,hidden:false,body:{dataset:{}},querySelector:()=>null,
+  getElementById(id){
+   if(id==='conversation-surface')return host;
+   if(id==='status-anchor')return {getBoundingClientRect:()=>({bottom:barBottom})};
+   return null;
+  }
+ });
+ host.ownerDocument=doc;
+ const frame=async()=>{const batch=[...frames.values()];frames.clear();for(const fn of batch)fn();await new Promise(resolve=>setImmediate(resolve));};
+ let activeView='';
+ const navigation={
+  open(id){activeView=id;},is:id=>activeView===id,title(){}
+ };
+ const api={
+  onNavigate(fn){onNav=fn;return()=>{};},
+  onExtensionState(){return()=>{};},
+  async extensionSurface(payload){
+   calls.push(payload);
+   if(payload.visible&&minimized)return {ok:true,prepared:false,skipped:true,pendingBounds:true};
+   return {ok:true,visible:payload.visible};
+  }
+ };
+ const surface=setupConversationSurface(api,navigation,{doc,onError:e=>errors.push(e)});
+ t.after(()=>surface.close());
+ onNav({page:'conversation:'+'a'.repeat(32)});
+ await frame();
+ // innerHeight (40) <= barBottom (56) => height <= 0 must not invoke extensionSurface with invalid bounds.
+ assert.equal(calls.length,0);
+ innerHeight=638;resize();await frame();
+ assert.equal(calls.length,1);
+ assert.equal(calls[0].visible,true);
+ // Window restores with identical bounds; cleared signature lets focus re-attach the native view.
+ minimized=false;
+ win.dispatchEvent(new Event('focus'));
+ await frame();
+ assert.equal(calls.length,2);
+ assert.deepEqual(calls[1].bounds,{x:0,y:56,width:820,height:582});
+ // Clipped offscreen rect is skipped cleanly without emitting errors.
+ rect={x:1200,y:56,width:820,height:582};resize();await frame();
+ assert.equal(calls.length,2);
+ assert.deepEqual(errors,[]);
+});
+
+test('setupModulePage skips out-of-viewport bounds instead of triggering host out-of-window errors',async t=>{
+ const {setupModulePage}=await import('../ui/module-page.mjs');
+ const {ext,link}=linkFixture(t);
+ const frames=new Map(),errors=[];
+ let seq=0,resize,requests=0,y=700;
+ const win=Object.assign(new EventTarget(),{innerWidth:1024,innerHeight:638});
+ const host={ownerDocument:null,getBoundingClientRect:()=>({x:0,y,width:820,height:458})};
+ const doc=Object.assign(new EventTarget(),{
+  defaultView:win,querySelector:()=>null,getElementById:()=>({append(){}}),
+  createElement:()=>host
+ });
+ host.ownerDocument=doc;
+ const globals={
+  ResizeObserver:class{constructor(fn){resize=fn;}observe(){}disconnect(){}},
+  requestAnimationFrame:fn=>{frames.set(++seq,fn);return seq;},cancelAnimationFrame:id=>frames.delete(id)
+ };
+ for(const [name,value] of Object.entries(globals)){
+  const old=Object.getOwnPropertyDescriptor(globalThis,name);
+  t.after(()=>{if(old)Object.defineProperty(globalThis,name,old);else delete globalThis[name];});
+  globalThis[name]=value;
+ }
+ const frame=async()=>{const batch=[...frames.values()];frames.clear();for(const fn of batch)fn();await new Promise(resolve=>setImmediate(resolve));};
+ const api={
+  extensionOpen:async p=>ext.open(p),extensionContext:async p=>ext.context(p),
+  extensionSurface:async p=>{requests++;return p.visible?ext.present(p,apply=>apply()):ext.surface(p);}
+ };
+ const page=setupModulePage(api,{request(){},register(){},open(){},is:()=>true},{doc,key:'link',title:'Link',onError:e=>errors.push(e)});
+ try{
+  await page.open();await frame();
+  assert.equal(requests,0,'y=700 outside innerHeight=638 is skipped cleanly');
+  assert.deepEqual(errors,[]);
+  y=54;resize();await frame();
+  assert.equal(requests,1);
+  assert.equal(link.shown(),true);
+  assert.deepEqual(errors,[]);
+ }finally{page.close();}
+});

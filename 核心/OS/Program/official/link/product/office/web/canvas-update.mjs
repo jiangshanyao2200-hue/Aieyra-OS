@@ -29,6 +29,16 @@ export function createCanvasUpdate({doc, win, blocked, wake, replace, now=()=>pe
   const text=field.isContentEditable?field.textContent:field.value;
   return !!text&&text!==field.defaultValue;
  }
+ function controlSelection(){
+  if(typeof doc.querySelectorAll!=='function')return false;
+  for(const field of doc.querySelectorAll('textarea,input:not([type=checkbox]):not([type=radio])')){
+   if(!field.isConnected||field.hidden||field.closest?.('[hidden]'))continue;
+   try{
+    if(typeof field.selectionStart==='number'&&typeof field.selectionEnd==='number'&&field.selectionStart!==field.selectionEnd)return true;
+   }catch{}
+  }
+  return false;
+ }
  function busy(){
   for(const field of edits){
    if(!field.isConnected||!value(field))edits.delete(field);
@@ -40,7 +50,7 @@ export function createCanvasUpdate({doc, win, blocked, wake, replace, now=()=>pe
    // Closing the agenda only hides the editor. A changed action needs no
    // typed text, and a pending write still owns its response while hidden.
    doc.querySelector('#growth-details:not([hidden]),#growth-details[aria-busy=true],#growth-details .gl-editor:not(:empty)')||
-   win.getSelection()?.toString());
+   win.getSelection()?.toString()||controlSelection());
  }
  function clear(){
   if(timer)win.clearTimeout(timer);

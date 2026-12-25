@@ -416,3 +416,72 @@ test('Nova observation limits stay actionable without promoting untrusted journa
   assert.equal(render('shared_host','completed','center_doctor').querySelector('.aieyra-t-meta').textContent,'完成');
  }finally{stream.close();}
 });
+
+test('dual-window chat tool streams isolate sessions, cancel stale fade/collapse timers on switch/hide, and release resources on close/reopen',()=>{
+ const envA=createMockStreamEnv(),envB=createMockStreamEnv();
+ const scrollerA=envA.doc.createElement('div'),scrollerB=envB.doc.createElement('div');
+ envA.doc.body.append(scrollerA);envB.doc.body.append(scrollerB);
+ let streamA=createChatToolStream({scroller:scrollerA,doc:envA.doc});
+ let streamB=createChatToolStream({scroller:scrollerB,doc:envB.doc});
+ try{
+  // Window A runs a parallel batch (schedules collapseTimer) while Window B runs its own scope.
+  streamA.update({
+   scope:'sess-A',active:true,
+   operations:[
+    {session_id:'sess-A',tool:'read_file',call_id:'c1',generation:1,tool_round_id:'r1',path:'a1.mjs',state:'completed',preview:{content:'A1'}},
+    {session_id:'sess-A',tool:'read_file',call_id:'c2',generation:1,tool_round_id:'r1',path:'a2.mjs',state:'completed',preview:{content:'A2'}},
+   ]
+  });
+  streamB.update({
+   scope:'sess-B',active:true,
+   operations:[{session_id:'sess-B',tool:'read_file',call_id:'c1',generation:1,path:'b1.mjs',state:'running'}]
+  });
+  assert.ok(envA.timers.size>0,'completed batch in Window A schedules auto-collapse timer');
+
+  // Hiding Window A must clear pending collapseTimer and rAFs without affecting Window B.
+  envA.doc.hidden=true;
+  envA.doc.emit('visibilitychange');
+  assert.equal(envA.timers.size,0,'hiding Window A clears pending collapseTimer');
+  assert.equal(envA.rafs.size,0,'hiding Window A clears pending rAFs');
+  assert.equal(streamB.active,true,'Window B remains unaffected');
+
+  // Wake Window A, trigger fade-out on cancel, then immediately switch to sess-C before fade fires.
+  envA.doc.hidden=false;
+  envA.doc.emit('visibilitychange');
+  streamA.update({scope:'sess-A',active:false,operations:[]});
+  const staleFadeCallbacks=[...envA.timers.values()].map(t=>t.fn);
+  assert.equal(staleFadeCallbacks.length,1,'deactivating Window A schedules fade timer');
+
+  streamA.update({
+   scope:'sess-C',active:true,
+   operations:[{session_id:'sess-C',tool:'read_file',call_id:'c1',generation:1,path:'c1.mjs',state:'running'}]
+  });
+  assert.equal(envA.timers.size,0,'switching to sess-C cancels old fade timer');
+  // Even if a stale fade callback somehow fired out-of-order, it must NOT wipe sess-C.
+  for(const fn of staleFadeCallbacks)fn();
+  assert.equal(streamA.active,true,'stale fade timer must not clear new session C');
+  assert.match(streamA.node.textContent,/c1\.mjs/);
+
+  // Same (member, generation, call_id) across distinct session_ids must not collide in summarizeToolTicker.
+  const crossSess=summarizeToolTicker([
+   {session_id:'sess-A',member:'eyra',generation:1,call_id:'dup',tool:'read_file',path:'secretA.mjs',state:'failed',updated_at:1000},
+   {session_id:'sess-B',member:'eyra',generation:1,call_id:'dup',tool:'read_file',path:'liveB.mjs',state:'running',updated_at:2000},
+  ]);
+  assert.equal(crossSess.state,'running');
+  assert.equal(crossSess.alerts,1,'distinct session_id receipts stay separate instead of overwriting');
+
+  // Close and reopen Window A cleanly with zero leaked timers/observers/listeners.
+  streamA.close();
+  assert.equal(envA.timers.size,0);
+  assert.equal(envA.rafs.size,0);
+  assert.equal(envA.bodyObservers().length,0);
+  assert.equal(envA.docListenerCount('visibilitychange'),0);
+  streamA=createChatToolStream({scroller:scrollerA,doc:envA.doc});
+  streamA.update({scope:'sess-D',active:true,operations:[{session_id:'sess-D',tool:'read_file',call_id:'d1',generation:1,path:'d1.mjs',state:'completed'}]});
+  assert.equal(streamA.active,true);
+  assert.match(streamA.node.textContent,/d1\.mjs/);
+ }finally{
+  streamA.close();
+  streamB.close();
+ }
+});

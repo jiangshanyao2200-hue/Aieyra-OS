@@ -201,18 +201,24 @@ export function positionContextMenu(menu,x,y,{above=false}={}){
 // All menus align to the actual trigger in viewport coordinates, including zoom.
 export function positionMenu(menu,anchor,{align='start',gap=8,edge=16}={}){
  const doc=menu.ownerDocument,win=doc.defaultView,r=anchor.getBoundingClientRect();
- const width=win.innerWidth,availW=Math.max(0,width-edge*2);
+ const vp=win.visualViewport;
+ const viewLeft=vp?.offsetLeft||0,viewTop=vp?.offsetTop||0;
+ const width=vp?.width||win.innerWidth,height=vp?.height||win.innerHeight;
+ const pad=Math.min(edge,Math.max(0,width/4),Math.max(0,height/4));
+ const availW=Math.max(0,width-pad*2);
  Object.assign(menu.style,{position:'fixed',inset:'auto',margin:'0',maxWidth:availW+'px',maxHeight:'',overflowY:'auto',overscrollBehavior:'contain'});
  const box=menu.getBoundingClientRect(),usedW=Math.min(box.width,availW);
- const x=Math.max(edge,Math.min(width-usedW-edge,align==='end'?r.right-usedW:r.left));
- const bottom=menuViewportBottom(doc,x,usedW)-edge;
- const availBelow=Math.max(0,bottom-(r.bottom+gap)),availAbove=Math.max(0,Math.min(bottom,r.top-gap)-edge),fullRoom=Math.max(0,bottom-edge);
+ const x=Math.max(viewLeft+pad,Math.min(viewLeft+width-usedW-pad,align==='end'?r.right-usedW:r.left));
+ const minTop=viewTop+pad;
+ const bottom=Math.min(viewTop+height,menuViewportBottom(doc,x,usedW))-pad;
+ const availBelow=Math.max(0,bottom-(r.bottom+gap)),availAbove=Math.max(0,Math.min(bottom,r.top-gap)-minTop),fullRoom=Math.max(0,bottom-minTop);
  let y,maxH;
- if(box.height<=availBelow){y=r.bottom+gap;maxH=availBelow;}
- else if(box.height<=availAbove){y=edge+availAbove-box.height;maxH=availAbove;}
- else if(availBelow>=availAbove&&availBelow>=Math.min(120,fullRoom)){y=r.bottom+gap;maxH=availBelow;}
- else if(availAbove>availBelow&&availAbove>=Math.min(120,fullRoom)){maxH=availAbove;y=edge+availAbove-Math.min(box.height,maxH);}
- else{maxH=fullRoom;y=Math.max(edge,Math.min(r.bottom+gap,bottom-Math.min(box.height,maxH)));}
+ if(box.height<=availBelow&&availBelow>0){y=r.bottom+gap;maxH=availBelow;}
+ else if(box.height<=availAbove&&availAbove>0){y=minTop+availAbove-box.height;maxH=availAbove;}
+ else if(availBelow>=availAbove&&availBelow>=Math.min(120,fullRoom)&&availBelow>0){y=r.bottom+gap;maxH=availBelow;}
+ else if(availAbove>availBelow&&availAbove>=Math.min(120,fullRoom)&&availAbove>0){maxH=availAbove;y=minTop+availAbove-Math.min(box.height,maxH);}
+ else{maxH=fullRoom;y=Math.max(minTop,Math.min(r.bottom+gap,bottom-Math.min(box.height,maxH)));}
+ y=Math.max(minTop,Math.min(y,Math.max(minTop,bottom-Math.min(box.height,maxH))));
  menu.style.maxHeight=Math.round(maxH)+'px';
  menu.style.left=Math.round(x)+'px';
  menu.style.top=Math.round(y)+'px';

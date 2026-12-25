@@ -34,3 +34,38 @@ func TestTranscriptPayloadRedactsNestedEscapedCredentials(t *testing.T) {
 		t.Fatal("in-memory original changed")
 	}
 }
+
+func TestSettingsRedactionSecretsCoversLegacyAndProfileKeys(t *testing.T) {
+	s := &Settings{
+		APIKey:        "sk-top-current-secret",
+		APIKeyHistory: []string{"sk-top-rotated-secret"},
+		ProviderConnections: []ProviderConnection{
+			{ID: "c1", APIKey: "sk-conn-current-secret", APIKeyHistory: []string{"sk-conn-old-secret"}},
+		},
+		APIProfiles: []APIProfile{
+			{ID: "p1", APIKey: "sk-legacy-profile-secret", APIKeyHistory: []string{"sk-legacy-profile-old"}},
+		},
+	}
+	secrets := settingsRedactionSecrets(s)
+	payload := strings.Join([]string{
+		"top=sk-top-current-secret",
+		"topOld=sk-top-rotated-secret",
+		"conn=sk-conn-current-secret",
+		"connOld=sk-conn-old-secret",
+		"prof=sk-legacy-profile-secret",
+		"profOld=sk-legacy-profile-old",
+	}, " ")
+	redacted := redactSecretEncodings(payload, secrets)
+	for _, secret := range []string{
+		"sk-top-current-secret",
+		"sk-top-rotated-secret",
+		"sk-conn-current-secret",
+		"sk-conn-old-secret",
+		"sk-legacy-profile-secret",
+		"sk-legacy-profile-old",
+	} {
+		if strings.Contains(redacted, secret) {
+			t.Fatalf("secret %q leaked through settingsRedactionSecrets: %s", secret, redacted)
+		}
+	}
+}

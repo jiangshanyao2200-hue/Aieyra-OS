@@ -10,6 +10,7 @@
 import {surfaceCovered} from './usage-surface.mjs';
 
 import {workspaceBounds} from './workspace-slide.mjs';
+import {visibleViewportBounds} from './settings-page.mjs';
 import {el} from './views.mjs';
 import {reportSystemError} from './feedback.mjs';
 import {redactNoticeText} from './system-notices.mjs';
@@ -18,8 +19,8 @@ import {syncAttribute} from './interaction.mjs';
 // AI-NODE: browser.surface | 浏览器标签、控制权与页面布局 | #browser-view | browser.surface, browser.cold
 export function setupBrowser(api,navigation,doc=document,task=()=>undefined){
  if(typeof api.browserUser!=='function')return {close(){}};
- const $=id=>doc.getElementById(id),button=$('browser-bubble');
- let state={groups:[],count:0},selected='',signature='',paintKey='',layoutKey='',frame=0,closed=false,pendingPoll=null,pendingSelection='',layoutRevision=0,busy=false,known=false,revision=0;
+ const $=id=>doc.getElementById(id),button=$('browser-bubble'),win=doc.defaultView||globalThis.window;
+ let state={groups:[],count:0},selected='',signature='',paintKey='',layoutKey='',frame=0,closed=false,pendingPoll=null,pendingSelection='',layoutRevision=0,viewportRevision=0,busy=false,known=false,revision=0;
  let lastError='',entered=false;
  function error(e){
   if(closed||!navigation.is('browser-view'))return;
@@ -42,7 +43,7 @@ export function setupBrowser(api,navigation,doc=document,task=()=>undefined){
  // A slow acknowledgement must never delay a newer hide or replay stale bounds.
  function present(payload,key){
   if(key===layoutKey)return;
-  const ticket=++layoutRevision;
+  const ticket=++layoutRevision,viewRev=viewportRevision;
   layoutKey=key;
   queueMicrotask(async()=>{
    if(closed||ticket!==layoutRevision)return;
@@ -50,17 +51,22 @@ export function setupBrowser(api,navigation,doc=document,task=()=>undefined){
    try{
     const reply=await api.browserSurface(payload);
     if(reply?.ok===false)throw Error(reply.error);
+    if(reply?.skipped&&payload.visible&&!closed&&ticket===layoutRevision&&navigation.is('browser-view')){
+     layoutKey='';
+     if(!reply.pendingBounds||viewRev!==viewportRevision)schedule();
+    }
    }catch(reason){if(!closed&&ticket===layoutRevision){layoutKey='';error(reason);}}
   });
  }
  function surface(){
   frame=0;if(closed)return;
-  const group=state.groups.find(g=>g.id===selected),visible=navigation.is('browser-view')&&!!group&&!group.detached&&!surfaceCovered(doc);
+  const group=state.groups.find(g=>g.id===selected),visible=!doc.hidden&&navigation.is('browser-view')&&!!group&&!group.detached&&!surfaceCovered(doc);
   if(!visible){
    pendingSelection='';present({visible:false},'hidden');
    return;
   }
-  const r=workspaceBounds($('browser-surface'));
+  const bounds=visibleViewportBounds(workspaceBounds($('browser-surface')),win);
+  if(!bounds){present({visible:false},'hidden');return;}
   const style=getComputedStyle(doc.body),variables=Object.fromEntries(['--ui-text','--ui-text-2','--ui-accent'].map(k=>[k,style.getPropertyValue(k).trim()]).filter(([,v])=>v));variables['--browser-font']=style.getPropertyValue('--os-interface-font').trim()||style.fontFamily;variables['--browser-size']=style.getPropertyValue('--os-interface-size').trim()||style.fontSize;
   const bar=getComputedStyle($('status-anchor'));
   variables['--ui-topbar-surface']=bar.backgroundColor;
@@ -68,11 +74,11 @@ export function setupBrowser(api,navigation,doc=document,task=()=>undefined){
   const visibleGroups=selected===state.artifact_group_id?[selected]:state.groups.filter(g=>g.owner==='program/browser'&&!g.detached).map(g=>g.id);
   const tiles=visibleGroups.slice(0,12);
   if(!tiles.includes(selected))tiles.splice(11,1,selected);
-  const payload={appearance:{variables,reduced:doc.body.classList.contains('reduce-motion')},visible:visible&&r.width>0&&r.height>0,bounds:{x:r.x,y:r.y,width:r.width,height:r.height},group_ids:tiles};
-  if(!payload.visible){present({visible:false},'hidden');return;}
+  const payload={appearance:{variables,reduced:doc.body.classList.contains('reduce-motion')},visible:true,bounds,group_ids:tiles};
   present(payload,JSON.stringify([payload,pendingSelection]));
  }
  function schedule(){if(!frame&&!closed&&navigation.is('browser-view'))frame=requestAnimationFrame(surface);}
+ const remeasure=()=>{viewportRevision++;schedule();};
  function paint(next){
   if(closed)return;
   next={...next,groups:(next.groups||[]).filter(g=>g.owner==='program/browser'||g.id===next.artifact_group_id)};next.count=next.groups.reduce((sum,g)=>sum+g.count,0);state=next;const rows=next.groups;if(next.selected&&rows.some(g=>g.id===next.selected))selected=next.selected;else if(!rows.some(g=>g.id===selected))selected=rows[0]?.id||'';
@@ -130,8 +136,10 @@ export function setupBrowser(api,navigation,doc=document,task=()=>undefined){
   surface();
  };
  doc.addEventListener('workspace-view-change',onView);doc.addEventListener('workspace-modal-change',onView);
+ doc.addEventListener('visibilitychange',remeasure);
  const appearanceObserver=new MutationObserver(schedule);appearanceObserver.observe(doc.body,{attributes:true,attributeFilter:['class','style','data-os-appearance']});
- const resize=new ResizeObserver(schedule);resize.observe($('browser-surface'));window.addEventListener('resize',schedule);
+ const resize=new ResizeObserver(remeasure);resize.observe($('browser-surface'));
+ win?.addEventListener?.('resize',remeasure);win?.addEventListener?.('focus',remeasure);
  // Subscribe before the first read; an older read must not replace a newer event.
  const stopChanged=api.onBrowserChanged?.(next=>{if(closed)return;revision++;if(!next||next.ok===false){error(next?.error);return;}known=true;paint(next);});
  const timer=typeof api.onBrowserChanged==='function'?null:setInterval(poll,700);void poll();
@@ -141,5 +149,5 @@ export function setupBrowser(api,navigation,doc=document,task=()=>undefined){
    if(local.protocol!=='http:'||local.hostname!=='127.0.0.1'||!local.port||local.username||local.password||!/^\/[a-f0-9]{24}\/index[.]html$/.test(local.pathname))throw Error('项目预览地址已失效');
    const next=await command({action:'open',profile:'default',url:local.href});
    selected=next.selected;paint(next);if(!navigation.is('browser-view'))openView();
-  },close(){closed=true;doc.removeEventListener('keydown',addressKey);stopChanged?.();clearInterval(timer);cancelAnimationFrame(frame);resize.disconnect();appearanceObserver.disconnect();window.removeEventListener('resize',schedule);doc.removeEventListener('workspace-view-change',onView);doc.removeEventListener('workspace-modal-change',onView);void api.browserSurface({visible:false});}};
+  },close(){closed=true;doc.removeEventListener('keydown',addressKey);stopChanged?.();clearInterval(timer);cancelAnimationFrame(frame);resize.disconnect();appearanceObserver.disconnect();doc.removeEventListener('visibilitychange',remeasure);win?.removeEventListener?.('resize',remeasure);win?.removeEventListener?.('focus',remeasure);doc.removeEventListener('workspace-view-change',onView);doc.removeEventListener('workspace-modal-change',onView);void api.browserSurface({visible:false});}};
 }

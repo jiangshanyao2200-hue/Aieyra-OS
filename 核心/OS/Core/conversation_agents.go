@@ -288,20 +288,29 @@ func (h *WorkspaceHost) conversationCall(ctx context.Context, raw json.RawMessag
 		}
 		return m.requestConversationCompaction(ctx, r.ID, reqID, reason, "user", gen)
 	case "image":
-		m.mu.Lock()
-		job := m.jobs[r.ID]
-		shell := job.shell
-		m.mu.Unlock()
-		if shell == nil {
-			shell, err = m.shellForRun(job, r)
-			if err != nil {
-				return nil, err
-			}
-		}
-		return shell.toolImage(p.ImageID)
+		return m.conversationToolImage(r, p.ImageID)
 	default:
 		return nil, fmt.Errorf("未知的对话智能体操作")
 	}
+}
+
+func (m *AgentManager) conversationToolImage(r AgentRecord, imageID string) (any, error) {
+	m.mu.Lock()
+	job := m.jobs[r.ID]
+	if job == nil {
+		m.mu.Unlock()
+		return nil, fmt.Errorf("会话不存在")
+	}
+	shell := job.shell
+	m.mu.Unlock()
+	if shell == nil {
+		var err error
+		shell, err = m.shellForRun(job, r)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return shell.toolImage(imageID)
 }
 
 // conversationCreate creates one idle conversation session. profile_id is only

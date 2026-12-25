@@ -71,6 +71,7 @@ func (w *Workspace) motherConversationCall(ctx context.Context, caller string, r
 		w.mu.Unlock()
 		return nil, err
 	}
+	homeSession := w.state.ID
 	archive, err := w.contextArchiveLocked()
 	var repair *motherRepairEvent
 	if p.Action == "send" {
@@ -107,7 +108,7 @@ func (w *Workspace) motherConversationCall(ctx context.Context, caller string, r
 	if p.Action == "overview" {
 		result, err = w.agentOverview(ctx, raw)
 	} else if p.Action == "program_send" || p.Action == "program_result" || p.Action == "program_cancel" {
-		result, err = w.motherProgramCall(adminCtx, real, scope, raw)
+		result, err = w.motherProgramCallWithSession(adminCtx, real, scope, homeSession, true, raw)
 	} else if p.Action == "compact" || p.Action == "compact_status" {
 		var cm *AgentManager
 		cm, err = w.host.conversationManager()

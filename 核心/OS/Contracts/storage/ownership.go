@@ -40,6 +40,9 @@ var ownerLeases = struct {
 
 // CheckAvailable never interprets a partial migration as a legacy layout.
 func CheckAvailable(root string) error {
+	if err := CheckProfilePath(root); err != nil {
+		return err
+	}
 	_, err := os.Lstat(filepath.Join(root, MigrationBarrier))
 	if os.IsNotExist(err) {
 		return nil

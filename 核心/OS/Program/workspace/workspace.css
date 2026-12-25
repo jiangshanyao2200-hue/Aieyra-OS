@@ -103,10 +103,33 @@
   color:var(--ui-text,inherit);text-shadow:0 1px 8px #09132840
 }
 .iris-chat-layer * {box-sizing:border-box}
-/* The top-left library is outside both the Iris heading and its hit area. */
-.iris-chat-layer[data-open=true] {width:min(434px,calc(100% - 36px));height:min(752px,calc(100% - 80px))}
+/* Folded coordinates belong to the portrait only. Use the program viewport,
+   including when Workspace is detached or the contacts drawer is open. */
+.workspace-overlay>.iris-chat-layer[data-open=true] {
+  inset:0!important;pointer-events:none;
+  --iris-room:max(0px,100% - var(--chat-max,800px));
+  --iris-start:round(nearest,calc(var(--iris-room) * var(--chat-position,25) / 100),.5px);
+  --iris-left:max(clamp(8px,10cqw - 26px,24px),var(--iris-start));
+  --iris-right:max(clamp(8px,10cqw - 26px,64px),var(--iris-room) - var(--iris-start));
+}
+.iris-chat-layer>.chat-layer-veil {
+  position:absolute;inset:0;pointer-events:none;z-index:0;
+}
+/* Styles can arrive before a currently open Workspace has remounted its JS.
+   Keep the previous header usable until the next normal page open. */
+.iris-chat-layer[data-open=true]:not(:has(>.chat-layer-veil))::before {
+  content:"";position:absolute;inset:0;pointer-events:none;
+  background:rgb(5 6 10 / var(--chat-veil,.18));backdrop-filter:blur(var(--chat-blur,12px));
+}
+.iris-chat-layer[data-open=true]:not(:has(>.chat-layer-veil)) .ws-studio-head {padding-inline:52px 0}
+.iris-chat-layer[data-open=true]:not(:has(>.chat-layer-veil)) .ws-studio {bottom:60px}
+.workspace-overlay:has(>.iris-chat-layer[data-open=true])>.ws-nav {z-index:8}
+/* The visible canvas beside the reader remains a real drop surface. */
+.iris-chat-layer[data-artwork]>.chat-layer-veil {
+  mask-image:linear-gradient(to right,transparent calc(var(--iris-left) - 64px),black var(--iris-left),
+    black calc(100% - var(--iris-right)),transparent calc(100% - var(--iris-right) + 64px));
+}
 .iris-chat-layer .ws-mini {position:relative;inset:auto}
-.iris-chat-layer[data-open=true] {left:16px!important;bottom:16px!important}
 .iris-chat-layer[data-open=true] .chat-layer-mini {height:auto;width:auto}
 .iris-chat-layer[data-open=false] .ws-mini .chat-layer-details {align-self:center;top:auto}
 .iris-chat-layer>.ws-mini .chat-layer-details {width:max-content;max-width:min(220px,47vw);height:auto;pointer-events:none}
@@ -139,16 +162,41 @@
   background:color-mix(in srgb,var(--ws-surface) 95%,transparent)
 }
 .iris-chat-layer .ws-studio {
-  --agent-accent:var(--ws-ink);width:100%;height:100%;border-radius:24px;
-  isolation:isolate;background:linear-gradient(145deg,#ffffff09,transparent 40%),color-mix(in srgb,var(--ws-base) 85%,transparent);
-  border:1px solid #e0edff24;box-shadow:0 14px 48px #030e2029;backdrop-filter:blur(26px) saturate(1.2);
-  overflow:hidden;cursor:default
+  --agent-accent:var(--ws-ink);
+  position:absolute;inset:0 var(--iris-right) 26px var(--iris-left);
+  pointer-events:auto;cursor:default;
+}
+.iris-conversation .ws-write {
+  margin:10px 0 0;padding:0 0 6px;border:none;border-radius:0;
+  border-bottom:2px solid currentColor;background:transparent;
+}
+.iris-conversation .ws-write:focus-within {background:transparent;border-color:var(--ws-ink)}
+.iris-conversation .ws-artist-text {--editor-min:32px;padding-inline:4px}
+.iris-conversation .ws-send-row {margin-top:4px}
+.iris-conversation .agent-conversation-welcome {container:iris-welcome / size}
+.iris-conversation .program-empty-identity {
+  --eyra-avatar:min(var(--work-avatar,142.86px),44cqw,max(0px,100cqh - 8px));
+  margin-block:0;max-width:100%;min-width:0;
+}
+.iris-conversation .program-empty-identity .chat-name {
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+@container iris-welcome (max-height:40px) {
+  .iris-conversation .program-empty-identity {visibility:hidden}
+}
+#workspace-module-view .iris-chat-layer>.ws-fold {
+  position:absolute;inset:16px 16px auto auto;pointer-events:auto;
+  padding:6px;border-radius:var(--ui-radius-control,5px);
+  background:var(--glass-surface);box-shadow:var(--ui-edge);
 }
 @media(prefers-reduced-motion:no-preference){
   body:not(.reduce-motion) .iris-chat-layer .ws-studio{animation:iris-arrive .22s cubic-bezier(.18,.8,.28,1)}
 }
 @keyframes iris-arrive {from {opacity:0;translate:0 8px}}
-.iris-chat-layer .ws-studio-head {display:flex;align-items:center;gap:6px;min-height:72px;padding:6px 12px;flex:none}
+.iris-chat-layer .ws-studio-head {
+  display:flex;align-items:center;gap:6px;min-height:68px;flex:none;
+  padding:4px 0;
+}
 .iris-chat-layer .ws-studio-head .ws-mini {--eyra-avatar:var(--chat-avatar,44px);cursor:default;flex:1;min-width:0;gap:6px}
 .ws-studio-head .ws-badge {right:10%;top:10%}
 .iris-chat-layer .ws-studio-head .chat-layer-details {position:static;display:flex;flex:1;min-width:0;align-self:center;width:auto;height:auto;padding:0;transform:none}
@@ -174,16 +222,26 @@
   border-radius:var(--ui-radius-control,5px);background:color-mix(in srgb,currentColor 5%,transparent);padding:10px 12px;white-space:pre-wrap}
 #workspace-module-view .ws-include-style {color:var(--ws-ink);background:var(--ws-hover)}
 .ws-studio-head strong {flex:none;font-weight:580;font-size:14px}
-#workspace-module-view .ws-fold {padding:0;width:32px;height:32px;border-radius:50%}
 .ws-thread {
   display:flex;position:relative;flex:1;min-width:0;min-height:0;
-  margin-block-start:2px;
+  margin-block-start:2px;container:iris-transcript / size;
 }
 .ws-log {position:relative;flex:1;min-width:0;min-height:0;padding:clamp(8px,3.4cqw,22px);overflow:auto;overflow-anchor:none;overscroll-behavior:contain;scrollbar-width:thin}
 #workspace-module-view .ws-latest {position:absolute;bottom:8px;inset-inline-end:12px;background:var(--ws-base);border:var(--ws-edge);border-radius:var(--ui-radius,9px);font-size:12px;box-shadow:0 3px 13px #040b1820}
 #workspace-module-view .ws-earlier {display:block;margin:0 auto 10px;color:var(--ws-ink);font-size:12px}
 #workspace-module-view .ws-following {margin:5px auto 42px}
-.iris-conversation .ws-log {padding-inline:clamp(8px,4cqw,18px);scrollbar-gutter:stable}
+.iris-conversation .ws-log {padding:var(--chat-top,20px) clamp(8px,4cqw,28px) 24px;scrollbar-gutter:stable both-edges}
+/* A sticky portrait must still fit when the composer grows in a short window. */
+.iris-conversation .ws-log.chat-viewport {
+  --eyra-avatar:min(var(--work-avatar,142.86px),max(42px,100cqh - 32px));
+  --user-avatar:min(var(--work-user-avatar,100px),max(32px,(100cqh - 32px) / 1.18));
+}
+@container agent-conversation (max-height:365px) {
+  .iris-chat-layer .ws-studio-head {min-height:52px;padding-block:0}
+  .iris-chat-layer .ws-studio-head .ws-mini {--eyra-avatar:36px}
+  .iris-conversation .ws-log {padding-block:4px}
+  .iris-conversation .ws-write {margin-top:4px}
+}
 .ws-log .program-messages {gap:var(--chat-safe-gap,24px)}
 .ws-log .chat-entry {flex:none}
 .ws-log [data-iris-extra]:empty {display:none}

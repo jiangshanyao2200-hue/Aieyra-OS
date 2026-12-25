@@ -37,6 +37,161 @@ func CatastrophicCommandWithEnv(command, cwd, workspace string, vars map[string]
 	return inspectCatastrophic(command, cwd, workspace, local, 0)
 }
 
+func cloneVars(vars map[string]string) map[string]string {
+	out := make(map[string]string, len(vars))
+	for k, v := range vars {
+		out[k] = v
+	}
+	return out
+}
+
+func isPosixShellCmdFlag(w string) bool {
+	if len(w) < 2 || w[0] != '-' || w[1] == '-' {
+		return false
+	}
+	hasC := false
+	for _, r := range w[1:] {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z') {
+			return false
+		}
+		if r == 'c' {
+			hasC = true
+		}
+	}
+	return hasC
+}
+
+func hasDryRunFlag(name string, args []string) bool {
+	for _, arg := range args {
+		if arg == "--" {
+			return false
+		}
+		switch name {
+		case "sh", "bash", "zsh":
+			if isPosixShellCmdFlag(arg) {
+				return false
+			}
+		case "pwsh", "powershell":
+			if strings.EqualFold(arg, "-command") || strings.EqualFold(arg, "-c") {
+				return false
+			}
+		case "cmd":
+			if strings.EqualFold(arg, "/c") {
+				return false
+			}
+		case "wsl":
+			if arg == "--exec" || arg == "-e" {
+				return false
+			}
+		}
+		switch strings.ToLower(arg) {
+		case "-whatif", "--help", "/?", "-?":
+			return true
+		}
+	}
+	return false
+}
+
+func extractCommandSubstitutions(command string) []string {
+	var out []string
+	var quote rune
+	for i := 0; i < len(command); i++ {
+		ch := command[i]
+		if quote == '\'' {
+			if ch == '\'' {
+				quote = 0
+			}
+			continue
+		}
+		if ch == '\\' && i+1 < len(command) {
+			next := command[i+1]
+			if next == '$' || next == '`' || next == '"' || next == '\\' {
+				i++
+				continue
+			}
+		}
+		if ch == '"' {
+			if quote == '"' {
+				quote = 0
+			} else {
+				quote = '"'
+			}
+			continue
+		}
+		if quote == 0 && ch == '\'' {
+			quote = '\''
+			continue
+		}
+		if ch == '$' && i+1 < len(command) && command[i+1] == '(' {
+			start := i + 2
+			depth := 1
+			var innerQuote rune
+			j := start
+			for ; j < len(command) && depth > 0; j++ {
+				c := command[j]
+				if innerQuote == '\'' {
+					if c == '\'' {
+						innerQuote = 0
+					}
+					continue
+				}
+				if c == '\\' && j+1 < len(command) {
+					next := command[j+1]
+					if next == '$' || next == '`' || next == '"' || next == '\\' || next == ')' || next == '(' {
+						j++
+						continue
+					}
+				}
+				if c == '"' {
+					if innerQuote == '"' {
+						innerQuote = 0
+					} else {
+						innerQuote = '"'
+					}
+					continue
+				}
+				if innerQuote == 0 && c == '\'' {
+					innerQuote = '\''
+					continue
+				}
+				if innerQuote == 0 {
+					if c == '(' {
+						depth++
+					} else if c == ')' {
+						depth--
+						if depth == 0 {
+							break
+						}
+					}
+				}
+			}
+			if depth == 0 && j > start {
+				out = append(out, command[start:j])
+				i = j
+			}
+			continue
+		}
+		if ch == '`' {
+			start := i + 1
+			j := start
+			for ; j < len(command); j++ {
+				if command[j] == '\\' && j+1 < len(command) && (command[j+1] == '`' || command[j+1] == '\\' || command[j+1] == '$') {
+					j++
+					continue
+				}
+				if command[j] == '`' {
+					break
+				}
+			}
+			if j < len(command) && j > start {
+				out = append(out, command[start:j])
+				i = j
+			}
+		}
+	}
+	return out
+}
+
 func inspectCatastrophic(command, cwd, workspace string, vars map[string]string, depth int) string {
 	if depth > 6 {
 		return ""
@@ -45,69 +200,95 @@ func inspectCatastrophic(command, cwd, workspace string, vars map[string]string,
 	if strings.Contains(compact, ":(){:|:&};:") {
 		return "拒绝明确的无限进程自复制命令"
 	}
-	for _, words := range shellStatements(command) {
+	for _, stmt := range shellStatements(command) {
+		words := stmt.words
 		if len(words) == 0 {
 			continue
 		}
+		stmtVars := cloneVars(vars)
+		seqPropagates := stmt.sep == ";" || stmt.sep == "\n" || stmt.sep == "&&"
 		for len(words) > 0 {
 			k, v, ok := strings.Cut(words[0], "=")
 			if !ok || strings.HasPrefix(k, "-") || strings.ContainsAny(k, "/\\ ") {
 				break
 			}
-			vars[strings.ToLower(strings.TrimPrefix(k, "$"))] = expandShellPath(v, vars)
+			val := expandShellPath(v, stmtVars)
+			key := strings.ToLower(strings.TrimPrefix(k, "$"))
+			stmtVars[key] = val
+			if seqPropagates {
+				vars[key] = val
+			}
 			words = words[1:]
+		}
+		for _, sub := range extractCommandSubstitutions(stmt.raw) {
+			if reason := inspectCatastrophic(sub, cwd, workspace, cloneVars(stmtVars), depth+1); reason != "" {
+				return reason
+			}
 		}
 		if len(words) == 0 {
 			continue
 		}
 		name := platform.ShellWordName(words[0])
-		dry := false
-		for _, arg := range words[1:] {
-			switch strings.ToLower(arg) {
-			case "-whatif", "--help", "/?", "-?":
-				dry = true
-			}
-		}
-		if dry {
-			continue
-		}
 		for len(words) > 1 {
 			if name == "env" || name == "sudo" || name == "command" || name == "exec" || name == "nohup" || name == "call" || name == "busybox" {
 				words = words[1:]
 			} else if k, v, ok := strings.Cut(words[0], "="); ok && !strings.ContainsAny(k, "/\\ ") {
-				vars[strings.ToLower(strings.TrimPrefix(k, "$"))] = expandShellPath(v, vars)
+				stmtVars[strings.ToLower(strings.TrimPrefix(k, "$"))] = expandShellPath(v, stmtVars)
 				words = words[1:]
 			} else {
 				break
 			}
 			name = platform.ShellWordName(words[0])
 		}
+		if hasDryRunFlag(name, words[1:]) {
+			continue
+		}
 		if (name == "cd" || name == "set-location" || name == "sl" || name == "pushd") && len(words) > 1 {
-			target := expandShellPath(words[len(words)-1], vars)
-			if !strings.ContainsAny(target, "$%") {
-				if !filepath.IsAbs(target) {
-					target = filepath.Join(cwd, target)
+			// Pipeline (`|`), fallback (`||`) and background (`&`) run in subshells or on failure;
+			// only sequential `;`, newline, or `&&` safely change subsequent cwd.
+			if seqPropagates {
+				target := expandShellPath(words[len(words)-1], stmtVars)
+				if !strings.ContainsAny(target, "$%") {
+					if !filepath.IsAbs(target) {
+						target = filepath.Join(cwd, target)
+					}
+					cwd = filepath.Clean(target)
 				}
-				cwd = filepath.Clean(target)
 			}
 			continue
 		}
 		if name == "wsl" {
 			for i, word := range words[1:] {
 				if word == "--exec" || word == "-e" || word == "--" {
-					if reason := inspectCatastrophic(strings.Join(words[i+2:], " "), cwd, workspace, vars, depth+1); reason != "" {
+					if reason := inspectCatastrophic(strings.Join(words[i+2:], " "), cwd, workspace, cloneVars(stmtVars), depth+1); reason != "" {
 						return reason
 					}
 					break
 				}
 			}
 		}
-		if name == "bash" || name == "sh" || name == "zsh" || name == "pwsh" || name == "powershell" || name == "cmd" {
+		if name == "bash" || name == "sh" || name == "zsh" {
 			for i, w := range words[1:] {
-				if (strings.EqualFold(w, "-c") || strings.EqualFold(w, "-lc") || strings.EqualFold(w, "-command") || strings.EqualFold(w, "/c")) && i+2 < len(words) {
-					if reason := inspectCatastrophic(strings.Join(words[i+2:], " "), cwd, workspace, vars, depth+1); reason != "" {
+				if w == "--" {
+					break
+				}
+				if isPosixShellCmdFlag(w) && i+2 < len(words) {
+					// For POSIX shells, only the immediate argument after -c/-ec/-euc is the script body;
+					// subsequent tokens are positional $0/$1/... and must not alter dry-run detection.
+					if reason := inspectCatastrophic(words[i+2], cwd, workspace, cloneVars(stmtVars), depth+1); reason != "" {
 						return reason
 					}
+					break
+				}
+			}
+		}
+		if name == "pwsh" || name == "powershell" || name == "cmd" {
+			for i, w := range words[1:] {
+				if (strings.EqualFold(w, "-c") || strings.EqualFold(w, "-command") || strings.EqualFold(w, "/c")) && i+2 < len(words) {
+					if reason := inspectCatastrophic(strings.Join(words[i+2:], " "), cwd, workspace, cloneVars(stmtVars), depth+1); reason != "" {
+						return reason
+					}
+					break
 				}
 			}
 		}
@@ -122,7 +303,7 @@ func inspectCatastrophic(command, cwd, workspace string, vars map[string]string,
 		}
 		if name == "dd" || name == "shred" || name == "wipefs" {
 			for _, w := range words[1:] {
-				w = expandShellPath(strings.TrimPrefix(w, "of="), vars)
+				w = expandShellPath(strings.TrimPrefix(w, "of="), stmtVars)
 				if rawDisk.MatchString(strings.ReplaceAll(w, "\\", "/")) {
 					return "拒绝覆盖原始磁盘或分区设备"
 				}
@@ -131,17 +312,28 @@ func inspectCatastrophic(command, cwd, workspace string, vars map[string]string,
 		if name != "rm" && name != "rmdir" && name != "rd" && name != "del" && name != "erase" && name != "remove-item" && name != "ri" {
 			continue
 		}
+		afterEndOfOpts := false
 		for _, arg := range words[1:] {
 			lower := strings.ToLower(arg)
-			if strings.HasPrefix(arg, "-") || lower == "/s" || lower == "/q" || lower == "/f" || lower == "/a" {
-				continue
+			if !afterEndOfOpts {
+				if arg == "--" {
+					afterEndOfOpts = true
+					continue
+				}
+				if (name == "remove-item" || name == "ri") && (strings.HasPrefix(lower, "-path:") || strings.HasPrefix(lower, "-literalpath:")) {
+					_, arg, _ = strings.Cut(arg, ":")
+				} else if (name == "remove-item" || name == "ri") && (strings.HasPrefix(lower, "-path=") || strings.HasPrefix(lower, "-literalpath=")) {
+					_, arg, _ = strings.Cut(arg, "=")
+				} else if strings.HasPrefix(arg, "-") || lower == "/s" || lower == "/q" || lower == "/f" || lower == "/a" {
+					continue
+				}
 			}
 			for _, target := range strings.Split(arg, ",") {
-				target = expandShellPath(target, vars)
+				target = expandShellPath(target, stmtVars)
 				if strings.ContainsAny(target, "$%") {
 					continue
 				}
-				if dangerousDeleteTarget(target, cwd, workspace, vars) {
+				if dangerousDeleteTarget(target, cwd, workspace, stmtVars) {
 					return "拒绝递归/批量删除受保护的大范围目标：" + target
 				}
 			}
@@ -247,45 +439,100 @@ func dangerousDeleteTarget(target, cwd, workspace string, vars map[string]string
 	return false
 }
 
-// 只分割真正位于引号外的命令边界，echo "rm -rf /" 不能被当成删除执行。
-func shellStatements(command string) [][]string {
-	var out [][]string
+type shellStatement struct {
+	words []string
+	raw   string
+	sep   string
+}
+
+// 只分割真正位于引号和命令替换外的命令边界，echo "rm -rf /" 不能被当成删除执行。
+func shellStatements(command string) []shellStatement {
+	var out []shellStatement
 	var words []string
 	var word strings.Builder
 	var quote rune
+	parenDepth := 0
+	inBacktick := false
+	stmtStart := 0
 	flushWord := func() {
 		if word.Len() > 0 {
 			words = append(words, word.String())
 			word.Reset()
 		}
 	}
-	flushStatement := func() {
+	flushStatement := func(end int, sep string) {
 		flushWord()
 		if len(words) > 0 {
-			out = append(out, words)
+			out = append(out, shellStatement{words: words, raw: command[stmtStart:end], sep: sep})
 			words = nil
 		}
 	}
-	for _, r := range command {
+	for i := 0; i < len(command); i++ {
+		ch := command[i]
 		if quote != 0 {
-			if r == quote {
+			if quote == '"' && ch == '\\' && i+1 < len(command) && (command[i+1] == '"' || command[i+1] == '\\' || command[i+1] == '$' || command[i+1] == '`') {
+				word.WriteByte(command[i+1])
+				i++
+				continue
+			}
+			if rune(ch) == quote {
 				quote = 0
 			} else {
-				word.WriteRune(r)
+				word.WriteByte(ch)
 			}
 			continue
 		}
-		switch r {
+		if inBacktick {
+			word.WriteByte(ch)
+			if ch == '\\' && i+1 < len(command) && (command[i+1] == '`' || command[i+1] == '\\') {
+				i++
+				word.WriteByte(command[i])
+			} else if ch == '`' {
+				inBacktick = false
+			}
+			continue
+		}
+		if parenDepth > 0 {
+			word.WriteByte(ch)
+			if ch == '(' {
+				parenDepth++
+			} else if ch == ')' {
+				parenDepth--
+			}
+			continue
+		}
+		if ch == '$' && i+1 < len(command) && command[i+1] == '(' {
+			parenDepth = 1
+			word.WriteString("$(")
+			i++
+			continue
+		}
+		if ch == '`' {
+			inBacktick = true
+			word.WriteByte(ch)
+			continue
+		}
+		switch ch {
 		case '\'', '"':
-			quote = r
-		case ';', '\n', '|', '&':
-			flushStatement()
+			quote = rune(ch)
+		case ';', '\n':
+			flushStatement(i, string(ch))
+			stmtStart = i + 1
+		case '|', '&':
+			sep := string(ch)
+			next := i + 1
+			if next < len(command) && command[next] == ch {
+				sep = command[i : i+2]
+				i++
+			}
+			flushStatement(next-1, sep)
+			stmtStart = i + 1
 		case ' ', '\t', '\r':
 			flushWord()
 		default:
-			word.WriteRune(r)
+			word.WriteByte(ch)
 		}
 	}
-	flushStatement()
+	flushStatement(len(command), "")
 	return out
 }

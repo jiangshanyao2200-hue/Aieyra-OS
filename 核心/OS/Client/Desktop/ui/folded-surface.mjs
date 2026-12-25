@@ -22,6 +22,8 @@ const OVERLAY_TAIL=1600;
 const OVERLAY_PAGES=['settings-view','control-view','document-viewer'];
 const nativePage=view=>view==='browser-view'||/-module-view$/.test(view||'');
 const overlayTail=text=>{const s=String(text||'');return s.length>OVERLAY_TAIL?s.slice(-OVERLAY_TAIL):s;};
+// The same session and generation can be restored by a new Core instance.
+export const matrixStopKey=snapshot=>JSON.stringify([snapshot?.core_epoch,snapshot?.session_id,snapshot?.roles?.find(r=>r.role==='matrix')?.generation]);
 export function setupFoldedSurface(api,{navigation,companion,decisions,programs,snapshot,toggle,history,send,resend,stop,escape,attachments,attach,home,team,onError},doc=document){
  const $=id=>doc.getElementById(id);let avatarSent=null,codeShown='',codeAt=0;let liveText='',liveAt=0,liveTimer=0;let signature='',closed=false,sent=false,ready=false,revision=0,editRevision=0,menuOpen=false,quick=false,quickSize=null,quickHeight=72,previewOpen=false;
  let appearanceKey='',appearanceValue=null,overlayKey='',homePortal=false,ownsPresence=false,prepared=false,unavailable=false,homeGeometry=null,dragOrigin=null;const homeLayer=new ChatLayerState(true);
@@ -59,8 +61,12 @@ export function setupFoldedSurface(api,{navigation,companion,decisions,programs,
   else if(value.action==='history')history();
   else if(value.action==='voice')companion.pinVoice?.(value.text);
   else if(value.action==='close'){quick=false;if(homePortal){if(companion.chatExpanded)companion.toggleChat();}else toggle(false,false);}
-  else if(value.action==='stop')stop();
-  else if(value.action==='escape'){quick=false;toggle(false,false);escape?.();}
+  else if(value.action==='stop'||value.action==='escape'){
+   const liveGen=next?.roles?.find(r=>r.role==='matrix')?.generation;
+   if(doc.hidden||programs?.ownsPage()||!Number.isSafeInteger(value.generation)||value.generation<=0||value.generation!==liveGen)return;
+   if(value.action==='stop')stop(value.generation);
+   else{const key=matrixStopKey(next);quick=false;toggle(false,false);escape?.(key);}
+  }
   else if(value.action==='attachment')attach?.('file');
   else if(value.action==='attachment_media')attach?.('media');
   else if(value.action==='menu')menuOpen=value.text==='open';
@@ -113,7 +119,8 @@ export function setupFoldedSurface(api,{navigation,companion,decisions,programs,
    // An open + menu stacks three 36px items above the input.
    const menuRoom=input&&menuOpen?3*44+12:0;
    const height=Math.min(viewportHeight-64,Math.max(previewOpen?Math.min(620,viewportHeight-80):0,ringSize+32+tabRoom,input?composerHeight+44+Math.max(menuRoom,ringSize):0,subconscious?subBottom+ringSize+16:0)),width=input||subconscious?Math.min(560,viewportWidth-32):body||label?Math.min(ringSize+32+400,viewportWidth-32):ringSize+32;
-   payload={visible:true,quick,bounds:{x:16+(parseFloat(doc.body.style.getPropertyValue('--sd-push'))||0),y:Math.max(56,viewportHeight-height-16),width,height},content:{task_id:next.session_id,core_epoch:next.core_epoch,instrument,ringSize,compact:true,shortWindow:compact,effect:companion.profile.roles?.matrix?.ring||'pulse',body,name:state.name,label,textKind:state.kind,voices:state.voices||[],voice:state.voice,pinned:state.pinned||'',thoughtAnimation:doc.body.dataset.thoughtAnimation,subconscious:subconscious?{...subconscious,identity:roleIdentity(companion.profile,'subconscious'),bottom:subBottom}:null,input,active:state.active,draft:$('message').value,selection:[$('message').selectionStart,$('message').selectionEnd,$('message').selectionDirection],sent,edit_revision:editRevision,composerHeight,viewportHeight,attachments:attachments?.values().map(a=>({name:a.name,bytes:a.bytes,sha256:a.sha256,kind:a.kind,label:a.label,web_reference:a.web_reference}))||[],attachmentPending:attachments?.pending===true,theme:visual.theme,themeCss:doc.getElementById('aieyra-resource-theme')?.textContent||'',appearance:doc.body.dataset.osAppearance,fontFamily:visual.fontFamily,fontSize:visual.fontSize,reduced}};
+   const matrixGeneration=next.roles?.find(r=>r.role==='matrix')?.generation||0;
+   payload={visible:true,quick,bounds:{x:16+(parseFloat(doc.body.style.getPropertyValue('--sd-push'))||0),y:Math.max(56,viewportHeight-height-16),width,height},content:{task_id:next.session_id,core_epoch:next.core_epoch,generation:matrixGeneration,instrument,ringSize,compact:true,shortWindow:compact,effect:companion.profile.roles?.matrix?.ring||'pulse',body,name:state.name,label,textKind:state.kind,voices:state.voices||[],voice:state.voice,pinned:state.pinned||'',thoughtAnimation:doc.body.dataset.thoughtAnimation,subconscious:subconscious?{...subconscious,identity:roleIdentity(companion.profile,'subconscious'),bottom:subBottom}:null,input,active:state.active,draft:$('message').value,selection:[$('message').selectionStart,$('message').selectionEnd,$('message').selectionDirection],sent,edit_revision:editRevision,composerHeight,viewportHeight,attachments:attachments?.values().map(a=>({name:a.name,bytes:a.bytes,sha256:a.sha256,kind:a.kind,label:a.label,web_reference:a.web_reference}))||[],attachmentPending:attachments?.pending===true,theme:visual.theme,themeCss:doc.getElementById('aieyra-resource-theme')?.textContent||'',appearance:doc.body.dataset.osAppearance,fontFamily:visual.fontFamily,fontSize:visual.fontSize,reduced}};
   }
   if(homePortal&&next&&payload.visible){
    homeLayer.set(companion.chatExpanded);
@@ -135,11 +142,16 @@ export function setupFoldedSurface(api,{navigation,companion,decisions,programs,
   const request=++revision;
   void api.foldedSurface(payload).then(result=>{if(closed||request!==revision)return;if(result?.ok===false)throw Error(result.error||'Eyra上层未能显示');ready=result.ready===true;unavailable=result.unavailable===true;if(ready)prepared=true;if(unavailable){prepared=false;ownsPresence=false;}handoff();}).catch(error=>{if(closed||request!==revision)return;signature='';ready=false;prepared=false;unavailable=true;ownsPresence=false;doc.body.classList.remove('native-eyra-overlay');onError?.(error.message);});
  }
+ let resizeFrame=0;
  const changed=event=>{
   // Program surfaces already observe their own viewport, including in detached shells.
-  if(event?.type==='resize'&&programs?.ownsPage())return;
+  if(event?.type==='resize'){
+   if(programs?.ownsPage())return;
+   if(!resizeFrame)resizeFrame=doc.defaultView.requestAnimationFrame(()=>{resizeFrame=0;if(!closed&&!programs?.ownsPage()){signature='';paint();}});
+   return;
+  }
   if(event?.type==='workspace-view-change'){quick=false;quickSize=null;dragOrigin=null;}
   signature='';paint();
  };doc.addEventListener('workspace-chat-layer-change',changed);doc.addEventListener('workspace-view-change',changed);doc.addEventListener('workspace-modal-change',changed);doc.addEventListener('workspace-theme-change',changed);doc.defaultView.addEventListener('resize',changed);
- return {paint,get ownsPresence(){return ownsPresence;},close(){closed=true;ownsPresence=false;doc.body.dataset.homeNativeChat='false';companion.nativeChatVisibility?.(false);clearTimeout(liveTimer);stopQuick?.();unsubscribe?.();stopReady?.();doc.removeEventListener('workspace-chat-layer-change',changed);doc.removeEventListener('workspace-view-change',changed);doc.removeEventListener('workspace-modal-change',changed);doc.removeEventListener('workspace-theme-change',changed);doc.defaultView.removeEventListener('resize',changed);void api.foldedSurface?.({visible:false});}};
+ return {paint,get ownsPresence(){return ownsPresence;},close(){closed=true;ownsPresence=false;doc.defaultView.cancelAnimationFrame(resizeFrame);resizeFrame=0;doc.body.dataset.homeNativeChat='false';companion.nativeChatVisibility?.(false);clearTimeout(liveTimer);stopQuick?.();unsubscribe?.();stopReady?.();doc.removeEventListener('workspace-chat-layer-change',changed);doc.removeEventListener('workspace-view-change',changed);doc.removeEventListener('workspace-modal-change',changed);doc.removeEventListener('workspace-theme-change',changed);doc.defaultView.removeEventListener('resize',changed);void api.foldedSurface?.({visible:false});}};
 }

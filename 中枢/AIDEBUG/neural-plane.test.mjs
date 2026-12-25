@@ -3,7 +3,9 @@ import {readFileSync,readdirSync} from 'node:fs';
 import {branchSymbol} from './branch-symbols.mjs';
 import assert from 'node:assert/strict';
 import {layoutSpace,layoutCodeCity,heartId,board,boardForSize,growthLayout,createFibreRouter,fibrePath} from './neural-space.mjs';
-import {packNetwork,intersectsViewport,trailingPadding,createNeuralRenderer} from './neural-renderer.mjs';
+import {packNetwork,pickBuilding,intersectsViewport,trailingPadding,createNeuralRenderer} from './neural-renderer.mjs';
+import {examineBoard} from './board-observer.mjs';
+import {buildBankFileList} from './map.mjs';
 import {spaceLens} from './neural-space.mjs';
 import {memberLayout} from './growth.mjs';
 import {cityIndex} from './city-index.mjs';
@@ -315,4 +317,127 @@ test('continuous wheel zoom-out reuses the moving atlas within budget and culls 
  const zoomOutRedraws=+canvas.dataset.baseFrame-startBase;
  assert(zoomOutRedraws<=3,`expected bounded atlas reallocations across 6 zoom-out steps, got ${zoomOutRedraws}`);
  renderer.dispose();
+});
+
+test('signal overlay uses GPU context without willReadFrequently, pickBuilding matches low-zoom circle and nearest site, and suspend retains zoom',()=>{
+ const overlayContexts=[];
+ const make=(isOverlay=false)=>{
+  const listeners=new Map();
+  const c={style:{},dataset:{},width:0,height:0,ownerDocument:{createElement:()=>make(true)},after(el){this.overlay=el;},setAttribute(){},
+   getContext:(kind,opts)=>{
+    if(isOverlay)overlayContexts.push({kind,opts});
+    return ctx;
+   },
+   addEventListener:(k,f)=>listeners.set(k,f),removeEventListener:k=>listeners.delete(k),remove(){}};
+  const ctx=new Proxy({canvas:c},{get:(o,k)=>o[k]??(()=>{})});
+  return c;
+ };
+ // 1. Signal overlay must NOT force software rasterization with willReadFrequently:true
+ const canvas=make(false),lens=spaceLens(640,380);
+ const a={id:'code:a.mjs',x:32,y:64,radius:10,color:'#6ab6ff',form:'module'};
+ const b={id:'code:b.mjs',x:44,y:64,radius:10,color:'#82e6db',form:'module'};
+ const buildings=new Map([[a.id,a],[b.id,b]]);
+ const renderer=createNeuralRenderer(canvas,()=>{});
+ renderer.load(new Map([['n',{id:'n',x:100,y:100,radius:14,color:'#6ab6ff'}]]),[],{
+  codeCity:{buildings,components:new Map(),edges:[],reuse:[],bridges:[]}
+ });
+ renderer.paint(lens,{width:640,height:380,x:0,y:0,scale:0.4,relative:0.4,ratio:1},{
+  moving:true,now:100,
+  ripples:[{target:'n',start:0,duration:500,kind:'nav'}]
+ });
+ assert.equal(overlayContexts.length,1);
+ assert.notEqual(overlayContexts[0].opts?.willReadFrequently,true,'signal overlay must not request willReadFrequently:true');
+
+ // 2. Low-zoom circle hit test: radius=10, zoom=0.4 => drawn circle radius r=8.
+ // Corner (32+6.5, 64+6.5) has dist=9.19 > 8 (outside circle, inside rounded-rect) -> must NOT hit!
+ const mesh=packNetwork(new Map(),[],{codeCity:{buildings}});
+ assert.equal(pickBuilding(mesh,{x:38.5,y:70.5},0.4),null,'low-zoom corner outside circle must not hit');
+ assert.equal(pickBuilding(mesh,{x:37.5,y:69.5},0.4)?.id,'code:a.mjs','point inside low-zoom circle must hit');
+ // Overlapping candidates at high zoom: point (42,64) is dist=2 from b(44,64) vs dist=10 from a(32,64) -> must pick nearest (b).
+ assert.equal(pickBuilding(mesh,{x:42,y:64},2)?.id,'code:b.mjs','overlapping pads must pick nearest site');
+
+ // 3. After suspend() clears moving atlas, renderer.pick must retain lastZoom (0.4*lens.zoom) instead of degrading to 1.
+ // Point (23,64) is dist=9 from a(32,64): outside r=8 (zoom=0.4) but inside r=10 (zoom=1).
+ renderer.suspend();
+ assert.equal(renderer.pick({x:23,y:64}),null,'suspend must not reset pick zoom to 1');
+ renderer.dispose();
+});
+
+test('examineBoard bank inspection uses indexed edges and matches full-scan results exactly',()=>{
+ const {physical,regions,city,nodes}=arrange(false,board);
+ const code=layoutCodeCity(city,physical,board);
+ const nodesMap=new Map(nodes.map(n=>[n.id,n]));
+ const meta=Object.fromEntries([...regions.keys()].map(z=>[z,{label:z,domainLabel:'域',accent:'#88d6ff',desc:''}]));
+ const target=code.blocks[0];
+ assert.ok(target,'expected at least one code block');
+ const res=examineBoard({id:target.id,type:'bank'},{regions,points:physical,city:code,nodes:nodesMap,edges:json('network.json').edges,meta});
+ assert.ok(res);
+ // Independently compute exact incoming/outgoing cross-bank counts
+ const sites=new Set([...code.buildings.values()].filter(b=>b.block===target.id).map(b=>b.id));
+ const banks=new Map(code.blocks.map(b=>[b.id,b]));
+ const seen=new Set();let expectedCross=0;
+ const peerOf=k=>{const pt=physical.get(k),st=code.buildings.get(k)||code.components.get(k);return pt?regions.get(pt.zone)?.center:banks.get(st?.block)?.center;};
+ for(const list of [code.edges,code.reuse,code.bridges]){
+  for(const e of list||[]){
+   const from=sites.has(e.from),to=sites.has(e.to);
+   if(from===to||e.membership)continue;
+   const other=peerOf(from?e.to:e.from);
+   if(!other||other===target.center)continue;
+   const pair=e.from+'>'+e.to;
+   if(seen.has(pair))continue;
+   seen.add(pair);expectedCross++;
+  }
+ }
+ const crossEntry=res.readout.find(([k])=>k==='跨区连接');
+ assert.equal(crossEntry[1],expectedCross);
+});
+
+test('buildBankFileList batches all bank files in one DocumentFragment with exact replay-compatible markup and map.mjs cleans pendingPreview/scrollTop',()=>{
+ const city=json('code-city.json');
+ const sites=city.buildings.filter(b=>b.block==='desktop');
+ assert(sites.length>50,'expected large desktop bank');
+ let listAppendCalls=0;
+ const mk=tag=>{
+  const node={
+   tagName:tag.toUpperCase(),className:'',dataset:{},children:[],_text:'',
+   get textContent(){return this.children.length?this.children.map(c=>typeof c==='string'?c:c.textContent).join(''):this._text;},
+   set textContent(v){this._text=String(v);this.children=[];},
+   append(...items){
+    if(this.tagName==='OL')listAppendCalls++;
+    for(const item of items){
+     if(item?.tagName==='FRAGMENT')this.children.push(...item.children);
+     else this.children.push(item);
+    }
+   },
+   replaceChildren(...items){this.children=[];this.append(...items);},
+   querySelector(sel){
+    for(const c of this.children){
+     if(typeof c==='string')continue;
+     if((sel.startsWith('.')&&c.className===sel.slice(1))||c.tagName===sel.toUpperCase())return c;
+     const nested=c.querySelector(sel);if(nested)return nested;
+    }
+    return null;
+   }
+  };
+  return node;
+ };
+ const doc={createElement:mk,createDocumentFragment:()=>mk('fragment')};
+ const list=buildBankFileList(doc,sites);
+ assert.equal(listAppendCalls,1,'all <li> items must be appended to <ol> via a single DocumentFragment');
+ assert.equal(list.children.length,sites.length);
+ for(let i=0;i<sites.length;i++){
+  const row=list.children[i],file=sites[i];
+  assert.equal(row.dataset.bankFile,file.id);
+  assert.equal(row.dataset.path,file.path);
+  const shown=(row.querySelector('small')?.textContent||'')+row.querySelector('strong')?.textContent;
+  assert.equal(shown,file.path);
+  if(Number.isFinite(file.lines)){
+   assert.equal(Number(row.dataset.lines),file.lines);
+   assert.equal(row.querySelector('.hub-bank-lines')?.textContent,file.lines.toLocaleString('zh-CN')+' 行');
+  }
+ }
+ // Verify map.mjs clears pendingPreview in detachBrief and resets scrollTop only after clearing docViewEl.
+ const mapSrc=readFileSync(new URL('./map.mjs',import.meta.url),'utf8');
+ assert.match(mapSrc,/function detachBrief\(\)\{[\s\S]*?win\.clearTimeout\(pendingPreview\)/);
+ assert.match(mapSrc,/docViewEl\.replaceChildren\(\);\r?\n\s*if\(docViewEl\.scrollTop\)docViewEl\.scrollTop=0;/);
 });

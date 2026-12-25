@@ -226,10 +226,12 @@ func (m *AgentManager) run(ctx context.Context, job *agentJob, message string, r
 		archive = job.archive
 		m.mu.Unlock()
 		managed := false
+		managedSessionID := ""
 		if spec.WorkspaceRole == WorkspaceMatrix {
 			m.workspace.mu.Lock()
 			if s := m.workspace.contextSessionLocked(); s != nil {
 				managed = true
+				managedSessionID = s.ID
 				if archive == nil || archive.Path != m.workspace.contextArchivePath(s.Archive) {
 					archive = &SessionArchive{Path: m.workspace.contextArchivePath(s.Archive), attachmentConfig: m.config}
 				}
@@ -265,8 +267,14 @@ func (m *AgentManager) run(ctx context.Context, job *agentJob, message string, r
 			}
 			if managed {
 				m.workspace.mu.Lock()
-				session := m.workspace.contextSessionLocked().ID
+				session := managedSessionID
+				if cur := m.workspace.contextSessionLocked(); cur != nil {
+					session = cur.ID
+				}
 				m.workspace.mu.Unlock()
+				if session == "" {
+					return "", fmt.Errorf("会话上下文不可用")
+				}
 				if e = validateSessionContextProvider(session, restored, m.config); e != nil {
 					return "", e
 				}
@@ -1113,8 +1121,13 @@ func (m *AgentManager) run(ctx context.Context, job *agentJob, message string, r
 		// Reopening changes the prior generation, not the saved conversation.
 		// Keep its runtime explanation after history for the same reason as the
 		// current workflow revision below.
-		if spec.WorkspaceRole != "" && !identity.active() && m.workspace != nil && m.workspace.priorGeneration > 0 {
-			observations = append(observations, Message{Role: RoleSystem, Name: "startup_history_boundary", Content: formatPromptText(runtimePrompt("Matrix/辅助指令/重启后的历史.txt"), m.workspace.priorGeneration)})
+		if spec.WorkspaceRole != "" && !identity.active() && m.workspace != nil {
+			m.workspace.mu.Lock()
+			priorGen := m.workspace.priorGeneration
+			m.workspace.mu.Unlock()
+			if priorGen > 0 {
+				observations = append(observations, Message{Role: RoleSystem, Name: "startup_history_boundary", Content: formatPromptText(runtimePrompt("Matrix/辅助指令/重启后的历史.txt"), priorGen)})
+			}
 		}
 		// Current task revisions belong after conversation history so changing
 		// one workflow record preserves the stable model/tool/history prefix.
@@ -1897,11 +1910,20 @@ func (m *AgentManager) agentRequest(ctx context.Context, job *agentJob, settings
 		if info.Usage != nil {
 			u.Input, u.Output = info.Usage.PromptTokens, info.Usage.CompletionTokens
 			job.record.AccountedTokens += u.Input + u.Output
+		} else if !info.Partial && info.OutputBytes == 0 {
+			// 上游网关直接拒绝（如 HTTP 429/5xx 或未返回任何模型输出）时，
+			// 不再注入虚高的本地输入估算污染用量账本或误杀任务重试预算。
+			u.Estimated = true
+			u.Input, u.Output = 0, 0
 		} else {
 			b, _ := json.Marshal(definitions)
-			// 断流用量未知，按实际收到的字节保守计费，不能靠重试绕过任务预算。
+			// 断流已产生部分输出但用量未知，按收到的字节保守折算 token，不能靠重试绕过任务预算。
 			u.Estimated = true
-			u.Input, u.Output = EstimateMessages(messages)+len(b)/3+1, info.OutputBytes
+			outTokens := 0
+			if info.OutputBytes > 0 {
+				outTokens = (info.OutputBytes + 2) / 3
+			}
+			u.Input, u.Output = EstimateMessages(messages)+len(b)/3+1, outTokens
 			job.record.AccountedTokens += u.Input + u.Output
 		}
 		job.record.Usage = append(job.record.Usage, u)
@@ -1938,10 +1960,10 @@ func (m *AgentManager) agentRequest(ctx context.Context, job *agentJob, settings
 	if kind == "continuity" || kind == "project_review" {
 		ctx = withoutRequestRetry(ctx)
 	}
-	view := job.record.Spec.WorkspaceRole
-	generation := job.record.Generation
+	view := admitted.Spec.WorkspaceRole
+	generation := admitted.Generation
 	if view == "" {
-		view = job.record.ID
+		view = admitted.ID
 	}
 	projection := m.workspace
 	if projection == nil {
@@ -1952,7 +1974,7 @@ func (m *AgentManager) agentRequest(ctx context.Context, job *agentJob, settings
 	}
 	if projection != nil {
 		if kind == "model" {
-			projection.taskRequestStart(view, generation, settings.ShowReasoning, job.record.ID)
+			projection.taskRequestStart(view, generation, settings.ShowReasoning, admitted.ID)
 		} else if kind == "compact" {
 			projection.compactionStart(view)
 		}
@@ -1966,7 +1988,7 @@ func (m *AgentManager) agentRequest(ctx context.Context, job *agentJob, settings
 			timing.mark("text")
 		}
 		if kind == "model" && projection != nil {
-			projection.taskStream(view, generation, event, job.record.ID)
+			projection.taskStream(view, generation, event, admitted.ID)
 		}
 	}
 	var answer Message
@@ -1984,7 +2006,7 @@ func (m *AgentManager) agentRequest(ctx context.Context, job *agentJob, settings
 		}
 		w.mu.Unlock()
 	}
-	if m.workspace != nil && m.workspace.Mode().unified() && job.record.Spec.WorkspaceRole == "" {
+	if m.workspace != nil && m.workspace.Mode().unified() && admitted.Spec.WorkspaceRole == "" {
 		answer, usage, requestErr = completeAgentProcess(ctx, settings, messages, definitions, observe, func(pid int) error {
 			m.mu.Lock()
 			defer m.mu.Unlock()

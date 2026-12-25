@@ -178,9 +178,9 @@ function state(record){return {key:record.key,kind:record.kind,title:record.titl
   });
   window.on('close',event=>{if(closed||record.destroying)return;if(rail){event.preventDefault();return;}event.preventDefault();Promise.resolve(closeView(record)).catch(error=>{trace('extension-save-failed',error.message);onReleaseError(error);});});
   window.on('closed',()=>{rejectReady(record,Error('程序页面已关闭'));pageEvent(record,'closed');record.modalSource?.release();record.programOverlay?.close();record.programOverlay=null;clearTimeout(record.previewTimer);desk?.forget(record.key);clearTimeout(record.sleepTimer);record.presence?.destroy();if(record.binding)hub.unsubscribe(record.key);records.delete(record.key);if(rail)rails.delete(record.side);if(!closed){refreshRails();onChange();}});
-  window.on('minimize',()=>{markVisible(record,false);if(parkable(record)&&!desk.parked(record.key)){record.window.host.restore();park(record,true);}});
+  window.on('minimize',()=>{markVisible(record,false);if(parkable(record)&&!desk.parked(record.key)){record.parking=true;try{record.window.host.restore();park(record,true);}finally{record.parking=false;}}});
   if(embedded(record))window.on('user-resized',()=>{record.customSize=true;rememberSettings(record);});
-  window.on('restore',()=>{if(record.requested)markVisible(record,true);});
+  window.on('restore',()=>{if(record.requested&&!record.parking)markVisible(record,true);});
   window.on('hide',()=>{if(record.visible)markVisible(record,false);});
   window.on('show',()=>{if(!record.visible&&record.requested)markVisible(record,true);});
   if(!rail)window.on('move',()=>{const current=window.getBounds(),placed=record.positionedBounds;const positioned=placed&&['x','y','width','height'].every(k=>current[k]===placed[k]);if(!repositioning&&!positioned&&record.loaded&&record.placement==='attached'&&!offscreen){record.placement='detached';notify(record);}});
@@ -235,7 +235,16 @@ function state(record){return {key:record.key,kind:record.kind,title:record.titl
   recoverDisplays=false;
  }
  function scheduleLayout(){if(layoutTimer===null)layoutTimer=setTimeout(layout,24);}
- const events=['move','resize','show','hide','minimize','restore'];for(const event of events)owner().on(event,scheduleLayout);
+ function ownerHidden(){
+  if(closed)return;
+  for(const record of records.values()){
+   if(record.visible&&record.placement==='attached'){record.window.hide();markVisible(record,false);}
+  }
+  scheduleLayout();
+ }
+ const events=['move','resize','show','restore'],hideEvents=['hide','minimize'];
+ for(const event of events)owner().on(event,scheduleLayout);
+ for(const event of hideEvents)owner().on(event,ownerHidden);
  const screenEvents=['display-added','display-removed','display-metrics-changed'];const screenChanged=()=>{recoverDisplays=true;scheduleLayout();};for(const event of screenEvents)screen.on(event,screenChanged);
  function getOrCreate(key){
   authorize(key);
@@ -267,7 +276,8 @@ function state(record){return {key:record.key,kind:record.kind,title:record.titl
   const key=String(args.key||'');if(key==='link'&&!records.has(key))return openLink(args);
   const record=getOrCreate(key);
   if(record?.then)return record.then(()=>open(args,canPresent));
-  if(canPresent&&record.releasePromise)return record.releasePromise.then(()=>open(args,canPresent),()=>open(args,canPresent));
+  if(record.releasePromise)return record.releasePromise.then(()=>open(args,canPresent),()=>open(args,canPresent));
+  if(record.docking)return record.docking.then(()=>open(args,canPresent),()=>open(args,canPresent));
   if(args.placement==='attached'&&embedded(record)&&record.placement==='detached'){
    const result=dock(record,{quiet:true});
    if(result?.then)return result.then(()=>open(args,canPresent));
@@ -299,8 +309,15 @@ function state(record){return {key:record.key,kind:record.kind,title:record.titl
  function parkable(record){return desk?.active()===true&&mainAvailable()&&embedded(record)&&record.placement==='detached'&&!!record.window.host;}
  function park(record,instant=false){rememberSettings(record);desk.take(record.key,record.window.host,{hide:()=>record.window.park(),instant});notify(record);return {ok:true};}
  function detach(record,args={}){
+  if(record.docking)return record.docking.then(()=>detach(record,args),()=>detach(record,args));
   authorize(record.key);
   record.preparedViewport=null;
+  record.receiptLife=(record.receiptLife||0)+1;
+  if(canvasPage(record.kind)){
+   record.projectRevision=(record.projectRevision||0)+1;
+   record.projectSeq=(record.projectSeq||0)+1;
+   record.projectCommittedSeq=record.projectSeq;
+  }
   if(record.key==='home')throw Error('首页固定在 OS 主窗口');
   if(embedded(record)){
    const saved=restoredBounds(record),settingsBounds=saved.bounds;
@@ -326,13 +343,25 @@ function state(record){return {key:record.key,kind:record.kind,title:record.titl
  }
  function dock(record,options={}){
   if(record.docking)return record.docking;
+  const host=record.window.host;
   const prepared=prepareAgent(record);
-  if(!prepared)return finishDock(record,options);
-  record.docking=prepared.then(()=>finishDock(record,options)).finally(()=>{record.docking=null;});
+  if(!prepared)return finishDock(record,{...options,expectedHost:host});
+  record.docking=prepared.then(()=>finishDock(record,{...options,expectedHost:host})).finally(()=>{record.docking=null;});
   return record.docking;
  }
- function finishDock(record,{quiet=false}={}){desk?.restore(record.key);if(desk?.active())quiet=true;if(!quiet)wakeOwner();rememberSettings(record);record.placement='attached';if(embedded(record))record.window.setPlacement('attached');else record.window.setParentWindow?.(owner());// 放回只是回到顶栏：用户正在看哪一页就还是哪一页，想看再点。
-  if(canvasPage(record.kind))record.projectId=null;
+ function finishDock(record,{quiet=false,expectedHost=null}={}){
+  if(closed||records.get(record.key)!==record||record.destroying||record.window.isDestroyed()||record.placement!=='detached'||expectedHost&&record.window.host!==expectedHost){
+   return {ok:false,error:'程序窗口已变化'};
+  }
+  desk?.restore(record.key);if(desk?.active())quiet=true;if(!quiet)wakeOwner();rememberSettings(record);
+  record.receiptLife=(record.receiptLife||0)+1;
+  record.placement='attached';if(embedded(record))record.window.setPlacement('attached');else record.window.setParentWindow?.(owner());// 放回只是回到顶栏：用户正在看哪一页就还是哪一页，想看再点。
+  if(canvasPage(record.kind)){
+   record.projectRevision=(record.projectRevision||0)+1;
+   record.projectSeq=(record.projectSeq||0)+1;
+   record.projectCommittedSeq=record.projectSeq;
+   record.projectId=null;
+  }
   if(quiet||embedded(record))hide(record,{stay:true});else show(record);trace('extension-docked',record.key);return {ok:true,...state(record)};}
  function fromEvent(event){
   const record=[...records.values(),...shells.values(),...rails.values()].find(r=>!r.window.isDestroyed()&&(r.window.webContents===event.sender||r.window.host?.webContents===event.sender));
@@ -342,7 +371,7 @@ function state(record){return {key:record.key,kind:record.kind,title:record.titl
 	function receiptFields(args){return {call_id:String(args.call_id||''),receipt_generation:Number(args.receipt_generation)||0,receipt_version:String(args.receipt_version||''),input_offset:Number(args.input_offset)||0,output_offset:Number(args.output_offset)||0};}
 	function receiptFence(record){
 	 const life=record.receiptLife||0;
-	 const assert=()=>{if(closed||records.get(record.key)!==record||!record.visible||record.destroying||record.failed||record.window.isDestroyed()||record.window.webContents.isDestroyed()||(record.receiptLife||0)!==life)throw Error('记录所属窗口已隐藏、关闭或更新，请重新展开');};
+	 const assert=()=>{if(closed||records.get(record.key)!==record||!record.visible||record.destroying||record.failed||record.window.isDestroyed()||record.window.webContents.isDestroyed()||record.window.isMinimized?.()||(record.placement==='attached'&&!usable())||(record.receiptLife||0)!==life)throw Error('记录所属窗口已隐藏、关闭或更新，请重新展开');};
 	 assert();return assert;
 	}
  async function call(record,method,args={},chrome=false){
@@ -350,19 +379,33 @@ function state(record){return {key:record.key,kind:record.kind,title:record.titl
    const host=record.window.host,wc=record.window.webContents;
    if(method==='canvasPrepared'&&record.canvasDrafts)return record.canvasDrafts.acknowledge(wc,args);
    if((record.kind==='code'&&['codeMap','codeProject'].includes(method))||(record.kind==='workspace'&&method==='workspaceCanvas')){
+    const isProjectSwitch=(method==='codeProject'&&args.action!=='list')||(method==='workspaceCanvas'&&args.action==='open');
+    const isProjectScoped=method==='codeMap'||(method==='workspaceCanvas'&&!['open','projects'].includes(args.action));
+    const startProjectId=record.projectId,startRevision=record.projectRevision||0;
+    const switchTicket=isProjectSwitch?(record.projectSeq=(record.projectSeq||0)+1):0;
+    if(method==='codeMap'&&startProjectId&&args.id&&args.id!==startProjectId)throw Error('编程项目已切换');
+    if(method==='workspaceCanvas'&&isProjectScoped&&startProjectId&&args.projectId&&args.projectId!==startProjectId)throw Error('画布项目已切换');
     if(method==='workspaceCanvas'&&args.action==='open'){
      record.canvasDrafts??=require('./program-drafts.cjs').createProgramDrafts({
       contents:()=>record.window.webContents,channel:'extension:canvasDrafts',program:'workspace',hold:true
      });
     }
     const result=await invoke(method,args,host,wc);
-    if(host!==record.window.host||host.isDestroyed())throw Error('程序窗口已变化');
-    const id=method==='codeProject'?result?.value?.id:method==='workspaceCanvas'&&args.action==='open'?result?.value?.current:null;
-    if(id&&id!==record.projectId){
-     // A → B → A must still invalidate delayed replies for the first A.
-     record.projectRevision=(record.projectRevision||0)+1;
-     record.projectId=id;
-     host.webContents.send('extension:canvasProject',{id});
+    if(closed||records.get(record.key)!==record||record.destroying||record.placement!=='detached'||host!==record.window.host||host.isDestroyed()||wc.isDestroyed())throw Error('程序窗口已变化');
+    if(isProjectSwitch){
+     if(switchTicket<(record.projectCommittedSeq||0))throw Error('项目已切换，旧项目结果已忽略');
+     record.projectCommittedSeq=switchTicket;
+     const id=method==='codeProject'?result?.value?.id:result?.value?.current;
+     if(id&&id!==record.projectId){
+      // A → B → A must still invalidate delayed replies for the first A.
+      record.projectRevision=(record.projectRevision||0)+1;
+      record.projectId=id;
+      host.webContents.send('extension:canvasProject',{id,revision:record.projectRevision});
+     }
+    }else if(isProjectScoped){
+     if((record.projectRevision||0)!==startRevision||(startProjectId&&record.projectId!==startProjectId)){
+      throw Error(record.kind==='code'?'编程项目已切换':'画布项目已切换');
+     }
     }
     return result;
    }
@@ -420,7 +463,7 @@ function state(record){return {key:record.key,kind:record.kind,title:record.titl
   if(record.kind==='conversation'&&method==='openHome'&&args.inbox===true&&record.visible&&record.placement==='attached'){
    navigate('session-inbox');return {ok:true};
   }
-  if(method==='describe')return {ok:true,...state(record),...(canvasPage(record.kind)?{projectId:record.projectId}:{}),...(record.kind==='settings'?{workspaceBackdrop:settingsBackdrop(record)}:{})};
+  if(method==='describe')return {ok:true,...state(record),...(canvasPage(record.kind)?{projectId:record.projectId,projectRevision:record.projectRevision||0}:{}),...(record.kind==='settings'?{workspaceBackdrop:settingsBackdrop(record)}:{})};
   if(!chrome&&method==='programSections'&&(record.visible||args.choice===undefined)&&require('./program-domains.cjs').domain(record.kind)){
    authorize(record.key);return programSections({page:record.kind,choice:args.choice},record.window.host||owner());
   }
@@ -497,16 +540,24 @@ function state(record){return {key:record.key,kind:record.kind,title:record.titl
   if(record.kind==='conversation'&&method==='conversation'){
    const allowed=['history','history_receipt','settings','configure','session_model','greet','send','retry_chat','cancel','snapshot','image','contact','contact_avatar','member_avatar','draft_load','draft_save','human_reply','receipt','terminal_read','program_projection','document_read','document_state'];
    if(!allowed.includes(args.action))throw Error('此会话不支持该操作');
-   const result=await invoke('conversation',{...args,id:record.agent_id},record.window.host||owner());
+   if(args.action==='cancel'&&(!Number.isSafeInteger(args.generation)||args.generation<=0))throw Error('请指定要停止的会话代次');
+   const id=record.agent_id,loadGen=record.loadGeneration,life=record.receiptLife||0,wasVisible=!!record.visible;
+   const strictRead=['history_receipt','image','document_read'].includes(args.action);
+   const assertRead=strictRead?receiptFence(record):null;
+   const result=await invoke('conversation',{...args,id},record.window.host||owner());
+   if(closed||records.get(record.key)!==record||record.destroying||record.failed||record.window.isDestroyed()||record.window.webContents.isDestroyed()||record.agent_id!==id||record.loadGeneration!==loadGen)throw Error('会话窗口已关闭或重新载入');
+   if(assertRead)assertRead();
+   else if(wasVisible&&['snapshot','history','settings','contact','contact_avatar','member_avatar','draft_load'].includes(args.action)&&((record.receiptLife||0)!==life||!record.visible||record.window.isMinimized?.()))throw Error('会话窗口状态已切换，请重试');
    if(args.action==='configure'&&successful(result)){record.title=result.title;notify(record);}
    return result;
   }
   if(record.kind==='conversation'&&['attachmentState','chooseAttachments','stageAttachmentPaths','stageAttachmentBytes','stageFileBytes','imageLibrary','attachmentMedia','attachmentReferences'].includes(method))return invoke('conversationAttachment',{id:record.agent_id,method,args},record.window.host||owner());
   if(record.kind==='conversation'&&method==='openLink')return invoke(method,args,record.window.host||owner());
   if(record.binding&&['terminals','terminalRead','toolImage'].includes(method)){
-   const scope=hub.assertScope(record.key,args);
+   const assert=receiptFence(record),scope=hub.assertScope(record.key,args),epoch=record.binding.core_epoch;
+   if(args.core_epoch!=null&&args.core_epoch!==epoch)throw Error('记录所属Core已更新');
    const result=method==='terminals'?await core('workspace.terminals',scope):method==='terminalRead'?await core('workspace.terminal_read',{...scope,session_id:Number(args.session_id),session_generation:Number(args.session_generation)||0,offset:Number(args.offset)||0,terminal:args.terminal===true}):await core('workspace.tool_image',{...scope,image_id:String(args.image_id||'')});
-   hub.assertScope(record.key,args);return result;
+   assert();hub.assertScope(record.key,args);if(record.binding.core_epoch!==epoch)throw Error('记录所属Core已更新');return result;
   }
   if(method==='document'&&record.kind==='document')return core('workspace.document',{task_id:record.binding.task_id,id:record.document_id});
   if(method==='halo'&&args.action==='read')return invoke(method,args,record.window);
@@ -610,7 +661,14 @@ function state(record){return {key:record.key,kind:record.kind,title:record.titl
     const revision=contextRevision,record=records.get(key);
     return authorizeSurface(()=>!closed&&contextPage===key&&contextRevision===revision&&records.get(key)===record?apply():{ok:true,skipped:true});
    }
-   if(!appSpec(key))return authorizeSurface(apply);
+   if(!appSpec(key)){
+    const revision=contextRevision,record=records.get(key),identity=surfaceView(record);
+    const requireContext=typeof key==='string'&&(key.startsWith('conversation:')||key==='contacts');
+    const stillValid=()=>!closed&&contextRevision===revision&&(!requireContext||contextPage===key)&&records.get(key)===record&&surfaceView(record)===identity&&
+     (!record||(!record.failed&&!record.destroying&&!record.releasePromise&&!record.window.isDestroyed()&&record.placement==='attached'));
+    if(!stillValid())return {ok:true,skipped:true};
+    return authorizeSurface(()=>stillValid()?apply():{ok:true,skipped:true});
+   }
    if(closed||contextPage!==key)return {ok:true,skipped:true};
    const record=records.get(key),identity=surfaceView(record),revision=contextRevision;
    if(view&&view!==identity)return {ok:true,skipped:true,staleView:true};
@@ -691,6 +749,7 @@ function state(record){return {key:record.key,kind:record.kind,title:record.titl
    if(record.visible)record.window.showInactive();else record.window.hide();
    if(record.kind==='settings'&&record.visible&&!offscreen&&!displayDebug)record.window.webContents.focus();
    if(record.window.preparing){record.window.preparing.cancel?.();record.window.prepareSurface(false);}
+   if(record.kind==='settings'&&!record.window.isDestroyed()&&!record.window.webContents.isDestroyed?.())record.window.webContents.setBackgroundThrottling?.(true);
    if(record.kind==='settings'&&showing&&!record.preparedOnce){record.preparedOnce=true;record.preparedGeneration=record.loadGeneration;}
    notify(record);return {ok:true,...state(record)};
   },
@@ -705,7 +764,7 @@ function state(record){return {key:record.key,kind:record.kind,title:record.titl
   },
   deskChanged(){if(!desk?.active())desk?.restoreAll();for(const record of records.values())if(record.kind!=='rail')send(record,'state',state(record));onChange();},
   broadcast(name,value){for(const record of [...records.values(),...shells.values()])send(record,name,value);},
-  close(){if(closed)return;closed=true;for(const r of shells.values())r.programOverlay?.close();shells.clear();for(const record of records.values())clearTimeout(record.sleepTimer);stopTheme?.();clearTimeout(layoutTimer);for(const event of events)owner()?.removeListener(event,scheduleLayout);for(const event of screenEvents)screen.removeListener(event,screenChanged);ipcMain.removeHandler('extension:invoke');ipcMain.removeListener('plugin:awake',awake);hub.close();for(const record of [...records.values(),...rails.values()]){rememberSettings(record);record.destroying=true;if(!record.window.isDestroyed())record.window.destroy();}records.clear();rails.clear();},
+  close(){if(closed)return;closed=true;for(const r of shells.values())r.programOverlay?.close();shells.clear();for(const record of records.values())clearTimeout(record.sleepTimer);stopTheme?.();clearTimeout(layoutTimer);for(const event of events)owner()?.removeListener(event,scheduleLayout);for(const event of hideEvents)owner()?.removeListener(event,ownerHidden);for(const event of screenEvents)screen.removeListener(event,screenChanged);ipcMain.removeHandler('extension:invoke');ipcMain.removeListener('plugin:awake',awake);hub.close();for(const record of [...records.values(),...rails.values()]){rememberSettings(record);record.destroying=true;if(!record.window.isDestroyed())record.window.destroy();}records.clear();rails.clear();},
  };
 }
 // A hidden Chromium view can suspend rAF and web font completion. Require
@@ -772,12 +831,19 @@ function prepareSettingsFrame(record,viewport,usable){
  const cancelled=new Promise(resolve=>{preparation.cancel=()=>{aborted=true;resolve(false);};});
  const current=()=>!aborted&&!window.isDestroyed()&&window.preparing===preparation&&
   record.placement==='attached'&&record.loadGeneration===generation&&usable();
+ const restoreThrottling=()=>{
+  if(!window.preparing&&!window.isDestroyed()&&!window.webContents?.isDestroyed?.())window.webContents?.setBackgroundThrottling?.(true);
+ };
  const release=()=>{
   if(!window.isDestroyed()&&window.preparing===preparation)window.prepareSurface(false);
+  restoreThrottling();
  };
+ // A corner-clipped preparing view can be background-throttled by Chromium, stalling rAF/timers past the 5 s deadline.
+ if(!window.isDestroyed()&&!window.webContents?.isDestroyed?.())window.webContents?.setBackgroundThrottling?.(false);
  window.prepareSurface(preparation);
  window.once('closed',preparation.cancel);
- const deadline=new Promise((_,reject)=>{timeout=setTimeout(()=>reject(Error('设置首帧准备超时')),5000);});
+ // Give the renderer's own 5 s deadline a 500 ms margin so live renderer probes settle and clean up observers first.
+ const deadline=new Promise((_,reject)=>{timeout=setTimeout(()=>reject(Error('设置首帧准备超时')),5500);});
  const ready=Promise.resolve().then(async()=>{
   if(!current())return false;
   pendingFrame=window.webContents.mainFrame;
@@ -797,6 +863,7 @@ function prepareSettingsFrame(record,viewport,usable){
   throw error;
  }).finally(()=>{
   clearTimeout(timeout);window.removeListener('closed',preparation.cancel);
+  restoreThrottling();
   // The host may finish before its renderer. Address only the pending attempt
   // on the original frame. A detached document has its own deadline.
   if(pendingFrame)try{

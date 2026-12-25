@@ -218,9 +218,9 @@ export function createGallery(ctx){
     ctx.editName(item(f.containerId),f.name,name=>change(()=>f.name=name));
   }
   function frameContainer(f){
-    const k=ctx.lens.scale(f),offset=offsetFor(f),inset=ctx.artist.chat?.offsetWidth||0;
+    const k=ctx.lens.scale(f),offset=offsetFor(f),area=ctx.artist.canvasArea();
     ctx.center({x:f.x+offset.x+f.width*k/2,y:f.y+offset.y+f.height*k/2},
-      {scale:Math.max(.25,Math.min(2,(ctx.bounds.width-inset-80)/(f.width*k),(ctx.bounds.height-104)/(f.height*k)))});
+      {scale:Math.max(.25,Math.min(2,(area.width-80)/(f.width*k),(ctx.bounds.height-104)/(f.height*k)))});
   }
   function folderMenu(f,where){
     ctx.popup(where,[['聚焦图片容器',()=>frameContainer(f)],

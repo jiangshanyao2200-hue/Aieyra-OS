@@ -28,8 +28,10 @@ export function setupOperations(navigation,doc=document,api=doc.defaultView.aiey
  },'ops-locate','center');
  changedHint.hidden=true;root.append(changedHint);
  let directory='',board,snapshot,error='',loading=false,saving=false,notice,free=false,timer,loadToken=0;
- const frames=new Map(),bonus=new Map(),sizes=new Map(),expanded=new Set(),folded=new Set();
- let detailKey='';
+ const frames=new Map(),bonus=new Map(),sizes=new Map(),expanded=new Set(),folded=new Set(),grips=new Set();
+ let detailKey='',inspectGrip=null;
+ const clearInspectGrip=()=>{inspectGrip?.destroy();inspectGrip=null;};
+ const clearBoardGrips=()=>{for(const grip of grips)grip.destroy();grips.clear();};
  const point=e=>{const b=viewport.getBoundingClientRect();return {x:e.clientX-b.left,y:e.clientY-b.top};};
  const center=()=>({x:viewport.clientWidth/2,y:viewport.clientHeight/2});
  const min=.07,max=3.5;
@@ -96,8 +98,8 @@ export function setupOperations(navigation,doc=document,api=doc.defaultView.aiey
   const res=await request({action:'read',revision});
   return !!res.unchanged&&board?.revision===revision;
  }
- const editor=createEditor(ui,{api,panel,board:()=>board,view,context,save,focus,copy,viewport,say,currentRevision,directory:()=>directory,reload:()=>refreshBoard(true),close:()=>{detailKey='';root.append(panel);void refreshBoard();}});
- function sizeControl(node,key,p,label,minWidth,minHeight){
+ const editor=createEditor(ui,{api,panel,board:()=>board,view,context,save,focus,copy,viewport,say,currentRevision,directory:()=>directory,reload:()=>refreshBoard(true),close:()=>{detailKey='';clearInspectGrip();root.append(panel);void refreshBoard();}});
+ function sizeControl(node,key,p,label,minWidth,minHeight,{persist=false}={}){
   const frame=frames.get(p.id),isFrame=node===frame;
   let start=null;
   function display(value){
@@ -123,7 +125,10 @@ export function setupOperations(navigation,doc=document,api=doc.defaultView.aiey
     display(cancelled?sizes.get(key):value);
     if(commit||cancelled)start=null;
    }});
-  return open=>{grip.grip.hidden=!open;display(open?sizes.get(key):null);};
+  if(!persist)grips.add(grip);
+  const toggle=open=>{grip.grip.hidden=!open;display(open?sizes.get(key):null);};
+  toggle.grip=grip;
+  return toggle;
  }
  function toggleControl(node,head,p,key,title,isProject=false){
   const active=()=>isProject?!folded.has(key):expanded.has(key);
@@ -157,8 +162,11 @@ export function setupOperations(navigation,doc=document,api=doc.defaultView.aiey
   const id=p.id+'/'+tile.dataset.widget+'/'+g.name;
   if(!panel.hidden&&id===detailKey){editor.hide();return;}
   detailKey=id;free=true;
+  clearInspectGrip();
   tile.after(panel);panel.dataset.spatialCard='';editor.inspect(g);
-  sizeControl(panel,'inspect/'+id,p,'调整渠道详情大小',310,185)(true);
+  const control=sizeControl(panel,'inspect/'+id,p,'调整渠道详情大小',310,185,{persist:true});
+  inspectGrip=control.grip;
+  control(true);
   const r=panel.getBoundingClientRect(),v=viewport.getBoundingClientRect(),c=camera.state;
   const dx=Math.max(v.left+20-r.left,Math.min(0,v.right-24-r.right));
   const dy=Math.max(v.top+14-r.top,Math.min(0,v.bottom-32-r.bottom));
@@ -169,6 +177,8 @@ export function setupOperations(navigation,doc=document,api=doc.defaultView.aiey
   if(!board||signal.aborted)return;
   region.reset();
   if(!panel.hidden)editor.hide();
+  clearInspectGrip();
+  clearBoardGrips();
   frames.clear();const tree=doc.createDocumentFragment();
   for(const p of board.projects){
    const frame=el('section','ops-frame');frame.dataset.project=p.id;frame.setAttribute('aria-label',p.name);frames.set(p.id,frame);
@@ -352,5 +362,5 @@ export function setupOperations(navigation,doc=document,api=doc.defaultView.aiey
   });
  });
  resize.observe(viewport);change();
- return {close(){if(!panel.hidden)editor.hide();win.clearInterval(timer);win.clearTimeout(wake);abort.abort();clearTimeout(notice);win.cancelAnimationFrame(resizeFrame);resize.disconnect();pan.destroy();bar.destroy();camera.cancel();}};
+ return {close(){if(!panel.hidden)editor.hide();clearInspectGrip();clearBoardGrips();region.clear();win.clearInterval(timer);win.clearTimeout(wake);abort.abort();clearTimeout(notice);win.cancelAnimationFrame(resizeFrame);resize.disconnect();pan.destroy();bar.destroy();camera.cancel();}};
 }

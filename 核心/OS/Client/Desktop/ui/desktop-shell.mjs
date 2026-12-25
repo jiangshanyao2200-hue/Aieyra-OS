@@ -172,13 +172,21 @@ export function setupDesktopShell(navigation,{openHome,openEyra,toggleChat,colla
    const revealFocus=event=>{
     if(event.target===keyboardTab())queueMicrotask(()=>{if(event.target===keyboardTab())revealTab(event.target);});
    };
-   const observer=new ResizeObserver(revealSelection);observer.observe(dock);
+   let revealFrame=0;
+   const scheduleReveal=()=>{
+    if(closed||revealFrame)return;
+    if(typeof win.requestAnimationFrame==='function'){
+     revealFrame=win.requestAnimationFrame(()=>{revealFrame=0;revealSelection();});
+    }else revealSelection();
+   };
+   const observer=new ResizeObserver(scheduleReveal);observer.observe(dock);
    // The other page listeners finish updating aria-current on this dispatch.
    let queued=false;
    const afterChange=()=>{
     if(!queued){queued=true;queueMicrotask(()=>{queued=false;revealSelection();});}
    };
    stopReveal=()=>{
+    if(revealFrame){win.cancelAnimationFrame?.(revealFrame);revealFrame=0;}
     observer.disconnect();doc.removeEventListener('workspace-view-change',afterChange);
     dock.removeEventListener('module-order-ready',afterChange);
     dock.removeEventListener('focusin',revealFocus);

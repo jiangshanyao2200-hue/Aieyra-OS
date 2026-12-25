@@ -55,7 +55,7 @@ export class ReceiptPages{
    this.pending=!!result.pending||result.state==='running';this.error='';this.notify();return true;
   }catch(error){
    if(sequence===this.sequence&&!this.closed&&this.visible&&this.isCurrent()){this.error=error.message;this.changed=!!error.changed;this.notify();}return false;
-  }finally{if(sequence===this.sequence&&!this.closed){this.busy=false;this.notify();}}
+  }finally{if(sequence===this.sequence&&!this.closed){this.busy=false;if(this.visible&&this.isCurrent())this.notify();}}
  }
  dispose(){if(this.closed)return;this.closed=true;this.sequence++;this.busy=false;this.pages=[];this.index=-1;}
 }
@@ -89,5 +89,5 @@ export function createReceiptReader(doc,{readPage,isCurrent=()=>true,summary:hea
  back.onclick=()=>void request('back');next.onclick=()=>void request('next');retry.onclick=()=>void request('retry');reload.onclick=()=>void request('reload');
  element.ontoggle=()=>{pages.setVisible(hostVisible&&element.open);if(hostVisible&&element.open&&!pages.current)void pages.load();};
  paint(pages);
- return {element,pages,setVisible(value){hostVisible=!!value;pages.setVisible(hostVisible&&element.open);},dispose(){pages.dispose();element.ontoggle=null;for(const button of [back,next,retry,reload])button.onclick=null;}};
+ return {element,pages,setVisible(value){hostVisible=!!value;if(!hostVisible)focus='';pages.setVisible(hostVisible&&element.open);},dispose(){focus='';lastPage=null;lastResult=null;pages.dispose();element.ontoggle=null;for(const button of [back,next,retry,reload])button.onclick=null;}};
 }

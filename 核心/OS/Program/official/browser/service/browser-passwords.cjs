@@ -3,6 +3,35 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const {profileId} = require('./browser-profiles.cjs');
+const TRANSIENT_FS_CODES = new Set(['EBUSY', 'EPERM', 'EACCES', 'ETXTBSY']);
+
+function waitTransient(attempt) {
+ const delayMs = Math.min(160, 20 * (2 ** Math.max(0, attempt)));
+ try {
+  if (typeof Atomics?.wait === 'function') {
+   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delayMs);
+   return;
+  }
+ } catch {}
+ const deadline = Date.now() + delayMs;
+ while (Date.now() < deadline) {}
+}
+
+function readRegularUtf8WithRetry(target, maxBytes) {
+ let lastError = null;
+ for (let attempt = 0; attempt < 5; attempt++) {
+  try {
+   const info = fs.lstatSync(target);
+   if (!info.isFile() || info.isSymbolicLink() || info.size > maxBytes) throw Error('Invalid password store');
+   return fs.readFileSync(target, 'utf8');
+  } catch (error) {
+   lastError = error;
+   if (!TRANSIENT_FS_CODES.has(String(error?.code || '').toUpperCase()) || attempt >= 4) throw error;
+   waitTransient(attempt);
+  }
+ }
+ throw lastError;
+}
 
 function credentialOrigin(value) {
  try {
@@ -30,9 +59,7 @@ function createBrowserPasswords(storage, safeStorage, atomicWriteJson) {
   const target = file(profile);
   let result;
   try {
-   const info = fs.lstatSync(target);
-   if (!info.isFile() || info.isSymbolicLink() || info.size > 32 * 1024 * 1024) throw Error('Invalid password store');
-   const data = JSON.parse(fs.readFileSync(target, 'utf8'));
+   const data = JSON.parse(readRegularUtf8WithRetry(target, 32 * 1024 * 1024));
    if (data.version !== 1 || typeof data.save !== 'boolean' || !data.entries ||
        typeof data.entries !== 'object' || Array.isArray(data.entries)) throw Error('Invalid password store');
    result = {save:data.save, entries:new Map(Object.entries(data.entries))};

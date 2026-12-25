@@ -70,14 +70,15 @@ let measuredHeight=0;
 function layout(){const height=composerLayout(document,{viewportHeight:frame.viewportHeight,folded:true});if(frame.input&&height>0&&Math.abs(height-measuredHeight)>1){measuredHeight=height;action('layout',String(Math.ceil(height)));}}
 function action(action,text){
  if(['input','send'].includes(action))editRevision++;
- return api.action({action,text,edit_revision:editRevision,decision_key:frame.decision?.key||'',task_id:frame.task_id,core_epoch:frame.core_epoch}).then(r=>{
+ const meta={task_id:frame.task_id,core_epoch:frame.core_epoch,project_id:frame.project_id,generation:frame.generation,frame_revision:frame.frame_revision};
+ return api.action({action,text,edit_revision:editRevision,decision_key:frame.decision?.key||'',...meta}).then(r=>{
   // Background/transient overlay handoff actions must not flood user-facing system errors when views switch.
-  if(r?.ok===false&&r.error&&!['reading','system_message','layout','hover','layer_settled','move','workspace_pan'].includes(action))void api.action({action:'system_message',text:r.error,task_id:frame.task_id,core_epoch:frame.core_epoch});
+  if(r?.ok===false&&r.error&&!['reading','system_message','layout','hover','layer_settled','move','workspace_pan'].includes(action))void api.action({action:'system_message',text:r.error,...meta});
   return r;
  });
 }
 document.addEventListener('os-member-card',e=>void action('pair_open',e.detail));
-const programOverlay=setupProgramOverlay({frame:()=>frame,action,read:(action,p={})=>api.read({...p,action,task_id:frame.task_id,core_epoch:frame.core_epoch})});
+const programOverlay=setupProgramOverlay({frame:()=>frame,action,read:(action,p={})=>api.read({...p,action,task_id:frame.task_id,core_epoch:frame.core_epoch,project_id:frame.project_id,frame_revision:frame.frame_revision})});
 const stopPrepare=api.onPrepare?.(({token,retainSettingsPortrait})=>{
  invalidatePendingViewport();
  if(editing)$('message').blur();

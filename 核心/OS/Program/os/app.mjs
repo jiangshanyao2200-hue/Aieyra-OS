@@ -56,7 +56,7 @@ import {setupComputer} from './computer.mjs';
 import {setupLauncher} from './launcher.mjs';
 import {setupSystemTasks} from './system-tasks.mjs';
 import {setupServerDesk} from './servers/app-servers.mjs';
-import { setupFoldedSurface } from '../../Client/Desktop/ui/folded-surface.mjs';
+import { matrixStopKey, setupFoldedSurface } from '../../Client/Desktop/ui/folded-surface.mjs';
 import {setupProgramAgentSurface} from '../../Client/Desktop/ui/program-agent-surface.mjs';
 import {setupDockAgents} from '../../Client/Desktop/ui/dock-agents.mjs';
 import {setupSessionStatus,setupStatusIndicators} from '../../Client/Desktop/ui/session-status.mjs';
@@ -140,37 +140,127 @@ export async function mountWorkspace(api,initialRead,{hasModule,codeMod,workspac
   let primaryDraft={value:'',pastes:'',attachments:[]};
   const outbox=new Map();
   const durableDraft=createDraftPersistence(p=>api.saveComposerDraft({...p,session_id:primaryDraftSession}),{onError:error=>notice('草稿暂未保存到本地：'+error.message,true)});
-  const paste=setupPasteBlocks($('message'),{onChange:saveDraft,onError:text=>notice(text,true)});
-  let compactingContext=false;
+  const paste=setupPasteBlocks($('message'),{onChange:()=>saveDraft({syncAttachments:false}),onError:text=>notice(text,true)});
+  let compactingContext=false,compactRequest='',compactWake=null,compactSignalled=false;
+  // Events have no request ID. They only shorten the wait for a verified status.
+  function signalCompact(event,sessionId){
+    if(!compactingContext||closed||!sessionId||event.kind!=='context_changed'||
+       event.data?.session_id!==sessionId||!['compact','compact_skipped','compact_failed'].includes(event.data.action))return;
+    if(compactWake)compactWake();
+    else compactSignalled=true;
+  }
+  function waitForCompact(ms){
+    if(!ms||compactSignalled)return;
+    return new Promise(resolve=>{
+      let timer;
+      compactWake=()=>{clearTimeout(timer);compactWake=null;resolve();};
+      timer=setTimeout(()=>{compactWake=null;resolve();},ms);
+    });
+  }
+  // The desktop bridge may still be waiting for Core. Stop watching locally
+  // without starting a second IPC read or attributing a late reply to a new view.
+  let readingCompact=false;
+  const compactTimeout=Symbol('compact status timeout');
+  async function readCompactStatus(ms){
+    const deadline=AbortSignal.timeout(ms);
+    const expired=new Promise(resolve=>{deadline.onabort=()=>resolve(compactTimeout);});
+    readingCompact=true;
+    const read=Promise.resolve().then(()=>api.context({action:'status'}))
+      .finally(()=>{readingCompact=false;});
+    try{return await Promise.race([read,expired]);}
+    finally{deadline.onabort=null;}
+  }
+  function compactProblem(summary,detail){
+    // Replace the progress toast and retain the reason in the existing notice history.
+    notice(summary+'，详情见系统通知');
+    notice(detail,true,{quiet:true});
+  }
   async function runCompact(){
+    if(closed||readsPaused)return;
+    // workspace.context belongs to the Home workspace even when a child tab has focus.
+    const home=primaryDraftSession;
+    if(switchingTask||!home||taskView.id!==home||snapshot?.session_id!==home||
+       (snapshot.navigation_root_id||snapshot.root_id||home)!==home){
+      notice('请切回 Eyra 主对话再压缩上下文');
+      return;
+    }
     if(compactingContext)return;
+    if(readingCompact){notice('上次查询还在等待响应，请稍后再查');return;}
+    const selection=taskView.epoch,reader=readEpoch,core=snapshot.core_epoch;
+    const current=()=>!closed&&!readsPaused&&!switchingTask&&reader===readEpoch&&selection===taskView.epoch&&
+      taskView.id===home&&snapshot?.session_id===home&&snapshot.core_epoch===core;
     compactingContext=true;
-    notice('正在使用当前模型压缩上下文…');
+    compactSignalled=false;
+    const resume=!!compactRequest;
+    notice(resume?'正在查询压缩进度…':'正在使用当前模型压缩上下文…');
     try{
-      const res=check(await api.context({action:'compact'}));
-      if(res.skipped){notice(res.reason||'当前上下文已经足够精简');return;}
+      if(!resume){
+        let res;
+        try{res=check(await api.context({action:'compact'}));}
+        catch(error){
+          if(current())compactProblem('未能确认压缩请求','未能确认压缩请求：'+(error?.message||'暂时无法连接'));
+          return;
+        }
+        const id=res?.compaction?.request_id;
+        if(!res?.skipped&&typeof id==='string'&&id)compactRequest=id;
+        if(!current())return;
+        if(res?.skipped){notice(res.reason||'当前上下文已经足够精简');return;}
+        if(!compactRequest){notice('未收到压缩任务编号，暂时无法确认结果');return;}
+      }
+      // Keep one accepted ID through outages. Retrying this action only reads that ID.
       const deadline=Date.now()+180000;
-      while(!closed&&Date.now()<deadline){
-        await new Promise(r=>setTimeout(r,650));
-        const st=check(await api.context({action:'status'}));
-        const c=st?.compaction;
-        if(!c || c.request_id!==res.compaction?.request_id){
+      let delay=resume?0:650,misses=0;
+      while(Date.now()<deadline){
+        await waitForCompact(Math.min(delay,deadline-Date.now()));
+        if(!current())return;
+        const remaining=deadline-Date.now();
+        if(remaining<=0)break;
+        compactSignalled=false;
+        let c;
+        try{
+          const status=await readCompactStatus(Math.min(12000,remaining));
+          if(!current())return;
+          if(status===compactTimeout){misses++;break;}
+          check(status);
+          if(!status||!Object.hasOwn(status,'compaction'))throw Error('缺少压缩状态');
+          c=status.compaction;
+        }catch{
+          if(!current())return;
+          if(++misses>=3)break;
+          delay=650*misses;
+          continue;
+        }
+        misses=0;
+        if(c?.request_id!==compactRequest){
+          compactRequest='';
           notice('当前会话或压缩任务已切换，请在原会话查看结果');
           return;
         }
-        if(c.state==='completed'){
-          const before=c?.compression?.before_tokens||0,after=c?.compression?.after_tokens||0,saved=Math.max(0,before-after);
-          notice(saved>0?`上下文压缩完成（节省约 ${Math.max(1,Math.round(saved/1000))}K tokens）`:'上下文压缩完成');
-          await refreshSnapshot();
+        if(['running','scheduled'].includes(c.state)){
+          delay=Math.min(5000,Math.max(650,delay*2));
+          continue;
+        }
+        if(c.state==='skipped'){
+          notice(c.code==='NOT_SMALLER'?'摘要没有变短，已保留原上下文':'本次已跳过压缩');
+        }else if(c.state==='completed'){
+          const {before_tokens:before,after_tokens:after}=c.compression||{};
+          const saved=Number.isSafeInteger(before)&&Number.isSafeInteger(after)&&after>=0?before-after:0;
+          notice(saved>0?`上下文压缩完成（节省约 ${saved.toLocaleString('zh-CN')} 个 token）`:'上下文压缩完成');
+        }else if(['failed','cancelled','interrupted'].includes(c.state)){
+          const label=c.state==='cancelled'?'压缩已取消':c.state==='interrupted'?'压缩已中断':'压缩未完成';
+          compactProblem(label,'压缩上下文失败：'+(c.code||label));
+        }else{
+          notice('暂时无法确认压缩状态，再次点击可查询进度');
           return;
         }
-        if(['failed','cancelled','interrupted'].includes(c.state)){
-          throw Error(c.code||'上下文压缩未完成');
-        }
+        compactRequest='';
+        return;
       }
-      notice('上下文压缩仍在后台执行');
-    }catch(err){notice('压缩上下文失败：'+err.message,true);}
-    finally{compactingContext=false;void refreshSnapshot().catch(()=>{});}
+      notice((misses?'压缩已提交，暂时无法确认结果':'上下文压缩仍在后台执行')+'，再次点击可查询进度');
+    }finally{
+      compactingContext=false;
+      if(current())void refreshSnapshot().catch(()=>{});
+    }
   }
   const attachments=setupAttachments($('composer-attachments'),$('add-attachment'),{album:api.imageLibrary?()=>gallery?.open():undefined,choose:kind=>api.chooseAttachments({kind}),compact:runCompact,role:anchor=>homeControls?.roles(anchor),stagePaths:p=>api.stageAttachmentPaths(p),stageBytes:p=>api.stageAttachmentBytes(p),stageFileBytes:p=>api.stageFileBytes(p),preview:(a,all)=>a.web_reference?previewWebReference(a,{locate:reference=>api.browserReference({action:'reveal',reference})}):canPreviewMedia(a)?mediaViewer.show(a):gallery?.previewAttachment(a,all),thumbnail:a=>gallery?.thumbnail(a),onChange:()=>{saveDraft();reveal?.refresh();},onSettled:receipt=>syncAttachmentReferences([receipt]),onError:text=>notice(text,true)});
   document.addEventListener('eyra-web-reference',event=>previewWebReference(event.detail.attachment,{locate:reference=>api.browserReference({action:'reveal',reference})}));
@@ -195,7 +285,7 @@ export async function mountWorkspace(api,initialRead,{hasModule,codeMod,workspac
   api.onComposeDraft?.(p=>{openNormalInput();const m=$('message'),text=String(p?.text||'');m.value=m.value.trim()?m.value.replace(/\s*$/,'\n')+text:text;m.dispatchEvent(new Event('input',{bubbles:true}));m.focus();m.setSelectionRange(m.value.length,m.value.length);companion.resizeInput();});
   document.addEventListener('aieyra:message-resend',event=>{event.detail.submit=async()=>{if(!await sendCommand(event.detail.text,event.detail.request_id))throw Error('消息尚未加入发送队列，编辑内容已保留。');};});
   document.addEventListener('aieyra:chat-retry',event=>{const {id,session_id,generation,attempt}=event.detail;event.detail.submit=async()=>{const value=await api.retryChat({id,session_id,generation,attempt});if(value?.ok===false)throw Error(value.error||'重试未受理');await refreshSnapshot();};});
-  api.onAttachmentDrop?.(async p=>{if(p.surfaceTarget&&p.surfaceTarget!=='chat-draft'){await workspace?.drop(p);return;}openNormalInput();if(p.paths?.length)await attachments.addPaths(p.paths);if(p.files?.length)await attachments.addFiles(p.files.map(f=>new File([f.bytes],f.name)));});
+  api.onAttachmentDrop?.(p=>p.surfaceTarget&&p.surfaceTarget!=='chat-draft'?workspace?.drop(p):attachments.addDrop(p,openNormalInput));
   asks=setupAskUser(api,{check,onError:text=>notice(text,true),onReply:refreshSnapshot,openChat:()=>navigation.showEyra(),openInput:()=>toggleComposer(true,false),
    getEditor:()=>({value:$('message').value,pastes:paste.save(),selection:[$('message').selectionStart,$('message').selectionEnd,$('message').selectionDirection],scroll:$('message').scrollTop}),
    setEditor:d=>{paste.restore(d.value||'',d.pastes||'');companion.resizeInput();const m=$('message'),s=d.selection||[m.value.length,m.value.length,'none'];m.setSelectionRange(Math.min(s[0],m.value.length),Math.min(s[1],m.value.length),s[2]||'none');m.scrollTop=d.scroll||0;},readText:()=>paste.expand(),isComposing:()=>composing,onChange:()=>foldedSurface?.paint()});
@@ -252,7 +342,7 @@ export async function mountWorkspace(api,initialRead,{hasModule,codeMod,workspac
   function draftKey() {
     return 'draft:' + (snapshot?.session_id || 'initial');
   }
-  function saveDraft(){
+  function saveDraft({syncAttachments=true}={}){
     $('eyra-trigger').classList.toggle('has-draft',!!$('message').value||!!attachments.length);
     const decision=asks?.active;if(decision)asks.input();const editor=(decision&&asks.normalDraft)|| {value:$('message').value,pastes:paste.save()};
     if(!editor)return;
@@ -260,7 +350,7 @@ export async function mountWorkspace(api,initialRead,{hasModule,codeMod,workspac
     catch{notice('草稿暂未保存，请保留当前窗口或复制原文。',true);}
     if(snapshot?.session_id===primaryDraftSession)primaryDraft={value:editor.value,pastes:editor.pastes,attachments:attachments.values()};
     persistComposer();
-    syncAttachmentReferences();
+    if(syncAttachments)syncAttachmentReferences();
   }
   function persistComposer(){durableDraft.schedule({...primaryDraft,outbox:[...outbox.values()].flat()});}
   function removePending(entry){
@@ -521,6 +611,7 @@ export async function mountWorkspace(api,initialRead,{hasModule,codeMod,workspac
       seen = Number(stored(eventKey, '0'));
     for (const event of next.events || []) {
       if (event.cursor <= seen) continue;
+      signalCompact(event,next.session_id);
       if (event.kind === 'error')
         notice(event.data?.message || '工作区操作未完成', true);
       if (event.kind === 'connect') showOnboarding();
@@ -638,7 +729,8 @@ export async function mountWorkspace(api,initialRead,{hasModule,codeMod,workspac
     if (!snapshot) return false;
     homeTeam?.observe();
     paintTeamControls();
-    const signature = JSON.stringify([snapshot.session_id,snapshot.core_epoch,snapshot.revision,snapshot.ready,snapshot.greeting?.revision,snapshot.identity,snapshot.link,(snapshot.roles||[]).filter(Boolean).map(r=>[r.id,r.generation,r.state,r.execution_started,r.activity?.cursor]),Object.values(snapshot.live||{}).map(v=>v?.revision),disconnected]);
+    const linkSig=snapshot.link?[snapshot.link.scope,snapshot.link.lead,snapshot.link.actor_id,snapshot.link.actor_generation,snapshot.link.revision,snapshot.link.messages?.length||0,snapshot.link.messages?.at(-1)?.seq??'',snapshot.link.members?.length||0]:null;
+    const signature = JSON.stringify([snapshot.session_id,snapshot.core_epoch,snapshot.revision,snapshot.ready,snapshot.greeting?.revision,snapshot.identity,linkSig,(snapshot.roles||[]).filter(Boolean).map(r=>[r.id,r.generation,r.state,r.execution_started,r.activity?.cursor]),Object.values(snapshot.live||{}).map(v=>v?.revision),disconnected]);
     const snapshotChanged = signature !== sceneSignature;
     const now=performance.now();
     if (!snapshotChanged && !companion.needsAnimation) {
@@ -811,9 +903,9 @@ export async function mountWorkspace(api,initialRead,{hasModule,codeMod,workspac
   $('message').addEventListener('compositionstart', () => (composing = true));
   $('message').addEventListener('compositionend', () => {
     composing = false;
-    saveDraft();
+    saveDraft({syncAttachments:false});
   });
-  $('message').addEventListener('input', saveDraft);
+  $('message').addEventListener('input', () => saveDraft({syncAttachments:false}));
   // 保留条件变化后重新评估输入框是否该留（AIDEBUG I1 P3：组字结束、清空草稿后，原来要等鼠标再动才收起）。
   $('message').addEventListener('input', () => reveal?.refresh());
   $('message').addEventListener('compositionend', () => reveal?.refresh());
@@ -822,19 +914,21 @@ export async function mountWorkspace(api,initialRead,{hasModule,codeMod,workspac
   viewportScaleHost = setupViewportScale();
   // 回车换行；Ctrl+回车发送；快速连按两次回车也发送（撤回第一次留下的换行）。
   setupComposerKeys($('message'),{send,isComposing:()=>composing});
-  setupComposerHistory($('message'),{isComposing:()=>composing||asks?.active,entries:()=>[...(snapshot?.messages||[]).filter(m=>m.from==='user'&&!m.origin).map(m=>m.text),...(sendQueue?.entries||[]).map(e=>e.text)],onChange:()=>{saveDraft();companion.resizeInput();}});
+  setupComposerHistory($('message'),{isComposing:()=>composing||asks?.active,entries:()=>[...(snapshot?.messages||[]).filter(m=>m.from==='user'&&!m.origin).map(m=>m.text),...(sendQueue?.entries||[]).map(e=>e.text)],onChange:()=>{saveDraft({syncAttachments:false});companion.resizeInput();}});
   $('send').onclick = ()=>{
     if(homeControls?.both()&&!$('message').value.trim()&&!attachments.length)return homeControls.stopMenu($('send'));
     return send();
   };
-  $('stop').onclick = async () => {
-    if(homeControls?.stopMenu($('stop')))return;
+  async function stopMatrix(expectedGeneration){
+    if(expectedGeneration===undefined&&homeControls?.stopMenu($('stop')))return;
+    const task_id=snapshot?.session_id,liveGen=snapshot?.roles.find(r=>r.role==='matrix')?.generation||0;
+    if(expectedGeneration!==undefined&&(!Number.isSafeInteger(expectedGeneration)||expectedGeneration<=0||expectedGeneration!==liveGen))return;
     $('stop').disabled = true;
-    const task_id=snapshot?.session_id,generation=snapshot?.roles.find(r=>r.role==='matrix')?.generation||0;
-    try { check(await api.cancel({task_id,generation})); await refreshSnapshot(); }
+    try { check(await api.cancel({task_id,generation:expectedGeneration??liveGen})); await refreshSnapshot(); }
     catch (error) { notice(error.message, true); }
     finally { $('stop').disabled = false; }
-  };
+  }
+  $('stop').onclick = () => stopMatrix();
   document.addEventListener('click',event=>{const link=event.target.closest('a[href]');if(!link||!link.closest('.markdown'))return;event.preventDefault();api.openLink({url:link.href}).then(check).catch(e=>notice(e.message,true));});
   // Handle a pending question before the desktop capture handler folds input.
   // Window-level plan and diary handlers still get Escape first.
@@ -866,6 +960,7 @@ export async function mountWorkspace(api,initialRead,{hasModule,codeMod,workspac
   });
   window.addEventListener('beforeunload', () => {
     closed = true;
+    compactWake?.();
     readEpoch++;clearTimeout(pollTimer);
     saveDraft();
   });
@@ -916,7 +1011,7 @@ export async function mountWorkspace(api,initialRead,{hasModule,codeMod,workspac
     active:()=>!closed&&!readsPaused&&!document.hidden&&!navigation.current&&document.body.dataset.visible!=='false',
     changed:()=>{if(!closed&&!readsPaused){sceneSignature='';paintScene();}},fail:message=>notice(message,true)});
   homeControls=setupPartnerControls(document,(action,text)=>homeTeam.action({action,text}).catch(e=>notice(e.message,true)));
-  foldedSurface=setupFoldedSurface(api,{navigation,companion,team:homeTeam,decisions:asks,programs:programAgents,snapshot:()=>snapshot,toggle:toggleComposer,history:()=>navigation.is('panel')?closePanel():openPanel(),send,resend:sendCommand,stop:()=>$('stop').click(),escape:()=>foldedEscape?.(),attachments,attach:kind=>attachments.choose(kind||'file'),onError:text=>notice(text,true)});
+  foldedSurface=setupFoldedSurface(api,{navigation,companion,team:homeTeam,decisions:asks,programs:programAgents,snapshot:()=>snapshot,toggle:toggleComposer,history:()=>navigation.is('panel')?closePanel():openPanel(),send,resend:sendCommand,stop:expectedGen=>stopMatrix(expectedGen),escape:expectedKey=>foldedEscape?.(expectedKey),attachments,attach:kind=>attachments.choose(kind||'file'),onError:text=>notice(text,true)});
   window.addEventListener('beforeunload',()=>foldedSurface.close(),{once:true});
   window.addEventListener('beforeunload',()=>companion.close(),{once:true});
   // 协同时右上角收成轮播胶囊，悬停 / 点开看各角色消耗（最终搬家 R23、R24）。
@@ -1020,9 +1115,9 @@ export async function mountWorkspace(api,initialRead,{hasModule,codeMod,workspac
   window.addEventListener('beforeunload',()=>modulePreview.close(),{once:true});
   window.addEventListener('beforeunload',()=>desktop.close(),{once:true});
   // 停止只在输入框里；另可连按两次 Esc。放在各层（计划、日记、报告、提问）的 Esc 处理之后注册，它们先拿到自己的 Esc。
-  const escStop=bindEscStop({stop:$('stop'),token:()=>(snapshot?.session_id||'')+':'+(snapshot?.roles?.find(r=>r.role==='matrix')?.generation||0),
+  const escStop=bindEscStop({stop:$('stop'),token:()=>matrixStopKey(snapshot),
     blocked:event=>{const target=event.target;return composing||!!document.querySelector('dialog[open],#composer-menu:not([hidden]):not([data-state=closing]),:popover-open,.ask-user:not([hidden])')||!$('panel').hidden||!!target?.closest?.('.xterm')||(!!target?.closest?.('input,textarea,select,[contenteditable=""],[contenteditable="true"]')&&target.id!=='message');}});
-  foldedEscape=()=>escStop?.press();
+  foldedEscape=expectedKey=>escStop?.press(expectedKey);
   window.addEventListener('beforeunload',()=>escStop?.close(),{once:true});
   const sceneTimer=setInterval(()=>{
     if(!document.hidden&&document.body.dataset.visible!=='false'&&companion.needsAnimation)paintScene();
@@ -1047,10 +1142,12 @@ export async function mountWorkspace(api,initialRead,{hasModule,codeMod,workspac
       for(const [id,rows] of outbox){const key='send-attempt:'+id;if(sessionStorage.getItem(key)===null)sessionStorage.setItem(key,JSON.stringify(rows));}
     }
     for(let i=0;i<sessionStorage.length;i++){const key=sessionStorage.key(i);if(key?.startsWith('send-attempt:'))try{const rows=JSON.parse(sessionStorage.getItem(key));if(Array.isArray(rows))outbox.set(key.slice(13),rows);}catch{notice('部分待发记录暂不可读，原记录已保留。',true);}}
-    accept(initial.snapshot);
-    await companion.initialize(initial.profile);
-    if(initial.composer_draft_error)notice(initial.composer_draft_error,true);
+    // Apply appearance and profile before the first snapshot paint so cold boot
+    // performs one unified Home layout instead of three back-to-back cascades.
     if(initial.appearance){themeSounds.configure(initial.appearance.settings);applyAppearance(document.body,initial.appearance.settings,initial.appearance.fields);}
+    await companion.initialize(initial.profile);
+    accept(initial.snapshot);
+    if(initial.composer_draft_error)notice(initial.composer_draft_error,true);
     poll();
     await api.updateReady?.();
   } catch (error) {

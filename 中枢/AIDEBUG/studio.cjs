@@ -82,11 +82,23 @@ module.exports=async({home,probe,config,handlers,size,check,picture,core})=>{
  async function doubleClick(selector){
    const point=await view(sel=>{
      const node=document.querySelector(sel),r=node.getBoundingClientRect();
-     const x=Math.round(r.left+r.width/2),y=Math.round(r.top+r.height/2);
-     if(!node.contains(document.elementFromPoint(x,y)))throw Error('图片被遮挡');
-     return {x,y};
+     // A scaled card's serial and rating are real buttons inside .ws-picture.
+     // Require a clear patch of the artwork, including fractional DPI rounding.
+     const clear=(x,y)=>{
+       const hit=document.elementFromPoint(x,y);
+       return node.contains(hit)&&!hit.closest('button');
+     };
+     for(const fy of [.5,.68,.8,.35])for(const fx of [.5,.38,.62]){
+       const x=Math.round(r.left+r.width*fx),y=Math.round(r.top+r.height*fy);
+       if([0,-2,2].every(dx=>[0,-2,2].every(dy=>clear(x+dx,y+dy))))return {x,y};
+     }
+     throw Error('图片正文被遮挡 '+JSON.stringify(r));
    },selector);
    home.sendInputEvent({type:'mouseMove',...point});await delay(35);
+   assert(await view(({selector,x,y})=>{
+     const hit=document.elementFromPoint(x,y);
+     return document.querySelector(selector).contains(hit)&&!hit.closest('button');
+   },{selector,...point}),'悬停后双击落点必须仍在原图正文');
    for(const clickCount of [1,2]){
      for(const type of ['mouseDown','mouseUp'])home.sendInputEvent({type,button:'left',clickCount,...point});
      await delay(50);
@@ -515,13 +527,24 @@ module.exports=async({home,probe,config,handlers,size,check,picture,core})=>{
    await expect('.ws-studio');
    const ready=await view(()=>({focus:document.activeElement.className,rect:document.querySelector('.ws-studio').getBoundingClientRect().toJSON()}));
    assert(ready.focus.includes('ws-artist-text'),JSON.stringify(ready));
-   phase('固定 Iris 入口，使用统一对话控件，画布不预留聊天分区');
-   const frame=await view(()=>{
-     const dock=document.querySelector('.iris-chat-layer .ws-studio'),r=dock.getBoundingClientRect();
-     return {left:r.left,bottom:innerHeight-r.bottom,world:document.querySelector('.workspace-world').childElementCount,
+   phase('Iris 对话铺满工作区，阅读列跟随外观，画布不预留聊天分区');
+   const chatFrame=()=>view(()=>{
+     const layer=document.querySelector('.iris-chat-layer[data-open=true]'),dock=layer.querySelector('.ws-studio');
+     const area=document.querySelector('.workspace-viewport').getBoundingClientRect();
+     const reader=dock.getBoundingClientRect(),fold=layer.querySelector('.ws-fold').getBoundingClientRect();
+     const veil=layer.querySelector('.chat-layer-veil'),style=getComputedStyle(dock);
+     const error=Math.max(...[layer,veil].flatMap(el=>{
+       const b=el.getBoundingClientRect();
+       return ['left','right','top','bottom'].map(side=>Math.abs(b[side]-area[side]));
+     }));
+     const max=parseFloat(style.getPropertyValue('--chat-max'))||800;
+     return {error,width:reader.width,desired:Math.min(max,area.width-88),edge:area.right-fold.right,top:fold.top-area.top,
+       flat:!parseFloat(style.borderTopLeftRadius)&&style.boxShadow==='none',world:document.querySelector('.workspace-world').childElementCount,
        legacy:!!document.querySelector('.ws-region,.ws-area,.ws-splitter,.ws-timeline'),shared:!!dock.querySelector('.ws-studio-head .ws-mini .role-ring')};
    });
-   assert(!frame.legacy&&frame.shared&&!frame.world&&frame.left<64&&frame.bottom<100,JSON.stringify(frame));
+   const verifyFrame=f=>assert(f.error<=1&&f.flat&&f.width>=f.desired-1&&Math.abs(f.edge-16)<=1&&Math.abs(f.top-16)<=1,JSON.stringify(f));
+   const frame=await chatFrame();verifyFrame(frame);
+   assert(!frame.legacy&&frame.shared&&!frame.world,JSON.stringify(frame));
    await click('.ws-fold');assert(!await query('.ws-studio'));
    await click('.ws-artist');await expect('.ws-artist-text');
    await expect('.ws-agent-model:enabled');
@@ -611,6 +634,7 @@ module.exports=async({home,probe,config,handlers,size,check,picture,core})=>{
      return [b.left,b.bottom,b.width,b.height,innerWidth,innerHeight];});
    await size.set(760);await delay(380);
    const narrow=await pose(),worldBefore=await camera();
+   verifyFrame(await chatFrame());
    assert(narrow[0]>=0&&narrow[1]<=narrow[5]&&narrow[0]+narrow[2]<=narrow[4]);
    await view(()=>document.querySelector('.workspace-viewport').dispatchEvent(new WheelEvent('wheel',
      {bubbles:true,cancelable:true,clientX:innerWidth-110,clientY:190,deltaY:-80})));
@@ -724,6 +748,12 @@ module.exports=async({home,probe,config,handlers,size,check,picture,core})=>{
    phase('单张存档缺词时保留表单，不写空角色');
    await cardAction('.ws-card[data-placement]','存档');await expect('.ws-submenu');
    await click('.ws-submenu button',180);await expect('.ws-cast-save');
+   await wire.waitFor('角色存档表单展开后保存按钮可点击',()=>view(()=>{
+     const el=document.querySelector('.ws-cast-save'),panel=el?.closest('.ws-cast-plane');
+     if(!panel||panel.getAnimations({subtree:true}).some(a=>a.effect?.target?.contains(el)&&(a.pending||a.playState==='running')))return false;
+     const b=el.getBoundingClientRect();
+     return el.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2));
+   }),4000);
    await click('.ws-cast-save',120);
    assert(await view(()=>document.querySelector('.ws-cast-sheet .ws-library-error').textContent.includes('补充')));
    await click('.ws-cast-plane [data-window-action=close]',160);
@@ -808,12 +838,21 @@ module.exports=async({home,probe,config,handlers,size,check,picture,core})=>{
    const startFocus=await sample(),overInput=await wheelAt('.ws-artist-text',62);
    assert(overInput.camera===startFocus.camera,JSON.stringify({startFocus,overInput}));
    await wheelAt('.ws-artist-text',-62);
+   // Opening a full conversation preserves the camera, so the original
+   // artwork may be behind the reader. Explicitly fit before manipulating it.
+   await returnToIris();
+   const fitFocus=await sample();
+   assert(Math.abs(fitFocus.dock-startFocus.dock)<1);
+   assert(await view(()=>[...document.querySelectorAll('.ws-card[data-placement]')].every(node=>{
+     const b=node.getBoundingClientRect(),reader=document.querySelector('.ws-studio').getBoundingClientRect();
+     return (b.right<=reader.left||b.left>=reader.right)&&node.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2));
+   })),'全览后两张图片应在阅读列之外并可直接操作');
    const overImage=await wheelAt(img,56);
-   assert(overImage.camera<startFocus.camera,JSON.stringify({startFocus,overImage}));
+   assert(overImage.camera<fitFocus.camera,JSON.stringify({fitFocus,overImage}));
    await wheelAt(img,-56);
    await click(img,150);
    const detail=await wheelAt(img,75);
-   assert(detail.focus==='image'&&detail.card<startFocus.card-5&&Math.abs(detail.dock-startFocus.dock)<1,JSON.stringify({detail,startFocus}));
+   assert(detail.focus==='image'&&detail.card<fitFocus.card-5&&Math.abs(detail.dock-startFocus.dock)<1,JSON.stringify({detail,fitFocus}));
    await corner();await click('.ws-nav .canvas-zoom button:last-child',180);
    const plus=await sample();
    assert(plus.focus==='image'&&plus.camera===detail.camera&&Math.abs(plus.card/detail.card-1.25)<.01,JSON.stringify({detail,plus}));
@@ -822,7 +861,7 @@ module.exports=async({home,probe,config,handlers,size,check,picture,core})=>{
    assert(minus.focus==='image'&&Math.abs(minus.card-detail.card)<1&&minus.camera===detail.camera);
    await wheelAt(img,-75);await click(img,130);assert.equal((await sample()).focus,'');
    assert.deepEqual((await project()).scene.placements,placedBefore);
-   artistDrag.wheel={startFocus,overInput,overImage,detail,plus,minus};
+   artistDrag.wheel={startFocus,fitFocus,overInput,overImage,detail,plus,minus};
    assert.equal(await view(()=>document.querySelectorAll('.ws-card.is-selected').length),1);
    assert.equal(await view(()=>document.querySelectorAll('.ws-card[data-placement]').length),2);
    const imported=await picture();
@@ -847,7 +886,7 @@ module.exports=async({home,probe,config,handlers,size,check,picture,core})=>{
    await click('.ws-folder',160);
    await expect('.ws-folder[data-canvas-focus]');
    const localGroup=await wheelAt(img,65);
-   assert(localGroup.card<startFocus.card-5&&Math.abs(localGroup.dock-startFocus.dock)<1,JSON.stringify(localGroup));
+   assert(localGroup.card<fitFocus.card-5&&Math.abs(localGroup.dock-startFocus.dock)<1,JSON.stringify(localGroup));
    await wheelAt(img,-65);
    await click('.ws-folder',160);
    assert.equal(await view(()=>document.querySelectorAll('.ws-card[data-placement]').length),2);
@@ -1026,8 +1065,11 @@ module.exports=async({home,probe,config,handlers,size,check,picture,core})=>{
    phase('右键顶栏存整个容器，在角色库建立文件夹并管理样图');
    assert(await view(()=>{
      const launch=document.querySelector('.ws-cast-launch'),r=launch.getBoundingClientRect();
-     const chat=document.querySelector('.ws-studio').getBoundingClientRect();
-     return r.bottom<=chat.top&&launch.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+     const avatar=document.querySelector('.ws-studio .ws-artist'),a=avatar.getBoundingClientRect();
+     return (r.right<=a.left||r.bottom<=a.top)&&[launch,avatar].every(el=>{
+       const b=el.getBoundingClientRect();
+       return el.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2));
+     });
    }),'角色库与 Iris 不重叠');
    await view(()=>document.querySelector('.ws-folder-title').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,clientX:365,clientY:270})));
    await expect('.ws-container-menu');

@@ -112,7 +112,13 @@ module.exports=async tools=>{
    });
    await expect(state('completed'));await expect('.ws-card[data-placement]');
    assert.equal(sha(await fs.readFile(target)),hash);count(1);
-   const ready=await project();assert.equal(ready.jobs.length,1);
+   // The job file and its placement are saved independently. Take the
+   // baseline only after the first position is durable, before any drag.
+   const ready=await wire.waitFor('首张图和原坐标已写入本项目',async()=>{
+     const data=await project(),card=data.scene?.placements?.[0];
+     return data.current===empty.current&&card&&data.scene.placed?.[data.jobs[0]?.id]?.placementId===card.placementId&&data;
+   },4000);
+   assert.equal(ready.jobs.length,1);
    assert.equal(ready.jobs[0].output.sha256,hash);
    phase('任务返回前移动已有作品占用目标位置，待放置入口与手动放置');
    mode='inbox';
@@ -121,7 +127,7 @@ module.exports=async tools=>{
    assert(offset<96,'拖入预约格后偏移过大 '+offset);
    const before=await wire.waitFor('作品拖动已保存',async()=>{
     const current=await project(),p=current.scene.placements[0],old=ready.scene.placements[0];
-    return p&&(!old||old.x!==p.x||old.y!==p.y)&&current;
+    return p?.placementId===old.placementId&&(old.x!==p.x||old.y!==p.y)&&current;
    },4000);
    const first=before.scene.placements[0];
    respond();await expect('.ws-inbox:not([hidden])');
@@ -129,8 +135,8 @@ module.exports=async tools=>{
    assert.equal(inbox.scene.placements.length,1);
    assert.deepEqual(inbox.scene.camera,before.scene.camera);
    assert.equal(inbox.scene.placements[0].placementId,first.placementId);
-   assert.equal(inbox.scene.placements[0].x,first.x);
-   assert.equal(inbox.scene.placements[0].y,first.y);
+   assert.equal(inbox.scene.placements[0].x,first.x,'任务回执不能横移用户拖过的图片');
+   assert.equal(inbox.scene.placements[0].y,first.y,'任务回执不能纵移用户拖过的图片');
    const preview=inbox.jobs.find(j=>j.id!==ready.jobs[0].id);
    assert(preview?.output);
    assert(!inbox.scene.placed[preview.id]);

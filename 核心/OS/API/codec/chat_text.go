@@ -88,12 +88,14 @@ func ReadChat(input io.Reader, send func(Event) bool) error {
 
 	reader := bufio.NewReader(input)
 	var dataBuf []string
+	dataBytes := 0
 	flushData := func() bool {
 		if len(dataBuf) == 0 {
 			return true
 		}
 		payload := strings.TrimSpace(strings.Join(dataBuf, "\n"))
 		dataBuf = dataBuf[:0]
+		dataBytes = 0
 		if payload == "" {
 			return true
 		}
@@ -101,7 +103,22 @@ func ReadChat(input io.Reader, send func(Event) bool) error {
 	}
 
 	for {
-		line, err := reader.ReadString('\n')
+		line, tooLong, err := readBoundedLine(reader, maxSSELineBytes)
+		if tooLong {
+			badFrames++
+			dataBuf = dataBuf[:0]
+			dataBytes = 0
+			if err != nil && err != io.EOF {
+				if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+					return err
+				}
+				return fmt.Errorf("读取流失败: %w", err)
+			}
+			if err == io.EOF {
+				break
+			}
+			continue
+		}
 		if err != nil && err != io.EOF {
 			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				return err
@@ -136,11 +153,13 @@ func ReadChat(input io.Reader, send func(Event) bool) error {
 				finish()
 				return nil
 			}
+			dataBytes += len(payload)
 			dataBuf = append(dataBuf, payload)
-			// 防御性上限：单个事件累积超过 16M 视为异常，直接丢弃并计数。
-			if len(dataBuf) > 4096 {
+			// 防御性上限：单个事件累积超过 16 MiB 或 4096 行视为异常，直接丢弃并计数。
+			if len(dataBuf) > 4096 || dataBytes > maxSSEEventBytes {
 				badFrames++
 				dataBuf = dataBuf[:0]
+				dataBytes = 0
 			}
 		}
 		if err == io.EOF {

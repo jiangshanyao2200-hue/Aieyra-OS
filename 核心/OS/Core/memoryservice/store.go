@@ -36,12 +36,14 @@ import (
 var memorySchema string
 
 type Store struct {
-	mu        sync.Mutex
-	db        *sql.DB
-	now       func() int64
-	startedAt int64
-	resource  func(string) string
-	estimate  func(string) int
+	mu           sync.Mutex
+	db           *sql.DB
+	now          func() int64
+	startedAt    int64
+	resource     func(string) string
+	estimate     func(string) int
+	pacMigrated  bool
+	fastMigrated bool
 }
 type memorySQL interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
@@ -104,7 +106,10 @@ func Open(file string, options Options) (*Store, error) {
 	if startedAt == 0 {
 		startedAt = now()
 	}
-	return &Store{db: db, now: now, startedAt: startedAt, resource: options.Resource, estimate: options.EstimateTokens}, nil
+	var pacMigrated, fastMigrated int
+	_ = db.QueryRow("SELECT migrated FROM pac_state WHERE id=1").Scan(&pacMigrated)
+	_ = db.QueryRow("SELECT migrated FROM fast_memory_state WHERE id=1").Scan(&fastMigrated)
+	return &Store{db: db, now: now, startedAt: startedAt, resource: options.Resource, estimate: options.EstimateTokens, pacMigrated: pacMigrated != 0, fastMigrated: fastMigrated != 0}, nil
 }
 func (s *Store) Close() error { s.mu.Lock(); defer s.mu.Unlock(); return s.db.Close() }
 func memoryRows(ctx context.Context, db memorySQL, query string, args ...any) ([]memoryRow, error) {
@@ -299,6 +304,38 @@ func memoryPut(ctx context.Context, db memorySQL, r memoryRow) error {
 	}
 	return memoryExec(ctx, db, "INSERT INTO memories VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET kind=excluded.kind,title=excluded.title,content=excluded.content,status=excluded.status,due=excluded.due,updated=excluded.updated,revision=excluded.revision,source=excluded.source", args...)
 }
+func (s *Store) isReadOnlyCall(ctx context.Context, conn *sql.Conn, action string) bool {
+	switch action {
+	case "status", "read", "search", "plans", "surface", "journal_calendar",
+		"continuity_snapshot", "transcript_pending", "transcript_backlog",
+		"transcript_range", "transcript_history", "transcript_history_original",
+		"diary_list", "diary_read", "dream_state", "deep_search":
+		return true
+	case "lookup", "pac_recovery", "pac_history", "pac_message",
+		"pac_snapshot", "pac_profile", "pac_search", "pac_read", "pac_original":
+		if s.pacMigrated {
+			return true
+		}
+		var migrated int
+		if err := conn.QueryRowContext(ctx, "SELECT migrated FROM pac_state WHERE id=1").Scan(&migrated); err == nil && migrated != 0 {
+			s.pacMigrated = true
+			return true
+		}
+		return false
+	case "fast_snapshot":
+		if s.fastMigrated {
+			return true
+		}
+		var migrated int
+		if err := conn.QueryRowContext(ctx, "SELECT migrated FROM fast_memory_state WHERE id=1").Scan(&migrated); err == nil && migrated != 0 {
+			s.fastMigrated = true
+			return true
+		}
+		return false
+	default:
+		return false
+	}
+}
 func (s *Store) Call(ctx context.Context, a memoryRow, project, session string) (any, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -313,16 +350,35 @@ func (s *Store) Call(ctx context.Context, a memoryRow, project, session string) 
 		return nil, err
 	}
 	defer conn.Close()
-	if err = memoryExec(ctx, conn, "BEGIN IMMEDIATE"); err != nil {
+	action := memString(a["action"])
+	// Pure reads use BEGIN DEFERRED so SQLite WAL readers never take or wait on
+	// the single cross-process writer lock; migrations and writes stay IMMEDIATE.
+	begin := "BEGIN IMMEDIATE"
+	if s.isReadOnlyCall(ctx, conn, action) {
+		begin = "BEGIN DEFERRED"
+	}
+	if err = memoryExec(ctx, conn, begin); err != nil {
 		return nil, err
 	}
-	defer memoryExec(context.Background(), conn, "ROLLBACK")
+	committed := false
+	defer func() {
+		if !committed {
+			_ = memoryExec(context.Background(), conn, "ROLLBACK")
+		}
+	}()
 	result, err := s.call(ctx, conn, a, project, session)
 	if err != nil {
 		return nil, err
 	}
 	if err = memoryExec(ctx, conn, "COMMIT"); err != nil {
 		return nil, err
+	}
+	committed = true
+	if !s.pacMigrated && (action == "lookup" || strings.HasPrefix(action, "pac_")) {
+		s.pacMigrated = true
+	}
+	if !s.fastMigrated && action == "fast_snapshot" {
+		s.fastMigrated = true
 	}
 	return result, nil
 }

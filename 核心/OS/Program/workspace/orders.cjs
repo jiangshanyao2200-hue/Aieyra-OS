@@ -92,11 +92,12 @@ function createCanvasOrders({store,imageCall,notify=()=>{}}){
     return store.serial(async()=>{
       const {projectId,id}=snapshot;
       const before=await read(projectId,id,{repair:true});
-      // An earlier status query can return after recovery or cancellation.
-      // It may not erase bytes, undo a ledger repair, or restart a stopped task.
+      // An earlier status query or concurrent cancel can return after recovery,
+      // persistence failure, or cancellation. It may not erase bytes, drop a
+      // paid cachedImage, undo a ledger repair, or restart a stopped task.
       if(before?.output&&(!snapshot.output||!before.accountingPending||snapshot.output.sha256!==before.output.sha256)||
-         before?.state==='cancelled'&&!snapshot.output||
-         before?.cachedImage&&!snapshot.output&&!snapshot.cachedImage||
+         before?.state==='cancelled'&&!snapshot.output&&!snapshot.cachedImage||
+         before?.cachedImage&&!snapshot.output&&(!snapshot.cachedImage||snapshot.state!=='persistence_failed')||
          before?.state==='unknown'&&running.has(snapshot.state)&&!snapshot.cancelRequested)
         return publicJob(before);
       if(before?.cancelRequested){
@@ -105,6 +106,11 @@ function createCanvasOrders({store,imageCall,notify=()=>{}}){
       }
       snapshot.changed=Math.max(Date.now(),(before?.changed||0)+1);
       job.changed=snapshot.changed;
+      const live=active.get(projectId+'/'+id);
+      if(live&&live!==job){
+        if(snapshot.cancelRequested)live.cancelRequested=true;
+        live.changed=snapshot.changed;
+      }
       const copied=await writeOrder(await jobPath(projectId,id),snapshot);
       const index=indices.get(projectId);
       if(index)updateIndex(index,snapshot);
@@ -309,7 +315,10 @@ function createCanvasOrders({store,imageCall,notify=()=>{}}){
     return recovering.get(k);
   }
   async function queryOnce(p){
-    const job=active.get(p.projectId+'/'+p.id)||await read(p.projectId,p.id);
+    const live=active.get(p.projectId+'/'+p.id);
+    // Operate on an isolated snapshot so concurrent cancel/status queries never
+    // mutate submit()'s live job object across await points.
+    const job=live?structuredClone(live):await read(p.projectId,p.id);
     if(!job)throw Error('未找到该任务，请核对项目');
     if(job.output){
       if(!job.accountingPending||p.action!=='recover')return publicJob(job);
@@ -320,6 +329,10 @@ function createCanvasOrders({store,imageCall,notify=()=>{}}){
       const queued=job.state==='queued';
       job.cancelRequested=true;
       job.state='cancelling';
+      if(live){
+        live.cancelRequested=true;
+        if(running.has(live.state))live.state='cancelling';
+      }
       await save(job);
       if(queued&&active.has(p.projectId+'/'+p.id))return publicJob(job);
       return refresh(job,'cancel');

@@ -209,7 +209,9 @@ body .rail-orb.pop .plan-sparks i { animation:plan-spark 520ms ease-out; }
 body #plan-pop { --plan-top:clamp(calc(var(--titlebar-height,56px) + 12px),28vh,calc(var(--titlebar-height,56px) + 70px)); position:fixed; top:var(--plan-top); left:auto; right:var(--rail-panel-r,84px); z-index:96; width:min(440px,calc(100vw - var(--rail-panel-r,84px) - 16px)); max-height:min(70vh,640px,calc(100vh - var(--plan-top) - 16px)); overflow:auto; overscroll-behavior:contain; scrollbar-width:thin; scrollbar-color:#ffffff33 transparent; padding:22px 24px; border-radius:var(--ui-radius); box-shadow:var(--glass-edge),var(--glass-shadow); transition:opacity 200ms ease,translate 260ms var(--ease),display 260ms allow-discrete; }
 body[data-form=work] #plan-pop { --plan-top:clamp(calc(var(--titlebar-height,56px) + 12px),28vh,calc(var(--work-top,64px) + 56px)); }
 /* 共用圆栏的侧向留白，日记自己的正文/滚动规则仍由 subconscious.css 管理。 */
-body #status-rail ~ #diary-pop { left:auto; right:var(--rail-panel-r,84px); width:min(520px,calc(100vw - var(--rail-panel-r,84px) - 16px)); }
+@media (width > 560px) {
+ body #status-rail ~ #diary-pop { left:auto; right:var(--rail-panel-r,84px); width:min(520px,calc(100vw - var(--rail-panel-r,84px) - 16px)); }
+}
 @starting-style { body #plan-pop { opacity:0; translate:0 -8px; } }
 body #plan-pop[hidden] { display:none; opacity:0; }
 body #plan-pop .plan-head h2 { margin:0 0 12px; font-size:15px; font-weight:600; color:#eef1f7; }
@@ -520,6 +522,13 @@ body #report-pop .report-item[data-state=open] { background:#ffffff10; box-shado
 body #report-pop .report-format { font:600 10px/1 system-ui; letter-spacing:.04em; color:var(--text-3); }
 body #report-pop .report-item strong { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13.5px; font-weight:500; }
 body #report-pop .report-item small { font-size:11px; color:var(--text-3); }
+@media(max-width:560px) {
+ body #plan-pop, body #report-pop { left:8px; right:8px; width:auto; max-width:calc(100vw - 16px); box-sizing:border-box; padding:14px; overflow-wrap:anywhere; }
+ body #report-pop .report-item { gap:6px; padding-inline:4px; }
+}
+@media(max-height:160px) {
+ body #plan-pop, body #report-pop { top:4px; max-height:calc(100vh - 8px); padding-block:min(10px,6vh); box-sizing:border-box; }
+}
 /* 让阅读视口真正止于底部控件上方；只有末尾 padding 无法避免滚动途中透字。 */
 body[data-form=folded] #document-viewer #document-content { padding-bottom:24px!important; scroll-padding-bottom:24px; }
 

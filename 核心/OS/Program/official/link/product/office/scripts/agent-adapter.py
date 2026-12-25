@@ -296,6 +296,8 @@ def run(args):
         )
     if args.action == "report":
         return report_work(station, state["session_id"], args.state, args.summary, args.task, args.request_id)
+    if args.action in ("share", "send", "send-many", "ack"):
+        from station_mail import delivery
     if args.action == "share":
         info = station.client.call("office/awareness")
         folder = Path(info["shared_folder"]).resolve(strict=True)
@@ -313,14 +315,14 @@ def run(args):
             raise ValueError("shared_file_changed")
         record = {"project":info["project"], "path":relative.as_posix(), "sha256":digest, "bytes":before.st_size}
         body = "Link 共享文件。请在本项目 shared_folder 下读取，核对 SHA-256 后回复。\n" + json.dumps(record,ensure_ascii=False)
-        result = station.client.call("office/send-many", {"session_id":state["session_id"],
+        result = delivery(station, binding["native_session_id"], "office/send-many", {"session_id":state["session_id"],
             "request_id":args.request_id, "targets":args.target, "body":body})
         return {**result, "file":record}
     if args.action in ("send","send-many"):
         body = args.body_file.read_text(encoding="utf-8-sig")
         if not 0 < len(body) <= 8000:
             raise ValueError("office_message_invalid")
-        return station.client.call(
+        return delivery(station, binding["native_session_id"],
             "office/send-many" if args.action=="send-many" else "office/send",
             {
                 "session_id": state["session_id"],
@@ -336,7 +338,7 @@ def run(args):
         receipt = receipt or read_receipt(args.receipt_file)
         if receipt.get("native_session_id") != binding["native_session_id"]:
             raise ValueError("office_receipt_identity_mismatch")
-        return station.client.call(
+        return delivery(station, binding["native_session_id"],
             "office/ack",
             {
                 "session_id": state["session_id"],

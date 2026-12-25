@@ -8,24 +8,40 @@
 // </AI-CHAIN>
 
 // Shared keyboard contract for the primary composer and its native top layer.
-export function setupComposerKeys(input,{send,isComposing=()=>false,doc=input.ownerDocument,clock=()=>performance.now()}={}){
- let last=0,after=null,waiting=false;
- const changed=()=>{if(waiting){after=input.value;waiting=false;}};
+export function setupComposerKeys(input,{send,onInput,isComposing=()=>false,doc=input.ownerDocument,clock=()=>performance.now()}={}){
+ let last=null,after=null,caret=null,waiting=false,undoing=false;
+ const reset=()=>{last=null;after=null;caret=null;waiting=false;};
+ const changed=event=>{
+  const lineBreak=waiting&&event.isTrusted&&event.inputType==='insertLineBreak';
+  if(waiting){after=input.value;caret=input.selectionStart;waiting=false;}
+  else reset();
+  // A manual Backspace has the same inputType as the synchronous delete below.
+  const undo=undoing&&event.isTrusted&&event.inputType==='deleteContentBackward';
+  onInput?.(lineBreak?'lineBreak':undo?'undoLineBreak':null);
+ };
  const key=event=>{
-  if(event.key!=='Enter'){last=0;waiting=false;return;}
-  if(event.isComposing||isComposing()||event.keyCode===229)return;
-  if(event.ctrlKey||event.metaKey){event.preventDefault();last=0;send();return;}
-  if(event.shiftKey||event.altKey){last=0;return;}
+  // Composition, key repeats and other controls break the two-press gesture.
+  if(event.key!=='Enter'||event.defaultPrevented||event.isComposing||isComposing()||event.keyCode===229){reset();return;}
+  if(event.ctrlKey||event.metaKey){event.preventDefault();reset();if(!event.repeat)send();return;}
+  if(event.repeat||event.shiftKey||event.altKey){reset();return;}
   const now=clock();
-  if(last&&now-last<420&&input.value===after){
-   event.preventDefault();last=0;const at=input.selectionStart;
-   if(at>0&&at===input.selectionEnd&&input.value[at-1]==='\n'){input.setSelectionRange(at-1,at);doc.execCommand('delete',false);}
+  if(last!==null&&now-last<420&&input.value===after&&input.selectionStart===caret&&input.selectionEnd===caret){
+   event.preventDefault();reset();const at=input.selectionStart;
+   if(at>0&&at===input.selectionEnd&&input.value[at-1]==='\n'){
+    input.setSelectionRange(at-1,at);
+    undoing=true;
+    try{doc.execCommand('delete',false);}finally{undoing=false;}
+   }
    send();return;
   }
   last=now;after=null;waiting=true;
  };
  input.addEventListener('input',changed);input.addEventListener('keydown',key);
- return ()=>{input.removeEventListener('input',changed);input.removeEventListener('keydown',key);};
+ input.addEventListener('compositionstart',reset);input.addEventListener('blur',reset);
+ return ()=>{
+  input.removeEventListener('input',changed);input.removeEventListener('keydown',key);
+  input.removeEventListener('compositionstart',reset);input.removeEventListener('blur',reset);
+ };
 }
 // CLI 式历史（R64）：光标在首行按 ↑ 取上一条已发送消息，在末行按 ↓ 往回翻，翻过最新一条恢复原草稿。
 // 用户一旦改动内容，翻历史就结束，改动后的文字成为新的草稿。

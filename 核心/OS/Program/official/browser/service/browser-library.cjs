@@ -6,17 +6,41 @@ const fs=require('node:fs'),path=require('node:path');
 const {createHash}=require('node:crypto');
 const {compile}=require('./browser-plugins.cjs');
 const fail=reason=>{throw Error('navi_library: '+reason);};
+const TRANSIENT_FS_CODES=new Set(['EBUSY','EPERM','EACCES','ETXTBSY']);
+function waitTransient(attempt){
+ const delayMs=Math.min(160,20*(2**Math.max(0,attempt)));
+ try{if(typeof Atomics?.wait==='function'){Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,delayMs);return;}}catch{}
+ const deadline=Date.now()+delayMs;
+ while(Date.now()<deadline){}
+}
+function readLibraryUtf8(file){
+ let lastError=null;
+ for(let attempt=0;attempt<5;attempt++){
+  try{
+   const info=fs.lstatSync(file);
+   if(!info.isFile()||info.isSymbolicLink()||info.size>384*1024)return {invalid:true};
+   return {exists:true,raw:fs.readFileSync(file,'utf8')};
+  }catch(error){
+   if(error?.code==='ENOENT')return {exists:false};
+   lastError=error;
+   if(!TRANSIENT_FS_CODES.has(String(error?.code||'').toUpperCase())||attempt>=4)throw error;
+   waitTransient(attempt);
+  }
+ }
+ throw lastError;
+}
 function createLibrary(storage,atomicWriteJson){
  function forSite(profile,origin){
   if(!/^navi-[0-9a-f]{24}$/.test(profile)||!/^https?:\/\//.test(origin)||new URL(origin).origin!==origin)fail('invalid_scope');
   const key=createHash('sha256').update(JSON.stringify([profile,origin])).digest('hex');
   const file=path.join(storage,'navi-plugins-'+key+'.json');
   function read(){
-   let info;
-   try{info=fs.lstatSync(file);}catch(e){if(e.code==='ENOENT')return [];fail('unreadable');}
-   if(!info.isFile()||info.isSymbolicLink()||info.size>384*1024)fail('invalid_store');
+   let snap;
+   try{snap=readLibraryUtf8(file);}catch{fail('unreadable');}
+   if(snap.invalid)fail('invalid_store');
+   if(!snap.exists)return [];
    let data;
-   try{data=JSON.parse(fs.readFileSync(file,'utf8'));}catch{fail('unreadable');}
+   try{data=JSON.parse(snap.raw);}catch{fail('unreadable');}
    if(data?.version!==1||!Array.isArray(data.items)||data.items.length>12)fail('invalid_store');
    const keys=new Set();
    return data.items.map(item=>{

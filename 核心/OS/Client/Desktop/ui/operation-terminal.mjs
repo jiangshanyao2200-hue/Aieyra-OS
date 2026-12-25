@@ -19,7 +19,9 @@ const LIMIT=256*1024,receiptSource=Symbol('receipt-source');
 const live=state=>['queued','starting','running','cancelling'].includes(state);
 const shell=item=>['terminal','use_terminal','exec_command','write_stdin','read_shell_output'].includes(item.tool)&&!['load_tool','unload_tool'].includes(item.action);
 const plain=value=>cleanTerminal(String(value??'').replace(/(?:\x1b\]|\x9d)[\s\S]*?(?:\x07|\x1b\\|\x9c|$)/g,'')).replace(/[\r\x7f-\x9f]/g,'');
-const keyOf=item=>JSON.stringify([item.member,item.generation,item.call_id||item.id]);
+const sessionOf=item=>item?.session_id||item?.session||'';
+const callIdOf=item=>item?.call_id||item?.id;
+const keyOf=item=>JSON.stringify([sessionOf(item),item.member,item.generation,callIdOf(item)]);
 const parse=text=>{try{return JSON.parse(text);}catch{return null;}};
 const status=state=>({failed:'执行失败',cancelled:'已停止',timed_out:'执行超时',interrupted:'执行中断',interrupted_unknown:'执行结果待确认',waiting_user:'等待回复',persistence_failed:'结果保存失败'})[state];
 
@@ -49,7 +51,8 @@ export function operationOutput(item){
 }
 
 export class OperationTranscript extends TerminalTranscript{
- constructor(){super({name:'Coding'});this.serial=0;this.reading=false;this.selected='';this.processes=new Map();}
+ constructor(){super({name:'Coding'});this.serial=0;this.readingSerial=-1;this.selected='';this.processes=new Map();}
+ get reading(){return this.readingSerial===this.serial;}
  bind(snapshot,scope){const changed=super.bind(snapshot,scope);if(changed){this.serial++;this.selected='';this.processes.clear();}return changed;}
  rows(){return this.order.map(key=>this.entries.get(key)).filter(Boolean);}
  current(){const rows=this.rows(),active=rows.filter(row=>live(row.state));return active.find(row=>row.key===this.selected)||active.at(-1)||rows.find(row=>row.key===this.selected)||rows.at(-1);}
@@ -103,24 +106,25 @@ export class OperationTranscript extends TerminalTranscript{
   entry.processRead=true;this.write(entry,output);entry.output=(entry.output+output).slice(-LIMIT);
  }
  async refreshReceipts(readPage,{readTerminal,isCurrent=()=>true,onChange=()=>{}}={}){
-  if(this.reading||!this.scope||!isCurrent())return;
-  this.reading=true;const serial=this.serial,now=Date.now();
+  if(this.readingSerial===this.serial||!this.scope||!isCurrent())return;
+  const serial=this.serial,now=Date.now();this.readingSerial=serial;
   try{
    const queue=this.rows().filter(e=>e.page||e.needsRead||live(e.state)&&now-e.readAt>=500)
     .sort((a,b)=>Number(live(b.state))-Number(live(a.state))||a.readAt-b.readAt).slice(0,4);
    for(const entry of queue){
     if(serial!==this.serial||!isCurrent())return;
-    const page=entry.page||{input:'',output:'',inputOffset:0,outputOffset:0},args={role:entry.item.member,call_id:entry.item.call_id,generation:entry.item.generation,input_offset:page.inputOffset,output_offset:page.outputOffset,...(page.version?{receipt_version:page.version}:{})};
+    const callId=callIdOf(entry.item),sessionId=sessionOf(entry.item),sessionArg=sessionId?{session_id:sessionId}:{};
+    const page=entry.page||{input:'',output:'',inputOffset:0,outputOffset:0},args={role:entry.item.member,call_id:callId,generation:entry.item.generation,...sessionArg,input_offset:page.inputOffset,output_offset:page.outputOffset,...(page.version?{receipt_version:page.version}:{})};
     try{
      if(readTerminal&&shell(entry.item)&&!entry.noProcess){
-      const offset=entry.logOffset||0,response=await readTerminal({role:entry.item.member,call_id:entry.item.call_id,generation:entry.item.generation,offset});
+      const offset=entry.logOffset||0,response=await readTerminal({role:entry.item.member,call_id:callId,generation:entry.item.generation,...sessionArg,offset});
       if(serial!==this.serial||!isCurrent()||this.entries.get(entry.key)!==entry)return;
       entry.readAt=Date.now();if(response?.pending)continue;
       if(response?.ok===true&&response.no_process){entry.noProcess=true;continue;}
       const row=response?.result;
       if(response?.ok===false||!row||!row.session_id)throw Error(row?.error?.message||response?.error||'终端日志不可用');
-      if(response.call_id!==entry.item.call_id||response.receipt_generation!==entry.item.generation||!Number.isSafeInteger(row.session_id)||!Number.isSafeInteger(row.generation)||!Number.isSafeInteger(row.next_offset)||row.next_offset<offset||row.next_offset>row.logged_bytes||row.next_offset===offset&&row.output)throw Error('终端日志身份或游标已改变');
-      const process=JSON.stringify([entry.item.member,row.generation,row.session_id]),seen=this.processes.get(process)||0;
+      if(response.call_id!==callId||response.receipt_generation!==entry.item.generation||(sessionId&&response.session_id&&response.session_id!==sessionId)||!Number.isSafeInteger(row.session_id)||!Number.isSafeInteger(row.generation)||!Number.isSafeInteger(row.next_offset)||row.next_offset<offset||row.next_offset>row.logged_bytes||row.next_offset===offset&&row.output)throw Error('终端日志身份或游标已改变');
+      const process=JSON.stringify([sessionId,entry.item.member,row.generation,row.session_id]),seen=this.processes.get(process)||0;
       if(offset<seen){entry.logOffset=seen;continue;}
       entry.private_output=!!row.private_output;entry.log_incomplete=!!row.log_incomplete;
       const output=plain(row.output||'');this.processOutput(entry,output,row);
@@ -132,6 +136,7 @@ export class OperationTranscript extends TerminalTranscript{
      }
      const result=validateReceiptPage(await readPage(args),page.inputOffset,page.outputOffset);
      if(serial!==this.serial||!isCurrent()||this.entries.get(entry.key)!==entry)return;
+     if(sessionId&&result.session_id&&result.session_id!==sessionId)throw Error('回执所属会话已改变');
      entry.readAt=Date.now();
      if(result.pending&&!result.input&&!result.output)continue;
      if(page.version&&page.version!==result.receipt_version)throw Object.assign(Error('回执已更新'),{changed:true});
@@ -151,6 +156,6 @@ export class OperationTranscript extends TerminalTranscript{
      if(entry.readError!==error.message){entry.readError=error.message;this.write(entry,'\n[记录读取失败：'+plain(error.message)+']\n');onChange();}
     }
    }
-  }finally{this.reading=false;}
+  }finally{if(this.readingSerial===serial)this.readingSerial=-1;}
  }
 }

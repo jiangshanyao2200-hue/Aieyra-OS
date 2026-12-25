@@ -74,6 +74,9 @@ func ParseMarker(data []byte) (Marker, error) {
 // ReadMarker reads only the small layout declaration, never private payloads.
 // A missing declaration means legacy; unreadable/damaged metadata is an error.
 func ReadMarker(root string) (*Marker, error) {
+	if err := CheckProfilePath(root); err != nil {
+		return nil, fmt.Errorf("user-data root must not be redirected")
+	}
 	file := filepath.Join(root, ProfileMarker)
 	st, err := os.Lstat(file)
 	if os.IsNotExist(err) {
@@ -84,9 +87,6 @@ func ReadMarker(root string) (*Marker, error) {
 	}
 	if IsRedirectedEntry(file, st) || !st.Mode().IsRegular() || st.Size() > 4096 {
 		return nil, fmt.Errorf("user-data declaration must be a regular bounded file")
-	}
-	if err := CheckProfilePath(root); err != nil {
-		return nil, fmt.Errorf("user-data root must not be redirected")
 	}
 	dir, err := os.OpenRoot(root)
 	if err != nil {

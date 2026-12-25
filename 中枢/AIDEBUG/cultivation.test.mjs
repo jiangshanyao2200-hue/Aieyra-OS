@@ -1557,6 +1557,40 @@ test('checkpoint retries, stale writers, task ownership, closure and revocation 
  assert.deepEqual(agent('self',{context}).checkpoints,[]);
 });
 
+test('parallel planning reserves resume nodes before offering fresh work in either seat order',()=>{
+ const idle={id:'one',status:'active',ranks:{engineering:{tier:1,cap:1}}};
+ const owner={...idle,id:'two',checkpoints:[{task:'B',node:'sample',phase:'doing',version:1,paths:['src/b.mjs'],next:'Read source'}]};
+ const task={task:'B',owner:'two',permission:true,phase:'doing',scope_paths:['src/b.mjs']};
+ const context={tasks:[task],nodePaths:{sample:['src/a.mjs']},occupiedScopes:[]};
+ for(const seats of [[idle,owner],[owner,idle]]){
+  const plan=planParallelWork(seats,nightExample,context);
+  assert.deepEqual(plan.allocations.map(a=>[a.seatId,a.mode,a.node,a.paths]),[['two','resume','sample',['src/b.mjs']]]);
+  assert.deepEqual(plan.unassigned.map(a=>[a.seatId,a.reason]),[['one','no_disjoint_work']]);
+  const sample=nightExample.nodes.sample;
+  const other={...sample,id:'other',dimensions:[{...sample.dimensions[0],checks:['other.one']}]};
+  const q={queue:['sample','other'],nodes:{sample,other}};
+  const more=planParallelWork(seats,q,{...context,nodePaths:{...context.nodePaths,other:['src/c.mjs']}});
+  assert.deepEqual(more.allocations.map(a=>[a.seatId,a.mode,a.node]).sort(),[['one','new','other'],['two','resume','sample']]);
+  const denied=planParallelWork(seats,nightExample,{...context,tasks:[{...task,permission:false}]});
+  assert.deepEqual(denied.allocations.map(a=>a.seatId),['one']);
+  assert.equal(denied.unassigned[0].reason,'resume_denied');
+ }
+});
+
+test('parallel planning leaves unrelated work available when two active checkpoints share a node',()=>{
+ const seat=id=>({id,status:'pending',ranks:{engineering:{tier:0}},checkpoints:[
+  {task:id,node:'sample',phase:'doing',version:1,paths:['src/'+id],next:'Read source'}
+ ]});
+ const seats=[seat('one'),seat('two')];
+ const tasks=seats.map(({id})=>({task:id,owner:id,permission:true,phase:'doing',scope_paths:['src/'+id]}));
+ const other={task:'paused',node:'other',phase:'paused',version:1,paths:['src/other'],next:'Check evidence'};
+ seats[1].checkpoints.push(other);
+ tasks.push({task:'paused',owner:'two',permission:true,phase:'paused',scope_paths:other.paths});
+ const plan=planParallelWork(seats,nightExample,{tasks});
+ assert.deepEqual(plan.allocations.map(a=>[a.seatId,a.mode,a.task]),[['one','resume','one'],['two','resume','paused']]);
+ assert.equal(plan.unassigned.length,0);
+});
+
 test('parallel resume preserves owned paths and rejects aliases, ambiguous scopes, duplicate seats and anonymous occupancy',()=>{
  const who=id=>({id,status:'pending',ranks:{engineering:{tier:0}}});
  const seats=[who('one'),who('two')];

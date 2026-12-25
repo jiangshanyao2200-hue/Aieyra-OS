@@ -8,7 +8,7 @@ function editable(w){
  const {id,previous,pending,ref,...spec}=w;
  return structuredClone(spec);
 }
-export function makeModuleEditor(ui,{show,field,action,buttons,hide,save,focus,board,api,picker,edit,rev,view,context,servers,say,reload}){
+export function makeModuleEditor(ui,{show,field,action,buttons,hide,save,focus,board,api,picker,edit,rev,currentEpoch=()=>0,view,context,servers,say,reload}){
  const {el,btn}=ui;
  const finish=(s,b,p)=>{if(s.current()){hide();focus(b.projects.find(a=>a.id===p.id));}};
  function importData(p,w){
@@ -119,8 +119,8 @@ export function makeModuleEditor(ui,{show,field,action,buttons,hide,save,focus,b
   if(w.pending)return approve(p,w);
   try{
    const b=await save({action:'run_action',project_id:p.id,widget_id:w.id,action_id:id,row},board().revision);
-   const q=b.projects.find(a=>a.id===p.id),x=q.widgets.find(a=>a.id===w.id);
-   if(x.pending)approve(q,x);else say('已更新 '+w.title);
+   const q=b.projects.find(a=>a.id===p.id),x=q?.widgets.find(a=>a.id===w.id);
+   if(x?.pending)approve(q,x);else say('已更新 '+w.title);
   }catch(e){say(e.message);}
  }
  function approve(p,w){
@@ -132,12 +132,20 @@ export function makeModuleEditor(ui,{show,field,action,buttons,hide,save,focus,b
    return save({action:'resolve_action',project_id:p.id,widget_id:w.id,action_id:w.pending.id},rev());
   }
   const cancel=action(s,'拒绝请求',async()=>{await clear();if(s.current())hide();},'ops-danger');
-  if(!a)return buttons(s,cancel);
-  const feed=w.module.feed,write=a.op==='submit';
+  const feed=w.module?.feed;
+  if(!a||!feed||!Array.isArray(feed.keys)){
+   if(a&&(!feed||!Array.isArray(feed.keys)))s.body.append(el('p','is-warn','平台映射不完整，无法继续核对。你可以拒绝此请求。'));
+   return buttons(s,cancel);
+  }
+  const write=a.op==='submit';
   s.body.append(el('strong','',a.label),el('code','ops-note',(write?'POST '+feed.write:'GET '+feed.read)));
   if(write){
-   const row=w.module.rows[w.pending.row];
-   s.body.append(el('p','ops-note',feed.keys.map((k,i)=>k+'  '+row[i]).join('\n')));
+   const row=Number.isInteger(w.pending.row)&&w.pending.row>=0?w.module.rows?.[w.pending.row]:null;
+   if(!Array.isArray(row)){
+    s.body.append(el('p','is-warn','待提交的记录行已不存在，无法继续核对。你可以拒绝此请求。'));
+    return buttons(s,cancel);
+   }
+   s.body.append(el('p','ops-note',feed.keys.map((k,i)=>k+'  '+(row[i]??'')).join('\n')));
   }else s.body.append(el('p','ops-note','将读取 '+feed.keys.join('、')+'，替换当前区块的数据。'));
   const host=field(s.body,'平台地址 · 每次由你指定','origin','','url');host.placeholder='https://erp.example.com';host.maxLength=300;
   const token=field(s.body,'本次 Bearer 令牌 · 可选，不保存','token','','password');token.autocomplete='new-password';token.maxLength=4096;
@@ -146,10 +154,16 @@ export function makeModuleEditor(ui,{show,field,action,buttons,hide,save,focus,b
    token.value='';
    const result=await api.operationsSnapshot(req);
    if(!result?.ok&&!result?.consumed)throw Error(result?.error||'请求没有完成。');
-   if(s.current())hide();await reload();
+   const wasCurrent=s.current();
+   const closedEpoch=wasCurrent?hide():null;
+   await reload();
    const status=result?.message||result?.error||'请核实结果';
-   if(result?.receipt&&write){const receipt=show('提交回执',p.name+' / '+w.title);receipt.body.append(el('p','ops-note',status),el('code','ops-note',result.receipt));}
-   else say(status);
+   if(result?.receipt&&write){
+    if(wasCurrent&&currentEpoch()===closedEpoch){
+     const receipt=show('提交回执',p.name+' / '+w.title);
+     receipt.body.append(el('p','ops-note',status),el('code','ops-note',result.receipt));
+    }else say(status+' · '+result.receipt);
+   }else say(status);
   }),cancel);
  }
  return {design,platform,importData,operate,approve};

@@ -229,7 +229,8 @@ async function packageFixture(t,mode,exercise){
     const fresh=await reopened.call({action:'review'});
     if(mode==='pending-change-local'){assert.equal(fresh.conflicts,1);return;}
     assert.equal(fresh.reviewDigest,r.reviewDigest);
-    assert.equal((await reopened.call({action:'prepare'})).phase,'prepared');return;
+    const replacement=await reopened.call({action:'prepare'});
+    assert.equal(replacement.phase,'prepared');assert.notEqual(replacement.candidateDigest,prepared.candidateDigest);return;
    }
    const old=JSON.stringify({phase:'applying',release:'snow.fixture',applied:['LICENSE']});
    const mark=mode==='pending-torn'?'{':JSON.stringify({plan:mode==='pending-other'?path.join(store,'other','apply.json'):plan});
@@ -268,9 +269,11 @@ async function packageFixture(t,mode,exercise){
   }
   if(mode.startsWith('active-')){
    const dir=path.join(root,'.aieyra-updates','snow.fixture'),incoming=path.join(dir,'incoming-delta');
+   let active=r;
    if(mode==='active-merge'){
     assert.equal(r.conflicts,1);
-    await update.call({action:'resolve_file',review_digest:r.reviewDigest,path:'LICENSE',choice:'merged',text:'personal + official',reason:'keep both'});
+    active=await update.call({action:'resolve_file',review_digest:r.reviewDigest,path:'LICENSE',choice:'merged',text:'personal + official',reason:'keep both'});
+    assert.notEqual(active.reviewDigest,r.reviewDigest);
     release=makeRelease(3);
    }
    if(mode==='active-lost'||mode==='active-gone'){
@@ -293,7 +296,7 @@ async function packageFixture(t,mode,exercise){
     assert.equal(fs.readFileSync(path.join(root,'README.md'),'utf8'),'edited');return;
    }
    const warm=await call('review');
-   assert.equal(warm.reviewDigest,r.reviewDigest);assert.equal(warm.release.id,'snow.fixture');
+   assert.equal(warm.reviewDigest,active.reviewDigest);assert.equal(warm.release.id,'snow.fixture');
    if(mode==='active-merge')assert.equal(warm.nextRelease.sequence,3);
    assert.equal(warm.conflicts,0);
    assert.equal((await call('prepare')).phase,'prepared');
@@ -744,7 +747,9 @@ for(const full of [false,true])for(const mode of [
 // Use temporary installations. Simulate a completed probe, never execute a ZIP.
 for(const mode of ['defer','reject','rollback','commit','during-resolve','during-prepare',
  'during-approval','while-approved','login-resolve','login-approve','login-reopen',
- 'same-release','new-release','new-release-reopen','legacy','queue']){
+ 'same-release','new-release','new-release-reopen','legacy','queue','multiple','reverted-edit',
+ 'apply-target','defer-target','reject-target','switch-target','rollback-target','available-target',
+ 'interrupted-waiting','interrupted-handoff','damaged-candidate','local-edit','unrelated-edit']){
  test('review lifetime '+mode,t=>packageFixture(t,'conflict',async({root,packages,release,publicKey,signed,info})=>{
   const store=path.join(root,'.aieyra-updates'),stateFile=path.join(store,'state.json');
   const state=()=>JSON.parse(fs.readFileSync(stateFile,'utf8'));
@@ -753,8 +758,8 @@ for(const mode of ['defer','reject','rollback','commit','during-resolve','during
    app=createManagedUpdates({root,publicKey,platform:'win32',signedIn:()=>online,
     subscribe:fn=>{notify=fn;return ()=>{}},fetchImpl:async url=>new Response(url.endsWith('/stable')?current:packages[path.basename(url)])});
   }
-  function offerNext(){
-   const files={'README.md':'original',LICENSE:'next official'};
+  function offerNext(readme='original'){
+   const files={'README.md':readme,LICENSE:'next official'};
    const baseline=signed({schema:'aieyra-os-baseline-v1',sequence:3,version:'1.0.2',
     files:Object.fromEntries(Object.entries(files).map(([name,v])=>[name,info(v)]))});
    const bytes=packages['next.zip']=zip({...files,'Config/official-baseline.json':baseline});
@@ -775,15 +780,102 @@ for(const mode of ['defer','reject','rollback','commit','during-resolve','during
    return prepared.candidateDigest;
   }
   open();t.after(()=>app.close());
+  if(mode==='multiple'){
+   fs.writeFileSync(path.join(root,'README.md'),'personal');offerNext('new readme');
+   const initial=await call('review',{release_id:'snow.next'});assert.equal(initial.conflicts,2);
+   const first=await merge(initial.reviewDigest,'mine');assert.deepEqual(first.impact.conflicts,['README.md']);
+   const second=digest=>call('resolve_file',{path:'README.md',choice:'local',reason:'keep edits',review_digest:digest});
+   await assert.rejects(second(initial.reviewDigest),/核对修订已失效/);
+   const both=await second(first.reviewDigest);assert.equal(both.conflicts,0);
+   assert.notEqual(both.reviewDigest,first.reviewDigest);
+   assert.equal((await call('review')).reviewDigest,both.reviewDigest);
+   await assert.rejects(merge(first.reviewDigest,'stale'),/核对修订已失效/);
+   const {candidatePath}=await call('prepare');
+   assert.equal(fs.readFileSync(path.join(candidatePath,'LICENSE'),'utf8'),'mine');
+   assert.equal(fs.readFileSync(path.join(candidatePath,'README.md'),'utf8'),'personal');
+   assert.equal(fs.readFileSync(path.join(root,'LICENSE'),'utf8'),'local');return;
+  }
   await call('check');
+  if(mode==='available-target'){
+   const target={release_id:'snow.fixture',review_digest:'',candidate_digest:''};
+   await assert.rejects(call('decide',{decision:'defer',...target,review_digest:null}),{code:'update_changed'});
+   assert.equal((await call('decide',{decision:'defer',...target})).phase,'deferred');return;
+  }
   const a=await call('review',{release_id:'snow.fixture'});
-  await merge(a.reviewDigest,'mine');
+  const active=await merge(a.reviewDigest,'mine');
   const old=await validate(),original=state().candidateFiles;
   function retained(){
    assert.equal(state().resolutions.LICENSE.text,'mine');
    assert.equal(fs.readFileSync(path.join(root,'LICENSE'),'utf8'),'local');
    assert.equal(fs.readFileSync(path.join(root,'config.json'),'utf8'),'private');
    for(const id of ['snow.fixture','snow.next'])assert(!fs.existsSync(path.join(store,id,'apply.json')));
+  }
+  if(mode.startsWith('interrupted-')||mode==='damaged-candidate'){
+   if(mode==='damaged-candidate'){
+    fs.writeFileSync(path.join(store,'snow.fixture','candidate','LICENSE'),'later edit');
+    await assert.rejects(apply(old),/临时文件已变化/);
+    assert.equal(app.status().phase,'reviewed');
+   }else{
+    await apply(old);
+    // Simulate persisted state from a process that could not close cleanly.
+    const snapshot=state();app.close();
+    if(mode==='interrupted-handoff')snapshot.phase='handoff';
+    fs.writeFileSync(stateFile,JSON.stringify(snapshot));open();
+    assert.equal(app.status().phase,'prepared');
+   }
+   assert.equal(app.status().candidateDigest,'');retained();
+   const fresh=await validate();
+   assert.deepEqual(state().candidateFiles,original);assert.notEqual(fresh,old);
+   await assert.rejects(apply(old));assert.equal((await apply(fresh)).phase,'waiting_idle');retained();return;
+  }
+  if(mode==='local-edit'||mode==='unrelated-edit'){
+   const file=mode==='local-edit'?'LICENSE':'README.md';
+   fs.writeFileSync(path.join(root,file),'personal');
+   await assert.rejects(apply(old),/本地内容已变化/);app.close();open();
+   const fresh=await call('review');assert.notEqual(fresh.reviewDigest,active.reviewDigest);
+   await assert.rejects(merge(active.reviewDigest,'stale'),/核对修订已失效/);
+   if(mode==='local-edit'){
+    assert.equal(fresh.conflicts,1);assert(!state().resolutions.LICENSE);
+    await assert.rejects(call('prepare'),/未解决冲突/);await merge(fresh.reviewDigest,'personal');
+   }else{
+    assert.equal(fresh.conflicts,0);retained();
+   }
+   const replacement=await validate();
+   assert.equal(fs.readFileSync(path.join(root,file),'utf8'),'personal');
+   assert.equal(fs.readFileSync(path.join(store,'snow.fixture','candidate',file),'utf8'),'personal');
+   await assert.rejects(apply(old));assert.equal((await apply(replacement)).phase,'waiting_idle');return;
+  }
+  if(mode==='reverted-edit'){
+   const changed=await merge(active.reviewDigest,'second draft');
+   assert.equal(changed.phase,'reviewed');assert.equal(changed.candidateDigest,'');assert.equal(changed.evidence,null);
+   assert.doesNotMatch(changed.reason,/已准备|检查通过/);
+   await merge(changed.reviewDigest,'mine');
+   const currentApproval=await validate();assert.deepEqual(state().candidateFiles,original);
+   await assert.rejects(merge(active.reviewDigest,'stale'),/核对修订已失效/);
+   await assert.rejects(apply(old));assert.notEqual(currentApproval,old);
+   assert.equal((await apply(currentApproval)).phase,'waiting_idle');retained();return;
+  }
+  if(mode.endsWith('-target')){
+   const target={release_id:a.release.id,review_digest:active.reviewDigest,candidate_digest:old};
+   const decide=(decision,fields)=>call('decide',{decision,...target,...fields});
+   if(mode==='switch-target'||mode==='rollback-target'){
+    if(mode==='switch-target')switchLogin();
+    else {receipt();assert.equal(app.status().phase,'rolled_back');await call('review');await validate();}
+    app.close();open();
+    await assert.rejects(decide('reject'),{code:'update_changed'});
+    assert.equal(app.status().phase,'validated');
+    assert.equal((await apply(app.status().candidateDigest)).phase,'waiting_idle');retained();return;
+   }
+   const decision=mode.split('-')[0];
+   if(decision!=='apply')await apply(old);
+   for(const fields of [{release_id:'snow.next'},{release_id:''},{review_digest:a.reviewDigest},{review_digest:''},
+     ...(decision==='apply'?[]:[{candidate_digest:'stale'},{candidate_digest:''}])]){
+    await assert.rejects(decide(decision,fields),{code:'update_changed'});
+    assert.equal(app.status().phase,decision==='apply'?'validated':'waiting_idle');
+    assert.equal(app.status().candidateDigest,old);
+   }
+   assert.equal((await decide(decision)).phase,{apply:'waiting_idle',defer:'deferred',reject:'rejected'}[decision]);
+   retained();return;
   }
   if(mode==='queue'){
    offerNext();await call('check');
@@ -798,12 +890,12 @@ for(const mode of ['defer','reject','rollback','commit','during-resolve','during
     if(!seen&&args[0]===root){seen=true;receipt();}
     return result;
    });
-   await assert.rejects(mode==='during-prepare'?call('prepare'):mode==='during-resolve'?merge(a.reviewDigest,'late'):apply(old));
+   await assert.rejects(mode==='during-prepare'?call('prepare'):mode==='during-resolve'?merge(active.reviewDigest,'late'):apply(old));
    assert(seen);assert.equal(app.status().phase,'rolled_back');retained();return;
   }
   if(mode==='while-approved'){
    await apply(old);
-   await assert.rejects(merge(a.reviewDigest,'late'));await assert.rejects(call('prepare'));
+   await assert.rejects(merge(active.reviewDigest,'late'));await assert.rejects(call('prepare'));
    assert.equal(app.status().phase,'waiting_idle');retained();return;
   }
   if(mode==='legacy'){
@@ -818,7 +910,7 @@ for(const mode of ['defer','reject','rollback','commit','during-resolve','during
    switchLogin();
    if(mode==='login-reopen'){app.close();open();}
    assert.equal(app.status().phase,'validated');
-   await assert.rejects(mode==='login-resolve'?merge(a.reviewDigest,'late'):apply(old));
+   await assert.rejects(mode==='login-resolve'?merge(active.reviewDigest,'late'):apply(old));
    retained();assert.equal((await apply(app.status().candidateDigest)).phase,'waiting_idle');return;
   }
   if(mode==='rollback'||mode==='commit')receipt();
@@ -826,14 +918,15 @@ for(const mode of ['defer','reject','rollback','commit','during-resolve','during
   if(['rollback','commit','defer','reject'].includes(mode)){
    const phase=app.status().phase;
    assert.equal(app.status().reviewDigest,'');assert.equal(app.status().candidateDigest,'');
-   await assert.rejects(merge(a.reviewDigest,'late'));await assert.rejects(call('prepare'));
+   await assert.rejects(merge(active.reviewDigest,'late'));await assert.rejects(call('prepare'));
    assert.equal(app.status().phase,phase);retained();return;
   }
   if(mode!=='same-release')offerNext();
   await call('check');
   const b=await call('review',{release_id:mode==='same-release'?'snow.fixture':'snow.next'});
   assert.equal(b.release.version,a.release.version);assert.notEqual(b.reviewDigest,a.reviewDigest);
-  await assert.rejects(merge(a.reviewDigest,'late'));
+  assert.notEqual(b.reviewDigest,active.reviewDigest);
+  await assert.rejects(merge(active.reviewDigest,'late'));
   if(mode==='same-release')retained();
   await merge(b.reviewDigest,'mine');
   const currentApproval=await validate();
@@ -844,3 +937,68 @@ for(const mode of ['defer','reject','rollback','commit','during-resolve','during
   assert.equal((await apply(currentApproval)).phase,'waiting_idle');retained();
  }));
 }
+
+for(const boundary of ['login','defer-review','reject-review','available-login']){
+ const available=boundary==='available-login';
+ for(const action of available?['defer']:['quick','defer']){
+  test('same clean review / '+boundary+' / delayed '+action+' requires a new click',t=>packageFixture(t,'direct',async({root,publicKey,release,packages})=>{
+   const {createSettingsUpdates}=require('../host/settings-updates.cjs');
+   const {setupUpdates}=await import('../../../Program/settings/updates.mjs');
+   const file=path.join(root,'.aieyra-updates','state.json');
+   const read=()=>JSON.parse(fs.readFileSync(file,'utf8'));
+   let service,notify,online=true,task,approved=0;
+   function open(){
+    service=createManagedUpdates({root,publicKey,platform:'win32',signedIn:()=>online,
+     subscribe:fn=>{notify=fn;return ()=>{};},fetchImpl:async url=>new Response(url.endsWith('/stable')?release:packages[path.basename(url)])});
+   }
+   open();t.after(()=>service.close());
+   const original=await service.call({action:available?'check':'review'}),prior=read();
+   assert.equal(original.conflicts,0);assert.equal(original.phase,available?'available':'reviewed');
+   const calls=[];
+   const api=createSettingsUpdates({home:()=>({session_id:'settings'}),onApproved:()=>approved++,updates:{
+    status:()=>service.status(),withManualChecks:fn=>(task=service.withManualChecks(fn)),
+    async call(p){
+     calls.push(p.action);
+     if(p.action!=='verify')return service.call(p);
+     // No executable in this fixture. Use the same persisted validated
+     // checkpoint as the review lifetime tests. All decisions run normally.
+     const state=read();assert.equal(state.phase,'prepared');
+     service.close();state.phase='validated';fs.writeFileSync(file,JSON.stringify(state));open();
+     return service.status();
+    }
+   }});
+   const el=()=>({append(){},replaceChildren(){},dataset:{}}),nodes=new Map();
+   const doc={createElement:el,getElementById(id){if(!nodes.has(id))nodes.set(id,el());return nodes.get(id);}};
+   let interrupt=true;
+   const page=setupUpdates({settingsUpdates:async p=>{
+    if(p.action===action&&interrupt){
+     interrupt=false;
+     if(available||boundary==='login'){online=false;notify();online=true;notify();}
+     else{
+      await service.call({action:'decide',decision:boundary.split('-')[0]});
+      await service.call({action:'review'});
+     }
+     const now=read();
+     assert.equal(now.phase,prior.phase);assert.equal(now.reviewDigest,prior.reviewDigest);
+     if(!available)assert.notEqual(now.reviewRound,prior.reviewRound);
+    }
+    return api(p);
+   }},doc);
+   t.after(()=>page.close());
+   page.visibility(true);await new Promise(r=>setImmediate(r));
+   const button=doc.getElementById('update-'+action);
+   const click=async()=>{assert(!button.hidden&&!button.disabled);await button.onclick();await task;};
+   await click();
+   assert.equal(interrupt,false);assert.equal(approved,0);
+   assert.deepEqual(calls,[]);assert.equal(read().phase,prior.phase);
+   assert(prior.reviewRound);assert.notEqual(read().reviewRound,prior.reviewRound);
+   assert.match(doc.getElementById('release-message').textContent,/重新确认/);
+   await assert.rejects(service.call({action:'decide',decision:'defer',review_round:prior.reviewRound}),{code:'update_changed'});
+   await click();
+   assert.equal(approved,Number(action==='quick'));
+   assert.equal(calls.filter(op=>op==='decide').length,1);
+   assert.equal(read().phase,action==='quick'?'waiting_idle':'deferred');
+  }));
+ }
+}
+

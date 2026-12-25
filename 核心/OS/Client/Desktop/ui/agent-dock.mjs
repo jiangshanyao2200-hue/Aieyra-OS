@@ -128,11 +128,19 @@ export function createAgentDock({root,scroller=root.parentElement,read,getProfil
    return await Promise.race([page('latest',false,messages),invalidated]);
   }finally{refreshes.delete(refresh);if(!closed&&refresh.version===version)fill();}
  }
+  const win=root.ownerDocument?.defaultView||globalThis;
+  let fixedDockFrame=0;
   function followFixedDock(){
    if(!layoutMotion&&near&&!closed&&scroller.clientHeight>0)scroller.scrollTop=scroller.scrollHeight;
   }
+  const scheduleFixedDock=()=>{
+   if(closed)return;
+   if(typeof win?.requestAnimationFrame!=='function'){followFixedDock();return;}
+   if(!fixedDockFrame)fixedDockFrame=win.requestAnimationFrame(()=>{fixedDockFrame=0;followFixedDock();});
+  };
   // Tool details and composer layout can grow after the history paint.
-  const fixedDockResize=!layoutMotion&&typeof ResizeObserver==='function'?new ResizeObserver(followFixedDock):null;
+  // Defer to rAF so resize bursts never force synchronous scroll writes inside RO.
+  const fixedDockResize=!layoutMotion&&typeof ResizeObserver==='function'?new ResizeObserver(scheduleFixedDock):null;
   fixedDockResize?.observe(root);
   fixedDockResize?.observe(scroller);
   const readingEvents=['wheel','pointerdown','touchstart','keydown','aieyra:brief-reading'];
@@ -149,6 +157,6 @@ export function createAgentDock({root,scroller=root.parentElement,read,getProfil
    resumeFollowing(){resumeFollowing();followFixedDock();},
   state,
   suspend(){readingIntent.reset(near);column.visibility(false);},
-   close(){readingIntent.reset();layoutMotion?.reset();fixedDockResize?.disconnect();clearReaders();closed=true;version++;invalidateRefreshes();pageTask=null;clearTimeout(timer);scroller.removeEventListener('scroll',onScroll);for(const name of readingEvents)scroller.removeEventListener(name,onRead);column.close();},
+   close(){readingIntent.reset();layoutMotion?.reset();if(fixedDockFrame){win?.cancelAnimationFrame?.(fixedDockFrame);fixedDockFrame=0;}fixedDockResize?.disconnect();clearReaders();closed=true;version++;invalidateRefreshes();pageTask=null;clearTimeout(timer);scroller.removeEventListener('scroll',onScroll);for(const name of readingEvents)scroller.removeEventListener(name,onRead);column.close();},
  };
 }

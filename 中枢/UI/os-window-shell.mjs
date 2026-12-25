@@ -64,11 +64,14 @@ export function savedWindow(record){
 }
 const standardMinimum={width:360,height:230};
 export function windowBounds(rect,area,maximized=false,minimum=standardMinimum){
- const {width:w,height:h}=area;
+ const w=Number.isFinite(area?.width)?Math.max(0,area.width):0;
+ const h=Number.isFinite(area?.height)?Math.max(0,area.height):0;
  if(maximized)return {left:0,top:0,width:w,height:h};
- const width=Math.min(Math.max(minimum.width,rect.width),w),height=Math.min(Math.max(minimum.height,rect.height),h);
- if(area.infinite)return {width,height,left:rect.left,top:rect.top};
- return {width,height,left:Math.min(Math.max(0,rect.left),w-width),top:Math.min(Math.max(0,rect.top),h-height)};
+ const rl=Number.isFinite(rect?.left)?rect.left:0,rt=Number.isFinite(rect?.top)?rect.top:0;
+ const rw=Number.isFinite(rect?.width)?rect.width:minimum.width,rh=Number.isFinite(rect?.height)?rect.height:minimum.height;
+ const width=Math.min(Math.max(minimum.width,rw),w),height=Math.min(Math.max(minimum.height,rh),h);
+ if(area.infinite)return {width,height,left:rl,top:rt};
+ return {width,height,left:Math.min(Math.max(0,rl),w-width),top:Math.min(Math.max(0,rt),h-height)};
 }
 
 // Always measure from the original press. A window dragged against an
@@ -127,24 +130,27 @@ export function floatingWindow({parent,label,content,icon,anchor,offset=0,activa
  }
  if(canvasScale){
   badge.setAttribute('role','button');badge.tabIndex=0;badge.title='收起'+label;badge.setAttribute('aria-label',badge.title);
-  badge.style.cursor='grab';badge.onclick=e=>{if(e.detail&&suppressBadgeClick){suppressBadgeClick=false;e.preventDefault();return;}suppressBadgeClick=false;minimize();};
+  badge.style.cursor='grab';badge.onclick=e=>{clearBadgeSuppress();if(e.detail&&suppressBadgeClick){suppressBadgeClick=false;e.preventDefault();return;}suppressBadgeClick=false;minimize();};
   badge.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();minimize();}};
  }
- const w=Math.min(996,Math.max(590,initial.width*.78));
- const room=canvasScale?Math.max(minimum.height,initial.height-108):initial.height;
- const h=Math.min(744,room,Math.max(390,initial.height*.84));
+ const validArea=a=>!!a&&Number.isFinite(a.width)&&Number.isFinite(a.height)&&a.width>0&&a.height>0;
+ const layoutInitial=validArea(initial)?initial:{width:Math.max(960,minimum.width),height:Math.max(640,minimum.height)};
+ const w=Math.min(996,Math.max(590,layoutInitial.width*.78));
+ const room=canvasScale?Math.max(minimum.height,layoutInitial.height-108):layoutInitial.height;
+ const h=Math.min(744,room,Math.max(390,layoutInitial.height*.84));
  const saved=savedWindow(previous);
- let restoreRect=saved?.free||{left:(initial.width-w)/2+offset*24,top:(room-h)/2+offset*18,width:w,height:h};
+ let restoreRect=saved?.free||{left:(layoutInitial.width-w)/2+offset*24,top:(room-h)/2+offset*18,width:w,height:h};
  const freeArea=()=>canvasScale?{width:8192,height:8192,infinite:true}:area();
  const boundsArea=()=>canvasScale&&!max?{width:8192,height:8192,infinite:true}:area();
- if(canvasScale){
+ if(canvasScale&&validArea(initial)){
   restoreRect=windowBounds(restoreRect,initial,false,minimum);
   if(!saved)restoreRect.top=Math.max(0,Math.min(restoreRect.top,room-restoreRect.height));
  }
- let max=false,drag,render=0,attached=!!anchor,suppressBadgeClick=false;
+ let max=false,drag,render=0,attached=!!anchor,suppressBadgeClick=false,suppressBadgeTimer=0;
+ const clearBadgeSuppress=()=>{if(suppressBadgeTimer){(win.clearTimeout||clearTimeout)(suppressBadgeTimer);suppressBadgeTimer=0;}};
  const appliedStyle={left:'',top:'',width:'',height:''};
  let appliedAttached=null;
- const preferred=saved?{...saved.free}:defaultCardSize(initial,minimum);
+ const preferred=saved?{...saved.free}:defaultCardSize(layoutInitial,minimum);
  let autoSize=!!(anchor&&canvasScale&&!saved);
  let positioned=false;
  const remember=()=>save?.({version:1,free:canvasScale?{...restoreRect,left:0,top:0}:{...restoreRect},maximized:max});
@@ -183,17 +189,18 @@ export function floatingWindow({parent,label,content,icon,anchor,offset=0,activa
   };
  }
  function place(rect=restoreRect){
-  if(autoSize&&attached&&!max&&!drag&&rect===restoreRect){
-   const size=defaultCardSize(area(),minimum);
+  const currentArea=area();
+  if(autoSize&&attached&&!max&&!drag&&rect===restoreRect&&validArea(currentArea)){
+   const size=defaultCardSize(currentArea,minimum);
    if(size.width!==preferred.width||size.height!==preferred.height){
     Object.assign(preferred,size);
     rect=restoreRect={...restoreRect,...size};
    }
   }
-  if(attached&&!max&&!drag&&!positioned){
+  if(attached&&!max&&!drag&&!positioned&&validArea(currentArea)){
    const pin=anchor?.(preferred);
    if(pin){
-    rect=restoreRect=expandedCard(area(),pin,preferred,minimum);
+    rect=restoreRect=expandedCard(currentArea,pin,preferred,minimum);
     frame.dataset.direction=pin.direction||'down';
     if(pin.variant)frame.dataset.cardVariant=pin.variant;
     positioned=!!frame.dataset.window;
@@ -201,7 +208,11 @@ export function floatingWindow({parent,label,content,icon,anchor,offset=0,activa
   }
   const shouldAttach=attached&&!max;
   if(appliedAttached!==shouldAttach){appliedAttached=shouldAttach;frame.toggleAttribute('data-attached',shouldAttach);}
-  const bounds=windowBounds(rect,drag&&!max?drag.area:boundsArea(),max,minimum);
+  const targetArea=drag&&!max?drag.area:boundsArea();
+  // Skip writing 0x0 frame dimensions when the host collapses/minimizes so
+  // saved/restored geometry and inner surfaces survive transient zero-size layout.
+  if(!validArea(targetArea))return rect;
+  const bounds=windowBounds(rect,targetArea,max,minimum);
   for(const [k,v] of Object.entries(bounds)){
    const px=Math.round(v)+'px';
    if(appliedStyle[k]!==px){appliedStyle[k]=px;frame.style[k]=px;}
@@ -242,7 +253,14 @@ export function floatingWindow({parent,label,content,icon,anchor,offset=0,activa
   frame.removeAttribute('data-moving');
   if(!commit){restoreRect=g.free;attached=g.attached;mode(g.maximized);}
   else if(g.changed&&g.edge&&anchor){autoSize=false;preferred.width=restoreRect.width;preferred.height=restoreRect.height;}
-  suppressBadgeClick=!!g.changed;
+  // Only suppress the synthetic click that follows a committed drag started on the
+  // collapse badge itself; clear on the next macrotask if no synthetic click fires.
+  clearBadgeSuppress();
+  suppressBadgeClick=!!(commit&&g.changed&&g.capture===badge);
+  if(suppressBadgeClick){
+   const schedule=win.setTimeout||setTimeout;
+   suppressBadgeTimer=schedule(()=>{suppressBadgeTimer=0;suppressBadgeClick=false;},0);
+  }
   place();
   try{if(g.capture.hasPointerCapture?.(g.id))g.capture.releasePointerCapture(g.id);}catch{}
   g.events.abort();
@@ -254,6 +272,7 @@ export function floatingWindow({parent,label,content,icon,anchor,offset=0,activa
  const start=(handle,edge='')=>{
   handle.addEventListener('pointerdown',e=>{
    if(e.button!==0||!e.isPrimary||max&&edge||e.target.closest('button,[role=button]')&&!badge.contains(e.target)||drag)return;
+   clearBadgeSuppress();
    suppressBadgeClick=false;
    e.preventDefault();
    const r=frame.getBoundingClientRect(),a=freeArea();
@@ -319,9 +338,12 @@ export function floatingWindow({parent,label,content,icon,anchor,offset=0,activa
   if(!canvasScale||max||drag)return;
   if(anchor&&(attached||reset)){attached=true;positioned=false;place();return;}
   const a=area();
-  if(reset){restoreRect=windowBounds(restoreRect,a,false,minimum);place();return;}
+  if(reset){
+   if(!validArea(a))return;
+   restoreRect=windowBounds(restoreRect,a,false,minimum);place();return;
+  }
   const rect=parent.getBoundingClientRect(),k=canvasScale(),view=parent.closest('.canvas-surface')?.getBoundingClientRect();
-  if(!view||!rect.width)return;
+  if(!view||!rect.width||!(view.width>0)||!(view.height>0)||!(k>0))return;
   const left=(view.left-rect.left)/k,top=(view.top+64-rect.top)/k,width=view.width/k,height=(view.height-64)/k;
   if(restoreRect.left+restoreRect.width<left+48||restoreRect.left>left+width-48||restoreRect.top<top-2||restoreRect.top>top+height-48){
    if(anchor){attached=true;positioned=false;place();return;}
@@ -331,6 +353,7 @@ export function floatingWindow({parent,label,content,icon,anchor,offset=0,activa
  }
  return {...shell,suspend(){finish(false);shell.suspend();},surface,badge,place,project,head,zoom,reveal,get rect(){return cardBox();},cancelGesture:()=>finish(false),destroy(){
   finish(false);
+  clearBadgeSuppress();suppressBadgeClick=false;
   win.cancelAnimationFrame(render);shell.destroy(false);
  }};
 }

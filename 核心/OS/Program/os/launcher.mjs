@@ -33,7 +33,7 @@ export function desktopDrop(view,cam,size,peers=[]){
   for(const p of peers){
    const overlap=Math.max(0,Math.min(px+size.width,p.x+p.width)-Math.max(px,p.x))*
     Math.max(0,Math.min(py+size.height,p.y+p.height)-Math.max(py,p.y));
-   score+=overlap/(size.width*size.height);
+   score+=overlap/Math.max(1,size.width*size.height);
    if(Math.hypot(px-p.x,py-p.y)*k<38)score+=4;
   }
   if(!best||score<best.score)best={x:px,y:py,score};
@@ -125,9 +125,10 @@ function desktopCanvas(root,clock,toggle){
   const items=frames().map(box);
   if(!clock.hidden)items.push(box(clock));
   if(!items.length||pane.querySelector('[data-active][data-maximized=true]'))return pane.centerCard();
+  if(view.clientWidth<=0||view.clientHeight<=0)return;
   const l=Math.min(...items.map(p=>p.x)),r=Math.max(...items.map(p=>p.x+p.width));
   const t=Math.min(...items.map(p=>p.y)),b=Math.max(...items.map(p=>p.y+p.height));
-  const scale=Math.max(min,Math.min(1,(view.clientWidth-28)/(r-l),(view.clientHeight-28)/(b-t)));
+  const scale=Math.max(min,Math.min(1,Math.max(1,view.clientWidth-28)/Math.max(1,r-l),Math.max(1,view.clientHeight-28)/Math.max(1,b-t)));
   const c=center();
   camera.go({scale,x:c.x-(l+r)*scale/2,y:c.y-(t+b)*scale/2},220);
  }

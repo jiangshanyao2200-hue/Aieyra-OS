@@ -75,7 +75,12 @@ module.exports=async function({home,extensions,moduleRuntime,browser,folder,repo
   record('browser initial controls',launch);
   fs.writeFileSync(path.join(folder,'browser-start.png'),(await shell.capturePage(undefined,{stayAwake:true})).toPNG());
   assert.equal(launch.controls.length,1);
-  await pointClick(page,'#note');page.insertText('preserved');
+  // Mouse events are queued. Verify the fixture before testing whether an
+  // overlay preserves it, so a late focus event is not reported as a menu bug.
+  await pointClick(page,'#note');
+  await waitFor('local note focused',()=>read(page,()=>document.activeElement===document.querySelector('#note')),4000);
+  await page.insertText('preserved');
+  await waitFor('local note populated before opening menus',()=>read(page,()=>document.querySelector('#note')?.value==='preserved'),4000);
   await openProgramIcon(icon,false);
   await read(icon,()=>document.activeElement.blur());
   icon.sendInputEvent({type:'mouseMove',x:500,y:160});
@@ -91,7 +96,12 @@ module.exports=async function({home,extensions,moduleRuntime,browser,folder,repo
   record('browser icon status',{label});
   async function openAddress(){
    await waitFor('navigation presentation settled',()=>read(shell,()=>!document.getElementById('chrome').getAnimations({subtree:true}).some(a=>a.playState==='running'&&a.effect?.getTiming().iterations===1)));
-   active().owner.focus();page.focus();
+   const owner=active().owner;
+   owner.focus();page.focus();
+   // The detached shell loads independently of the existing page. Don't
+   // dispatch a shortcut to whichever view happened to own the last frame.
+   if(owner.isFocusable())await waitFor('browser page owns keyboard focus',async()=>
+    active()?.owner===owner&&active()?.contents===page&&owner.isFocused()&&page.isFocused()&&await read(page,()=>document.hasFocus()),4500);
    page.sendInputEvent({type:'keyDown',keyCode:'L',modifiers:['control']});
    page.sendInputEvent({type:'keyUp',keyCode:'L',modifiers:['control']});
    return waitFor('focused address in the orbit menu',()=>read(shell,()=>{
@@ -105,7 +115,7 @@ module.exports=async function({home,extensions,moduleRuntime,browser,folder,repo
      address:[box.x,box.top,box.bottom],toolbar:[panel.top,panel.bottom],chrome:[chrome.top,chrome.bottom],tabs};
    }),4500).catch(async error=>{
     record('address focus failure',await read(shell,()=>({
-     width:innerWidth,body:document.body.className,active:document.activeElement.id,tabs:document.querySelector('#tabs').checkVisibility(),
+     width:innerWidth,body:document.body.className,active:document.activeElement.id,focused:document.hasFocus(),hiddenPage:document.hidden,tabs:document.querySelector('#tabs').checkVisibility(),
      rect:document.querySelector('#address').getBoundingClientRect().toJSON(),hidden:document.querySelector('#address-track').hidden,
      anim:document.querySelector('#chrome').getAnimations({subtree:true}).map(a=>a.animationName||a.playState)
     })));
@@ -151,8 +161,22 @@ module.exports=async function({home,extensions,moduleRuntime,browser,folder,repo
   await moduleRuntime.action({module:'browser',action:'detach'});
   const standalone=await waitFor('standalone browser with original page',()=>active()?.detached&&active().contents===page&&active().owner);
   const wide=standalone.getBounds();standalone.focus();standalone.setMinimumSize(460,480);standalone.setSize(460,750);
-  const narrow=await waitFor('narrow browser rendered',()=>read(shell,()=>innerWidth>=360&&innerWidth<510&&innerWidth));
   await waitFor('same browser controls after reparenting',()=>active()?.owner===standalone&&active().icon===icon&&active().surface===shell,5000);
+  // The first narrow frame can precede the host's zoom and titlebar. Wait
+  // for both to settle before collapsing the controls and sending Ctrl+L.
+  const {fit}=require('../../Client/Desktop/src/interface-zoom.cjs');
+  let previous;
+  const narrow=await waitFor('narrow browser titlebar and viewport ready',async()=>{
+   const [width,height]=standalone.getContentSize(),zoom=fit(1,width,height,480,380);
+   const ready=await read(standalone.webContents,()=>{
+    const mark=document.querySelector('.module-mark');
+    return document.body?.dataset.module==='browser'&&mark?.checkVisibility()&&!mark.disabled&&typeof mark.onclick==='function';
+   });
+   const viewport=await read(shell,()=>innerWidth);
+   const match=ready&&Math.abs(shell.getZoomFactor()-zoom)<.001&&Math.abs(viewport*zoom-width)<2&&viewport>=360&&viewport<510;
+   const stable=match&&previous===viewport;previous=match?viewport:null;
+   return stable&&viewport;
+  },10000);
   await openProgramIcon(icon,false);await waitFor('narrow browser has a status readout',status);
   const hit=await openAddress();assert(hit.width>80&&hit.hit&&hit.inside);
   const separate=await read(standalone.webContents,topbar),panel=await read(shell,material);
@@ -192,13 +216,29 @@ module.exports=async function({home,extensions,moduleRuntime,browser,folder,repo
   throw error;
  }
  assert.ok(![17932,17935,17936].includes(Number(new URL(link.getURL()).port)));
- const canvas=async mode=>{
-  let png,attempts=0,last='',samples=0;
+ const canvas=async(mode,transitionMs=0)=>{
+  let png,attempts=0,last='',samples=0,failedImage;
+  // Keep a bounded, content-free trace. A timeout alone cannot distinguish a
+  // pending layout from a stable view whose bitmap still has no station ink.
+  const start=performance.now(),elapsed=()=>Math.round(performance.now()-start);
+  const trace={transitionMs,stages:{},last:null};
+  (report.linkPaint??={})[mode]=trace;
+  function sample(stage,detail){
+   const ms=elapsed();
+   const stat=trace.stages[stage]??={count:0,firstMs:ms};
+   stat.count++;stat.lastMs=ms;
+   trace.last={stage,ms,...detail};
+  }
   const info=await waitFor('Link '+mode+' painted seats',async()=>{
+   const before=elapsed();
    const frame=await read(link,()=>{
     const seats=[...document.querySelectorAll('.seat[data-program]')],surface=document.querySelector('#surface');
-    if(!document.querySelector('#canvas')?.dataset.runtimeId||!seats.length||!surface?.hasAttribute('data-ready')||
-       surface.dataset.view!=='stations'||surface.matches('[data-arranging],[data-moving]'))return null;
+    const pending=stage=>({stage,count:seats.length,hidden:document.hidden,w:innerWidth,h:innerHeight});
+    if(!document.querySelector('#canvas')?.dataset.runtimeId)return pending('runtime');
+    if(!seats.length||!surface?.hasAttribute('data-ready'))return pending('mount');
+    if(surface.dataset.view!=='stations')return pending('view');
+    if(surface.hasAttribute('data-arranging'))return pending('arranging');
+    if(surface.hasAttribute('data-moving'))return pending('moving');
     const rects=[];
     for(const seat of seats){
      const {left,top,right,bottom}=seat.getBoundingClientRect(),style=getComputedStyle(seat);
@@ -206,21 +246,35 @@ module.exports=async function({home,extensions,moduleRuntime,browser,folder,repo
         left<0||top<0||right>innerWidth||bottom>innerHeight)continue;
      rects.push([left,top,right,bottom].map(Math.round));
     }
-    if(rects.length<Math.min(2,seats.length))return null;
+    if(rects.length<Math.min(2,seats.length))return {...pending('clipped'),visible:rects.length};
     const descriptions=[...document.querySelectorAll('.paper-quick [data-wall]')].map(b=>b.getAttribute('aria-description'));
     return {count:seats.length,ready:document.documentElement.dataset.linkReady,public:!!document.querySelector('#world>#growth-office'),descriptions,rects,w:innerWidth,h:innerHeight};
    });
    samples++;
-   if(!frame){last='';return null;}
+   const timing={domMs:elapsed()-before};
+   if(frame.stage){last='';sample(frame.stage,{...frame,...timing});return null;}
+   const visible={...timing,w:frame.w,h:frame.h,count:frame.count,visible:frame.rects.length};
    const key=JSON.stringify([frame.w,frame.h,frame.rects]);
-   if(key!==last){last=key;return null;}
+   if(key!==last){last=key;sample('geometry',visible);return null;}
+   const captureStart=elapsed();
    const image=await link.capturePage(undefined,{stayAwake:true});attempts++;
-   if(image.isEmpty())return null;
+   const capture={...visible,captureMs:elapsed()-captureStart};
+   if(image.isEmpty()){sample('empty',capture);return null;}
    const painted=paintedSeats(image,frame);
-   if(painted<Math.min(2,frame.count))return null;
+   if(painted<Math.min(2,frame.count)){failedImage=image;sample('unpainted',{...capture,painted});return null;}
+   sample('painted',{...capture,painted});
    png=image.toPNG();
    return {...frame,painted,samples,attempts};
-  },12000);
+  },12000).catch(error=>{
+   trace.elapsedMs=elapsed();trace.samples=samples;trace.attempts=attempts;
+   try{
+    const state=moduleRuntime.state().modules.link;
+    trace.host={visible:state?.visible,detached:state?.detached,sameContents:extensions.contents('link')===link,destroyed:link.isDestroyed()};
+    if(failedImage)fs.writeFileSync(path.join(folder,'link-'+mode+'-last-unpainted.png'),failedImage.toPNG());
+   }catch{trace.diagnosticsIncomplete=true;}
+   throw error;
+  });
+  trace.elapsedMs=elapsed();
   record('Link '+mode,info);
   assert.equal(info.ready,'true');assert.ok(info.public);
   fs.writeFileSync(path.join(folder,'link-'+mode+'.png'),png);
@@ -233,6 +287,8 @@ module.exports=async function({home,extensions,moduleRuntime,browser,folder,repo
  const second=await canvas('detached');
  assert.equal(first.count,second.count);assert.equal(extensions.contents('link'),link);
  assert.ok(first.descriptions.some(t=>t.includes('21%'))&&second.descriptions.some(t=>t.includes('36%')));
+ const dockStart=performance.now();
  await moduleRuntime.action({module:'link',action:'dock'});
- await canvas('returned');assert.equal(extensions.contents('link'),link);
+ const returned=await canvas('returned',Math.round(performance.now()-dockStart));
+ assert.equal(first.count,returned.count);assert.equal(extensions.contents('link'),link);
 };

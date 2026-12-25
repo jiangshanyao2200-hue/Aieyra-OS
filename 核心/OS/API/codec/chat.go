@@ -105,10 +105,13 @@ func ChatIdentity(m *Message) error {
 func ReadChatTools(reader io.Reader, send func(Event) error) error {
 	m := Message{Role: RoleAssistant}
 	calls := map[int]*ToolCall{}
+	callNameBuilders := map[int]*strings.Builder{}
+	callArgBuilders := map[int]*strings.Builder{}
 	// 网关写的 index → 实际位置。Gemini 的并行调用可能都写 0、或不写 index。
 	slots := map[int]int{}
 	var content, reasoning strings.Builder
 	details := map[int]map[string]any{}
+	detailBuilders := map[int]map[string]*strings.Builder{}
 	scanner := bufio.NewScanner(reader)
 	scanner.Buffer(make([]byte, 4096), 4<<20)
 	var data []string
@@ -232,15 +235,47 @@ func ReadChatTools(reader io.Reader, send func(Event) error) error {
 				}
 				for k, v := range detail {
 					if k == "text" || k == "data" || k == "summary" {
-						old[k] = StringValue(old[k]) + StringValue(v)
-						if len(StringValue(old[k])) > 4<<20 {
+						bm := detailBuilders[index]
+						if bm == nil {
+							bm = map[string]*strings.Builder{}
+							detailBuilders[index] = bm
+						}
+						b := bm[k]
+						if b == nil {
+							b = &strings.Builder{}
+							if prev := StringValue(old[k]); prev != "" {
+								b.WriteString(prev)
+							}
+							bm[k] = b
+						}
+						b.WriteString(StringValue(v))
+						if b.Len() > 4<<20 {
 							return fmt.Errorf("推理块过长")
 						}
 					} else {
-						if previous, ok := old[k]; ok && fmt.Sprint(previous) != fmt.Sprint(v) {
-							return fmt.Errorf("推理块身份发生变化")
+						isEmpty := v == nil
+						if !isEmpty {
+							if s, ok := v.(string); ok && s == "" {
+								isEmpty = true
+							}
 						}
-						old[k] = v
+						if previous, ok := old[k]; ok {
+							prevEmpty := previous == nil
+							if !prevEmpty {
+								if s, ok := previous.(string); ok && s == "" {
+									prevEmpty = true
+								}
+							}
+							if isEmpty {
+								continue
+							}
+							if !prevEmpty && fmt.Sprint(previous) != fmt.Sprint(v) {
+								return fmt.Errorf("推理块身份发生变化")
+							}
+						}
+						if !isEmpty || old[k] == nil {
+							old[k] = v
+						}
 					}
 				}
 			}
@@ -275,7 +310,15 @@ func ReadChatTools(reader io.Reader, send func(Event) error) error {
 					call = calls[i]
 				}
 				// 同一个位置来了新身份，或上一个调用已经完整又来了新名字，就是下一个并行调用。
-				if call == nil || delta.ID != "" && call.ID != "" && call.ID != delta.ID || delta.ID == "" && delta.Function.Name != "" && call.Function.Name != "" && json.Valid([]byte(call.Function.Arguments)) {
+				splitUnnamed := false
+				if call != nil && delta.ID == "" && delta.Function.Name != "" {
+					if nb := callNameBuilders[i]; nb != nil && nb.Len() > 0 {
+						if ab := callArgBuilders[i]; ab != nil && json.Valid([]byte(ab.String())) {
+							splitUnnamed = true
+						}
+					}
+				}
+				if call == nil || delta.ID != "" && call.ID != "" && call.ID != delta.ID || splitUnnamed {
 					i = len(calls)
 					if i >= 32 {
 						return fmt.Errorf("工具调用过多")
@@ -286,13 +329,27 @@ func ReadChatTools(reader io.Reader, send func(Event) error) error {
 				if delta.ID != "" {
 					call.ID = delta.ID
 				}
-				if len(delta.ExtraContent) > 0 {
-					call.ExtraContent = delta.ExtraContent
+				if raw := strings.TrimSpace(string(delta.ExtraContent)); raw != "" && raw != "null" {
+					call.ExtraContent = append(json.RawMessage(nil), delta.ExtraContent...)
 				}
-				call.Function.Name += delta.Function.Name
-				call.Function.Arguments += delta.Function.Arguments
-				if len(call.Function.Arguments) > 2<<20 {
-					return fmt.Errorf("工具参数过长")
+				if delta.Function.Name != "" {
+					nb := callNameBuilders[i]
+					if nb == nil {
+						nb = &strings.Builder{}
+						callNameBuilders[i] = nb
+					}
+					nb.WriteString(delta.Function.Name)
+				}
+				if delta.Function.Arguments != "" {
+					ab := callArgBuilders[i]
+					if ab == nil {
+						ab = &strings.Builder{}
+						callArgBuilders[i] = ab
+					}
+					ab.WriteString(delta.Function.Arguments)
+					if ab.Len() > 2<<20 {
+						return fmt.Errorf("工具参数过长")
+					}
 				}
 				if err := send(Event{Kind: EventToolPreparing}); err != nil {
 					return err
@@ -368,11 +425,22 @@ func ReadChatTools(reader io.Reader, send func(Event) error) error {
 		return fmt.Errorf("模型生成的工具调用格式不对（%s），工具未执行：%w", m.FinishReason, io.ErrUnexpectedEOF)
 	}
 	for i := 0; i < len(calls); i++ {
+		if nb := callNameBuilders[i]; nb != nil {
+			calls[i].Function.Name = nb.String()
+		}
+		if ab := callArgBuilders[i]; ab != nil {
+			calls[i].Function.Arguments = ab.String()
+		}
 		m.ToolCalls = append(m.ToolCalls, *calls[i])
 	}
 	m.Content = content.String()
 	m.ReasoningContent = reasoning.String()
 	if len(details) > 0 {
+		for index, bm := range detailBuilders {
+			for k, b := range bm {
+				details[index][k] = b.String()
+			}
+		}
 		keys := make([]int, 0, len(details))
 		for index := range details {
 			keys = append(keys, index)

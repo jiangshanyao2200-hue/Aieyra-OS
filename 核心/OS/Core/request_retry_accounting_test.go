@@ -459,3 +459,80 @@ func TestModelWorkerDelayedRetryFramesDoNotReassignUsage(t *testing.T) {
 		})
 	}
 }
+
+func TestZeroOutputRetryDoesNotBillPhantomTokensOrExhaustBudget(t *testing.T) {
+	var calls atomic.Int32
+	m, _, s, job := retryAccountingFixture(t, false, func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":{"message":"upstream busy"}}`))
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		chunk := map[string]any{
+			"id":      "attempt-2",
+			"choices": []any{map[string]any{"index": 0, "delta": map[string]any{"content": "recovered-after-503"}, "finish_reason": "stop"}},
+			"usage":   map[string]any{"prompt_tokens": 1000, "completion_tokens": 50},
+		}
+		fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", rawJSON(chunk))
+	})
+	// Large message (~4000 estimated tokens) with budget cap 2500: a phantom input estimate on attempt 1's
+	// zero-output 503 would immediately exhaust the budget before attempt 2 can even run.
+	job.record.Spec.MaxTokens = 2500
+	largePrompt := strings.Repeat("context-block ", 1200)
+	ctx, cancel := context.WithTimeout(WithProviderSession(context.Background(), m.owner), 15*time.Second)
+	defer cancel()
+	answer, _, err := m.agentRequest(ctx, job, s, []Message{{Role: RoleUser, Content: largePrompt}}, []ToolDefinition{PlanToolDefinition()}, "model")
+	if err != nil {
+		t.Fatalf("expected retry to recover after zero-output 503 without phantom budget exhaustion, got err=%v (calls=%d accounted=%d usage=%+v)", err, calls.Load(), job.record.AccountedTokens, job.record.Usage)
+	}
+	if answer.Content != "recovered-after-503" || calls.Load() != 2 {
+		t.Fatalf("unexpected recovery result: content=%q calls=%d", answer.Content, calls.Load())
+	}
+	if len(job.record.Usage) != 2 {
+		t.Fatalf("expected 2 usage entries, got %+v", job.record.Usage)
+	}
+	if job.record.Usage[0].Input != 0 || job.record.Usage[0].Output != 0 || !job.record.Usage[0].Estimated {
+		t.Fatalf("zero-output 503 attempt billed phantom tokens: %+v", job.record.Usage[0])
+	}
+	if job.record.AccountedTokens != 1050 {
+		t.Fatalf("expected AccountedTokens=1050 from attempt 2 only, got %d", job.record.AccountedTokens)
+	}
+	ledger := readRetryAccountingLedger(t, m, job)
+	if len(ledger) != 2 || ledger[0].Input != 0 || ledger[0].Output != 0 {
+		t.Fatalf("usage.jsonl recorded phantom tokens on zero-output retry: %+v", ledger)
+	}
+}
+
+func TestPartialStreamRetryEstimatesOutputTokensInsteadOfRawBytes(t *testing.T) {
+	var calls atomic.Int32
+	partialBody := strings.Repeat("abcdef", 150) // 900 ASCII bytes
+	m, _, s, job := retryAccountingFixture(t, false, func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			w.Header().Set("Content-Type", "text/event-stream")
+			chunk := map[string]any{"id": "partial-1", "choices": []any{map[string]any{"index": 0, "delta": map[string]any{"content": partialBody}}}}
+			fmt.Fprintf(w, "data: %s\n\n", rawJSON(chunk))
+			return // EOF without [DONE] -> partial stream retry with unknown usage
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		chunk := map[string]any{
+			"id":      "attempt-2",
+			"choices": []any{map[string]any{"index": 0, "delta": map[string]any{"content": "ok"}, "finish_reason": "stop"}},
+			"usage":   map[string]any{"prompt_tokens": 100, "completion_tokens": 5},
+		}
+		fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", rawJSON(chunk))
+	})
+	ctx, cancel := context.WithTimeout(WithProviderSession(context.Background(), m.owner), 15*time.Second)
+	defer cancel()
+	answer, _, err := m.agentRequest(ctx, job, s, []Message{{Role: RoleUser, Content: "partial retry"}}, []ToolDefinition{PlanToolDefinition()}, "model")
+	if err != nil || answer.Content != "ok" || len(job.record.Usage) != 2 {
+		t.Fatalf("unexpected partial retry outcome: answer=%+v usage=%+v err=%v", answer, job.record.Usage, err)
+	}
+	u0 := job.record.Usage[0]
+	if !u0.Estimated || u0.Input <= 0 {
+		t.Fatalf("partial stream attempt must still account conservative input estimate: %+v", u0)
+	}
+	if u0.Output <= 0 || u0.Output >= len(partialBody) {
+		t.Fatalf("partial stream output should be token-estimated (< %d raw bytes), got %d", len(partialBody), u0.Output)
+	}
+}

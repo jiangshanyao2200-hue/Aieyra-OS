@@ -139,19 +139,26 @@ export function setupPairDetail(surface,note,reduced,{points,camera,portrait}){
    if(commit){if(value)sizes.set(id,value);else sizes.delete(id);}
    size(cancelled?sizes.get(id):value);measure();
   }});
- const observer=new ResizeObserver(measure);
+ let measureFrame=0;
+ const cancelMeasure=()=>{if(measureFrame){cancelAnimationFrame(measureFrame);measureFrame=0;}};
+ const scheduleMeasure=()=>{
+  if(typeof requestAnimationFrame!=='function'){measure();return;}
+  if(!measureFrame)measureFrame=requestAnimationFrame(()=>{measureFrame=0;measure();});
+ };
+ const observer=new ResizeObserver(scheduleMeasure);
  const engine=createSpatialDomain({reduced,nodes:()=>[pane],mount(){
     pane.hidden=false;render();size(sizes.get(sizeKey()));
   },
   state(phase){
    surface.dataset.pairPhase=phase;pane.inert=phase==='collapsing'||phase==='collapsed';
    if(phase==='collapsing'){
-    observer.disconnect();resize.cancel();
+    cancelMeasure();observer.disconnect();resize.cancel();
    }else if(phase==='expanding'){
     observer.observe(pane);observer.observe(surface);measure();
    }
   },
   release(){
+   cancelMeasure();
    anchor?.publicDetail?.release();
    pane.hidden=true;content.replaceChildren();key='';note.hide();
    anchor?.setAttribute('aria-expanded','false');anchor?.removeAttribute('aria-controls');anchor=null;

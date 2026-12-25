@@ -86,3 +86,184 @@ test('write shows exact JSON and uses one-shot confirmation even for concurrent 
  const t=harness('submit',1,true),ack=await t.call();assert(!ack.ok);assert(ack.receipt);assert(!JSON.stringify(ack).includes('only-once'));
  await t.call();assert.equal(t.sent.length,1);
 });
+
+test('operations panel inspect and board re-renders never stack resize grips or leak active grips',async()=>{
+ const fs=require('node:fs'),path=require('node:path');
+ const src=fs.readFileSync(path.join(__dirname,'../../../Program/operations/operations.mjs'),'utf8');
+ assert.match(src,/clearInspectGrip\(\)/,'inspect/render/close clean up the panel resize grip');
+ assert.match(src,/clearBoardGrips\(\)/,'board re-renders and close destroy prior card/tile grips');
+ // Verify attachPanelResize actually removes its grip button on destroy and never stacks when replaced.
+ const {attachPanelResize}=await import('../../../../../中枢/UI/spatial-domain.mjs');
+ const children=[];
+ const doc={
+  addEventListener(){},removeEventListener(){},
+  createElement(tag){
+   const el={tagName:tag.toUpperCase(),className:'',dataset:{},title:'',hidden:false,style:{},
+    setAttribute(){},hasAttribute:()=>false,remove(){const i=children.indexOf(el);if(i>=0)children.splice(i,1);}};
+   return el;
+  }
+ };
+ const win={cancelAnimationFrame(){},requestAnimationFrame:()=>1,addEventListener(){},removeEventListener(){},AbortController};
+ doc.defaultView=win;
+ const panel={ownerDocument:doc,offsetWidth:320,offsetHeight:200,dataset:{},style:{},removeAttribute(){},append(...items){children.push(...items);}};
+ let active=null;
+ for(let i=0;i<5;i++){
+  active?.destroy();
+  active=attachPanelResize(panel,{apply(){},label:'调整渠道详情大小'});
+ }
+ assert.equal(children.length,1,'replacing panel inspect grip must keep at most one .canvas-resize button');
+ active.destroy();
+ assert.equal(children.length,0,'closing panel removes its resize grip button');
+});
+
+function makeEditorMockUI(){
+ const mk=tag=>{
+  const attrs=new Map();
+  return {
+   tagName:tag.toUpperCase(),className:'',hidden:false,disabled:false,textContent:'',value:'',name:'',
+   style:{},dataset:{},children:[],isConnected:true,
+   get lastChild(){return this.children[this.children.length-1];},
+   setAttribute(k,v){attrs.set(k,String(v));},
+   getAttribute(k){return attrs.get(k);},
+   append(...nodes){for(const n of nodes){if(n){n.parentElement=this;this.children.push(n);}}},
+   replaceChildren(...nodes){this.children=[];this.append(...nodes);},
+   focus(){},remove(){},addEventListener(){},querySelectorAll(){return [];},closest(){return null;}
+  };
+ };
+ const doc={activeElement:null,createElement:mk};
+ const el=(tag,cls='',text='')=>{const n=mk(tag);if(cls)n.className=cls;if(text)n.textContent=text;return n;};
+ const btn=(label,onClick,cls='')=>{const b=el('button',cls,label);b.onclick=onClick;return b;};
+ const ctrl=(label,_icon,onClick)=>btn(label,onClick);
+ const icon=()=>el('span');
+ const find=(node,pred)=>{
+  if(!node)return null;
+  if(pred(node))return node;
+  for(const c of node.children||[]){const hit=find(c,pred);if(hit)return hit;}
+  return null;
+ };
+ return {doc,el,btn,ctrl,icon,find};
+}
+
+test('editor.hide clears panel resize dimensions and spatialCard marker after channel inspection',async()=>{
+ const {createEditor}=await import('../../../Program/operations/editor.mjs');
+ const ui=makeEditorMockUI(),panel=ui.el('aside','ops-inspector'),viewport=ui.el('div','ops-viewport');
+ let closed=0;
+ const ed=createEditor(ui,{
+  panel,viewport,api:{},save:async()=>({projects:[]}),board:()=>({revision:1,projects:[]}),
+  view:()=>ui.el('div'),context:()=>({snapshot:{at:Date.now(),maxBonus:0,quoted:Date.now()}}),
+  focus(){},close(){closed++;},copy:async()=>{},say(){},reload:async()=>true,directory:()=>'',currentRevision:async()=>true
+ });
+ panel.dataset.spatialCard='';
+ panel.style.width='520px';
+ panel.style.height='380px';
+ ed.inspect({name:'ch1',kind:'text',cost:1,rate:1,base:1,credits:0,cache:0,input:0,output:0,failures:0,missing:[],drift:[]});
+ ed.hide();
+ assert.equal(panel.hidden,true);
+ assert.equal(panel.style.width,'');
+ assert.equal(panel.style.height,'');
+ assert.equal(Object.hasOwn(panel.dataset,'spatialCard'),false);
+ assert.equal(closed,1);
+ // Subsequent panel (e.g. project settings) inherits clean sizing.
+ ed.projects();
+ assert.equal(panel.hidden,false);
+ assert.equal(panel.style.width,'');
+ assert.equal(panel.style.height,'');
+ assert.equal(Object.hasOwn(panel.dataset,'spatialCard'),false);
+});
+
+test('module-editor.approve guards out-of-bounds pending rows and missing feed while keeping reject working',async()=>{
+ const {createEditor}=await import('../../../Program/operations/editor.mjs');
+ const ui=makeEditorMockUI(),panel=ui.el('aside','ops-inspector'),viewport=ui.el('div','ops-viewport');
+ const saved=[];
+ const ed=createEditor(ui,{
+  panel,viewport,api:{},
+  save:async(req,rev)=>{saved.push({req,rev});return {projects:[]};},
+  board:()=>({revision:4,projects:[]}),view:()=>ui.el('div'),context:()=>({}),
+  focus(){},close(){},copy:async()=>{},say(){},reload:async()=>true,directory:()=>'',currentRevision:async()=>true
+ });
+ const p={id:'p1',name:'一店',widgets:[]};
+ const oobWidget={
+  id:'w1',title:'库存',kind:'module',pending:{id:'send',row:5},
+  module:{columns:['商品','库存'],rows:[['A','1']],actions:[{id:'send',label:'提交此行',op:'submit'}],feed:{name:'ERP',keys:['sku','qty'],read:'/r',write:'/w'}}
+ };
+ assert.doesNotThrow(()=>ed.approve(p,oobWidget));
+ assert.equal(ui.find(panel,n=>n.tagName==='BUTTON'&&n.textContent==='继续核对'),null,'missing row must not offer submit confirmation');
+ const rejectBtn=ui.find(panel,n=>n.tagName==='BUTTON'&&n.textContent==='拒绝请求');
+ assert.ok(rejectBtn,'reject button stays rendered when row is out of bounds');
+ await rejectBtn.onclick();
+ assert.equal(saved.length,1);
+ assert.deepEqual(saved[0],{req:{action:'resolve_action',project_id:'p1',widget_id:'w1',action_id:'send'},rev:4});
+
+ // Also verify missing feed does not crash and keeps reject button.
+ const noFeedWidget={
+  id:'w2',title:'无映射',kind:'module',pending:{id:'pull',row:0},
+  module:{columns:['商品'],rows:[],actions:[{id:'pull',label:'读取平台',op:'refresh'}]}
+ };
+ assert.doesNotThrow(()=>ed.approve(p,noFeedWidget));
+ assert.ok(ui.find(panel,n=>n.tagName==='BUTTON'&&n.textContent==='拒绝请求'));
+});
+
+test('module-editor.approve opens receipt only if panel stayed uninterrupted, never after hide or panel switch',async()=>{
+ const {createEditor}=await import('../../../Program/operations/editor.mjs');
+ const p={id:'p1',name:'一店',widgets:[]};
+ const makeWidget=()=>({
+  id:'w1',title:'库存',kind:'module',pending:{id:'send',row:0},
+  module:{columns:['商品','库存'],rows:[['A','1']],actions:[{id:'send',label:'提交此行',op:'submit'}],feed:{name:'ERP',keys:['sku','qty'],read:'/r',write:'/w'}}
+ });
+
+ // Case 1: User closes panel while exchange is in-flight -> must stay hidden and report via say()
+ {
+  const ui=makeEditorMockUI(),panel=ui.el('aside','ops-inspector'),viewport=ui.el('div','ops-viewport');
+  let resolveReq;const said=[];
+  const ed=createEditor(ui,{
+   panel,viewport,api:{operationsSnapshot:()=>new Promise(r=>{resolveReq=r;})},
+   save:async()=>({projects:[]}),board:()=>({revision:2,projects:[]}),view:()=>ui.el('div'),context:()=>({}),
+   focus(){},close(){},copy:async()=>{},say:m=>said.push(m),reload:async()=>true,directory:()=>'',currentRevision:async()=>true
+  });
+  ed.approve(p,makeWidget());
+  const pending=ui.find(panel,n=>n.tagName==='BUTTON'&&n.textContent==='继续核对').onclick();
+  ed.hide();
+  resolveReq({ok:true,receipt:'RCPT-99',message:'已提交'});
+  await pending;
+  assert.equal(panel.hidden,true,'closed panel must not reopen for late receipt');
+  assert.equal(said.length,1);
+  assert.match(said[0],/RCPT-99/);
+ }
+
+ // Case 2: User opens another panel during await reload() -> must not clobber the new panel
+ {
+  const ui=makeEditorMockUI(),panel=ui.el('aside','ops-inspector'),viewport=ui.el('div','ops-viewport');
+  let resolveReload;const said=[];
+  const ed=createEditor(ui,{
+   panel,viewport,api:{operationsSnapshot:async()=>({ok:true,receipt:'RCPT-100',message:'已提交'})},
+   save:async()=>({projects:[]}),board:()=>({revision:2,projects:[]}),view:()=>ui.el('div'),context:()=>({}),
+   focus(){},close(){},copy:async()=>{},say:m=>said.push(m),
+   reload:()=>new Promise(r=>{resolveReload=r;}),directory:()=>'',currentRevision:async()=>true
+  });
+  ed.approve(p,makeWidget());
+  const pending=ui.find(panel,n=>n.tagName==='BUTTON'&&n.textContent==='继续核对').onclick();
+  await new Promise(r=>setImmediate(r));
+  ed.projects();
+  resolveReload(true);
+  await pending;
+  assert.equal(panel.hidden,false);
+  assert.equal(panel.getAttribute('aria-label'),'运营项目','new panel must not be overwritten by late receipt');
+  assert.match(said[0]||'',/RCPT-100/);
+ }
+
+ // Case 3 (counterexample / happy path): User keeps panel uninterrupted -> receipt dialog opens normally
+ {
+  const ui=makeEditorMockUI(),panel=ui.el('aside','ops-inspector'),viewport=ui.el('div','ops-viewport');
+  const said=[];
+  const ed=createEditor(ui,{
+   panel,viewport,api:{operationsSnapshot:async()=>({ok:true,receipt:'RCPT-101',message:'已提交'})},
+   save:async()=>({projects:[]}),board:()=>({revision:2,projects:[]}),view:()=>ui.el('div'),context:()=>({}),
+   focus(){},close(){},copy:async()=>{},say:m=>said.push(m),reload:async()=>true,directory:()=>'',currentRevision:async()=>true
+  });
+  ed.approve(p,makeWidget());
+  await ui.find(panel,n=>n.tagName==='BUTTON'&&n.textContent==='继续核对').onclick();
+  assert.equal(panel.hidden,false,'uninterrupted submit should still show receipt panel');
+  assert.equal(panel.getAttribute('aria-label'),'提交回执');
+  assert.equal(said.length,0);
+ }
+});

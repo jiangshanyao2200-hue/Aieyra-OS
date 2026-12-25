@@ -204,29 +204,32 @@ function enhance(select) {
   }else doc.body.append(list);
   const dismissClipped = () => close(list.contains(doc.activeElement) && button.checkVisibility({visibilityProperty:true}) && !doc.hidden && doc.body.dataset.visible !== 'false');
   const position = () => {
-   const vw = win.innerWidth, vh = win.innerHeight;
+   const vp = win.visualViewport;
+   const vLeft = vp?.offsetLeft || 0, vTop = vp?.offsetTop || 0;
+   const vw = vp?.width || win.innerWidth, vh = vp?.height || win.innerHeight;
    const r = button.getBoundingClientRect();
-   if (!button.isConnected || !button.getClientRects().length || r.right <= 0 || r.left >= vw || r.bottom <= 0 || r.top >= vh) { dismissClipped(); return; }
-   const margin=10, cap=catalog?440:searchable?380:320;
+   if (vw < 80 || vh < 60 || !button.isConnected || !button.getClientRects().length || r.right <= vLeft || r.left >= vLeft + vw || r.bottom <= vTop || r.top >= vTop + vh) { dismissClipped(); return; }
+   const margin=Math.min(10,Math.max(2,vw/16),Math.max(2,vh/12)), cap=catalog?440:searchable?380:320;
    const natural=catalog?cap:Math.min(cap,Math.max(72,list.scrollHeight+12));
    const measure=side=>{
     const width=Math.max(0,Math.min(vw-margin*2,Math.max(r.width,catalog?(side?920:620):rich?300:180)));
-    const left=Math.max(margin,Math.min(r.left,vw-width-margin)),bottom=menuViewportBottom(doc,left,width)-margin;
-    const upEdge=Math.min(r.top-6,bottom),above=Math.max(0,upEdge-margin),below=Math.max(0,bottom-r.bottom-6);
+    const left=Math.max(vLeft+margin,Math.min(r.left,vLeft+vw-width-margin)),bottom=Math.min(vTop+vh,menuViewportBottom(doc,left,width))-margin;
+    const minTop=vTop+margin;
+    const upEdge=Math.min(r.top-6,bottom),above=Math.max(0,upEdge-minTop),below=Math.max(0,bottom-r.bottom-6);
     const needed=Math.min(180,natural);
     const overlay=Math.max(below,above)<needed,up=!overlay&&below<Math.min(catalog?420:320,natural)&&above>below;
-    return {width,left,bottom,overlay,up,upEdge,room:Math.max(0,overlay?bottom-margin:up?above:below)};
+    return {width,left,minTop,bottom,overlay,up,upEdge,room:Math.max(0,overlay?bottom-minTop:up?above:below)};
    };
    let sidecar=catalog&&vw>=1000,layout=measure(sidecar);
    if(sidecar&&layout.room<240){sidecar=false;layout=measure(false);}
-   const {width,left,bottom,overlay,up,upEdge,room}=layout;
+   const {width,left,minTop,bottom,overlay,up,upEdge,room}=layout;
    const limit=Math.max(0,Math.min(cap,room));
    list.dataset.detail = sidecar ? 'side' : 'dock';
    Object.assign(list.style, { left: left + 'px', width: width + 'px', maxHeight: limit + 'px' });
    if (catalog) list.style.height = limit + 'px';
-   const actualH = list.offsetHeight;
-   const rawTop = overlay ? margin : up ? upEdge - actualH : r.bottom + 6;
-   list.style.top = Math.max(margin, Math.min(rawTop, Math.max(margin, bottom - actualH))) + 'px'; list.dataset.side = up ? 'up' : 'down';
+   const actualH = Math.min(list.offsetHeight, limit || list.offsetHeight);
+   const rawTop = overlay ? minTop : up ? upEdge - actualH : r.bottom + 6;
+   list.style.top = Math.max(minTop, Math.min(rawTop, Math.max(minTop, bottom - actualH))) + 'px'; list.dataset.side = up ? 'up' : 'down';
   };
   let frame=0;
   const schedule=()=>{if(!frame)frame=win.requestAnimationFrame(()=>{frame=0;if(open?.list===list)position();});};
@@ -241,10 +244,14 @@ function enhance(select) {
   doc.addEventListener('scroll',onScroll,{capture:true,passive:true});
   doc.addEventListener('workspace-menu-clearance',schedule);
   win.addEventListener('resize',schedule);
+  win.visualViewport?.addEventListener('resize',schedule);
+  win.visualViewport?.addEventListener('scroll',schedule);
   const stopTracking=()=>{
    fields.disconnect();intersection.disconnect();size.disconnect();win.cancelAnimationFrame(frame);
    doc.removeEventListener('workspace-menu-clearance',schedule);
    doc.removeEventListener('scroll',onScroll,true);win.removeEventListener('resize',schedule);
+   win.visualViewport?.removeEventListener('resize',schedule);
+   win.visualViewport?.removeEventListener('scroll',schedule);
   };
   open = { list, body, button, select, choose, activate, stopTracking, visible: () => nodes.filter(n => !n.hidden && n.getAttribute('aria-disabled') !== 'true'), current: () => active };
   position();

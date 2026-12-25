@@ -76,4 +76,5 @@ body button.canvas-resize[data-axis=x]::after{background:currentColor;top:38%;he
   outline-offset:3px;
 }
 @media(forced-colors:active){[data-canvas-focus]{outline-color:Highlight}}
+body.reduce-motion [data-spatial-card]{transition:none!important;animation:none!important}
 @media(prefers-reduced-motion:reduce){[data-spatial-card]{transition:none!important;animation:none!important}}

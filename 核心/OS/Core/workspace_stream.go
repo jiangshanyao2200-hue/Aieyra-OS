@@ -68,7 +68,7 @@ func (w *Workspace) streamLocked(role string, event Event) {
 		case EventDelta:
 			v.StreamBodyParts, changed = correctWorkspacePart(v.StreamBodyParts, event)
 			if changed {
-				text := utf8Prefix(workspacePartsText(v.StreamBodyParts), workspaceStreamTextLimit)
+				text := workspacePartsPrefix(v.StreamBodyParts, workspaceStreamTextLimit)
 				if text != v.Text {
 					v.BodyUpdatedAt = time.Now().UnixMilli()
 				}
@@ -77,7 +77,7 @@ func (w *Workspace) streamLocked(role string, event Event) {
 		case EventReasoning:
 			v.StreamThoughtParts, changed = correctWorkspacePart(v.StreamThoughtParts, event)
 			if changed && !v.HideThought {
-				v.Thought = workspaceThoughtTail(workspacePartsText(v.StreamThoughtParts))
+				v.Thought = workspacePartsThoughtTail(v.StreamThoughtParts)
 				v.ThoughtKind = event.ReasoningKind
 			}
 		}
@@ -108,12 +108,15 @@ func (w *Workspace) streamLocked(role string, event Event) {
 				if v.Phase == "waiting" || v.Phase == "thinking" || v.Phase == "" {
 					v.Phase = "body"
 				}
-				v.StreamBodyParts = appendWorkspacePart(v.StreamBodyParts, event)
-				text := utf8Prefix(workspacePartsText(v.StreamBodyParts), workspaceStreamTextLimit)
-				if text != v.Text {
-					v.BodyUpdatedAt = now
+				var changed bool
+				v.StreamBodyParts, changed = appendWorkspaceBodyPart(v.StreamBodyParts, event)
+				if changed {
+					text := workspacePartsPrefix(v.StreamBodyParts, workspaceStreamTextLimit)
+					if text != v.Text {
+						v.BodyUpdatedAt = now
+					}
+					v.Text = text
 				}
-				v.Text = text
 				v.Revision++
 				w.live[role] = v
 			}
@@ -174,12 +177,12 @@ func (w *Workspace) streamLocked(role string, event Event) {
 		if !v.HideThought {
 			// Keep a bounded reading window, including chunks that arrived before
 			// the UI's first snapshot. Animation never blocks the stream or tools.
-			text := v.Thought + event.Text
 			if event.ContentIndex != nil && event.OutputIndex != nil {
-				v.StreamThoughtParts = appendWorkspacePart(v.StreamThoughtParts, event)
-				text = workspacePartsText(v.StreamThoughtParts)
+				v.StreamThoughtParts = appendWorkspaceThoughtPart(v.StreamThoughtParts, event)
+				v.Thought = workspacePartsThoughtTail(v.StreamThoughtParts)
+			} else {
+				v.Thought = workspaceThoughtTail(v.Thought + event.Text)
 			}
-			v.Thought = workspaceThoughtTail(text)
 		}
 	case EventDelta:
 		finishWorkspaceReasoning(&v, now)
@@ -195,10 +198,19 @@ func (w *Workspace) streamLocked(role string, event Event) {
 			v.NewBody = false
 		}
 		v.Phase = "body"
-		text := utf8Prefix(v.Text+event.Text, workspaceStreamTextLimit)
+		var text string
 		if event.ContentIndex != nil && event.OutputIndex != nil {
-			v.StreamBodyParts = appendWorkspacePart(v.StreamBodyParts, event)
-			text = utf8Prefix(workspacePartsText(v.StreamBodyParts), workspaceStreamTextLimit)
+			var changed bool
+			v.StreamBodyParts, changed = appendWorkspaceBodyPart(v.StreamBodyParts, event)
+			if changed {
+				text = workspacePartsPrefix(v.StreamBodyParts, workspaceStreamTextLimit)
+			} else {
+				text = v.Text
+			}
+		} else if len(v.Text) >= workspaceStreamTextLimit {
+			text = v.Text
+		} else {
+			text = utf8Prefix(v.Text+event.Text, workspaceStreamTextLimit)
 		}
 		if text != v.Text {
 			v.BodyUpdatedAt = now
@@ -311,19 +323,111 @@ func (w *Workspace) compactionStart(role string) {
 // Retired team records never block Matrix delivery.
 func (w *Workspace) finishBoundary(role string) string { return "" }
 
-func appendWorkspacePart(parts []protocol.WorkspaceStreamPart, event Event) []protocol.WorkspaceStreamPart {
-	rows := append([]protocol.WorkspaceStreamPart(nil), parts...)
-	for i := range rows {
-		if rows[i].OutputIndex == *event.OutputIndex && rows[i].ContentIndex == *event.ContentIndex {
+func appendWorkspaceBodyPart(parts []protocol.WorkspaceStreamPart, event Event) ([]protocol.WorkspaceStreamPart, bool) {
+	// Once a single body part holds at least workspaceStreamTextLimit+utf8.UTFMax bytes,
+	// no bytes appended beyond that cap can ever enter the live 128 KiB UTF-8 prefix,
+	// even if earlier parts are shortened by EventTextCorrection.
+	const bodyPartCap = workspaceStreamTextLimit + utf8.UTFMax
+	for i := range parts {
+		if parts[i].OutputIndex == *event.OutputIndex && parts[i].ContentIndex == *event.ContentIndex {
+			if len(parts[i].Text) >= bodyPartCap {
+				return parts, false
+			}
+			rows := append([]protocol.WorkspaceStreamPart(nil), parts...)
 			rows[i].Text += event.Text
-			return rows
+			return rows, true
 		}
 	}
+	rows := append([]protocol.WorkspaceStreamPart(nil), parts...)
 	rows = append(rows, protocol.WorkspaceStreamPart{OutputIndex: *event.OutputIndex, ContentIndex: *event.ContentIndex, Text: event.Text})
 	sort.Slice(rows, func(i, j int) bool {
 		return rows[i].OutputIndex < rows[j].OutputIndex || rows[i].OutputIndex == rows[j].OutputIndex && rows[i].ContentIndex < rows[j].ContentIndex
 	})
+	return rows, true
+}
+
+func appendWorkspaceThoughtPart(parts []protocol.WorkspaceStreamPart, event Event) []protocol.WorkspaceStreamPart {
+	// Bound per-part reasoning accumulation amortized at 2x the tail window so
+	// multi-megabyte reasoning streams stay bounded while keeping exact tails.
+	const thoughtPartCap = 2 * workspaceStreamTextLimit
+	rows := append([]protocol.WorkspaceStreamPart(nil), parts...)
+	for i := range rows {
+		if rows[i].OutputIndex == *event.OutputIndex && rows[i].ContentIndex == *event.ContentIndex {
+			next := rows[i].Text + event.Text
+			if len(next) > thoughtPartCap {
+				next = workspaceThoughtTail(next)
+			}
+			rows[i].Text = next
+			return rows
+		}
+	}
+	text := event.Text
+	if len(text) > thoughtPartCap {
+		text = workspaceThoughtTail(text)
+	}
+	rows = append(rows, protocol.WorkspaceStreamPart{OutputIndex: *event.OutputIndex, ContentIndex: *event.ContentIndex, Text: text})
+	sort.Slice(rows, func(i, j int) bool {
+		return rows[i].OutputIndex < rows[j].OutputIndex || rows[i].OutputIndex == rows[j].OutputIndex && rows[i].ContentIndex < rows[j].ContentIndex
+	})
 	return rows
+}
+
+func workspacePartsPrefix(parts []protocol.WorkspaceStreamPart, limit int) string {
+	switch len(parts) {
+	case 0:
+		return ""
+	case 1:
+		return utf8Prefix(parts[0].Text, limit)
+	}
+	need := 0
+	for _, part := range parts {
+		need += len(part.Text)
+		if need > limit {
+			need = limit + 1
+			break
+		}
+	}
+	var text strings.Builder
+	text.Grow(need)
+	for _, part := range parts {
+		remaining := need - text.Len()
+		if remaining <= 0 {
+			break
+		}
+		if len(part.Text) <= remaining {
+			text.WriteString(part.Text)
+		} else {
+			text.WriteString(part.Text[:remaining])
+			break
+		}
+	}
+	return utf8Prefix(text.String(), limit)
+}
+
+func workspacePartsThoughtTail(parts []protocol.WorkspaceStreamPart) string {
+	switch len(parts) {
+	case 0:
+		return ""
+	case 1:
+		return workspaceThoughtTail(parts[0].Text)
+	}
+	start := len(parts) - 1
+	total := 0
+	for ; start >= 0; start-- {
+		total += len(parts[start].Text)
+		if total >= workspaceStreamTextLimit {
+			break
+		}
+	}
+	if start < 0 {
+		start = 0
+	}
+	var text strings.Builder
+	text.Grow(total)
+	for _, part := range parts[start:] {
+		text.WriteString(part.Text)
+	}
+	return workspaceThoughtTail(text.String())
 }
 
 func hasWorkspacePartOutput(parts []protocol.WorkspaceStreamPart, outputIndex int) bool {

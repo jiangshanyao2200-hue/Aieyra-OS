@@ -31,19 +31,27 @@ export async function setupProgramAgentWindow(api,state,notice,profile){
  const checked=value=>{if(value?.ok===false)throw Error(value.error);return value;};
  const bridge={onProgramSidebar:api.onProgramSidebar,onFoldedAction:api.onFoldedAction,onSettingsChanged:api.onSettingsChanged,onAccountChanged:window.aieyraTips?.onAccountChanged,profile:api.profile};
  for(const method of ['conversationAttachment','sessionModel','sessionModelMenu','openModelSettings','builtinRole','onboard','foldedSurface','chatLayerPreference','account'])bridge[method]=args=>api.program({method,args}).then(checked);
- // The composer consumes both acceptance and transport uncertainty from the host.
- bridge.conversation=args=>api.program({method:'conversation',args}).then(value=>args.action==='send'?value:checked(value));
+ // Preserve the structured send result and the conflicting draft for review.
+ bridge.conversation=args=>api.program({method:'conversation',args}).then(value=>args.action==='send'||args.action==='draft_shared_save'?value:checked(value));
  const targets={[programKind]:mark};
  const navigation={current:programKind==='center'?'hub-view':state.kind+'-module-view',projectId:state.projectId,is(view){return view===this.current;}};
  const cleanup=[];
  if(['code','workspace'].includes(state.kind)){
-  const update=({id})=>{
-   if(!id||id===navigation.projectId)return;
+  let projectRevision=Number.isSafeInteger(state.projectRevision)&&state.projectRevision>0?state.projectRevision:0,receivedProject=0;
+  const update=({id,revision}={})=>{
+   if(!id)return;
+   if(Number.isSafeInteger(revision)&&revision>0){
+    if(revision<=projectRevision)return;
+    projectRevision=revision;
+   }else if(projectRevision||id===navigation.projectId)return;
    navigation.projectId=id;
-   document.dispatchEvent(new CustomEvent(state.kind+'-project-change',{detail:{projectId:id}}));
+   document.dispatchEvent(new CustomEvent(state.kind+'-project-change',{detail:{projectId:id,projectRevision}}));
   };
-  const stop=window.aieyraCanvasProject(update);cleanup.push(stop);
-  const latest=await api.describe();update({id:latest.projectId});
+  const stop=window.aieyraCanvasProject(event=>{receivedProject++;update(event);});cleanup.push(stop);
+  const latest=await api.describe();
+  if(!receivedProject||(Number.isSafeInteger(latest?.projectRevision)&&latest.projectRevision>projectRevision)){
+   update({id:latest?.projectId,revision:latest?.projectRevision});
+  }
   if(state.kind==='workspace'){
    bridge.workspaceCanvas=args=>api.program({method:'workspaceCanvas',args}).then(checked);
    bridge.openIrisModels=()=>api.program({method:'openIrisModels'}).then(checked);

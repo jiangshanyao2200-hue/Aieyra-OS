@@ -18,6 +18,7 @@ import (
 	"io"
 	"net"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -87,7 +88,7 @@ func Open() (int, string, func(), error) {
 func Environment(base []string, port int, token string) []string {
 	result := make([]string, 0, len(base)+2)
 	for _, item := range base {
-		if len(item) >= 16 && item[:16] == "AIEYRA_OS_OWNER_" {
+		if len(item) >= 16 && strings.EqualFold(item[:16], "AIEYRA_OS_OWNER_") {
 			continue
 		}
 		result = append(result, item)

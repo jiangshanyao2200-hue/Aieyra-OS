@@ -4,6 +4,26 @@ const layout=import('../../../Program/workspace/work-area.mjs');
 const sceneModel=import('../../../Program/workspace/scene.mjs');
 const camera=import('../../../../../中枢/UI/infinite-canvas.mjs');
 
+test('Iris frames a nearby copy in either free margin, without following a distant sibling',async()=>{
+  const {createScene,addImage,cardSize,domainId}=await sceneModel;
+  const {copyFrame,createWorkspaceLens}=await layout;
+  const s=createScene('iris-pair'),lens=createWorkspaceLens();
+  const original=addImage(s,{file:'sample.webp',name:'样张',width:400,height:300},{x:0,y:0},domainId);
+  const {width:w,height:h}=cardSize(s,original);
+  const copy={...original,placementId:'copy',from:original.placementId,x:original.x+2.35*w};
+  s.placements.push(copy);
+  for(const width of [240,320,760]){
+    const frame=copyFrame(s,copy,lens,{width,height:510,scale:1});
+    assert(frame&&frame.scale>=.25&&frame.scale<=1);
+    assert(Math.abs(frame.x-(original.x+copy.x+w)/2)<.01);
+    assert((copy.x+w-original.x)*frame.scale<=width+.01&&h*frame.scale>=40);
+  }
+  const small={width:240,height:510,scale:1};
+  assert.equal(copyFrame(s,copy,lens,{...small,height:18}),null);
+  original.x-=6000;
+  assert.equal(copyFrame(s,copy,lens,small),null);
+});
+
 test('Iris fills more canvas on a larger desktop without overriding a stored manual size',async()=>{
   const {createScene}=await sceneModel,{workBounds,studioFrame}=await layout;
   const scene=createScene('mock');

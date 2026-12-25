@@ -23,14 +23,17 @@ globalThis.createBrowserPanels=function({command,openFind,layout,beforeOpen,pres
  function close({focusIcon=false,restore=true}={}){
   if(!current)return;
   current='';signature='';history=[];closing=true;
+  const target=returnFocus;returnFocus=null;
+  const restorable=target&&target!==document.body&&target!==document.documentElement&&target.isConnected&&
+   !target.disabled&&!target.closest?.('[hidden],[inert]')&&!panel.contains(target)&&target.checkVisibility?.({visibilityProperty:true})!==false;
   for(const id of ['browser-menu','tab-stack','bookmarks-button'])$(id).setAttribute('aria-expanded','false');
   present(shade,false,dim);
   present(panel,false,slide,()=>{
    if(current)return;
    closing=false;layout();
-   if(restore&&focusIcon&&state.mergedTitlebar&&!returnFocus?.isConnected)window.aieyraBrowserTitlebar?.focusIcon();
+   if(restore&&focusIcon&&state.mergedTitlebar&&!restorable)window.aieyraBrowserTitlebar?.focusIcon();
   });
-  if(restore&&returnFocus?.isConnected)returnFocus.focus({preventScroll:true});
+  if(restore&&restorable)target.focus({preventScroll:true});
  }
  function open(name,left,mode='root'){
   if(name===current){close();return;}
@@ -211,9 +214,9 @@ globalThis.createBrowserPanels=function({command,openFind,layout,beforeOpen,pres
    }
    if(focusedTool)([...content.children].find(b=>b.dataset.tool===focusedTool&&!b.disabled)||content.querySelector('button'))?.focus({preventScroll:true});
   }else if(current==='passwords'){
-   const origins=state.passwords?.origins||[];
+   const origins=Array.isArray(state.passwords?.origins)?state.passwords.origins.filter(origin=>typeof origin==='string'&&origin.trim()):[];
    if(!origins.length)empty(text('暂无已保存的登录密码','No saved passwords'),'profile');
-   for(const origin of origins){const line=node('div',undefined,'panel-record');line.append(node('strong',new URL(origin).host));const remove=node('button',text('删除','Delete'),'panel-item');remove.onclick=()=>confirmPasswordClear(origin);line.append(remove);content.append(line);}
+   for(const origin of origins){let host=origin;try{host=new URL(origin).host||origin;}catch{}const line=node('div',undefined,'panel-record');line.append(node('strong',host));const remove=node('button',text('删除','Delete'),'panel-item');remove.onclick=()=>confirmPasswordClear(origin);line.append(remove);content.append(line);}
   }else if(current==='bookmarks'){
    if(/^https?:\/\//i.test(state.url||'')){
     const saved=(state.bookmarks||[]).some(bookmark=>bookmark.url===state.url);

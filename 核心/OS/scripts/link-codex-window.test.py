@@ -116,6 +116,42 @@ class Window(unittest.TestCase):
         self.fixture.office.invoke.assert_called_once()
         self.proxy.assert_not_called()
 
+    def test_only_owner_ack_not_callback_acceptance_counts_as_contact(self):
+        key = self.window_message()["id"]
+        self.assertTrue(self.fixture.resume())
+        self.worker.p["lease"] = True
+        self.worker.start_lease = Mock()
+        marker = self.worker.state_dir / (self.worker.state()["session_id"] + ".active")
+        os.utime(marker, (1000, 1000))
+        self.action("read", key)
+        self.assertEqual(marker.stat().st_mtime, 1000)
+        self.assertEqual(self.action("ack", key), {"id":key, "state":"acknowledged"})
+        self.worker.start_lease.assert_called_once()
+        self.assertGreater(marker.stat().st_mtime, 1000)
+        self.assertIsNone(self.fixture.access.runtimes()["worker"]["runtime"]["runtime_reported_at"])
+
+    def test_adapter_direct_and_routed_mail_count_only_new_peer_deliveries(self):
+        self.fixture.sender.client.call("office/self-test",
+            dict(session_id=self.fixture.sender.state()["session_id"], host="codex"))
+        self.worker.p["lease"] = True
+        self.worker.start_lease = Mock()
+        body = self.fixture.root / "body.txt"
+        body.write_text("new", encoding="utf8")
+        for action, target in (("send","sender"), ("send-many",["sender"])):
+            with self.subTest(action=action):
+                args = NS(profile=self.profile, action=action, body_file=body, request_id="test-"+action,
+                          target=target, priority="normal")
+                self.worker.start_lease.reset_mock()
+                self.assertIs(adapter.run(args)["replayed"], False)
+                self.assertIs(adapter.run(args)["replayed"], True)
+                self.worker.start_lease.assert_called_once()
+        self.worker.start_lease.reset_mock()
+        args.target = ["not-in-project"]
+        args.request_id = "no-peer"
+        result = adapter.run(args)
+        self.assertEqual(result["items"][0]["state"], "failed")
+        self.worker.start_lease.assert_not_called()
+
     def test_unconfirmed_ack_keeps_the_read_receipt(self):
         key = self.window_message()["id"]
         self.action("read", key)
@@ -262,6 +298,73 @@ class Window(unittest.TestCase):
                              "--priority", "normal")
         self.assertTrue(reply["resumed_after_expiry"])
         self.assertEqual((reply["source"], reply["target"]), ("worker", "sender"))
+
+    def test_window_rejoin_preserves_the_original_work_report_and_timestamp(self):
+        sid = self.worker.state()["session_id"]
+        for state, flags in (("running", []), ("paused", ["--codex-window"])):
+            with self.subTest(state=state):
+                self.listening()
+                adapter.report_work(self.worker, sid, state, "synthetic", None, "prior-" + state,
+                                    ttl=1800 if state == "running" else None)
+                before = self.fixture.access.runtimes()["worker"]["runtime"]
+                args = cli.command_parser().parse_args(["join", *flags])
+                with patch.object(cli, "codex_binary", return_value="unused"), patch.object(
+                        adapter, "run"), patch.object(cli.station_mail, "self_test"), patch.object(
+                        self.worker.client, "call", wraps=self.worker.client.call) as call:
+                    cli.connect(args, {}, self.health, self.guide)
+                beats = [c.args[1] for c in call.call_args_list if c.args[0] == "heartbeat"]
+                self.assertEqual(len(beats), 1)
+                self.assertNotIn("runtime_state", beats[0])
+                after = self.fixture.access.runtimes()["worker"]["runtime"]
+                self.assertTrue(after["bound"])
+                for key in ("last_reported_state", "runtime_reported_at", "work_report"):
+                    self.assertEqual(after[key], before[key])
+        self.proxy.assert_not_called()
+
+    def test_window_first_join_renews_transport_without_reporting_execution(self):
+        # Exercise create_station and ensure against the disposable local office.
+        # Replace only bootstrap I/O and reuse the fixture's enrolled test actor.
+        self.expire_again()
+        profile = self.fixture.root / "fresh.json"
+        root = window.directory(profile, self.native)
+        root.mkdir(parents=True)
+        window.write(root / "listening", {"thread": self.native, "at": time.time()})
+        def enroll(name, project, output, **kwargs):
+            self.assertTrue(output.is_relative_to(self.fixture.root))
+            output.write_text("{}", encoding="utf8")
+            return {"state":"ready", "credential":{"actor_id":"worker", "project":project}}
+        args = cli.command_parser().parse_args(["join", "--codex-window"])
+        with patch.object(cli, "existing_profile", return_value=profile), patch.object(
+                cli, "codex_binary", return_value="unused"), patch.object(adapter, "run"), patch.object(
+                cli.station_mail, "self_test"), patch.object(cli.station_cli.ENROLL, "enroll", side_effect=enroll), patch.object(
+                cli.station_cli.CLIENT, "AgentClient", return_value=self.worker.client), patch.object(
+                self.worker.client, "call", wraps=self.worker.client.call) as call:
+            cli.connect(args, {"port":1}, self.health, self.guide)
+        self.assertTrue(profile.is_file())
+        beats = [c.args[1] for c in call.call_args_list if c.args[0] == "heartbeat"]
+        self.assertEqual(len(beats), 1)
+        self.assertNotIn("runtime_state", beats[0])
+        runtime = self.fixture.access.runtimes()["worker"]["runtime"]
+        self.assertTrue(runtime["bound"])
+        self.assertIsNone(runtime["last_reported_state"])
+        self.proxy.assert_not_called()
+
+    def test_native_join_still_uses_confirmed_execution_state(self):
+        for kind, expected in (("active", "running"), ("idle", "idle")):
+            with self.subTest(kind=kind):
+                args = cli.command_parser().parse_args(["join"])
+                native = Mock()
+                native.call.side_effect = [
+                    {"thread":{"id":self.native, "status":{"type":kind}}},
+                    {"data":[{"id":"turn", "status":"inProgress" if kind == "active" else "completed"}]},
+                ]
+                with patch.object(cli, "codex_binary", return_value="unused"), patch.object(
+                        cli, "connection_options", return_value=("unused", [], {})), patch.object(
+                        cli, "CodexConnection", return_value=native), patch.object(adapter, "run"), patch.object(
+                        cli.station_mail, "self_test"):
+                    cli.connect(args, {}, self.health, self.guide)
+                self.assertEqual(self.fixture.access.runtimes()["worker"]["runtime"]["last_reported_state"], expected)
+                native.close.assert_called_once()
 
     def test_join_requires_live_owner_callback_and_checks_saved_configuration(self):
         args = cli.command_parser().parse_args(["join", "--codex-window"])

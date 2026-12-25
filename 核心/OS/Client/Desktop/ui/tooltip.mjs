@@ -59,7 +59,14 @@ export function setupTooltips(doc=globalThis.document){
   if(text){node.dataset.tip=text;if(!node.getAttribute('aria-label')&&!node.textContent?.trim())node.setAttribute('aria-label',text);}
   else if(text==='')delete node.dataset.tip;
  }
- const sweep=root=>{if(root.nodeType!==1)return;if(root.hasAttribute('title'))absorb(root);for(const node of root.querySelectorAll('[title]'))absorb(node);for(const node of root.querySelectorAll('svg title'))node.remove();};
+ const sweep=root=>{
+  if(root.nodeType!==1)return;
+  if(root.hasAttribute('title'))absorb(root);
+  else if(root.tagName==='title'&&root.namespaceURI==='http://www.w3.org/2000/svg'){root.remove();return;}
+  if(!root.childElementCount)return;
+  for(const node of root.querySelectorAll('[title]'))absorb(node);
+  for(const node of root.querySelectorAll('svg title'))node.remove();
+ };
  const visible=node=>node?.isConnected&&!doc.hidden&&doc.body.dataset.visible!=='false'&&(!node.checkVisibility||node.checkVisibility({checkVisibilityCSS:true}));
  function describe(add){
   if(!anchor||!bubble)return;

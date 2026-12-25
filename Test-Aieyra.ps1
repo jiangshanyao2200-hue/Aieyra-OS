@@ -18,11 +18,17 @@ $ErrorActionPreference = 'Stop'
         & go.exe -C '中枢/Core' test -mod=readonly -count=1 ./...
         if ($LASTEXITCODE) { throw 'Go 装配测试失败。' }
 
-        $tests = @('核心/OS/scripts/workspace-connections.test.mjs')
+        $tests = @(
+            '核心/OS/scripts/workspace-connections.test.mjs'
+            '核心/OS/scripts/link-growth-review.test.mjs'
+        )
         if ($Extended) {
             $tests += @('中枢/AIDEBUG/*.test.mjs', '中枢/AIDEBUG/*.test.cjs', '中枢/UI/*.test.mjs')
         } else {
             $tests += '中枢/AIDEBUG/growth.test.mjs'
+            $tests += '核心/OS/Client/Desktop/test/link-hot-reload-delivery.test.mjs'
+            $tests += '核心/OS/Client/Desktop/test/community-growth-offline.test.cjs'
+            $tests += '核心/OS/Client/Desktop/test/context-compact-feedback.test.cjs'
             $tests += @('desktop-tools','*update*','*contact*','link-*','growth*') | ForEach-Object {
                 "核心/OS/Client/Desktop/test/$($_).test.cjs"
             }
@@ -32,7 +38,12 @@ $ErrorActionPreference = 'Stop'
         if ($Extended) {
             & node.exe './核心/OS/Client/Desktop/tools/check.cjs' test
             if ($LASTEXITCODE) { throw '完整桌面测试失败。' }
-            $selection = 'Test(Official|CodexSub2|Sub2|ManagedUpdate|ManagedDesktop|ManagedPlan|ManagedFile|ManagedRecovery|LinkPublic)'
+            $runtime = './核心/OS/Program/official/link/product/runtime'
+            foreach ($suite in @('./核心/OS/scripts/link-task-activity.test.py', "$runtime/coordination_core/test_jobs_refresh.py")) {
+                & "$runtime/python/python.exe" -B -X utf8 $suite
+                if ($LASTEXITCODE) { throw "Link 离线回归失败 $suite" }
+            }
+            $selection = '^Test(Official|CodexSub2|Sub2|ManagedUpdate|ManagedDesktop|ManagedPlan|ManagedFile|ManagedRecovery|LinkPublic|ManualCompact|HomeManualCompact|CompactionWindow|UpdateFreeze)'
             & go.exe -C '核心/OS/Core' test -mod=readonly -p 2 -count=1 -v -run $selection ./host ./extensionhost .
             if ($LASTEXITCODE) { throw '核心升级与兼容性测试失败。' }
         }

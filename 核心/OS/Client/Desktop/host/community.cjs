@@ -477,6 +477,7 @@ function createCommunityClient({fetchImpl=fetch,origin=CLOUD,now=Date.now,instal
    if(read)return {ok:false,state:status().signedIn?'disabled':'signedOut'};
    throw Error('请先登录已启用共创的 OS 服务');
   }
+  const softOffline=read||payload?.action==='presence';
   try{
    if(['binding','plan','grant'].includes(payload.action)){
     const id=current.user.id,keys=installationKey?installationKey(id):pair;
@@ -487,6 +488,9 @@ function createCommunityClient({fetchImpl=fetch,origin=CLOUD,now=Date.now,instal
    return await request('/api/v1/growth/'+(read?'sync':'apply'),payload,{token:current.accessToken,binding:current,signed:true,signal});
   }catch(error){
    if(error.status===401&&credential===current){credential=null;changed();}
+   if(softOffline&&error?.code==='cloud_unavailable'){
+    return {ok:false,state:'offline',code:error.code,error:error.message};
+   }
    throw error;
   }
  }

@@ -121,11 +121,48 @@ def resume_expired(station,native, *, reporting=False, communication=False):
             or previous.get("native_session_id")!=native or previous.get("seat_epoch")!=seat.get("epoch")
             or previous.get("actor_id")!=station.p.get("actor_id")):
         return False
-    outcome=station.ensure(native,coordination_read=False,require_existing_binding=True)
+    # Recovering a Codex inbox proves contact, not an idle or active turn.
+    outcome=station.ensure(native,coordination_read=False,require_existing_binding=True,
+                           **({"working": None} if codex else {}))
     if outcome.get("status")!="connected":
         raise ValueError("station_resume_unconfirmed")
     active_session(station,native)
     return True
+
+
+# AI-CHAIN: link.channel -> link.presence | 本人工位已提交的新操作只更新联络活动 | link | link.channel, link.presence
+def note_commit(station, native, session, result):
+    """Old offices omit replayed. Never infer activity from a successful readback."""
+    if (result.get("replayed") is False and not result.get("error")
+            and station.p.get("host") == "codex" and native and os.environ.get("CODEX_THREAD_ID") == native):
+        try:
+            station.note_activity(session, native=native)
+        except Exception:
+            # Preserve a committed receipt even if the local helper cannot restart.
+            result["renewal_warning"] = "local_activity_refresh_failed"
+    return result
+
+
+def delivery(station, native, route, body):
+    result = station.client.call(route, body)
+    if result.get("replayed") is not False:
+        return result
+    actor = station.p["actor_id"]
+    if route == "office/ack":
+        confirmed = (result.get("state") == "acknowledged" and result.get("id") == body["id"]
+                     and result.get("target") == actor and result.get("source") not in (None, actor))
+    elif route == "office/send":
+        confirmed = (result.get("request_id") == body["request_id"] and result.get("source") == actor
+                     and result.get("target") == body["target"] != actor and result.get("id"))
+    elif route == "office/send-many":
+        confirmed = (result.get("request_id") == body["request_id"] and result.get("kind") == "routed"
+                     and any(item.get("target") in body["targets"] and item["target"] != actor
+                             and item.get("state") not in (None, "failed") for item in result.get("items", [])))
+    else:
+        confirmed = False
+    if confirmed:
+        note_commit(station, native, body["session_id"], result)
+    return result
 
 
 def send(station,native,target,text,request_id,brief=None,priority="urgent"):
@@ -133,7 +170,7 @@ def send(station,native,target,text,request_id,brief=None,priority="urgent"):
           "body":text,"priority":priority}
     if brief:
         body["brief"]=brief
-    return station.client.call("office/send",body)
+    return delivery(station, native, "office/send", body)
 
 
 # AI-CHAIN: link.channel -> link.sharing | 点名原文持久化，实时通知和按需补读共用原序号 | link | link.channel, link.sharing

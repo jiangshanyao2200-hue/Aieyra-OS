@@ -467,8 +467,13 @@ func (s *Settings) MaskedKey() string { return MaskKey(s.APIKey) }
 // IsLoopbackBaseURL reports whether raw points to a local loopback HTTP/HTTPS endpoint
 // (localhost / 127.0.0.1 / ::1), where local inference servers commonly run without an API key.
 func IsLoopbackBaseURL(raw string) bool {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+	base := strings.TrimSpace(raw)
+	lower := strings.ToLower(base)
+	if (!strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://")) || strings.ContainsAny(base, "\\ \t\r\n") {
+		return false
+	}
+	u, err := url.Parse(base)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Opaque != "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 		return false
 	}
 	h := strings.ToLower(strings.TrimSpace(u.Hostname()))
@@ -506,21 +511,21 @@ func (s *Settings) Validate() error {
 	if base == "" {
 		return fmt.Errorf("Base URL 为空")
 	}
-	if !strings.HasPrefix(base, "http://") && !strings.HasPrefix(base, "https://") {
+	lowerBase := strings.ToLower(base)
+	if !strings.HasPrefix(lowerBase, "http://") && !strings.HasPrefix(lowerBase, "https://") {
 		return fmt.Errorf("Base URL 必须以 http:// 或 https:// 开头")
+	}
+	if strings.ContainsAny(base, "\\ \t\r\n") {
+		return fmt.Errorf("Base URL 格式无效：不支持内嵌凭据、查询参数或片段（%s）", base)
+	}
+	u, err := url.Parse(base)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Opaque != "" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return fmt.Errorf("Base URL 格式无效：不支持内嵌凭据、查询参数或片段（%s）", base)
 	}
 	// 明文 http 只允许本地回环：代理/网关场景下 Bearer Key 会裸奔。
 	// 外网 http 属于高危配置，直接拦下比“发出去再说”好。
-	if strings.HasPrefix(base, "http://") {
-		rest := strings.TrimPrefix(base, "http://")
-		host := rest
-		if i := strings.IndexAny(rest, "/:?"); i >= 0 {
-			host = rest[:i]
-		}
-		h := strings.ToLower(strings.TrimSpace(host))
-		if h != "localhost" && h != "127.0.0.1" && h != "::1" {
-			return fmt.Errorf("Base URL 为明文 http（%s）：只允许 localhost/127.0.0.1，自建网关请用 https 或本地代理", base)
-		}
+	if u.Scheme == "http" && !IsLoopbackBaseURL(base) {
+		return fmt.Errorf("Base URL 为明文 http（%s）：只允许 localhost/127.0.0.1/::1，自建网关请用 https 或本地代理", base)
 	}
 	if _, ok := LookupModel(s.Model); !ok && !s.GenericAdapter() {
 		if replacement, legacy := LegacyModelAliases[s.Model]; legacy {
@@ -710,9 +715,15 @@ func (s *Settings) Clone() *Settings {
 		on := *s.CollaborationEnabled
 		cp.CollaborationEnabled = &on
 	}
+	cp.VisionTools = slices.Clone(s.VisionTools)
+	cp.ExecutionTools = slices.Clone(s.ExecutionTools)
 	cp.ModelOptions = parameters.CloneOptions(s.ModelOptions)
 	cp.ProviderConnections = append([]ProviderConnection(nil), s.ProviderConnections...)
 	for i := range cp.ProviderConnections {
+		if s.ProviderConnections[i].Enabled != nil {
+			on := *s.ProviderConnections[i].Enabled
+			cp.ProviderConnections[i].Enabled = &on
+		}
 		cp.ProviderConnections[i].APIKeyHistory = append([]string(nil), s.ProviderConnections[i].APIKeyHistory...)
 	}
 	if s.ProviderLastProfiles != nil {
@@ -748,6 +759,20 @@ func (s *Settings) Clone() *Settings {
 		cp.APIProfiles[i].APIKeyHistory = append([]string(nil), s.APIProfiles[i].APIKeyHistory...)
 		cp.APIProfiles[i].Parameters = append(json.RawMessage(nil), s.APIProfiles[i].Parameters...)
 		cp.APIProfiles[i].VerifiedOptions = append(json.RawMessage(nil), s.APIProfiles[i].VerifiedOptions...)
+		cp.APIProfiles[i].TemplateParameters = append(json.RawMessage(nil), s.APIProfiles[i].TemplateParameters...)
+		cp.APIProfiles[i].ReferenceBaseSpecs = append(json.RawMessage(nil), s.APIProfiles[i].ReferenceBaseSpecs...)
+		cp.APIProfiles[i].ModelReference = append(json.RawMessage(nil), s.APIProfiles[i].ModelReference...)
+		if s.APIProfiles[i].MediaParameters != nil {
+			mp := make(map[string]mediaParameterSettings, len(s.APIProfiles[i].MediaParameters))
+			for k, v := range s.APIProfiles[i].MediaParameters {
+				if v.Template != nil {
+					tpl := *v.Template
+					v.Template = &tpl
+				}
+				mp[k] = v
+			}
+			cp.APIProfiles[i].MediaParameters = mp
+		}
 	}
 	if s.Stream != nil {
 		v := *s.Stream

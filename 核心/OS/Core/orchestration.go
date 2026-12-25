@@ -79,6 +79,17 @@ type cellEvent struct {
 
 func newExecutionRuntime(m *ShellManager) (*executionRuntime, error) {
 	r := &executionRuntime{shell: m, cells: map[string]*executionCell{}, store: map[string]json.RawMessage{}, slots: make(chan struct{}, ShellDispatchLimit)}
+	ok := false
+	defer func() {
+		if !ok {
+			for _, c := range r.cells {
+				if c.log != nil {
+					_ = c.log.Close()
+					c.log = nil
+				}
+			}
+		}
+	}()
 	files, err := filepath.Glob(filepath.Join(m.dir, "cells", "*.jsonl"))
 	if err != nil {
 		return nil, err
@@ -125,6 +136,7 @@ func newExecutionRuntime(m *ShellManager) (*executionRuntime, error) {
 		}
 		r.cells[c.id] = c
 	}
+	ok = true
 	return r, nil
 }
 
@@ -479,9 +491,25 @@ func (c *executionCell) run(ctx context.Context, code string) {
 		fail("runtime_unavailable", err.Error())
 		return
 	}
-	defer func() { in.Close(); _ = cmd.Process.Kill(); _ = cmd.Wait() }()
 	var writeMu sync.Mutex
-	send := func(v any) error { writeMu.Lock(); defer writeMu.Unlock(); return json.NewEncoder(in).Encode(v) }
+	inClosed := false
+	closeIn := func() {
+		writeMu.Lock()
+		if !inClosed {
+			inClosed = true
+			_ = in.Close()
+		}
+		writeMu.Unlock()
+	}
+	defer func() { closeIn(); _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+	send := func(v any) error {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		if inClosed {
+			return io.ErrClosedPipe
+		}
+		return json.NewEncoder(in).Encode(v)
+	}
 	c.runtime.mu.Lock()
 	saved := map[string]json.RawMessage{}
 	for k, v := range c.runtime.store {

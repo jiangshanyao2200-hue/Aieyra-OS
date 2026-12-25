@@ -30,7 +30,7 @@ export function setupImageViewer({call,attachItems,editImage,reveal,beforeOpen,o
  $('image-viewer-close').onclick=closeViewer;viewer.addEventListener('cancel',e=>{e.preventDefault();e.stopPropagation();closeViewer();});
  const next=delta=>{const p=position+delta;if(p<0||p>=viewed.length)return;position=p;void loadView();};
  $('image-previous').onclick=()=>next(-1);$('image-next').onclick=()=>next(1);$('image-zoom-in').onclick=()=>zoom(1.25);$('image-zoom-out').onclick=()=>zoom(.8);$('image-fit').onclick=fit;
- $('image-original').onclick=()=>{if(!dimensions)return;const rect=full.getBoundingClientRect();scale=dimensions.width/(rect.width/scale||dimensions.width);dx=dy=0;transform();};
+ $('image-original').onclick=()=>{if(!dimensions)return;const rect=full.getBoundingClientRect();scale=Math.max(.15,Math.min(12,dimensions.width/(rect.width/scale||dimensions.width)));dx=dy=0;transform();};
  $('image-viewer-edit').onclick=action(item=>editImage?.(item));
  $('image-viewer-add').onclick=action(item=>attachItems([item]));$('image-viewer-reveal').onclick=action(item=>reveal?.(item));
  viewer.addEventListener('keydown',e=>{if(e.isComposing||e.keyCode===229)return;if(['ArrowLeft','ArrowRight','+','=','-','0'].includes(e.key)){e.preventDefault();e.stopPropagation();if(e.key==='ArrowLeft')next(-1);else if(e.key==='ArrowRight')next(1);else if(e.key==='0')fit();else zoom(e.key==='-'?.8:1.25);}});

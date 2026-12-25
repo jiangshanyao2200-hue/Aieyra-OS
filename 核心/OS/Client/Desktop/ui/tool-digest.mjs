@@ -108,7 +108,7 @@ export function renderDigest(doc,item,{expanded=new Set(),present=bindThemeRende
 // One controller belongs to one complete source identity. Updating the same
 // call paints facts in place; the original reader remains outside those slots.
 export function createDigestController(doc,item,{readPage,isCurrent=()=>true,render=renderDigest}={}){
- const expanded=new Set();let slots,closed=false,visible=true,current=item,signature='',deferred=false;
+ const expanded=new Set();let slots,closed=false,visible=true,current=item,signature=JSON.stringify(item),deferred=false;
  const element=render(doc,item,{expanded,present:(root,schema,value)=>{slots=value;bindThemeRenderer(root,schema,value);}});
  const notice=doc.createElement('button');notice.type='button';notice.className='digest-gap';notice.textContent='有新内容，更新';notice.hidden=true;element.append(notice);
  const reader=readPage?createReceiptReader(doc,{readPage,isCurrent:()=>!closed&&visible&&isCurrent()}):null;
@@ -118,12 +118,12 @@ export function createDigestController(doc,item,{readPage,isCurrent=()=>true,ren
    if(closed)return;current=next;const key=JSON.stringify(next);if(!force&&key===signature)return;signature=key;deferred=false;
    let incoming;const fresh=render(doc,next,{expanded,present:(_root,_schema,value)=>incoming=value});
    element.dataset.state=fresh.dataset.state||'';
-   for(const name of ['summary','content','details'])reconcilePresentation(slots[name],incoming[name],{doc,force,onDeferred:()=>deferred=true,dispose:disposeThemeTree});
+   if(slots&&incoming)for(const name of ['summary','content','details'])reconcilePresentation(slots[name],incoming[name],{doc,force,onDeferred:()=>deferred=true,dispose:disposeThemeTree});
    notice.hidden=!deferred;
   },
   setVisible(value){visible=!!value;reader?.setVisible(visible);},
   reading(){return !!reader?.element.open||readingNode(doc,element);},
-  dispose(){if(closed)return;closed=true;reader?.dispose();notice.onclick=null;disposeThemeTree(element);}
+  dispose(){if(closed)return;closed=true;current=null;expanded.clear();reader?.dispose();notice.onclick=null;disposeThemeTree(element);}
  };
- notice.onclick=()=>view.update(current,{force:true});view.update(item);return view;
+ notice.onclick=()=>view.update(current,{force:true});return view;
 }

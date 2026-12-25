@@ -4,6 +4,7 @@ import {buildProjectFeed, formatClock} from './project-feed.mjs';
 import {stationColor} from './station-status.mjs';
 
 const $=id=>document.getElementById(id);
+export const officeViewDenied=error=>[401,403,404,410].includes(error?.status);
 const el=(tag,text='',cls='')=>{
   const node=document.createElement(tag);
   if(cls)node.className=cls;
@@ -91,23 +92,66 @@ export function setupProjectBoard({read, source, labels, visible, isDemo = () =>
 
   let project = '', enabled, roster = [], timer = 0, version = 0, stamp = '';
   let refreshing = false, office = '', lastData = null, lastSeenSeq = 0;
+  let unavailable = false, pending = null, lastReadAt = 0;
 
   if (build?.firstElementChild) {
     build.firstElementChild.replaceChildren(statusInline('build', '构建'));
     build.setAttribute('aria-label', '构建与回放');
   }
 
+  function invalidate() {
+    version++;
+    pending?.abort();
+    pending = null;
+    refreshing = false;
+  }
+
+  function forget() {
+    project = '';
+    enabled = undefined;
+    resetPanel();
+    syncOptions(select, []);
+    if (projectLabel) projectLabel.textContent = '';
+  }
+
   function track(live) {
-    if (live?.office_id !== office) {
-      office = live?.office_id || '';
-      project = '';
-      enabled = undefined;
-      lastData = null;
-      lastSeenSeq = 0;
-      version++;
-      refreshing = false;
-      resetPanel();
+    if (!Array.isArray(live?.projects)) return disconnect();
+    const changed = (live.office_id || '') !== office;
+    const removed = project && !live.projects.some(p => p.id === project && p.id !== 'coordination');
+    const recovered = unavailable;
+    unavailable = false;
+    select.disabled = false;
+    if (changed || removed) {
+      invalidate();
+      forget();
+      office = live.office_id || '';
     }
+    if ((recovered || removed || changed) && active()) void refresh();
+  }
+
+  function showOffline() {
+    if (!project || !lastReadAt) {
+      render(buildProjectFeed({project, readable:false, labels}));
+      return;
+    }
+    // A failed project read is not a report about any individual station.
+    // Keep public ownership, history and message counts without live evidence.
+    const stations = (lastData?.stations || roster).map(({actor,name,receive_mode,communication,traffic,reported_at}) =>
+      ({actor,name,receive_mode,communication,traffic,reported_at,state:'unknown',reported:false}));
+    const feed = buildProjectFeed({project, projectName:projectLabel?.textContent || project,
+      data:{...lastData,stations}, enabled:enabled !== false, labels});
+    feed.banner = '项目动态未更新，显示上次读取的进展（' + formatClock(lastReadAt) + '）';
+    render(feed);
+  }
+
+  // A missed canvas poll is not an empty project directory. Keep only this
+  // office's selected public view, with all live execution evidence retired.
+  function disconnect(denied = false) {
+    invalidate();
+    unavailable = true;
+    select.disabled = true;
+    if (denied) { office = ''; forget(); }
+    if (!isDemo()) showOffline();
   }
 
   const active = () => panel.matches(':popover-open') && visible();
@@ -116,6 +160,7 @@ export function setupProjectBoard({read, source, labels, visible, isDemo = () =>
     stamp = '';
     roster = [];
     lastData = null;
+    lastReadAt = 0;
     lastSeenSeq = 0;
     list.replaceChildren();
     membersWrap?.replaceChildren();
@@ -124,7 +169,10 @@ export function setupProjectBoard({read, source, labels, visible, isDemo = () =>
     if (bannerEl) { bannerEl.hidden = true; bannerEl.textContent = ''; }
     if (jumpNew) jumpNew.hidden = true;
     if (moreWrap) moreWrap.hidden = true;
-    if (build) build.hidden = true;
+    if (build) {
+      build.hidden = true;
+      if (build.lastElementChild) build.lastElementChild.textContent = '';
+    }
     if (health) health.textContent = '';
   }
 
@@ -271,7 +319,7 @@ export function setupProjectBoard({read, source, labels, visible, isDemo = () =>
     }
 
     list.replaceChildren(frag);
-    list.scrollTop = readingOld ? prevScroll : 0;
+    list.scrollTop = prevScroll;
 
     // Optional expandable project details (members + build queue) - collapsed by default so first screen stays clean
     const queue = feed.build;
@@ -330,7 +378,8 @@ export function setupProjectBoard({read, source, labels, visible, isDemo = () =>
         return;
       }
       const live = source();
-      const groups = (live?.projects || []).filter(p => p.id !== 'coordination');
+      if (!Array.isArray(live?.projects) || unavailable) { disconnect(); return; }
+      const groups = live.projects.filter(p => p.id !== 'coordination');
       syncOptions(select, groups.map(p => [p.id, p.name]));
       if (!project) select.value = groups.some(p => p.id === 'os') ? 'os' : (groups[0]?.id || '');
       if (project !== select.value) switchTo(select.value);
@@ -349,11 +398,15 @@ export function setupProjectBoard({read, source, labels, visible, isDemo = () =>
         return;
       }
 
-      const hasBoard = enabled ?? !!(await read('/api/office/guide')).project_board;
+      pending = new AbortController();
+      const options = {signal: pending.signal};
+      const hasBoard = enabled ?? !!(await read('/api/office/guide', options)).project_board;
       if (id !== version || !active()) return;
-      const data = hasBoard ? await read('/api/station-board?project=' + encodeURIComponent(project)) : null;
+      const data = hasBoard ? await read('/api/station-board?project=' + encodeURIComponent(project), options) : null;
       if (id !== version || !active()) return;
-      if (hasBoard && data.project !== project) throw Error('project_mismatch');
+      if (hasBoard && data?.project && data.project !== project) throw Object.assign(Error('project_mismatch'), {status:403});
+      if (hasBoard && (!data?.project || !Array.isArray(data.stations) ||
+          data.stations.some(row=>!row || typeof row!=='object'))) throw Error('project_incomplete');
       enabled = hasBoard;
       if (!enabled) {
         const seats = stationMap({...live, fixed_stations: undefined, permanent_stations: undefined, os_seats: []}).seats;
@@ -370,8 +423,6 @@ export function setupProjectBoard({read, source, labels, visible, isDemo = () =>
             expected_until:s.presence?.expected_until, connected:s.connected,
             communication: s.link_test?.communication || (s.channel ? 'on_demand' : undefined),
           }));
-      } else {
-        lastData = data;
       }
       // AI-CHAIN: link.sharing -> link.feed | 从公开快照生成项目动态，失联保留上次成功内容 | link | link.sharing
       render(buildProjectFeed({
@@ -384,40 +435,23 @@ export function setupProjectBoard({read, source, labels, visible, isDemo = () =>
         readable: true,
         labels,
       }));
-    } catch {
+      lastData = data;
+      lastReadAt = Date.now();
+    } catch (error) {
       if (id === version) {
-        if (lastData || roster.length) {
-          render(buildProjectFeed({
-            project,
-            projectName: projectLabel?.textContent || project,
-            data: lastData,
-            roster,
-            enabled: enabled !== false,
-            offline: true,
-            readable: true,
-            labels,
-          }));
-        } else {
-          render(buildProjectFeed({
-            project,
-            projectName: projectLabel?.textContent || project,
-            readable: Boolean(project),
-            offline: Boolean(project),
-            data: null,
-            roster: [],
-            enabled: true,
-            labels,
-          }));
-        }
+        if (officeViewDenied(error)) {
+          resetPanel();
+          enabled = undefined;
+          render(buildProjectFeed({project, readable:false, labels}));
+        } else showOffline();
       }
     } finally {
-      if (id === version) refreshing = false;
+      if (id === version) { refreshing = false; pending = null; }
     }
   }
 
   select.onchange = () => {
-    version++;
-    refreshing = false;
+    invalidate();
     void refresh();
   };
 
@@ -440,13 +474,12 @@ export function setupProjectBoard({read, source, labels, visible, isDemo = () =>
 
   panel.addEventListener('toggle', () => {
     clearInterval(timer);
-    version++;
-    refreshing = false;
+    invalidate();
     if (panel.matches(':popover-open')) {
       void refresh();
       timer = setInterval(refresh, 5000);
     }
   });
   window.addEventListener('pagehide', () => clearInterval(timer), {once: true});
-  return {track, refresh};
+  return {track, refresh, disconnect};
 }

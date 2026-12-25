@@ -71,3 +71,64 @@ test('live renderer failure is still reported, and its reload paints the frame',
  assert.equal(view.frames.at(-1)[0],'folded:frame');
  overlay.close();
 });
+
+test('draft choice reaches only the matching open program editor and never acts as a send',async t=>{
+ const {open,handlers,seen}=harness(),{overlay,view}=open();
+ t.after(()=>overlay.close());
+ const wc=view.webContents;
+ wc.mainFrame={url:require('node:url').pathToFileURL(require('node:path').resolve(__dirname,'../ui/folded-overlay.html')).href};
+ const event={sender:wc,senderFrame:wc.mainFrame};
+ const base={program:'workspace',task_id:'task',core_epoch:'ep',project_id:'proj-a',ready:true,
+  configured:true,expanded:true,input:true,edit_revision:7,generation:0,draftConflict:{id:'first'}};
+ const paint=async changes=>{
+  overlay.surface({visible:true,bounds:{x:0,y:30,width:480,height:460},content:{...base,...changes}});
+  if(!view.frames.length)wc.emit('did-finish-load');
+  for(const [k,p] of view.frames.splice(0)){
+   if(k==='folded:prepare')await handlers.get('folded:prepared')(event,{token:p.token});
+   else view.frames.push([k,p]);
+  }
+  const frame=view.frames.findLast(([name])=>name==='folded:frame')[1];
+  await handlers.get('folded:painted')(event,{revision:frame.frame_revision});
+  return frame.frame_revision;
+ };
+ const packet=(id='first',choice='local')=>JSON.stringify({id,choice});
+ const edit={action:'draft_resolve',task_id:'task',core_epoch:'ep',project_id:'proj-a',generation:0,
+  text:packet(),edit_revision:7,frame_revision:await paint()};
+ const attempt=change=>handlers.get('folded:action')(event,{...edit,...change});
+ const received=()=>seen.filter(([name])=>name==='workspace:foldedAction').map(([,p])=>p);
+ for(const change of [{edit_revision:8},{project_id:'proj-b'},{task_id:'different'},{frame_revision:undefined},
+   {text:packet('other')},{text:'{'},{text:packet('first','send')},{text:'x'.repeat(161)}]){
+  assert.equal((await attempt(change)).ok,false);
+ }
+ assert.deepEqual(received(),[]);
+ assert.equal((await attempt()).ok,true);
+ assert.equal(received()[0].action,'draft_resolve');
+ assert.equal(received()[0].text,packet());
+ for(const change of [{history_open:true},{decision:{key:'ask'}},{draftConflict:{id:'first',busy:true}},
+   {draftConflict:{id:'first',blocked:'核对待发消息'}},{draftConflict:{id:'new'}},{attachmentPending:true},{sendBusy:true}]){
+  const frame_revision=await paint(change);
+  assert.equal((await attempt({frame_revision})).ok,false);
+ }
+ assert.equal(received().length,1);
+ const frame_revision=await paint({draftConflict:{id:'second'}});
+ assert.equal((await attempt({frame_revision,text:packet('second','saved')})).ok,true);
+ assert.equal(received().length,2);
+});
+
+test('detached programs preserve draft conflict details only for their active session',async()=>{
+ const {programShellCall}=require('../host/program-agent-overlay.cjs');
+ const record={kind:'code',placement:'detached',visible:true,receiptLife:1,projectId:'proj-a',projectRevision:1,
+  window:{host:{isDestroyed:()=>false,isMinimized:()=>false},webContents:{isDestroyed:()=>false}}};
+ const conflict={ok:false,error:'不同草稿',conflict:true,revision:'v2',draft:{value:'已存稿',attachments:[],outbox:[]}};
+ const save=(id,move=false)=>programShellCall({record,args:{method:'conversation',args:{action:'draft_shared_save',id,project_id:'proj-a'}},
+  invoke:async(_,p)=>{
+   if(p.action==='program')return {ok:true,contact:{id:'c-'+p.program},session:{id:p.program==='workspace'?'ws-a':'ex-a'}};
+   assert.equal(p.id,'ws-a');
+   if(move)record.projectRevision++;
+   return structuredClone(conflict);
+  }});
+ assert.deepEqual(await save('ws-a'),conflict);
+ await assert.rejects(save('unrelated'));
+ await assert.rejects(save('ws-a',true),/编程项目已切换/);
+});
+

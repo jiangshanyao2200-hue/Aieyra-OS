@@ -1,6 +1,43 @@
 'use strict';
 const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
 const fields=['width','height','device_scale_factor','locale','timezone','user_agent'];
+const TRANSIENT_FS_CODES=new Set(['EBUSY','EPERM','EACCES','ETXTBSY']);
+function isTransientFs(error){return TRANSIENT_FS_CODES.has(String(error?.code||'').toUpperCase());}
+function waitTransient(attempt){
+ const delayMs=Math.min(160,20*(2**Math.max(0,attempt)));
+ try{
+  if(typeof Atomics?.wait==='function'){
+   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,delayMs);
+   return;
+  }
+ }catch{}
+ const deadline=Date.now()+delayMs;
+ while(Date.now()<deadline){}
+}
+function sha256(buf){return crypto.createHash('sha256').update(buf).digest('hex');}
+function snapshotFileOnce(file){
+ try{
+  const info=fs.lstatSync(file);
+  if(info.isSymbolicLink()||!info.isFile())throw Error('Browser profile path is not a regular file');
+  const raw=fs.readFileSync(file);
+  return {exists:true,raw,sha256:sha256(raw)};
+ }catch(error){
+  if(error?.code==='ENOENT')return {exists:false,raw:null,sha256:''};
+  throw error;
+ }
+}
+function snapshotFile(file){
+ let lastError=null;
+ for(let attempt=0;attempt<5;attempt++){
+  try{return snapshotFileOnce(file);}
+  catch(error){
+   lastError=error;
+   if(!isTransientFs(error)||attempt>=4)throw error;
+   waitTransient(attempt);
+  }
+ }
+ throw lastError;
+}
 function proxyAddress(value=''){
  if(value==='')return '';
  if(typeof value!=='string'||! /^(?:https?|socks[45]):\/\/(?:\[[a-f0-9:]+\]|[a-z0-9.-]+):[0-9]{1,5}$/i.test(value))throw Error('请输入带端口的 HTTP、HTTPS 或 SOCKS 代理地址');
@@ -60,12 +97,45 @@ function createProfiles(storage,defaultUA,safeStorage){
   id=profileId(id);let names=[];try{names=fs.readdirSync(dir).filter(n=>n.toLowerCase()===id+'.json');}catch(e){if(e.code!=='ENOENT')throw e;}
   if(names.length>1)throw Error('Conflicting browser profile names; preserve and resolve the saved files');
   if(!names.length)return null;
-  const raw=JSON.parse(fs.readFileSync(path.join(dir,names[0]),'utf8'));
+  const snap=snapshotFile(path.join(dir,names[0]));
+  if(!snap.exists)return null;
+  const raw=JSON.parse(snap.raw.toString('utf8'));
   return {id,label:raw.label||(id==='default'?'默认身份':id),created_at:raw.created_at||null,fingerprint:fingerprint(raw.fingerprint||raw,defaultUA),proxy:proxyAddress(raw.proxy),proxy_auth:unseal(id,raw.proxy_auth_encrypted),proxy_auth_encrypted:raw.proxy_auth_encrypted,file:names[0]};
  }
  function save(row){
   fs.mkdirSync(dir,{recursive:true});const dest=path.join(dir,row.file||row.id+'.json'),tmp=dest+'.tmp-'+crypto.randomBytes(6).toString('hex');
-  try{fs.writeFileSync(tmp,JSON.stringify({schema:1,id:row.id,label:row.label,created_at:row.created_at,fingerprint:row.fingerprint,proxy:row.proxy,proxy_auth_encrypted:row.proxy_auth_encrypted||seal(row.proxy_auth)},null,2)+'\n',{flag:'wx',mode:0o600});fs.renameSync(tmp,dest);}finally{fs.rmSync(tmp,{force:true});}
+  const payload=Buffer.from(JSON.stringify({schema:1,id:row.id,label:row.label,created_at:row.created_at,fingerprint:row.fingerprint,proxy:row.proxy,proxy_auth_encrypted:row.proxy_auth_encrypted||seal(row.proxy_auth)},null,2)+'\n','utf8');
+  const before=snapshotFile(dest);
+  let renamed=false;
+  try{
+   const fd=fs.openSync(tmp,'wx',0o600);
+   try{fs.writeFileSync(fd,payload);fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
+   // Retry only transient Windows sharing locks; abort if a concurrent edit
+   // changed the saved profile before our retry commits.
+   let lastError=null;
+   for(let attempt=0;attempt<5;attempt++){
+    if(attempt>0){
+     let current;
+     try{current=snapshotFileOnce(dest);}
+     catch(error){
+      lastError=error;
+      if(!isTransientFs(error)||attempt>=4)throw error;
+      waitTransient(attempt);
+      continue;
+     }
+     if(current.exists!==before.exists||current.sha256!==before.sha256){
+      throw Error('Browser profile changed concurrently during save; newer file preserved');
+     }
+    }
+    try{fs.renameSync(tmp,dest);renamed=true;return;}
+    catch(error){
+     lastError=error;
+     if(!isTransientFs(error)||attempt>=4)throw error;
+     waitTransient(attempt);
+    }
+   }
+   throw lastError;
+  }finally{if(!renamed)try{fs.rmSync(tmp,{force:true});}catch{}}
  }
  function ensure(value={}){
   const id=profileId(value.profile),old=read(id);

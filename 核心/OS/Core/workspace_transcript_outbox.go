@@ -64,7 +64,7 @@ func (w *Workspace) transcribeAt(session, workdir string, rows []transcriptRow) 
 	if w == nil || w.service == nil {
 		return
 	}
-	if settings, err := Load(w.config); err != nil || !settings.MemoryEnabled {
+	if settings, _, err := loadSnapshotSettings(w.config); err != nil || !settings.MemoryEnabled {
 		return
 	}
 	f := &w.fast
@@ -118,7 +118,11 @@ func (w *Workspace) transcribeAt(session, workdir string, rows []transcriptRow) 
 		if !queued {
 			f.outbox = append(f.outbox, file)
 		}
+		clear(f.queue[:len(batch)])
 		f.queue = f.queue[len(batch):]
+		if len(f.queue) == 0 {
+			f.queue = nil
+		}
 	}
 	if f.running || len(f.outbox) == 0 {
 		return

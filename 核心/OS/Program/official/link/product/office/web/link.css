@@ -454,6 +454,8 @@ body.reduce-motion .seat-brief>span,.seat:not([data-state=working]) .seat-brief>
 .project-zone::before,.project-zone::after{content:"";min-width:18px;flex:1;height:1px;background:linear-gradient(90deg,#fff0,#ffffff63,#fff0)}
 .project-zone.team-zone{font-size:19px;font-weight:560;letter-spacing:.035em;gap:17px;color:#fff}
 .team-zone::before,.team-zone::after{max-width:156px}
+#zones .team-zone{gap:min(17px,6%);white-space:nowrap}
+#zones .team-zone::before,#zones .team-zone::after{min-width:0}
 .project-zone.team-zone::before{background:linear-gradient(90deg,#fff0,#ffffff47 68%,#ffffffbf)}
 .project-zone.team-zone::after{background:linear-gradient(-90deg,#fff0,#ffffff47 68%,#ffffffbf)}
 .project-zone.branch-zone{color:var(--dim);font-size:12px}

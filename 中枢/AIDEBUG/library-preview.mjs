@@ -190,8 +190,14 @@ function domainSample({doc,demo,status,cleanup}){
  anchor.setAttribute('aria-expanded','false');
  scene.append(focus,anchor,other);demo.append(scene);scene.dataset.phase='collapsed';
  status.textContent='选择 A1 查看展开与归位';
- const observer=new doc.defaultView.ResizeObserver(fit);observer.observe(scene);
- cleanup(()=>{observer.disconnect();domain.destroy();for(const a of other.getAnimations())a.cancel();});
+ let fitFrame=0;
+ const win=doc.defaultView;
+ const scheduleFit=()=>{
+  if(typeof win?.requestAnimationFrame!=='function'){fit();return;}
+  if(!fitFrame)fitFrame=win.requestAnimationFrame(()=>{fitFrame=0;fit();});
+ };
+ const observer=new win.ResizeObserver(scheduleFit);observer.observe(scene);
+ cleanup(()=>{if(fitFrame){win.cancelAnimationFrame?.(fitFrame);fitFrame=0;}observer.disconnect();domain.destroy();for(const a of other.getAnimations())a.cancel();});
 }
 
 function windowSample({doc,demo,status,cleanup}){
@@ -205,8 +211,15 @@ function windowSample({doc,demo,status,cleanup}){
   const {frame}=host;
   status.textContent=(frame.dataset.maximized==='true'?'已最大化':'拖动标题栏或边缘')+'　'+frame.offsetWidth+' × '+frame.offsetHeight;
  }
- const size=new doc.defaultView.ResizeObserver(update);
+ const win=doc.defaultView;
+ let sizeFrame=0;
+ const scheduleUpdate=()=>{
+  if(typeof win?.requestAnimationFrame!=='function'){update();return;}
+  if(!sizeFrame)sizeFrame=win.requestAnimationFrame(()=>{sizeFrame=0;update();});
+ };
+ const size=new win.ResizeObserver(scheduleUpdate);
  function release(){
+  if(sizeFrame){win.cancelAnimationFrame?.(sizeFrame);sizeFrame=0;}
   size.disconnect();
   if(host){cancelMotion(host.frame);host.destroy();host=null;}
  }
@@ -239,12 +252,19 @@ function windowSample({doc,demo,status,cleanup}){
   }
   started=true;
  }
- const observer=new doc.defaultView.ResizeObserver(()=>{
+ let planeFrame=0;
+ const syncPlane=()=>{
+  planeFrame=0;
   if(!plane.clientWidth||closed)return;
   if(!started)open();else if(host&&!host.layer.hidden){host.place();update();}
+ };
+ const observer=new win.ResizeObserver(()=>{
+  if(closed)return;
+  if(typeof win?.requestAnimationFrame!=='function'){syncPlane();return;}
+  if(!planeFrame)planeFrame=win.requestAnimationFrame(syncPlane);
  });
  observer.observe(plane);
- cleanup(()=>{closed=true;observer.disconnect();release();});
+ cleanup(()=>{closed=true;if(planeFrame){win.cancelAnimationFrame?.(planeFrame);planeFrame=0;}observer.disconnect();release();});
 }
 
 const samples={

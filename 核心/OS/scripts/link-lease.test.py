@@ -570,6 +570,158 @@ class CodexLease(unittest.TestCase):
         with patch.dict(os.environ,{'CODEX_THREAD_ID':thread}):
             return cli.station_mail.resume_expired(self.worker,'native-worker',communication=communication)
 
+    def project_fixture(self):
+        native = "native-worker"
+        self.enterContext(patch.dict(os.environ, {"CODEX_THREAD_ID": native}))
+        view = dict(self="worker", project="os", shared_folder=str(self.root),
+                    stations=[dict(name="worker", actor_id="worker")], tasks=[])
+        self.enterContext(patch.object(cli, "shared_view", return_value=view))
+        worker = self.worker
+        worker.p["lease"] = True
+        worker.start_lease = Mock()
+        marker = worker.state_dir / (worker.state()["session_id"] + ".active")
+        os.utime(marker, (1000, 1000))
+        return worker, native, marker
+
+    def test_committed_work_refreshes_contact_once_without_new_runtime(self):
+        worker, native, marker = self.project_fixture()
+        before = self.access.runtimes()["worker"]["runtime"]["runtime_reported_at"]
+        args = NS(native_session_id=native, request_id="claim", paths=["test/file.py"], brief="领取")
+        claim = cli.project_share(worker, args, {}, "begin")
+        self.assertTrue(claim["acquired"])
+        self.assertGreater(marker.stat().st_mtime, 1000)
+        os.utime(marker, (1000, 1000))
+        self.assertTrue(cli.project_share(worker, args, {}, "begin")["replayed"])
+        args.request_id = "conflict"
+        self.assertEqual(cli.project_share(worker, args, {}, "begin")["error"], "board_scope_conflict")
+        self.assertEqual(marker.stat().st_mtime, 1000)
+        worker.start_lease.assert_called_once()
+        finish = NS(native_session_id=native, request_id="release", ref=claim["event"]["seq"], brief="交接")
+        with patch.object(worker, "start_lease", side_effect=OSError("helper")):
+            receipt = cli.project_share(worker, finish, {}, "finish")
+        self.assertEqual(receipt["renewal_warning"], "local_activity_refresh_failed")
+        self.assertTrue(cli.project_share(worker, finish, {}, "finish")["replayed"])
+        self.assertEqual(self.access.runtimes()["worker"]["runtime"]["runtime_reported_at"], before)
+
+    def test_only_new_plan_save_refreshes_contact(self):
+        worker, native, marker = self.project_fixture()
+        call = worker.client.call
+        def route(path, *args, **kwargs):
+            if path == "office/quotes":
+                return dict(project="os", quotes=[dict(id="q", text="测试")])
+            return call(path, *args, **kwargs)
+        worker.client.call = route
+        plan = NS(project="os", operation="save", version=0, key="lease", title="联络",
+                  work="核查", criteria="复现", next="验证", change="新增", request_id="plan",
+                  global_change=False, quote=["q"])
+        self.assertFalse(cli.station_plan(worker, plan, {}, native)["replayed"])
+        self.assertGreater(marker.stat().st_mtime, 1000)
+        os.utime(marker, (1000, 1000))
+        self.assertTrue(cli.station_plan(worker, plan, {}, native)["replayed"])
+        cli.station_plan(worker, NS(project="os", operation="list"), {}, native)
+        worker.start_lease.assert_called_once()
+        self.assertEqual(marker.stat().st_mtime, 1000)
+
+    def test_expired_owner_write_resumes_but_never_reports_an_idle_turn(self):
+        self.expire()
+        worker, native, marker = self.project_fixture()
+        with self.assertRaises(station.Error):
+            cli.station_plan(worker, NS(project="os", operation="list"), {}, native)
+        args = NS(native_session_id=native, request_id="share", brief="进展")
+        with patch.dict(os.environ, {"CODEX_THREAD_ID": "other"}), self.assertRaises(station.Error):
+            cli.project_share(worker, args, {}, "share")
+        self.assertIsNone(worker.seat()["session_id"])
+        with patch.object(worker.client, "call", wraps=worker.client.call) as calls:
+            receipt = cli.project_share(worker, args, {}, "share")
+        self.assertTrue(receipt["resumed_after_expiry"])
+        self.assertEqual(receipt["event"]["actor"], "worker")
+        self.assertEqual(marker.stat().st_mtime, 1000)
+        events = [c.args[1] for c in calls.call_args_list if c.args[0] == "heartbeat"]
+        self.assertEqual(len(events), 1)
+        self.assertNotIn("runtime_state", events[0])
+
+    def test_expired_replay_checks_in_once_without_refreshing_work(self):
+        worker, native, _ = self.project_fixture()
+        args = NS(native_session_id=native, request_id="first", brief="进展")
+        first = cli.project_share(worker, args, {}, "share")
+        self.expire()
+        worker.start_lease.reset_mock()
+        replay = cli.project_share(worker, args, {}, "share")
+        self.assertTrue(replay["resumed_after_expiry"])
+        self.assertTrue(replay["replayed"])
+        self.assertEqual(replay["event"]["key"], first["event"]["key"])
+        worker.start_lease.assert_called_once()
+        self.assertIsNone(self.access.runtimes()["worker"]["runtime"]["runtime_reported_at"])
+
+    def test_delayed_receipt_does_not_extend_another_window_or_session(self):
+        worker, native, marker = self.project_fixture()
+        sid = worker.state()["session_id"]
+        for other, session, thread in (("other", sid, native), (native, "station-old", native),
+                                       ("other", sid, "other")):
+            with patch.dict(os.environ, {"CODEX_THREAD_ID": thread}):
+                cli.project_receipt(worker, other, session, False, {"replayed": False})
+        cli.project_receipt(worker, native, sid, False, {})
+        with patch.object(worker, "state", return_value={**worker.state(), "finish": {"status": "pending"}}):
+            cli.project_receipt(worker, native, sid, False, {"replayed": False})
+        worker.start_lease.assert_not_called()
+        self.assertEqual(marker.stat().st_mtime, 1000)
+
+
+    def test_send_and_batch_ack_extend_contact_only_on_first_commit(self):
+        worker, native, marker = self.project_fixture()
+        before = self.access.runtimes()["worker"]["runtime"]["runtime_reported_at"]
+        session = self.sender.state()["session_id"]
+        self.sender.client.call("office/self-test", dict(session_id=session, host="codex"))
+        self.worker_call("self-test", host="codex")
+
+        def send():
+            return cli.station_mail.send(worker, native, "sender", "sent", "outgoing", priority="normal")
+
+        self.assertIs(send()["replayed"], False)
+        self.assertGreater(marker.stat().st_mtime, 1000)
+        os.utime(marker, (1000, 1000))
+        self.assertIs(send()["replayed"], True)
+        self.assertEqual(marker.stat().st_mtime, 1000)
+        receipts = []
+        for key in ("one", "two"):
+            sent = cli.station_mail.send(self.sender, "native-sender", "worker", key, key, priority="normal")
+            packet = self.worker_call("receive", native_session_id=native, id=sent["id"])
+            receipts.append(packet["receipt"])
+        worker.start_lease.assert_called_once()
+        args = NS(native_session_id=native, ack_mention=None, delivery_id=None, read_next=None, ack_file=self.root / "acks.json")
+        args.ack_file.write_text(json.dumps([*receipts, receipts[0]]), encoding="utf8")
+        deliveries = cli.inbox(worker, args, {})["deliveries"]
+        self.assertEqual([item["replayed"] for item in deliveries], [False, False, True])
+        self.assertEqual(worker.start_lease.call_count, 3)
+        self.assertGreater(marker.stat().st_mtime, 1000)
+        os.utime(marker, (1000, 1000))
+        self.assertTrue(all(item["replayed"] for item in cli.inbox(worker, args, {})["deliveries"]))
+        self.assertEqual(marker.stat().st_mtime, 1000)
+        self.assertEqual(self.access.runtimes()["worker"]["runtime"]["runtime_reported_at"], before)
+
+    def test_delivery_does_not_credit_legacy_incomplete_or_unrelated_receipts(self):
+        worker, native, marker = self.project_fixture()
+        sid = worker.state()["session_id"]
+        body = dict(session_id=sid, id="letter")
+        received = dict(state="acknowledged", source="sender", target="worker", id="letter", replayed=False)
+        with patch.object(worker.client, "call") as call:
+            for changes in ({"id":"other"}, {"target":"different"}, {"source":"worker"},
+                            {"state":"presented"}, {"replayed":True}, {"error":"not_saved"}, None):
+                row = {**received, **(changes or {})}
+                if changes is None:
+                    row.pop("replayed")
+                    row["replay_allowed"] = False
+                call.return_value = row
+                cli.station_mail.delivery(worker, native, "office/ack", body)
+            self.assertEqual(marker.stat().st_mtime, 1000)
+            worker.start_lease.assert_not_called()
+            worker.start_lease.side_effect = OSError("helper")
+            call.return_value = received
+            call.reset_mock()
+            result = cli.station_mail.delivery(worker, native, "office/ack", body)
+            self.assertEqual(result["renewal_warning"], "local_activity_refresh_failed")
+            call.assert_called_once()
+
     def test_owner_only_read_original_and_sign(self):
         self.expire()
         sent=self.send()

@@ -11,7 +11,11 @@ package CORE
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -94,5 +98,59 @@ func TestUpdateFreezeRetainsNativeManagerAdmissionAndContextCatalog(t *testing.T
 	}
 	if w.manager.admissionFrozen() || packageHost.admissionFrozen() {
 		t.Fatal("manager remained frozen")
+	}
+}
+
+func TestUpdateToolCanPinUserDecisionToReviewedRelease(t *testing.T) {
+	for _, def := range WorkspaceToolDefinitions() {
+		if def.Name != "updates" {
+			continue
+		}
+		properties := def.Parameters.(map[string]any)["properties"].(map[string]any)
+		for _, name := range []string{"release_id", "review_round", "review_digest", "candidate_digest"} {
+			field, ok := properties[name].(map[string]any)
+			if !ok || field["type"] != "string" {
+				t.Errorf("updates decision must expose %q", name)
+			}
+		}
+		return
+	}
+	t.Fatal("updates tool missing")
+}
+
+// The schema, Matrix dispatcher and the actual local HTTP payload must agree.
+// The host checks freshness. The dispatcher must never substitute a newer round.
+func TestUpdateToolCanPinRoundAcrossLocalBridge(t *testing.T) {
+	service := &SettingsService{}
+	bridge := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var outer struct {
+			Action    string            `json:"action"`
+			Session   string            `json:"session_id"`
+			Arguments map[string]string `json:"arguments"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&outer); err != nil || outer.Action != "_updates" || outer.Session != "matrix-test" {
+			t.Error("invalid update dispatch", err)
+			http.Error(w, "bad route", 400)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(outer.Arguments)
+	}))
+	defer bridge.Close()
+	if err := service.SetCommunityBridge(bridge.URL + "/" + strings.Repeat("b", 64)); err != nil {
+		t.Fatal(err)
+	}
+	ws := &Workspace{service: service}
+	ws.state.ID = "matrix-test"
+	ctx := context.WithValue(context.Background(), workspaceContextKey{}, workspaceContext{workspace: ws, role: WorkspaceMatrix})
+	for _, decision := range []string{"defer", "reject", "apply"} {
+		args := map[string]string{"action": "decide", "decision": decision, "release_id": "v1", "review_digest": "same", "review_round": "original", "candidate_digest": ""}
+		if decision == "apply" {
+			args["candidate_digest"] = "validated"
+		}
+		result := executeWorkspaceTool(ctx, ToolCall{ID: "round", Function: FunctionCall{Name: "updates", Arguments: string(rawJSON(args))}})
+		var got map[string]string
+		if err := json.Unmarshal(rawJSON(result), &got); err != nil || !reflect.DeepEqual(got, args) {
+			t.Fatalf("update references lost in %s: %s", decision, rawJSON(result))
+		}
 	}
 }

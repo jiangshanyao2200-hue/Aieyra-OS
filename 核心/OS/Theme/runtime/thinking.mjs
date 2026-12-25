@@ -49,13 +49,25 @@ export function thoughtFrame(text){
 
 export function createThoughtView({doc=document,reduced=()=>false,motion={allowed:()=>false,duration:()=>0}}={}){
  const motionAllowed=motion.allowed,motionDuration=motion.duration;let releaseTheme=null;
+ const win=doc.defaultView||globalThis;
  const mode=()=>root?.closest?.('[data-thought-animation]')?.dataset?.thoughtAnimation||doc.body?.dataset?.thoughtAnimation;
  const reducedByHost=reduced;reduced=()=>reducedByHost()||mode()==='none'||!motionAllowed(doc);
  let root=null,titleBox=null,flow=null,text=null,shownTitle=null,shownBody='',section=-1,frame=0,queued='';
+ const titleTimers=new Set(),decodeIntervals=new Set(),realText=new WeakMap();
  const make=(cls,tag='div')=>{const n=doc.createElement(tag);n.className=cls;return n;};
+ function clearTimers({keepTitles=false}={}){
+  (win.cancelAnimationFrame?.bind(win)||(()=>{}))(frame);frame=0;
+  for(const id of decodeIntervals)win.clearInterval?.(id);
+  decodeIntervals.clear();
+  if(!keepTitles){
+   for(const id of titleTimers)win.clearTimeout?.(id);
+   titleTimers.clear();
+  }
+ }
  function attach(node){
   releaseTheme?.();releaseTheme=null;
-  shownTitle=null;shownBody='';section=-1;queued='';(doc.defaultView?.cancelAnimationFrame?.bind(doc.defaultView)||globalThis.cancelAnimationFrame||(()=>{}))(frame);frame=0;
+  clearTimers();
+  shownTitle=null;shownBody='';section=-1;queued='';
   root=make('thought-view');titleBox=make('tv-titles');flow=make('tv-flow');text=make('tv-text');
   flow.append(text);root.append(titleBox,flow);node.replaceChildren(root);
   releaseTheme=bindThemeRenderer(root,'aieyra.content.thinking/1',{heading:titleBox,content:flow});
@@ -63,11 +75,21 @@ export function createThoughtView({doc=document,reduced=()=>false,motion={allowe
  function setTitle(title){
   if(title===shownTitle)return;shownTitle=title;
   titleBox.hidden=!title;
-  if(!title){titleBox.replaceChildren();return;}
+  if(!title){
+   for(const id of titleTimers)win.clearTimeout?.(id);
+   titleTimers.clear();
+   titleBox.replaceChildren();return;
+  }
   const next=make('tv-title','span');next.textContent=title;
   const old=[...titleBox.children];
   if(reduced()||!motionAllowed(doc)||!old.length){titleBox.replaceChildren(next);return;}
-  for(const o of old){o.classList.add('out');o.addEventListener('animationend',()=>o.remove(),{once:true});setTimeout(()=>o.remove(),motionDuration(doc)+40);}
+  for(const o of old){
+   o.classList.add('out');
+   let tid=0;
+   const remove=()=>{if(tid){win.clearTimeout?.(tid);titleTimers.delete(tid);tid=0;}o.remove();};
+   o.addEventListener('animationend',remove,{once:true});
+   if(win.setTimeout){tid=win.setTimeout(remove,motionDuration(doc)+40);titleTimers.add(tid);}
+  }
   next.classList.add('in');titleBox.append(next);
  }
  // 文字增长后整块从原来的位置滑到新位置（FLIP），而不是一帧跳上去。
@@ -82,7 +104,7 @@ export function createThoughtView({doc=document,reduced=()=>false,motion={allowe
   const before=text.offsetHeight;
   if(fresh||!body.startsWith(shownBody)){
    // 新的一段：旧文字很快淡掉，新文字整体浮现。
-   queued='';(doc.defaultView?.cancelAnimationFrame?.bind(doc.defaultView)||globalThis.cancelAnimationFrame||(()=>{}))(frame);frame=0;
+   queued='';clearTimers({keepTitles:true});
    text.replaceChildren();
    if(body){const span=make(reduced()?'':'tv-new','span');span.textContent=body;text.append(span);}
    shownBody=body;return;
@@ -95,7 +117,7 @@ export function createThoughtView({doc=document,reduced=()=>false,motion={allowe
   if(!frame)frame=raf(pump);
  }
  // 没有逐帧回调的环境（测试替身、后台）直接放出。
- function raf(fn){const r=doc.defaultView?.requestAnimationFrame?.bind(doc.defaultView)||globalThis.requestAnimationFrame;if(r)return r(fn);fn();return 0;}
+ function raf(fn){const r=win.requestAnimationFrame?.bind(win);if(r)return r(fn);fn();return 0;}
  function pump(){
   frame=0;
   if(!text?.isConnected||!queued){queued='';return;}
@@ -106,19 +128,31 @@ export function createThoughtView({doc=document,reduced=()=>false,motion={allowe
   else{
    const span=make('tv-new','span');
    span.textContent=added;
+   realText.set(span,added);
    text.append(span);
    // In cipher-decode mode (`fade`), briefly scramble incoming glyph(s) before locking onto real characters.
-   if(mode()==='fade'&&added.trim()&&doc.defaultView?.setInterval){
-    const glyphs='01#$%&*+=/~^',real=[...added];let step=0;
-    const dec=doc.defaultView.setInterval(()=>{
-     if(!span.isConnected||++step>=3){doc.defaultView.clearInterval(dec);if(span.isConnected)span.textContent=added;return;}
+   if(mode()==='fade'&&added.trim()&&win.setInterval){
+    const glyphs='01#$%&*+=/~^';let step=0;
+    const dec=win.setInterval(()=>{
+     const target=realText.get(span);
+     if(!span.isConnected||target===undefined||++step>=3){
+      win.clearInterval?.(dec);decodeIntervals.delete(dec);
+      if(span.isConnected&&target!==undefined)span.textContent=target;
+      return;
+     }
+     const real=[...target];
      span.textContent=real.map((c,i)=>/\s/.test(c)?c:glyphs[(i*5+step*7+Math.floor(Math.random()*glyphs.length))%glyphs.length]).join('');
     },36);
+    decodeIntervals.add(dec);
    }
-   span.addEventListener?.('animationend',()=>{if(span.parentNode){span.replaceWith(doc.createTextNode(added));text?.normalize();}},{once:true});
+   span.addEventListener?.('animationend',()=>{
+    const finalText=realText.has(span)?realText.get(span):span.textContent;
+    realText.delete(span);
+    if(span.parentNode){span.replaceWith(doc.createTextNode(finalText));text?.normalize?.();}
+   },{once:true});
   }
   queued=chars.slice(count).join('');
-  if((text.childNodes?.length||0)>24)text.normalize();
+  if((text.childNodes?.length||0)>24)text.normalize?.();
   trim();slide(before);
   if(queued)frame=raf(pump);
  }
@@ -127,7 +161,12 @@ export function createThoughtView({doc=document,reduced=()=>false,motion={allowe
   const total=Array.from(text.textContent);
   if(total.length>MAX_TAIL*1.5){
    let drop=total.length-MAX_TAIL;
-   while(drop>0&&text.firstChild){const n=text.firstChild,len=Array.from(n.textContent).length;if(len<=drop){n.remove();drop-=len;}else{n.textContent=Array.from(n.textContent).slice(drop).join('');drop=0;}}
+   while(drop>0&&text.firstChild){
+    const n=text.firstChild,source=realText.has(n)?realText.get(n):n.textContent;
+    const chars=Array.from(source);
+    if(chars.length<=drop){realText.delete(n);n.remove();drop-=chars.length;}
+    else{const kept=chars.slice(drop).join('');if(realText.has(n))realText.set(n,kept);n.textContent=kept;drop=0;}
+   }
   }
  }
  return {
@@ -138,6 +177,6 @@ export function createThoughtView({doc=document,reduced=()=>false,motion={allowe
    const f=thoughtFrame(thought),fresh=f.index!==section;section=f.index;
    setTitle(f.title);setBody(f.body,fresh&&shownBody!=='');
   },
-  detach(){releaseTheme?.();releaseTheme=null;root=null;titleBox=null;flow=null;text=null;shownTitle=null;shownBody='';section=-1;queued='';(doc.defaultView?.cancelAnimationFrame?.bind(doc.defaultView)||globalThis.cancelAnimationFrame||(()=>{}))(frame);frame=0;},
+  detach(){releaseTheme?.();releaseTheme=null;clearTimers();root=null;titleBox=null;flow=null;text=null;shownTitle=null;shownBody='';section=-1;queued='';},
  };
 }

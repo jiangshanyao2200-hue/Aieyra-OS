@@ -57,6 +57,7 @@ export function createCanvasMap(ctx,nav,offsetFor){
   function show(on){
     panel.hidden=!on;trigger.setAttribute('aria-expanded',String(on));
     if(on)refresh();else model=null;
+    ctx.queueNotice();
   }
   function refresh(){
     if(panel.hidden||!ctx.scene||ctx.suspended)return;

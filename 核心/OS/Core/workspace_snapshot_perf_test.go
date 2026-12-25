@@ -12,16 +12,21 @@ package CORE
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/aieyra/aieyra-os/api/codec"
 	"github.com/aieyra/aieyra-os/api/transport"
+	"github.com/aieyra/aieyra-os/contracts/protocol"
 )
 
 func TestWorkspaceSnapshotFastPathRedactionAndConfigRefresh(t *testing.T) {
@@ -422,4 +427,363 @@ func TestPartnerPairsStopAndRetryIsolation(t *testing.T) {
 		t.Fatalf("delegated Vex turn was not cascade-stopped when delegating Nova cancelled: %+v err=%v", vexAfterCascade, err)
 	}
 	_ = transport.APIError{}
+}
+
+func TestSettingsCloneDeepCopiesAllMutableFields(t *testing.T) {
+	connOn := true
+	orig := Defaults()
+	orig.VisionTools = []string{"view_image", "web_search"}
+	orig.ExecutionTools = []string{"exec_command"}
+	orig.ProviderConnections = []ProviderConnection{
+		{
+			ID:            "conn-1",
+			Provider:      "openai",
+			Enabled:       &connOn,
+			BaseURL:       "https://api.example.com/v1",
+			APIKey:        "sk-orig",
+			APIKeyHistory: []string{"sk-old-1"},
+		},
+	}
+	orig.APIProfiles = []APIProfile{
+		{
+			ID:                 "prof-1",
+			ConnectionID:       "conn-1",
+			Model:              "gpt-test",
+			TemplateParameters: json.RawMessage(`{"size":"1024x1024"}`),
+			ReferenceBaseSpecs: json.RawMessage(`[{"key":"reasoning_effort"}]`),
+			ModelReference:     json.RawMessage(`{"provider":"openai"}`),
+			MediaParameters: map[string]mediaParameterSettings{
+				"image": {
+					Values: mediaValues{Size: "1024x1024", Quality: "hd"},
+					Template: &mediaTemplate{
+						ID:            "tpl-1",
+						Model:         "img-v1",
+						ProtocolModel: "muse-img",
+						Values:        mediaValues{Size: "1024x1024"},
+					},
+				},
+			},
+			ParameterSpecs: []ParameterSpec{
+				{Key: "reasoning_effort", Type: "enum", Values: []string{"low", "high"}, WirePath: []string{"reasoning", "effort"}},
+			},
+		},
+	}
+
+	cp := orig.Clone()
+
+	// Mutate every slice, map, pointer, and json.RawMessage on the clone.
+	cp.VisionTools[0] = "MUTATED_VISION"
+	cp.ExecutionTools[0] = "MUTATED_EXEC"
+	*cp.ProviderConnections[0].Enabled = false
+	cp.ProviderConnections[0].APIKeyHistory[0] = "MUTATED_KEY"
+	cp.APIProfiles[0].TemplateParameters[0] = 'X'
+	cp.APIProfiles[0].ReferenceBaseSpecs[0] = 'X'
+	cp.APIProfiles[0].ModelReference[0] = 'X'
+	cp.APIProfiles[0].MediaParameters["image"].Template.Model = "MUTATED_TPL"
+	cp.APIProfiles[0].MediaParameters["video"] = mediaParameterSettings{Values: mediaValues{Duration: 9}}
+	cp.APIProfiles[0].ParameterSpecs[0].Values[0] = "MUTATED_VAL"
+	cp.APIProfiles[0].ParameterSpecs[0].WirePath[0] = "MUTATED_WIRE"
+
+	if orig.VisionTools[0] != "view_image" {
+		t.Fatalf("Settings.Clone aliased VisionTools: got %q", orig.VisionTools[0])
+	}
+	if orig.ExecutionTools[0] != "exec_command" {
+		t.Fatalf("Settings.Clone aliased ExecutionTools: got %q", orig.ExecutionTools[0])
+	}
+	if orig.ProviderConnections[0].Enabled == nil || !*orig.ProviderConnections[0].Enabled {
+		t.Fatalf("Settings.Clone aliased ProviderConnections.Enabled")
+	}
+	if string(orig.APIProfiles[0].TemplateParameters) != `{"size":"1024x1024"}` {
+		t.Fatalf("Settings.Clone aliased TemplateParameters: got %q", string(orig.APIProfiles[0].TemplateParameters))
+	}
+	if string(orig.APIProfiles[0].ReferenceBaseSpecs) != `[{"key":"reasoning_effort"}]` {
+		t.Fatalf("Settings.Clone aliased ReferenceBaseSpecs: got %q", string(orig.APIProfiles[0].ReferenceBaseSpecs))
+	}
+	if string(orig.APIProfiles[0].ModelReference) != `{"provider":"openai"}` {
+		t.Fatalf("Settings.Clone aliased ModelReference: got %q", string(orig.APIProfiles[0].ModelReference))
+	}
+	if _, leaked := orig.APIProfiles[0].MediaParameters["video"]; leaked {
+		t.Fatalf("Settings.Clone aliased MediaParameters map")
+	}
+	if orig.APIProfiles[0].MediaParameters["image"].Template.Model != "img-v1" {
+		t.Fatalf("Settings.Clone aliased MediaParameters.Template pointer: got %q", orig.APIProfiles[0].MediaParameters["image"].Template.Model)
+	}
+}
+
+func TestWorkspaceStreamMultiPartPrefixAndTailBounds(t *testing.T) {
+	t.Run("indexed-body-prefix-saturation-and-correction", func(t *testing.T) {
+		w := &Workspace{live: map[string]WorkspaceLive{}}
+		w.taskRequestStart(WorkspaceMatrix, 1, true)
+		out0, c0 := 0, 0
+		chunk := strings.Repeat("正文🙂", 128) // 10*128 = 1280 bytes
+		var full strings.Builder
+		for i := 0; i < 160; i++ { // 204,800 bytes > 128 KiB
+			w.taskStream(WorkspaceMatrix, 1, Event{Kind: EventDelta, OutputIndex: &out0, ContentIndex: &c0, Text: chunk})
+			full.WriteString(chunk)
+		}
+		got := w.live[WorkspaceMatrix].Text
+		want := utf8Prefix(full.String(), workspaceStreamTextLimit)
+		if got != want || !utf8.ValidString(got) {
+			t.Fatalf("indexed body prefix mismatch: len=%d want=%d valid=%v", len(got), len(want), utf8.ValidString(got))
+		}
+		// Correction after saturation must still replace cleanly.
+		before := w.live[WorkspaceMatrix]
+		w.taskStream(WorkspaceMatrix, 1, Event{Kind: EventTextCorrection, CorrectionKind: EventDelta, OutputIndex: &out0, ContentIndex: &c0, Text: "已纠偏正文"})
+		if w.live[WorkspaceMatrix].Text != "已纠偏正文" {
+			t.Fatalf("correction after saturation failed: got %q", w.live[WorkspaceMatrix].Text)
+		}
+		if before.StreamBodyParts[0].Text == "已纠偏正文" {
+			t.Fatalf("correction mutated prior snapshot StreamBodyParts")
+		}
+	})
+
+	t.Run("non-indexed-body-prefix-saturation", func(t *testing.T) {
+		w := &Workspace{live: map[string]WorkspaceLive{}}
+		w.taskRequestStart(WorkspaceMatrix, 2, true)
+		chunk := strings.Repeat("abcd", 1024) // 4096 bytes
+		for i := 0; i < 40; i++ {             // 163,840 bytes > 128 KiB
+			w.taskStream(WorkspaceMatrix, 2, Event{Kind: EventDelta, Text: chunk})
+		}
+		if len(w.live[WorkspaceMatrix].Text) != workspaceStreamTextLimit {
+			t.Fatalf("non-indexed saturated body len=%d want=%d", len(w.live[WorkspaceMatrix].Text), workspaceStreamTextLimit)
+		}
+	})
+
+	t.Run("indexed-reasoning-large-tail-and-multipart", func(t *testing.T) {
+		w := &Workspace{live: map[string]WorkspaceLive{}}
+		w.taskRequestStart(WorkspaceMatrix, 3, true)
+		out0, c0, c1 := 0, 0, 1
+		var full strings.Builder
+		for i := 0; i < 300; i++ { // ~360 KB > 2*128 KiB
+			s := fmt.Sprintf("step-%04d %s\n", i, strings.Repeat("思考🙂", 120))
+			w.taskStream(WorkspaceMatrix, 3, Event{Kind: EventReasoning, OutputIndex: &out0, ContentIndex: &c0, Text: s})
+			full.WriteString(s)
+		}
+		suffix := "最后一段多块尾声🙂"
+		w.taskStream(WorkspaceMatrix, 3, Event{Kind: EventReasoning, OutputIndex: &out0, ContentIndex: &c1, Text: suffix})
+		full.WriteString(suffix)
+		got := w.live[WorkspaceMatrix].Thought
+		want := workspaceThoughtTail(full.String())
+		if got != want || !utf8.ValidString(got) {
+			t.Fatalf("large reasoning tail mismatch: len=%d want=%d valid=%v", len(got), len(want), utf8.ValidString(got))
+		}
+	})
+}
+
+func TestActivityIdlePollPreservesBackgroundRetentionAndRedaction(t *testing.T) {
+	m, _ := matrixTestManager(t, func(http.ResponseWriter, *http.Request) {})
+	s, err := Load(m.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret := "sk-activity-poll-secret-77889900"
+	if len(s.ProviderConnections) > 0 {
+		s.ProviderConnections[0].APIKey = secret
+	} else {
+		s.APIKey = secret
+	}
+	if err := s.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	id := "agent-activity-idle-test"
+	c := newAgentActivityCache()
+	c.put(AgentActivity{
+		ID: "call-done", Tool: "exec_command", State: "completed", Session: 11,
+		Preview: json.RawMessage(`{"ok":true,"state":"exited","output":"ok ` + secret + `"}`),
+	})
+	c.put(AgentActivity{
+		ID: "call-bg", Tool: "exec_command", State: "running", Session: 12,
+		Preview: json.RawMessage(`{"ok":true,"state":"running","background":true,"session_id":12}`),
+	})
+	c.put(AgentActivity{
+		ID: "call-fg-orphan", Tool: "exec_command", State: "running", Session: 13,
+		Preview: json.RawMessage(`{"ok":true,"state":"running","background":false,"session_id":13}`),
+	})
+	j := &agentJob{
+		record:   AgentRecord{ID: id, Parent: testMatrixOwner, State: "completed"},
+		shell:    &ShellManager{dir: t.TempDir(), jobs: map[int]*shellJob{}},
+		activity: c,
+	}
+	m.mu.Lock()
+	m.jobs[id] = j
+	m.mu.Unlock()
+
+	// Initial poll must redact secret and preserve background running row while interrupting foreground orphan.
+	first, err := m.Activity(testMatrixOwner, id, 0, 0, 120)
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstMap := first.(map[string]any)
+	rawFirst, _ := json.Marshal(firstMap)
+	if strings.Contains(string(rawFirst), secret) {
+		t.Fatalf("Activity leaked secret on non-empty poll: %s", string(rawFirst))
+	}
+	if c.items["call-bg"].State != "running" {
+		t.Fatalf("background pending shell was incorrectly marked %q", c.items["call-bg"].State)
+	}
+	if c.items["call-fg-orphan"].State != "interrupted_unknown" {
+		t.Fatalf("foreground orphan shell expected interrupted_unknown, got %q", c.items["call-fg-orphan"].State)
+	}
+	cursor := int64(firstMap["cursor"].(float64))
+
+	// Steady-state incremental poll (no changes) must preserve exact JSON-compatible dynamic types.
+	empty, err := m.Activity(testMatrixOwner, id, cursor, 0, 120)
+	if err != nil {
+		t.Fatal(err)
+	}
+	emptyMap := empty.(map[string]any)
+	items, ok := emptyMap["items"].([]any)
+	if !ok || len(items) != 0 {
+		t.Fatalf("empty incremental poll items dynamic type mismatch: %T %#v", emptyMap["items"], emptyMap["items"])
+	}
+	if _, ok := emptyMap["cursor"].(float64); !ok {
+		t.Fatalf("empty incremental poll cursor dynamic type mismatch: %T", emptyMap["cursor"])
+	}
+	if _, ok := emptyMap["total"].(float64); !ok {
+		t.Fatalf("empty incremental poll total dynamic type mismatch: %T", emptyMap["total"])
+	}
+	if _, ok := emptyMap["archived_count"].(float64); !ok {
+		t.Fatalf("empty incremental poll archived_count dynamic type mismatch: %T", emptyMap["archived_count"])
+	}
+}
+
+func TestStreamNativeKeepAliveConnectionReuse(t *testing.T) {
+	for _, proto := range []string{ProtocolMessages, ProtocolGoogle} {
+		t.Run(proto, func(t *testing.T) {
+			var mu sync.Mutex
+			addrs := []string{}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				addrs = append(addrs, r.RemoteAddr)
+				mu.Unlock()
+				w.Header().Set("Content-Type", "text/event-stream")
+				fl, _ := w.(http.Flusher)
+				if proto == ProtocolMessages {
+					_, _ = fmt.Fprint(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"usage\":{\"input_tokens\":10}}}\n\n")
+					_, _ = fmt.Fprint(w, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n")
+					_, _ = fmt.Fprint(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hello\"}}\n\n")
+					_, _ = fmt.Fprint(w, "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n")
+					_, _ = fmt.Fprint(w, "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":5}}\n\n")
+					_, _ = fmt.Fprint(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+				} else {
+					_, _ = fmt.Fprint(w, "data: {\"responseId\":\"resp_1\",\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hello\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":10,\"candidatesTokenCount\":5}}\n\n")
+				}
+				if fl != nil {
+					fl.Flush()
+				}
+			}))
+			defer srv.Close()
+
+			s := Defaults()
+			s.Adapter = "openai"
+			s.APIProtocol = proto
+			s.BaseURL = srv.URL
+			s.Model = "native-keepalive-test"
+			s.APIKey = "sk-local-test"
+			s.ModelContextWindow = 65536
+			s.SetStream(true)
+
+			client := newModelClient(s, srv.Client())
+			for turn := 0; turn < 2; turn++ {
+				var got string
+				for ev := range client.StreamNative(context.Background(), s, []Message{{Role: RoleUser, Content: "hi"}}, nil) {
+					if ev.Kind == EventError {
+						t.Fatalf("turn %d error: %v", turn, ev.Err)
+					}
+					if ev.Kind == EventResponse && ev.Message != nil {
+						got = ev.Message.Content
+					}
+				}
+				if got != "hello" {
+					t.Fatalf("turn %d content=%q want hello", turn, got)
+				}
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if len(addrs) != 2 || addrs[0] != addrs[1] {
+				t.Fatalf("%s did not reuse HTTP/1.1 connection across turns: addrs=%v", proto, addrs)
+			}
+		})
+	}
+}
+
+func BenchmarkWorkspaceStreamResponsesDeltas(b *testing.B) {
+	out0, c0 := 0, 0
+	delta := strings.Repeat("a", 32)
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		w := &Workspace{live: map[string]WorkspaceLive{}}
+		w.live[WorkspaceMatrix] = WorkspaceLive{Generation: 1, Phase: "waiting"}
+		for j := 0; j < 6000; j++ { // 192 KB (> 128 KiB limit)
+			w.streamLocked(WorkspaceMatrix, Event{Kind: EventDelta, OutputIndex: &out0, ContentIndex: &c0, Text: delta})
+		}
+	}
+}
+
+func BenchmarkWorkspaceStreamResponsesReasoning(b *testing.B) {
+	out0, c0 := 0, 0
+	delta := strings.Repeat("r", 64)
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		w := &Workspace{live: map[string]WorkspaceLive{}}
+		w.live[WorkspaceMatrix] = WorkspaceLive{Generation: 1, Phase: "waiting"}
+		for j := 0; j < 4000; j++ { // 256 KB (> 128 KiB tail)
+			w.streamLocked(WorkspaceMatrix, Event{Kind: EventReasoning, OutputIndex: &out0, ContentIndex: &c0, Text: delta})
+		}
+	}
+}
+
+func BenchmarkActivityIncrementalPoll(b *testing.B) {
+	dir := b.TempDir()
+	cfg := filepath.Join(dir, "config.json")
+	s := Defaults()
+	s.SetPath(cfg)
+	s.APIKey = strings.Repeat("x", 26) // Synthetic non-empty setting for the benchmark.
+	_ = s.Save()
+	m, err := NewAgentManager(cfg, testMatrixOwner, nil)
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Cleanup(func() { m.Close() })
+	id := "agent-bench-activity"
+	sm := &ShellManager{dir: dir, jobs: map[int]*shellJob{}}
+	c := newAgentActivityCache()
+	closedDone := make(chan struct{})
+	close(closedDone)
+	preview := json.RawMessage(`{"ok":true,"state":"exited","exit_code":0,"background":false,"output":"` + strings.Repeat("line output payload ", 160) + `"}`)
+	for i := 1; i <= 120; i++ {
+		key := fmt.Sprintf("call-%03d", i)
+		c.put(AgentActivity{ID: key, Tool: "exec_command", State: "completed", Session: i, Preview: preview})
+		if i <= 10 {
+			code := 0
+			c.sessions[i] = key
+			sm.jobs[i] = &shellJob{
+				result: ShellResult{OK: true, SessionID: i, State: "exited", ExitCode: &code, Output: strings.Repeat("ok ", 200), LoggedBytes: 600, OutputBytes: 600},
+				tail:   []byte(strings.Repeat("ok ", 200)),
+				done:   closedDone,
+			}
+		}
+	}
+	j := &agentJob{record: AgentRecord{ID: id, Parent: testMatrixOwner, State: "completed"}, shell: sm, activity: c}
+	m.mu.Lock()
+	m.jobs[id] = j
+	m.mu.Unlock()
+	first, err := m.Activity(testMatrixOwner, id, 0, 0, 120)
+	if err != nil {
+		b.Fatal(err)
+	}
+	since := int64(first.(map[string]any)["cursor"].(float64))
+	_ = protocol.WorkspaceStreamPart{}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		res, err := m.Activity(testMatrixOwner, id, since, 0, 120)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if len(res.(map[string]any)["items"].([]any)) != 0 {
+			b.Fatalf("expected 0 delta items")
+		}
+	}
 }

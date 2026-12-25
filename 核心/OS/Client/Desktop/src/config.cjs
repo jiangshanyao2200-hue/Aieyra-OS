@@ -104,6 +104,21 @@ function save(configPath, settings, expected) {
   try { return withWriteLock(file, expected, () => saveUnlocked(file, settings)); } finally { release(); }
 }
 
+function update(configPath, expected, mutate) {
+  const file = configPath || paths.resolveConfigPath('');
+  paths.profile(file);
+  const release=require('../../../Contracts/storage/profile.cjs').enter(file);
+  try {
+    return withWriteLock(file, expected, () => {
+      const current = load(file).settings;
+      const next = mutate(current);
+      return saveUnlockedOwned(file, next);
+    });
+  } finally {
+    release();
+  }
+}
+
 function saveUnlocked(configPath, settings) {
   const file = configPath || paths.resolveConfigPath('');
   const release=require('../../../Contracts/storage/profile.cjs').enter(file);
@@ -232,6 +247,7 @@ module.exports = {
   PROMPT_FILES,
   load,
   save,
+  update,
   version,
   withWriteLock,
   mtime,

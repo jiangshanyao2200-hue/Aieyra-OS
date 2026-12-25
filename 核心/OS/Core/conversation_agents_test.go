@@ -236,3 +236,70 @@ func TestConversationRejectsUnadvertisedExecutionTool(t *testing.T) {
 		t.Fatal("unadvertised shell executed")
 	}
 }
+
+func TestConversationImageCallHandlesMissingJobWithoutPanicOrLockLeak(t *testing.T) {
+	m, dir := matrixTestManager(t, func(w http.ResponseWriter, r *http.Request) {
+		fixtureAnswer(w, "chat", "ok", nil)
+	})
+	h := NewWorkspaceHost(m.config, "", "")
+	defer h.Close()
+	v, err := h.conversationCall(context.Background(), rawJSON(map[string]any{
+		"action":     "create",
+		"request_id": "image-race-create",
+		"model_id":   "local-model",
+		"workdir":    dir,
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := v.(AgentRecord)
+	cm, err := h.conversationManager()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate session_delete removing m.jobs[r.ID] between m.Status() and case "image".
+	cm.mu.Lock()
+	delete(cm.jobs, r.ID)
+	cm.mu.Unlock()
+
+	if _, err = cm.conversationToolImage(r, "img-missing"); err == nil || !strings.Contains(err.Error(), "会话不存在") {
+		t.Fatalf("expected missing session error, got %v", err)
+	}
+	if !cm.mu.TryLock() {
+		t.Fatal("AgentManager.mu remained locked after missing-job image call")
+	}
+	cm.mu.Unlock()
+
+	// Concurrent race: action="image" vs job deletion must never panic or leak m.mu.
+	for i := range 8 {
+		v2, err := h.conversationCall(context.Background(), rawJSON(map[string]any{
+			"action":     "create",
+			"request_id": "image-race-" + string(rune('a'+i)),
+			"model_id":   "local-model",
+			"workdir":    dir,
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := v2.(AgentRecord)
+		done := make(chan any, 1)
+		go func() {
+			defer func() { done <- recover() }()
+			_, _ = h.conversationCall(context.Background(), rawJSON(map[string]any{
+				"action":   "image",
+				"id":       rec.ID,
+				"image_id": "nonexistent",
+			}))
+		}()
+		cm.mu.Lock()
+		delete(cm.jobs, rec.ID)
+		cm.mu.Unlock()
+		if panicVal := <-done; panicVal != nil {
+			t.Fatalf("concurrent image call panicked: %v", panicVal)
+		}
+		if !cm.mu.TryLock() {
+			t.Fatal("AgentManager.mu remained locked after concurrent image race")
+		}
+		cm.mu.Unlock()
+	}
+}
