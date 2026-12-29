@@ -757,7 +757,7 @@
 
 ```text
 6.1　公共接口 module.exports
-125.1　公共接口 module.exports.recovery
+126.1　公共接口 module.exports.recovery
 ```
 
 ## link-archive-test.py

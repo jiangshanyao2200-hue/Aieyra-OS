@@ -1460,7 +1460,7 @@
     "lino-search.cjs",
     "parity.cjs"
    ],
-   "digest": "ebf38a2b7dd31423d2e968a332bef5373ce53d2f280a54f553fe5cd3051a4cbc"
+   "digest": "400692fa5cb7830a45b78d4755199e19c1b9b482bfca08375383c352306b8577"
   },
   {
    "rel": "素材库/元件/档案/motion-工程诊断-1.md",
@@ -1598,7 +1598,7 @@
     "link-task-activity.test.py",
     "neural-load.mjs"
    ],
-   "digest": "04c7fb2ec108cc9318a5fee2d1fedc4726463df33ce1c8d91790d3c80a508bea"
+   "digest": "7b79041a4d219fd6caaea69e6e4ae4d75d2ee66beccc1f0d4a33cc540ddb01be"
   },
   {
    "rel": "素材库/元件/档案/review-工程诊断-1.md",
@@ -6478,7 +6478,7 @@
   },
   {
    "path": "核心/OS/AIDEBUG/ui-probe/home-cold.cjs",
-   "hash": "04ab5cfebcffe52c9e6f61ce42ddfd6fb5b95eea45c55e909278b49fbb70079a",
+   "hash": "2d58d3ab358d875cf7d9e3b85b5c22c23015c1bb5ae169adaabb649f84a5967f",
    "group": "工程诊断",
    "rows": 28
   },

@@ -122,6 +122,7 @@ module.exports=async function homeCold({scene,phase,home,core,picture,probe}){
 
 // Keep the cold-start measurements separate. All hooks are confined to the
 // private archive fixture, after the normal first input has been saved.
+// AI-CHAIN: hub.replays -> os.home | 隔离启动中断、回执核对、同窗重载和关窗读回 | homearchive | homearchive.first-input, homearchive.recovery
 module.exports.recovery=async function recovery({home,owner,config,handlers,core,phase,picture,draft}){
  assert.equal(process.env.AIEYRA_HOME_FIXTURE,'homearchive');
  assert.equal(config,process.env.AIEYRA_FOREGROUND_DEMO);
@@ -144,7 +145,8 @@ module.exports.recovery=async function recovery({home,owner,config,handlers,core
  const readHome=()=>evaluate(home,id=>{
   const input=document.getElementById('message'),panel=document.querySelector('.recovered-sends');
   if(!input||input.disabled||!panel||panel.hidden)return;
-  return {value:input.value,visible:input.checkVisibility()&&panel.checkVisibility(),
+  const visible=node=>!node.closest('[inert]')&&node.checkVisibility({checkOpacity:true,checkVisibilityCSS:true});
+  return {value:input.value,visible:visible(input)&&visible(panel),
    rows:[...panel.querySelectorAll('.recovered-send textarea')].map(n=>n.value),
    cache:JSON.parse(sessionStorage.getItem('send-attempt:'+id)),marker:sessionStorage.getItem('aidebug:archive')};
  },waiting.session_id);
@@ -207,7 +209,10 @@ module.exports.recovery=async function recovery({home,owner,config,handlers,core
   const saved=await inspect();
   assert.equal(saved.value,edited);
   assert.deepEqual(saved.outbox,[waiting]);
-  await waitFor('主窗重开显示已保存草稿',async()=>owner.isVisible()&&(await readHome())?.value===edited,5000);
+  await waitFor('主窗重开显示已保存草稿',async()=>{
+   const view=await readHome();
+   return owner.isVisible()&&view?.visible&&view.value===edited;
+  },5000);
   const reopenedShot=await picture();
   assert.deepEqual(queries.slice(2),[[waiting.request_id,'offline']]);
   assert.equal(sends,0);

@@ -1903,10 +1903,10 @@
 115.46　创建或交互 document.querySelector　'#image-orb,#image-ball'
 116.11　创建或交互 document.querySelector　'#image-album'
 116.75　创建或交互 document.querySelector　'#message'
-145.15　创建或交互 document.getElementById　'message'
-145.56　创建或交互 document.querySelector　'.recovered-sends'
-148.13　创建或交互 panel.querySelectorAll　'.recovered-send textarea'
-197.16　创建或交互 document.getElementById　'message'
+146.15　创建或交互 document.getElementById　'message'
+146.56　创建或交互 document.querySelector　'.recovered-sends'
+150.13　创建或交互 panel.querySelectorAll　'.recovered-send textarea'
+199.16　创建或交互 document.getElementById　'message'
 ```
 
 ## link-board-window.cjs
