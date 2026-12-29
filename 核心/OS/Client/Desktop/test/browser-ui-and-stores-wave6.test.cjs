@@ -251,13 +251,13 @@ test('browser-passwords retries transient Windows EBUSY read locks while preserv
 
  // Fresh reader hits 2 transient EBUSY errors before succeeding.
  const reader=createBrowserPasswords(dir,safeStorage,atomicWriteJson);
- const origRead=fs.readFileSync;
+ const origOpen=fs.openSync;
  let attempts=0;
- fs.readFileSync=function(p,...rest){
+ fs.openSync=function(p,...rest){
   if(p===target&&++attempts<3)throw Object.assign(Error('busy'),{code:'EBUSY'});
-  return origRead.call(this,p,...rest);
+  return origOpen.call(this,p,...rest);
  };
- t.after(()=>{fs.readFileSync=origRead;});
+ t.after(()=>{fs.openSync=origOpen;});
 
  const st=reader.status('default','https://example.test/login');
  assert.equal(attempts,3);
@@ -266,11 +266,40 @@ test('browser-passwords retries transient Windows EBUSY read locks while preserv
  assert.deepEqual(reader.get('default','https://example.test/login'),{username:'alice',password:'pw123'});
 
  // Counterexample: corrupt store remains fail-closed without overwriting.
- fs.readFileSync=origRead;
+ fs.openSync=origOpen;
  fs.writeFileSync(target,'{corrupt');
  const badReader=createBrowserPasswords(dir,safeStorage,atomicWriteJson);
  assert.equal(badReader.status('default','https://example.test/login').available,false);
  assert.equal(fs.readFileSync(target,'utf8'),'{corrupt');
+});
+
+test('browser-passwords blocks mixed-case aieyra-account aliases and keeps one canonical cache per profile',t=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'aieyra-bpass-alias-'));
+ t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+ const safeStorage={
+  isEncryptionAvailable:()=>true,
+  encryptString:v=>Buffer.from(Buffer.from(v).toString('base64')),
+  decryptString:v=>Buffer.from(v.toString(),'base64').toString()
+ };
+ const store=createBrowserPasswords(dir,safeStorage,atomicWriteJson);
+ const url='https://example.test/login';
+ for(const alias of ['aieyra-account','Aieyra-Account','AIEYRA-ACCOUNT']){
+  assert.deepEqual(store.status(alias,url),{available:false});
+  assert.throws(()=>store.setSaving(alias,true),/unavailable/i);
+  assert.equal(store.save(alias,url,{username:'u',password:'p'}),false);
+  assert.equal(store.get(alias,url),null);
+  assert.throws(()=>store.clear(alias,url),/unavailable/i);
+ }
+ assert.equal(fs.existsSync(path.join(dir,'passwords','aieyra-account.json')),false);
+
+ assert.equal(store.save('Work',url,{username:'alice',password:'pw1'}),true);
+ assert.deepEqual(store.get('work',url),{username:'alice',password:'pw1'});
+ store.clear('Work',url);
+ assert.equal(store.get('work',url),null,'clearing via uppercase alias must immediately clear lowercase cache');
+ store.setSaving('Work',false);
+ assert.equal(store.status('work',url).save,false);
+ assert.equal(store.save('work',url,{username:'alice',password:'pw2'}),false);
+ assert.equal(store.get('Work',url),null);
 });
 
 test('browser-preferences retries transient Windows EBUSY at startup instead of permanently disabling preference edits',t=>{
@@ -280,13 +309,13 @@ test('browser-preferences retries transient Windows EBUSY at startup instead of 
  first.update({search_engine:'google',homepage:'https://example.test/'});
  const target=path.join(dir,'preferences.json');
 
- const origRead=fs.readFileSync;
+ const origOpen=fs.openSync;
  let attempts=0;
- fs.readFileSync=function(p,...rest){
+ fs.openSync=function(p,...rest){
   if(p===target&&++attempts<3)throw Object.assign(Error('busy'),{code:'EBUSY'});
-  return origRead.call(this,p,...rest);
+  return origOpen.call(this,p,...rest);
  };
- t.after(()=>{fs.readFileSync=origRead;});
+ t.after(()=>{fs.openSync=origOpen;});
 
  const reloaded=createBrowserPreferences(dir,{atomicWriteJson});
  assert.equal(attempts,3);
@@ -297,7 +326,7 @@ test('browser-preferences retries transient Windows EBUSY at startup instead of 
  assert.equal(reloaded.read().search_engine,'bing');
 
  // Counterexample: corrupt JSON still preserves original file and reports error.
- fs.readFileSync=origRead;
+ fs.openSync=origOpen;
  fs.writeFileSync(target,'{bad-json');
  const corrupt=createBrowserPreferences(dir,{atomicWriteJson});
  assert.ok(corrupt.read().error);
@@ -317,13 +346,13 @@ test('browser-library retries transient Windows EBUSY reads while failing closed
 
  const storeFile=fs.readdirSync(dir).find(n=>n.startsWith('navi-plugins-'));
  const fullPath=path.join(dir,storeFile);
- const origRead=fs.readFileSync;
+ const origOpen=fs.openSync;
  let attempts=0;
- fs.readFileSync=function(p,...rest){
+ fs.openSync=function(p,...rest){
   if(p===fullPath&&++attempts<3)throw Object.assign(Error('busy'),{code:'EBUSY'});
-  return origRead.call(this,p,...rest);
+  return origOpen.call(this,p,...rest);
  };
- t.after(()=>{fs.readFileSync=origRead;});
+ t.after(()=>{fs.openSync=origOpen;});
 
  const items=site.list();
  assert.equal(attempts,3);
@@ -331,7 +360,7 @@ test('browser-library retries transient Windows EBUSY reads while failing closed
  assert.equal(items[0].digest,compiled.digest);
 
  // Counterexample: corrupt file still fails closed and stays untouched.
- fs.readFileSync=origRead;
+ fs.openSync=origOpen;
  fs.writeFileSync(fullPath,'{broken');
  assert.throws(()=>site.list(),/navi_library: unreadable/);
  assert.equal(fs.readFileSync(fullPath,'utf8'),'{broken');

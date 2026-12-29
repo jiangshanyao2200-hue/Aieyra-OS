@@ -81,7 +81,7 @@ func TestNativeModelNamesPreservePublisherAndVariantBoundaries(t *testing.T) {
 }
 
 func TestEndpointRulesRejectLookalikesAndUnexpectedRoutes(t *testing.T) {
-	for _, base := range []string{"http://fast.aieyra.cn/v1", "https://fast.aieyra.cn:8443/v1", "https://fast.aieyra.cn/v1?route=other", "https://@fast.aieyra.cn/v1", "https://fast.aieyra.cn/v1%2f"} {
+	for _, base := range []string{"http://fast.aieyra.cn/v1", "https://fast.aieyra.cn:8443/v1", "https://fast.aieyra.cn/v1?route=other", "https://fast.aieyra.cn/v1?", "https://fast.aieyra.cn/v1#", "https://fast.aieyra.cn\\v1", "https://@fast.aieyra.cn/v1", "https://fast.aieyra.cn/v1%2f"} {
 		if catalog.VerifiedGateway(base) {
 			t.Fatal(base)
 		}
@@ -99,7 +99,7 @@ func TestEndpointRulesRejectLookalikesAndUnexpectedRoutes(t *testing.T) {
 			t.Fatal(base)
 		}
 	}
-	for _, base := range []string{"https://dashscope.aliyuncs.com.attacker.invalid/compatible-mode/v1", "https://bad_region.maas.aliyuncs.com/compatible-mode/v1", "https://dashscope.aliyuncs.com/compatible-mode%2fv1"} {
+	for _, base := range []string{"https://dashscope.aliyuncs.com.attacker.invalid/compatible-mode/v1", "https://bad_region.maas.aliyuncs.com/compatible-mode/v1", "https://dashscope.aliyuncs.com/compatible-mode%2fv1", "https://dashscope.aliyuncs.com/compatible-mode/v1?", "https://dashscope.aliyuncs.com/compatible-mode/v1#", "https://dashscope.aliyuncs.com\\compatible-mode/v1"} {
 		if catalog.VerifiedBailianEndpoint(base) {
 			t.Fatal(base)
 		}

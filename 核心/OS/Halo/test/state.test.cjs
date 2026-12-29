@@ -26,3 +26,34 @@ test('failed and waiting members keep their actual state; reduced terminal motio
  assert.equal(haloState('waiting_user'),'waiting_user');assert.equal(haloState('replying'),'body');assert.equal(haloState('completed'),'idle');
  const a=surface();paintHaloState(a,'tool','terminal',{now:0,reduced:true});const first=a.code.textContent;paintHaloState(a,'tool','terminal',{now:9180,reduced:true});assert.equal(a.code.textContent,first);
 });
+
+test('createHaloStore rejects symlinked halo.json and persists valid updates cleanly without temp leaks',t=>{
+ const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
+ const {createHaloStore}=require('../runtime/settings.cjs');
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'aieyra-halo-store-'));
+ t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+ const cfgPath=path.join(dir,'config.json');
+ const haloPath=path.join(dir,'halo.json');
+ const store=createHaloStore(cfgPath);
+
+ const init=store.read();
+ assert.equal(init.ok,true);
+ assert.equal(init.version,'missing');
+ const saved=store.update(null,init.version);
+ assert.equal(saved.ok,true);
+ assert.equal(fs.readdirSync(dir).some(n=>n.endsWith('.tmp')),false);
+
+ // Replace halo.json with a symlink if platform permits symlink creation (Linux always allows it).
+ const secret=path.join(dir,'outside.json');
+ fs.writeFileSync(secret,JSON.stringify({schema:1,selection:null}));
+ fs.unlinkSync(haloPath);
+ let linked=false;
+ try{fs.symlinkSync(secret,haloPath);linked=true;}catch{}
+ if(linked){
+  const badRead=store.read();
+  assert.equal(badRead.ok,false);
+  assert.equal(badRead.version,'unreadable');
+  const badWrite=store.update(null,'missing');
+  assert.equal(badWrite.ok,false);
+ }
+});

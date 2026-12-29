@@ -10,9 +10,9 @@ func CanonicalCall(call protocol.ToolCall) (protocol.ToolCall, error) {
 	if call.Function.Name != "terminal" {
 		return call, nil
 	}
-	var args map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(call.Function.Arguments), &args); err != nil || args == nil {
-		return call, fmt.Errorf("终端参数必须是对象")
+	args, err := decodeStrictObject(call.Function.Arguments)
+	if err != nil {
+		return call, err
 	}
 	var action string
 	if json.Unmarshal(args["action"], &action) != nil {

@@ -11,18 +11,25 @@ const $=id=>document.getElementById(id);
 import {reportSystemError} from './feedback.mjs';
 import {hideModelTooltip,setTooltipRows} from './tooltip.mjs';
 import {topbarMenuGeometry} from './interaction.mjs';
+import {paintAccountAvatar} from './account-avatar.mjs';
 // AI-NODE: topbar.account | 顶栏账号头像 | #account-status | topbar.account.state, popups.click-ownership
 export function setupAccountStatus(api,{onError=()=>{}}={}){
  const button=$('account-status');if(!button||!api.account)return ()=>{};
- const avatar=button.querySelector('.account-status-avatar');let state={},profile={},menuRequest='',closed=false,revision=0,avatarKey='';
+ const avatar=button.querySelector('.account-status-avatar');let state={},menuRequest='',closed=false,revision=0,identity='';
  button.setAttribute('aria-expanded','false');
  function paint(){
-  if(closed)return;button.hidden=!state.signedIn;if(button.hidden)dismiss();
-  const name=state.user?.name||'Aieyra';button.setAttribute('aria-label',name+' · API 账号');
+  if(closed)return;
+  const name=state.signedIn&&(state.user?.username||state.user?.name)||'Aieyra';
+  const next=state.signedIn?String(state.user?.id??name):'';
+  if(identity!==next){
+   if(identity){dismiss();setTooltipRows(button,null);}
+   identity=next;
+  }
+  button.hidden=!state.signedIn;
+  button.setAttribute('aria-label',name+' · API 账号');
   const u=state.user||{},money=n=>n!=null&&Number.isFinite(Number(n))?'$'+(Number(n)/500000).toFixed(2):'—';
-  setTooltipRows(button,state.signedIn?[{label:'余额',value:money(u.quota)},{label:'已用',value:money(u.usedQuota)},{label:'请求次数',value:u.requestCount!=null?Number(u.requestCount).toLocaleString('zh-CN'):'—'}]:null);
-  const image=profile.avatar||'',key=image||[...name][0]||'A';if(key===avatarKey)return;avatarKey=key;avatar.replaceChildren();
-  if(image.startsWith('data:image/png;base64,')){const img=document.createElement('img');img.src=image;img.alt='';avatar.append(img);}else avatar.textContent=key.toUpperCase();
+  setTooltipRows(button,state.signedIn?[{label:'余额',value:money(u.quota)},{label:'已用',value:money(u.usedQuota)},{label:'请求次数',value:u.requestCount!=null&&Number.isFinite(Number(u.requestCount))?Number(u.requestCount).toLocaleString('zh-CN'):'—'}]:null);
+  paintAccountAvatar(avatar,name,state.signedIn?u.avatar:'');
  }
  async function open(){
   if(closed||!state.signedIn)return;
@@ -37,20 +44,24 @@ export function setupAccountStatus(api,{onError=()=>{}}={}){
  function clearRequest(){menuRequest='';button.setAttribute('aria-expanded','false');}
  function dismiss(){if(!menuRequest)return;const id=menuRequest;clearRequest();void api.account({action:'dismiss_menu',request_id:id}).catch(()=>{});}
  const outside=event=>{if(!button.contains(event.target))dismiss();};
+ const escape=event=>{
+  if(event.key!=='Escape'||event.isComposing||!menuRequest)return;
+  event.preventDefault();event.stopPropagation();dismiss();
+  if(!button.hidden)button.focus({preventScroll:true});
+ };
+ document.addEventListener('keydown',escape,true);
  document.addEventListener('pointerdown',outside,true);document.addEventListener('workspace-view-request',dismiss);
  const stop=api.onAccountChanged?.(next=>{revision++;state=next;paint();});
- const refreshProfile=()=>api.profile?.().then(r=>{profile=r.profile||{};paint();}).catch(()=>{});
- const stopProfile=api.onSettingsChanged?.(event=>{if(event?.method==='saveProfile')void refreshProfile();});
- const ticket=revision;void api.account({action:'status'}).then(next=>{if(ticket===revision){state=next;paint();}}).catch(e=>onError(e.message));void refreshProfile();
+ const ticket=revision;void api.account({action:'status'}).then(next=>{if(ticket===revision){state=next;paint();}}).catch(e=>onError(e.message));
  button.addEventListener('click',open);
- return ()=>{closed=true;dismiss();button.removeEventListener('click',open);document.removeEventListener('pointerdown',outside,true);document.removeEventListener('workspace-view-request',dismiss);stop?.();stopProfile?.();};
+ return ()=>{closed=true;dismiss();setTooltipRows(button,null);document.removeEventListener('keydown',escape,true);button.removeEventListener('click',open);document.removeEventListener('pointerdown',outside,true);document.removeEventListener('workspace-view-request',dismiss);stop?.();};
 }
 import { poolArea, modelPickerActions } from './pool-ui.mjs';
 import { hoverCard, keyRow, openModelPicker } from './model-ui.mjs';
 // Aieyra API 页（用户 2026-10-16）：登录后列出账号里全部 Key，每把一行：名称 · 截断 Key · 启用开关 · 获取模型列表（弹窗）。
 // Key 原文由宿主取回写进配置（aieyra_key_drafts）；渲染层只拿到名称和截断显示。禁用一把 Key 时它加进池子的模型一并移出。
 export function setupAccount(api,check,ctx){
- let state={signedIn:false},busy=false,operation=0,generation=0,keysLoading=null,keySignature='',avatar='',avatarKey='',modelPicker=null;
+ let state={signedIn:false},busy=false,operation=0,generation=0,keysLoading=null,keySignature='',avatarKey='',modelPicker=null;
  const fetching=new Set();
  let openingLogin=false,accountUpdated=false;
  const identity=s=>s.signedIn?String(s.user?.id||''):'';
@@ -66,26 +77,30 @@ export function setupAccount(api,check,ctx){
  const money=v=>v!=null&&Number.isFinite(Number(v))?(Number(v)/500000).toFixed(2):'—';
  const status=(text,error=false)=>{if(error)reportSystemError(text,$('aieyra-status'));else $('aieyra-status').textContent=text||'';};
  function paintAccount(){
-  const signed=!!state.signedIn,u=state.user||{},name=u.name||'Aieyra',initial=signed?[...name][0].toUpperCase():'A';
+  const signed=!!state.signedIn,u=state.user||{},name=u.username||u.name||'Aieyra',initial=signed?[...name][0].toUpperCase():'A';
   $('aieyra-account').dataset.signedIn=String(signed);
-  const image=signed&&avatar.startsWith('data:image/png;base64,')?avatar:'',key=image||initial;
+  const image=signed&&/^data:image\/(?:png|webp|jpeg);base64,/.test(u.avatar)?u.avatar:'',key=image||initial;
   if(key!==avatarKey){avatarKey=key;const face=$('aieyra-avatar');face.replaceChildren();if(image){const img=document.createElement('img');img.src=image;img.alt='';face.append(img);}else face.textContent=initial;}
   $('aieyra-name').textContent=signed?name:'Aieyra 账号';
   const retry=!!state.refreshError;
-  const profile=signed?[u.username&&u.username!==name?'@'+u.username:'',u.email,u.group?u.group+' 分组':'']:[retry?'登录状态待确认':'尚未登录'];
+  const profile=signed?[u.nickname&&u.nickname!==name?u.nickname:'',u.signature||u.email,u.group?u.group+' 分组':'']:[retry?'登录状态待确认':'尚未登录'];
   $('aieyra-meta').replaceChildren(...profile.filter(Boolean).map(value=>{
    const detail=document.createElement('span');detail.textContent=value;return detail;
   }));
   $('aieyra-stats').hidden=!signed;
   $('aieyra-balance').textContent=money(u.quota);$('aieyra-used').textContent=money(u.usedQuota);
   $('aieyra-requests').textContent=u.requestCount!=null&&Number.isFinite(Number(u.requestCount))?Number(u.requestCount).toLocaleString('zh-CN'):'—';
-  $('aieyra-login').hidden=signed;$('aieyra-logout').hidden=!signed;
+  $('aieyra-edit-card').hidden=!signed;$('aieyra-login').hidden=signed;$('aieyra-logout').hidden=!signed;
   const sync=$('aieyra-sync');sync.hidden=!signed&&!retry;sync.disabled=busy||!!keysLoading||fetching.size>0;sync.setAttribute('aria-busy',String(!!keysLoading||retry&&busy));sync.querySelector('span').textContent=retry?(busy?'重试中…':'重试账号'):keysLoading?'同步中…':'同步 Key';
   sync.title=retry?'重新读取账号状态':state.keysSyncedAt?'上次同步 '+new Date(state.keysSyncedAt).toLocaleTimeString('zh-CN')+' · 重新同步当前账号':'同步当前登录账号的 Key 和可用状态';
   $('aieyra-logout').disabled=busy||!!keysLoading;
  }
- const refreshAvatar=()=>api.profile?.().then(r=>{avatar=(r.profile||r).avatar||'';paintAccount();}).catch(()=>{});
- api.onSettingsChanged?.(event=>{if(event?.method==='saveProfile')void refreshAvatar();});
+ let closed=false;
+ $('aieyra-edit-card').onclick=async()=>{
+  if(!state.signedIn)return;
+  try{check(await api.account({action:'profile'}));}
+  catch(error){status(error.message,true);}
+ };
  const connectionOf=token=>ctx.view()?.connections.find(c=>c.token_id===String(token.id)&&(!c.account_id||c.account_id===identity(state)));
  function paintKeys(){
   const box=$('aieyra-keys');
@@ -113,12 +128,24 @@ export function setupAccount(api,check,ctx){
  async function loadKeys(tokenID=''){
   if(!state.signedIn)return;
   const captured=generation;
-  if(keysLoading){await keysLoading;if(captured!==generation||!tokenID||state.keyMasks?.[tokenID])return;}
+  while(keysLoading){
+   const pending=keysLoading;
+   let failed=null;
+   try{await pending;}catch(e){failed=e;}
+   if(captured!==generation||!state.signedIn)return;
+   if(!tokenID){if(failed)throw failed;return;}
+   if(!failed&&state.keyMasks?.[tokenID])return;
+  }
   const task=Promise.resolve().then(async()=>{try{
    const r=check(await api.account(tokenID?{action:'keys',token_id:tokenID}:{action:'sync'}));
    if(captured!==generation)return;
    accept(r);
-   await ctx.call({op:'view'});
+   // A completed sync is authoritative for masks. An unrelated pool refresh
+   // must not hold the sync button or overwrite a later connection edit.
+   if(tokenID)await ctx.call({op:'view'});
+   else void ctx.refreshPool().catch(error=>{
+    if(!closed&&captured===generation)reportSystemError(error);
+   });
   }finally{if(keysLoading===task){keysLoading=null;paint();}}});
   keysLoading=task;paint();return task;
  }
@@ -185,11 +212,16 @@ export function setupAccount(api,check,ctx){
    if(current())receiveAccount(r);
    return;
   }
-  status('正在同步账号 Key…');await loadKeys();if(current())status(state.keysNotice||'已同步 '+(state.tokens||[]).length+' 把 Key');
+  status('正在同步账号 Key…');await loadKeys();if(current())status(state.keysNotice||'已同步 '+(state.tokens||[]).filter(t=>t.usable).length+' 把 Key');
  });
- api.onAccountChanged?.(next=>{accountUpdated=true;receiveAccount(next);});
+ const stopAccount=api.onAccountChanged?.(next=>{if(closed)return;accountUpdated=true;receiveAccount(next);});
  return {
-  initialize(next,initialAvatar){if(typeof initialAvatar==='string')avatar=initialAvatar;else if(!avatar)void refreshAvatar();if(next&&!accountUpdated)receiveAccount(next);else paint();},
+  initialize(next){if(closed)return;if(next&&!accountUpdated)receiveAccount(next);else paint();},
   paint,
+  close(){
+   if(closed)return;
+   closed=true;generation++;operation++;fetching.clear();
+   try{stopAccount?.();}catch{}
+  },
  };
 }

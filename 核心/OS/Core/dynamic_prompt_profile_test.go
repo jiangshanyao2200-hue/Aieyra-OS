@@ -229,3 +229,84 @@ func TestDynamicPromptConcurrentCASAndProfileIsolation(t *testing.T) {
 		t.Fatal(row)
 	}
 }
+
+func TestDynamicPromptSurvivesLegacyToUnifiedMigration(t *testing.T) {
+	base := t.TempDir()
+	oldRoot := filepath.Join(base, "old")
+	oldCfg := filepath.Join(oldRoot, "Config", "config.json")
+	oldData := filepath.Join(oldRoot, "Data")
+	if err := os.MkdirAll(filepath.Dir(oldCfg), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(oldData, 0700); err != nil {
+		t.Fatal(err)
+	}
+	s := Defaults()
+	s.SetPath(oldCfg)
+	if err := s.Save(); err != nil {
+		t.Fatal(err)
+	}
+	wOld := modeWorkspace(t, oldCfg, oldRoot, HostOS)
+	res := promptResult(t, wOld, "upsert", map[string]any{"id": "migrated-pref", "text": "keep across unified migration", "expected_version": 0})
+	if res["version"] != int64(1) {
+		t.Fatalf("legacy upsert failed: %+v", res)
+	}
+	oldFile := wOld.dynamicPromptPath()
+	oldBytes, err := os.ReadFile(oldFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wOld.Close()
+
+	// Construct unified destination matching userdata.Migrate layout (Data/center -> Packages/legacy-resources).
+	dest := filepath.Join(base, "UserData")
+	newCfg := filepath.Join(dest, "Config", "config.json")
+	if err := os.MkdirAll(filepath.Dir(newCfg), 0700); err != nil {
+		t.Fatal(err)
+	}
+	cfgBytes, err := os.ReadFile(oldCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(newCfg, cfgBytes, 0600); err != nil {
+		t.Fatal(err)
+	}
+	profileID := workspaceID()
+	marker := storage.Marker{Schema: storage.ProfileSchema, ID: profileID, State: "ready", Config: "Config/config.json"}
+	if err := os.WriteFile(filepath.Join(dest, storage.ProfileMarker), rawJSON(marker), 0600); err != nil {
+		t.Fatal(err)
+	}
+	origins := storage.OriginDocument{
+		Schema: 1, ProfileID: profileID, IdentityConfig: oldCfg,
+		Mappings: []storage.Origin{
+			{From: oldCfg, To: "Config/config.json", Directory: false, Windows: os.PathSeparator == '\\'},
+			{From: filepath.Join(oldData, "center"), To: "Packages/legacy-resources", Directory: true, Windows: os.PathSeparator == '\\'},
+			{From: oldData, To: "Legacy/Data", Directory: true, Windows: os.PathSeparator == '\\'},
+		},
+	}
+	if err := os.WriteFile(filepath.Join(dest, storage.OriginsFile), rawJSON(origins), 0600); err != nil {
+		t.Fatal(err)
+	}
+	relFromCenter, err := filepath.Rel(filepath.Join(oldData, "center"), oldFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	migratedCopy := filepath.Join(dest, "Packages", "legacy-resources", relFromCenter)
+	if err := os.MkdirAll(filepath.Dir(migratedCopy), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(migratedCopy, oldBytes, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	wNew := modeWorkspace(t, newCfg, dest, HostOS)
+	defer wNew.Close()
+	msg, ok := wNew.dynamicPromptContext()
+	if !ok || !strings.Contains(msg.Content, "keep across unified migration") {
+		t.Fatalf("migrated dynamic prompt lost after legacy->unified migration: ok=%v content=%q", ok, msg.Content)
+	}
+	gotCopy, err := os.ReadFile(migratedCopy)
+	if err != nil || string(gotCopy) != string(oldBytes) {
+		t.Fatalf("migrated legacy-resources original modified: %v", err)
+	}
+}

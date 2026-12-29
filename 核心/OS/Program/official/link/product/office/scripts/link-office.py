@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import importlib
+from itertools import chain
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,7 @@ import platform
 import re
 import shutil
 import sys
+import time
 from types import SimpleNamespace
 from uuid import uuid4
 from urllib.error import URLError
@@ -19,12 +21,14 @@ station_cli = importlib.import_module("agent-station")
 adapter_cli = importlib.import_module("agent-adapter")
 from task_worktree import common_directory, WorkspaceError
 from office_codex import connection_options, inspect_thread
-from native_wakeup import CodexConnection, WakeError
+from native_host import ReadOnlyCodexConnection, writer_conflict
+from native_wakeup import WakeError
 from paths import external_path, office_client_root
 from station_symbol import EXAMPLE, ICON_POLICY, valid_symbol
-from project_board import CATEGORIES, WRITES, board, observe
-from station_channel import enrich_legacy
+from project_board import CATEGORIES, WRITES, board, normalize, observe
+from station_channel import MAIL_REPORT_TTL, enrich_legacy, observed_time
 from service_common import Problem
+from os_agenda import ACTIVITIES, sync_readiness
 import station_mail
 
 CLIENTS = {"agy":"Antigravity","antigravity":"Antigravity","gemini":"Gemini","api":"API"}
@@ -34,6 +38,11 @@ BOARD_ACTIONS = {"sync":"sync","share":"share","begin":"begin","finish":"finish"
 
 Error = station_cli.Error
 opener = build_opener(ProxyHandler({}), station_cli.CLIENT.NoRedirect())
+
+
+def CodexConnection(*args, **kwargs):
+    """Legacy factory name used by office hosts. A join only inspects a thread."""
+    return ReadOnlyCodexConnection(*args, **kwargs)
 
 
 class AdapterRepairRequired(Error):
@@ -96,15 +105,15 @@ def codex_binary(explicit):
         if path.is_absolute() and path.is_file() and path.suffix.lower() == ".exe":
             return str(path)
         raise Error("codex_executable_invalid")
-    direct = shutil.which("codex.exe")
-    if direct:
-        return str(Path(direct).resolve())
     # Desktop sessions can have only a wrapper on PATH. Keep the current
     # junction so the adapter follows updates within this particular home.
     home = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex"))
     desktop = home / "packages/app-server-daemon/current/bin/codex.exe"
     if home.is_absolute() and desktop.is_file():
         return str(desktop)
+    direct = shutil.which("codex.exe")
+    if direct:
+        return str(Path(direct).resolve())
     npm = shutil.which("codex.cmd")
     arch = {"amd64": "x86_64", "arm64": "aarch64"}.get(platform.machine().lower())
     if npm and arch:
@@ -131,15 +140,19 @@ def profile_for(guide, office_id, project, host, native):
 def existing_profile(guide, office_id, project, host, native, *, office_entry=False):
     path = profile_for(guide, office_id, project, host, native)
     registry = get(guide["origin"], "/api/registry")
-    seat = next((s for s in registry["seats"] if s.get("membership_state") == "active"
-                 and (s.get("station_binding") or {}).get("native_session_id") == native), None)
-    if not seat:
+    seats = [s for s in registry["seats"] if s.get("membership_state") == "active"
+             and (s.get("station_binding") or {}).get("native_session_id") == native]
+    if not seats:
         return path
+    if len(seats) != 1:
+        raise Error("multiple_active_native_stations")
+    seat = seats[0]
     if project not in (seat["project"], seat.get("registered_project")) and not (office_entry and project == "os"):
         raise Error("native_already_bound_check_organization_with_status")
     # A native session can change seats. Its original filename can still
     # belong to the previous actor after the owner's binding exchange.
-    for candidate in dict.fromkeys((path, *path.parent.glob("*.json"))):
+    # Normally only the stable path is needed. Scan older names only after a handoff.
+    for candidate in chain((path,), (p for p in path.parent.glob("*.json") if p != path)):
         try:
             saved = station_cli.read_json(candidate)
         except (OSError, ValueError, Error):
@@ -158,6 +171,51 @@ def existing_profile(guide, office_id, project, host, native, *, office_entry=Fa
                 if own.get("actor_id") == seat["actor_id"] and any(s["id"] == seat["id"] for s in own["seats"]):
                     return path
     raise Error("existing_station_profile_missing")
+
+
+def ensure_codex_adapter(args, station, guide, native, config, configured, window, lost_window):
+    """Repair a missing route only for the same office, actor and native seat."""
+    actor = station.p["actor_id"]
+    # Older discovery views omit the directory. The installer obtains the
+    # authenticated guide itself. Never infer a replaceable path in that case.
+    directory = Path(guide["adapter_directory"].replace("<own actor_id>", actor)) if guide.get("adapter_directory") else None
+    if directory and (not directory.is_absolute() or directory.name != actor or directory.is_symlink() or
+                      directory.resolve() != directory.parent.resolve() / actor):
+        raise Error("adapter_directory_invalid")
+    exists = bool(directory and directory.exists())
+    missing = directory is not None and (not exists or not all((directory / name).is_file() for name in
+                       ("manifest.json", "binding.py", "native_wakeup.py", "office_codex.py")))
+    changed = any(config.get(k) != configured.get(k) for k in
+                  ("transport", "executable", "codex_home", "window_directory"))
+    if configured and not missing and not changed and not args.repair_adapter:
+        try:
+            adapter_cli.run(SimpleNamespace(profile=station.path, action="doctor"))
+            return "reused"
+        except ValueError as error:
+            if str(error) != "adapter_binding_changed_reinstall_and_recheck":
+                raise
+            raise AdapterRepairRequired(args, native) from None
+    if configured and changed and not (args.repair_adapter or lost_window):
+        raise AdapterRepairRequired(args, native)
+    if exists and not args.repair_adapter:
+        # Never silently replace a different native seat or custom adapter.
+        saved = directory / "binding.py"
+        if saved.is_file():
+            route = adapter_cli._read_binding_config(saved)
+            stamp = route.get("binding") or {}
+            if stamp.get("actor_id") != actor or stamp.get("native_session_id") != native:
+                raise AdapterRepairRequired(args, native)
+        elif (directory / "manifest.json").exists() and not configured:
+            raise AdapterRepairRequired(args, native)
+    adapter_cli.run(SimpleNamespace(profile=station.path, action="install", replace=exists,
+                    codex=config["executable"], codex_home=config["codex_home"],
+                    wsl_distro=config.get("distro"), wsl_user=config.get("user"),
+                    wsl_executable=config.get("wsl_executable"), codex_window=window))
+    if directory is not None:
+        adapter_cli.run(SimpleNamespace(profile=station.path, action="doctor"))
+    # Legacy installations still run the installer's probe and the end-to-end
+    # self-test in connect(). Their discovery API has no adapter status view.
+    return "reinstalled" if exists or configured else "installed"
 
 
 def connect(args, instance, health, guide):
@@ -238,18 +296,21 @@ def connect(args, instance, health, guide):
         listening = callback and codex_window.live(callback, native)
         if window and not listening:
             raise Error("codex_window_listener_required")
-        window = bool(window or (listening and not args.codex and (
-            not configured or configured.get("window_directory") or args.repair_adapter)))
+        saved_window = configured.get("window_directory")
+        lost_window = bool(current and saved_window and not listening and not window and
+                           configured.get("transport") == "native")
+        window = bool(window or (listening and not args.codex and
+                      (not configured or saved_window) and not args.repair_adapter))
         if window:
             config = {"transport": "native", "executable": codex_binary(args.codex),
                       "codex_home": codex_home, "window_directory": str(callback)}
             # The listener proves inbox reachability only. Join renews transport without a turn report.
             working = None
         else:
-            # Only an explicit repair may replace a saved transport with this
-            # host's daemon. Probe before writing the previously working route.
-            reset = bool(current and args.repair_adapter and configured.get("transport") == "native"
-                         and (configured.get("window_directory") or
+            # A dead callback may move to this thread's daemon only after
+            # inspect_thread confirms the same identity via read-only calls.
+            reset = lost_window or bool(current and args.repair_adapter and configured.get("transport") == "native"
+                         and (saved_window or
                               (os.environ.get("CODEX_HOME") and configured.get("codex_home") != codex_home)))
             config = configured if configured and not reset else {
                 "transport": "native", "executable": codex_binary(args.codex), "codex_home": codex_home}
@@ -262,6 +323,10 @@ def connect(args, instance, health, guide):
             try:
                 native_state, _ = inspect_thread(client, native)
                 working = native_state == "active"
+            except (WakeError, OSError, ValueError) as error:
+                if writer_conflict(error):
+                    raise Error("codex_active_writer") from None
+                raise
             finally:
                 client.close()
     if station is None:
@@ -285,29 +350,7 @@ def connect(args, instance, health, guide):
                 "request_id":f"join-duty-{role['id']}-{role['version']}", "session_id":joined["session_id"]})
     adapter = "inbox"
     if config:
-        if station.p.get("native_status_connection"):
-            adapter = "reused"
-            try:
-                if any(config.get(k) != configured.get(k) for k in ("executable", "codex_home", "window_directory")) or (
-                        window and args.repair_adapter):
-                    raise ValueError("adapter_binding_changed_reinstall_and_recheck")
-                adapter_cli.run(SimpleNamespace(profile=profile, action="doctor"))
-            except ValueError as error:
-                if str(error) != "adapter_binding_changed_reinstall_and_recheck":
-                    raise
-                if not args.repair_adapter:
-                    raise AdapterRepairRequired(args, native) from None
-                adapter_cli.run(SimpleNamespace(profile=profile, action="install", replace=True,
-                                codex=config["executable"], codex_home=config["codex_home"],
-                                wsl_distro=config.get("distro"), wsl_user=config.get("user"),
-                                wsl_executable=config.get("wsl_executable"), codex_window=window))
-                adapter_cli.run(SimpleNamespace(profile=profile, action="doctor"))
-                adapter = "reinstalled"
-        else:
-            options = {"wsl_distro": None, "wsl_user": None, "wsl_executable": None, "replace": False}
-            adapter_cli.run(SimpleNamespace(profile=profile, action="install", codex=config["executable"],
-                                            codex_home=config["codex_home"], codex_window=window, **options))
-            adapter = "installed"
+        adapter = ensure_codex_adapter(args, station, guide, native, config, configured, window, lost_window)
     client = getattr(args,"client",None)
     mode = getattr(args,"receive_mode",None)
     engineer=args.engineer or (CLIENTS.get(client,host.title()) if first_join or client else None)
@@ -315,10 +358,25 @@ def connect(args, instance, health, guide):
         args.channel_test={"communication":"on_demand","first_send":"unsupported"}
         return station,adapter
     try:
-        args.channel_test=station_mail.self_test(station,native,guide,mode=mode,engineer=engineer,client=client)
+        if guide.get("station_channels",{}).get("silent_join"):
+            args.channel_test=station_mail.self_test(station,native,guide,register_only=True,
+                                                    mode=mode,engineer=engineer,client=client)
+            return station,adapter
+        # A replacement may have the same module digest as the old one.
+        # It must prove delivery anew, never reuse a degraded inbox receipt.
+        attempt = "repair-" + uuid4().hex if config and not first_join and adapter != "reused" else None
+        args.channel_test=station_mail.self_test(station,native,guide,request_id=attempt,
+                                                mode=mode,engineer=engineer,client=client)
     except (Error,OSError,ValueError) as error:
         args.channel_test={"communication":"on_demand","first_send":"unconfirmed",
                            "reason":getattr(error,"code",type(error).__name__)}
+    if config and args.channel_test.get("communication") != "realtime":
+        test = args.channel_test
+        waiting = test.get("receipt") in ("accepted","submitting")
+        test["adapter_required"] = True
+        test["reason"] = test.get("reason") or ("window_receipt_pending" if waiting else "window_receipt_unverified")
+        test.setdefault("repair_command", "aieyra-link.cmd inbox --ack -" if waiting else
+                        f"aieyra-link.cmd join --project {project} --host codex --repair-adapter")
     return station, adapter
 
 
@@ -412,13 +470,12 @@ def station_busy_state(row):
     return runtime_state, busy, communication, receive_mode
 
 
-def describe_delivery_expectation(station, target_actor, *, forced_on_demand=False):
-    target = {}
-    try:
-        awareness = station.client.call("office/awareness")
-        target = next((r for r in (awareness.get("stations") or []) if r.get("actor_id") == target_actor), {})
-    except (Problem, Error, OSError, ValueError, KeyError):
-        target = {}
+def describe_delivery_expectation(station, target_actor, *, forced_on_demand=False, target=None):
+    if target is None:
+        try:
+            target = station_mail.recipient_status(station, target_actor)
+        except (Problem, Error, OSError, ValueError, KeyError):
+            target = {}
     runtime_state, busy, communication, receive_mode = station_busy_state(target)
     effective_comm = "on_demand" if forced_on_demand else communication
     effective_mode = "on_demand" if forced_on_demand else receive_mode
@@ -592,6 +649,8 @@ def focus_status(result, since=None):
     if missing:
         view["retry"] = missing
         return view
+    if result.get("participation"):
+        view["participation"]=result["participation"]
     # Compare only a successfully read projection. The shared board, same-count
     # replacements, states and recipient binding all participate. This never
     # advances --through, confirms a plan or acknowledges a message.
@@ -730,8 +789,143 @@ def _compact_station_row(row):
     return out
 
 
+def board_counts(shared):
+    """Do not send history to a polling client. Retain actionable IDs and conflicts."""
+    if shared.get("available") is False:
+        return _fields(shared, "available", "retry", "error")
+    brief = _fields(shared, "latest", "unread")
+    recovery = shared.get("recovery") or shared
+    for key in ("mine", "occupied"):
+        rows = recovery.get(key) or []
+        refs = [ref for row in rows for ref in (row.get("refs") or [row.get("key")]) if ref]
+        if refs:
+            brief[key] = refs if key == "mine" else len(refs)
+    if shared.get("claims") and not recovery.get("occupied"):
+        brief["claims"] = len(shared["claims"])
+    plans = shared.get("plans") or {}
+    if plans:
+        counts = _fields(plans, "available", "total", "pending", "retry")
+        delivery = plans.get("delivery") or {}
+        warnings = {k: v for k, v in _fields(delivery, "conflicts", "blocked_refs", "blocked_tasks",
+                    "conflict_count", "unassigned_refs", "unassigned", "blocked").items() if v}
+        if warnings:
+            counts["delivery"] = warnings
+        if plans.get("pending"):
+            pending = [p for p in plans.get("items", []) if p.get("pending")]
+            pending.sort(key=lambda p: p.get("state") in ("completed", "done"))
+            counts["read"] = [_fields(p, "key", "version") for p in pending[:3]]
+            if plans["pending"] > len(counts["read"]):
+                counts.update(read_more=plans["pending"] - len(counts["read"]), next="plan list")
+        brief["plans"] = counts
+    if shared.get("followups"):
+        brief["followups"] = _fields(shared["followups"], "pending_in", "pending_out", "incoming_counts")
+    if shared.get("issues"):
+        brief["issues"] = [_fields(i, "key", "status", "target") for i in shared["issues"]
+                           if i.get("status") not in ("closed", "resolved")]
+    queue = shared.get("build_queue") or {}
+    if queue.get("state") not in (None, "idle"):
+        brief["build_queue"] = {"state":queue["state"], "jobs":len(queue.get("jobs") or [])}
+    return brief
+
+
+def file_checkpoint(station, native):
+    """A completed work step stays successful when the read-only observer is busy."""
+    import station_wait
+    try:
+        check = SimpleNamespace(events=["files"], timeout=0, hook=True)
+        counts = station_wait.wait(station, native, check)["counts"]
+        keys = ("files", "conflicts", "intersections", "handoffs")
+        if all(k in counts for k in keys):
+            return {k:counts[k] for k in keys}
+    except (Problem, Error, OSError, ValueError, KeyError, TypeError):
+        pass
+    return {"available":False, "retry":"wait --events files --hook"}
+
+
+def station_summary(result, *, report=False):
+    view = _fields(result, "project", "cursor", "unchanged", "next", "resumed_after_expiry", "renewal_warning")
+    if report:
+        view.update(_fields(result, *PROGRESS_FIELDS))
+        view["work_report"] = _fields(result.get("work_report") or {}, "task", "ttl")
+    own = result.get("self")
+    stations = result.get("stations") or result.get("related") or []
+    if isinstance(own, str):
+        own = next((s for s in stations if s.get("actor_id") == own), {"actor_id":own})
+    if own:
+        runtime, busy, mode, receive = station_busy_state(own)
+        view["self"] = dict(_fields(own, "actor_id", "name", "connected", "role", "inbound", "receive_reason",
+                                    "work_report_current"), communication=mode, runtime_state=runtime,
+                            busy=busy, receive_mode=receive)
+    peers = [_fields(s, "actor_id", "name", "runtime_state", "communication", "connected")
+             for s in stations if s.get("connected") and s.get("actor_id") != (own or {}).get("actor_id")]
+    if peers:
+        view["related"] = peers
+    if isinstance(result.get("leader"), dict):
+        view["leader"] = _fields(result["leader"], "actor_id", "connected")
+    for key in ("tasks", "pending_verifications", "awaiting_self_report", "blockers"):
+        if result.get(key) or key == "tasks" and key in result:
+            view[key] = [_fields(t, "id", "task_id", "title", "status", "version", "quote_count", "assignee")
+                         for t in result[key] if isinstance(t, dict)]
+    requirements = result.get("user_requirements") or {}
+    if requirements:
+        view["user_requirements"] = _fields(requirements, "total", "pending", "before")
+        if requirements.get("pending"):
+            view["user_requirements"]["items"] = [_fields(q, "id", "revision", "pending")
+                for q in requirements.get("items", []) if q.get("pending")]
+    if result.get("station_inbox"):
+        mail = result["station_inbox"]
+        inbox = _fields(mail, "total", "next_id", "by_priority")
+        if mail.get("messages"):
+            inbox["messages"] = [_fields(m, "id", "source", "state", "priority", "task") for m in mail["messages"][:10]]
+            if mail.get("total", 0) > 10:
+                inbox["more"] = True
+        view["station_inbox"] = inbox
+    mentions = result.get("mentions") or {}
+    if mentions.get("items") or mentions.get("status") == "unavailable":
+        view["mentions"] = {**_fields(mentions, "status","more_to_scan"),
+                            "items":[_fields(m, "seq", "id", "sender", "source") for m in mentions.get("items", [])]}
+    if result.get("attention"):
+        view["attention"] = {k:v for k,v in result["attention"].items()
+                             if k in ("direct","mentions","unread","tasks") or v and k != "communication"}
+    if result.get("shared"):
+        view["shared"] = board_counts(result["shared"])
+    if result.get("participation"):
+        view["participation"] = _fields(result["participation"], "state", "ask_user")
+    return view
+
+
 def compact_command_output(command, result, *, full=False, reopen=False, args=None):
     if full or not isinstance(result, dict):
+        return result
+    result = dict(result)
+    if result.get("error"):
+        return result
+    if command == "send":
+        receipt = _fields(result, "id", "state", "reason",
+                          "tracking_error", "retry", "resumed_after_expiry", "renewal_warning")
+        if result.get("resumed_after_expiry"):
+            receipt.update(_fields(result, "source", "target"))
+        if result.get("replayed"):
+            receipt["replayed"] = True
+        if result.get("tracking") or result.get("tracking_error"):
+            receipt.update(_fields(result, "tracking", "reference"))
+        return receipt
+    if (command == "work-report" or command == "status" and not getattr(args, "focus", False)
+            or command == "inbox" and "station_inbox" in result and "messages" not in result and "receipt" not in result):
+        return station_summary(result, report=command == "work-report")
+    if command == "plan" and getattr(args, "operation", None) in ("save", "ack", "list"):
+        summary = _fields(result, "key", "version", "state", "owner", "current", "replayed",
+                          "resumed_after_expiry", "renewal_warning", "pending", "total", "more", "offset")
+        if "responses" in result:
+            summary["responses"] = len(result["responses"])
+        if args.operation == "list":
+            summary["items"] = [_fields(row, "key", "version", "state", "pending")
+                                for row in result.get("items", []) if row.get("pending") or row.get("state") != "completed"]
+        return summary
+    if command in ("task-report", "task-verify", "task-start") and isinstance(result.get("task"), dict):
+        start = ("scope","write_paths","request","acceptance") if command == "task-start" else ()
+        result["task"] = _fields(result["task"], "id", "status", "version", "title", "assignee",
+                                 "lease_until", *start)
         return result
     if "shared" in result:
         is_ack_or_single_inbox = (
@@ -749,7 +943,7 @@ def compact_command_output(command, result, *, full=False, reopen=False, args=No
             result["shared"] = compact_shared_payload(result["shared"], reopen=reopen or getattr(args, "focus", False))
     if command == "resume" and isinstance(result.get("recovery"), dict) and "shared" not in result:
         compact_root = compact_shared_payload(result, reopen=True)
-        for k in ("attention", "agent_onboarding", "resumed_after_expiry"):
+        for k in ("attention", "agent_onboarding", "participation", "resumed_after_expiry"):
             if k in result:
                 compact_root[k] = result[k]
         result = compact_root
@@ -769,7 +963,23 @@ def compact_command_output(command, result, *, full=False, reopen=False, args=No
         rt, busy, comm, mode = station_busy_state(result["self"])
         result["self"] = {**result["self"], "runtime_state": rt or result["self"].get("runtime_state") or "unknown", "busy": busy, "communication": comm, "receive_mode": mode}
     if command == "status" and getattr(args, "focus", False):
-        return focus_status(result, getattr(args, "since", None))
+        focused = focus_status(result, getattr(args, "since", None))
+        if result.get("participation") and not focused.get("unchanged"):
+            focused["participation"] = result["participation"]
+        return focused
+    if command != "join":
+        board = result if command == "resume" else result.get("shared")
+        if isinstance(board, dict) and board.get("compact"):
+            if board.get("plans"):
+                board["plans"].pop("active", None)
+            if board.get("recovery"):
+                board["recovery"].pop("handed_off_recent", None)
+            if board.get("followups"):
+                for direction in ("incoming", "outgoing"):
+                    board["followups"][direction] = [_fields(m, "reference", "state", "action_required")
+                        for m in board["followups"].get(direction, [])[:10]]
+        if command not in ("agenda","turn-sync") and result.get("participation"):
+            result["participation"] = _fields(result["participation"], "state", "agent", "user", "ask_user")
     return result
 
 
@@ -799,6 +1009,118 @@ def build_checkpoint_payload(args):
     }
 
 
+PROGRESS_FIELDS = ("request_id","replayed","runtime_state","observed","ttl_status","renewal_warning",
+                   "activity","activity_error","activity_skipped","report_committed","retry")
+
+
+def report_progress(station, session, args, guide, state, request_id):
+    """A work receipt is independent of an optional, separately authorized activity."""
+    ttl = getattr(args,"ttl",None)
+    result = adapter_cli.report_work(station, session, state, args.summary, getattr(args,"task",None),
+                                     request_id, getattr(args,"public_title",None),
+                                     ttl if guide.get("station_channels",{}).get("running_ttl_seconds") else None)
+    if ttl and not (result.get("work_report") or {}).get("ttl"):
+        result["ttl_status"]="requires_new_office"
+    activity = getattr(args,"activity",None)
+    if activity and result.get("replayed"):
+        # An old report must never move a newer activity back or renew its lifetime.
+        result["activity_skipped"] = "replayed_report"
+    elif activity:
+        try:
+            reply = station.client.call("office/board", {"action":"participation",
+                                          "session_id":session,"activity":activity})
+            if (reply.get("participation") or {}).get("activity") != activity:
+                raise Error("activity_unconfirmed")
+            result["activity"] = activity
+        except (Problem,Error,OSError,ValueError,KeyError) as exc:
+            result.update(activity_error=getattr(exc,"code","activity_unconfirmed"),
+                          report_committed=True, retry="agenda --activity "+activity)
+    return result
+
+
+def progress_hint(args, result, now):
+    """A private CLI receipt only. No inbox delivery, timer, background write or implicit idle."""
+    cmd = args.command
+    if result.get("error") or result.get("replayed") or result.get("report_skipped") or result.get("unchanged"):
+        return
+    if cmd in ("finish","task-report"):
+        return {"when":"handoff", "action":"还有任务就更新当前进度。全部完成后用 work-report --state idle --summary <结果>。"}
+    if cmd == "task-checkpoint":
+        if getattr(args,"state",None) or getattr(args,"body_file",None):
+            return {"when":"checkpoint", "action":"按实际状态用 work-report --task <工单> --state running|paused|waiting_user --summary <进度和下一步>。"}
+        return
+    if cmd not in ("join","status","resume","turn-sync","begin","task-start","work-report"):
+        return
+    own = result.get("self") or result.get("station") or {}
+    own = own if isinstance(own,dict) else {}
+    state = result.get("runtime_state") or own.get("runtime_state")
+    if cmd == "begin" and not result.get("report_committed"):
+        if result.get("acquired"):
+            return {"when":"start","action":"范围已认领。实际开工时用 work-report --state running --summary <工作和影响范围>。"}
+        return
+    if state in ("idle","paused","waiting_user","offline","revoked") and cmd != "join":
+        return
+    if state not in ("running","working","deferred") and cmd not in ("begin","task-start"):
+        if cmd in ("join","resume"):
+            return {"when":"start","action":"实际开工时用 begin 配合 --summary，或用 work-report --state running --summary <工作和影响范围>。"}
+        return
+    at = observed_time(result.get("observed") or own.get("reported_at"))
+    until = observed_time(own.get("expected_until"))
+    ttl = getattr(args,"ttl",None)
+    if ttl and not result.get("ttl_status") and at:
+        until = at + ttl
+    refresh = at + MAIL_REPORT_TTL
+    if until > at:
+        refresh = min(refresh,until)
+    if (not at or at>now+60 or refresh-now<=30 or
+            (not result.get("observed") and own.get("work_report_current") is False)):
+        return {"when":"review","action":"核对当前工作，用 work-report --state <实际状态> --summary <进度、影响范围和下一步>。"}
+    return {"when":"progress","in_seconds":int(refresh-now-30),
+            "action":"进度变化或接近回报期限时更新 work-report，完成后报 idle。"}
+
+
+def start_scope(station, args, guide, native):
+    """Only an explicit summary reports work, and only after a fresh scope receipt."""
+    # Keep every step pinned to the same verified session. The office validates
+    # that session on each write, including a handoff midway through the call.
+    session, resumed = project_session(station, native, writing=True)
+    taken = {}
+    if args.take:
+        receipt = station_mail.follow(station,native,args.origin,"take",session=session)
+        if receipt.get("state") != "taken":
+            raise Error("message_not_taken")
+        taken = {"taken":args.origin}
+        if resumed:
+            taken["resumed_after_expiry"] = True
+    try:
+        result = project_share(station,args,guide,"begin",binding=(session,resumed))
+    except (Problem,Error,OSError,ValueError,KeyError) as exc:
+        if not taken:
+            raise
+        return {**taken,"error":getattr(exc,"code","scope_unconfirmed"),
+                "retry":"用原 request-id 和范围重试 begin，核实 acquired 后再修改。"}
+    result.update(taken)
+    if not result.get("acquired") or not args.summary or result.get("error"):
+        return result
+    if result.get("replayed"):
+        result["report_skipped"] = "replayed_scope"
+        result["next"] = "核对当前进度。需要继续报工时用 work-report。"
+        return result
+    # Board and heartbeat have distinct receipts. Keep the acquired SCOPE even on a lost reply.
+    rid = "begin-" + hashlib.sha256(args.request_id.encode()).hexdigest()
+    try:
+        report_args = args
+        if (getattr(args,"origin",None) or "").startswith("TASK-"):
+            report_args = SimpleNamespace(**{**vars(args), "task":args.origin[5:]})
+        report = report_progress(station,session,report_args,guide,"running",rid)
+        result.update(_fields(report,*PROGRESS_FIELDS))
+        result["report_committed"] = True
+    except (Problem,Error,OSError,ValueError,KeyError) as exc:
+        result.update(error=getattr(exc,"code","work_report_unconfirmed"),
+                      retry=f"work-report --request-id {rid} --summary <原摘要>（沿用原报工参数）")
+    return result
+
+
 def turn_sync(station, args, guide, native):
     if getattr(args, "report_state", None) and not getattr(args, "summary", None):
         raise Error("turn_sync_report_requires_summary")
@@ -807,11 +1129,8 @@ def turn_sync(station, args, guide, native):
     work_report_result = None
     if getattr(args, "report_state", None):
         session = station.require_live_binding(native)["session_id"]
-        work_report_result = adapter_cli.report_work(
-            station, session, args.report_state, args.summary, getattr(args, "task", None),
-            args.request_id or "work-" + uuid4().hex, None,
-            args.ttl if guide.get("station_channels", {}).get("running_ttl_seconds") else None,
-        )
+        work_report_result = report_progress(station,session,args,guide,args.report_state,
+                                             args.request_id or "work-" + uuid4().hex)
     args.view = "assigned"
     args.since = None
     view = status(station, args)
@@ -820,11 +1139,16 @@ def turn_sync(station, args, guide, native):
     read_limit = getattr(args, "read_next", 5) or 5
     mentions = inbox_mentions(station, read_limit)
     messages = []
-    total_direct = (view.get("station_inbox") or {}).get("total", 0)
-    if guide.get("station_inbox"):
+    queue = view.get("station_inbox") or {}
+    total_direct = queue.get("total", 0)
+    # Assigned status already reads this binding's inbox. Unknown/legacy counts
+    # still require a fresh lookup and nonempty queues always fetch originals.
+    empty = type(queue.get("total")) is int and queue["total"] == 0 and not queue.get("next_id")
+    if guide.get("station_inbox") and not empty:
         live = station.require_live_binding(native)
         address = {"session_id": live["session_id"], "native_session_id": native}
         pending = station.client.call("office/receive", address)
+        queue = pending
         total_direct = pending.get("total", 0)
         # Never auto-ack: always return full message body and original receipt for explicit post-read ACK.
         messages = [
@@ -876,6 +1200,7 @@ def turn_sync(station, args, guide, native):
             "receive_mode": mode,
             "runtime_state": rt or "unknown",
             "busy": busy,
+            **_fields(self_row,"reported_at","expected_until","work_report_current"),
         },
         "attention": attention,
         "unread": unread,
@@ -883,15 +1208,24 @@ def turn_sync(station, args, guide, native):
         "messages": messages,
         "mentions": mentions,
         "agent_onboarding": onboarding,
+        **({"participation":raw_shared["participation"]} if raw_shared.get("participation") else {}),
         "shared": raw_shared if getattr(args, "full", False) else compact_shared_payload(raw_shared, reopen=False),
         "next": next_action,
     }
+    hint = station_mail.inbox_hint(queue)
+    if hint:
+        out["inbox_hint"] = hint
     if messages:
         out["ack_instruction"] = "读完后将原 receipt JSON 交给 inbox --ack -，批量时输入 receipt 数组。点名单独用 inbox --ack-mention <序号>。"
     if checkpoint is not None:
         out["checkpoint"] = checkpoint
     if work_report_result is not None:
         out["work_report"] = work_report_result.get("work_report", work_report_result)
+        out.update(_fields(work_report_result,*PROGRESS_FIELDS))
+    if getattr(args,"focus",False):
+        out["shared"] = board_counts(raw_shared)
+        if out.get("participation") and not out["participation"].get("ask_user"):
+            out["participation"] = _fields(out["participation"],"state","agent","user","activity","source_requested","ask_user")
     if getattr(args, "full", False):
         out["status"] = view
     return out
@@ -1141,28 +1475,48 @@ def relay(station, args):
         raise Error("action_requires_another_recipient")
     result=station.client.call("center/message", {**payload,"mentions":[target]})
     track_result(station,args,result,"MSG-"+str(result["seq"]))
-    if getattr(args,"on_demand",False):
-        result["notification"]={"mode":"on_demand","state":"stored","sequence":result["seq"]}
-    else:
-        native=getattr(args,"native_session_id",None) or station.state().get("native_session_id")
-        result["notification"]=station_mail.notify_mention(station,native,result,target,Error)
+    realtime = getattr(args,"realtime",False)
+    try:
+        member = station_mail.recipient_status(station, target)
+    except (Problem,Error,OSError,ValueError,KeyError) as error:
+        # The original is already stored. Never retry center/message on a presence failure.
+        member = {}
+        if realtime:
+            result["notification"] = {"mode":"on_demand","state":"notification_unconfirmed",
+                                      "sequence":result["seq"],"reason":getattr(error,"code",type(error).__name__)}
+    if "notification" not in result:
+        native=getattr(args,"native_session_id",None)
+        if realtime and not native:
+            native=station.state().get("native_session_id")
+        result["notification"]=station_mail.notify_mention(station,native,result,target,Error,
+                                                          member=member,realtime=realtime)
     result["delivery_expectation"] = describe_delivery_expectation(
-        station, target, forced_on_demand=bool(getattr(args, "on_demand", False))
+        station, target, forced_on_demand=result["notification"]["mode"] != "realtime", target=member
     )
     return result
 
 
 def inbox(station, args, guide):
+    if getattr(args, "ack_all", False):
+        native = args.native_session_id or os.environ.get("CODEX_THREAD_ID")
+        session, resumed = project_session(station, native, writing=True)
+        reply = station_mail.ack_presented(station, native, {"session_id":session, "native_session_id":native})
+        if resumed:
+            reply["resumed_after_expiry"] = True
+        return reply
     if getattr(args,"message",None):
         return addressed_message(station,args.message)
     if args.ack_mention is not None:
         row = addressed_message(station, args.ack_mention)
         return station.client.call("center/ack", {"ids":[row["id"]],"request_id":"mention-read-"+row["id"]})
-    mentions = inbox_mentions(station, args.read_next or 10) if not args.delivery_id and not args.ack_file else None
+    mentions = (None if args.delivery_id or args.ack_file or getattr(args,"ack_id",None)
+                else inbox_mentions(station, args.read_next or 10))
     # Older servers only exposed the current task list through this command.
     if not any((args.delivery_id, args.read_next, args.ack_file, getattr(args,"ack_id",None))):
         view = status(station, args)
-        result = {**view, "mentions":mentions, "tasks":[station.client.call("center/task", query={"id":item["id"]}) for item in view["tasks"]]}
+        result = {**view, "mentions":mentions}
+        if getattr(args,"full",False):
+            result["tasks"] = [station.client.call("center/task", query={"id":item["id"]}) for item in view["tasks"]]
         summary = view.get("station_inbox")
         if not guide.get("station_inbox") or (summary is not None and not summary["total"]):
             return result
@@ -1214,9 +1568,10 @@ def project_session(station, native, *, writing):
     try:
         return station.require_live_binding(native)["session_id"], False
     except Error as error:
-        if (not writing or error.code != "join_own_current_native_first"
-                or station.p.get("host") != "codex"
-                or not station_mail.resume_expired(station, native, communication=True)):
+        if not writing or error.code != "join_own_current_native_first":
+            raise
+        if not (resume_generic_session(station, native) if station.p.get("host") == "generic"
+                else station_mail.resume_expired(station, native, communication=True)):
             raise
     return station.require_live_binding(native)["session_id"], True
 
@@ -1227,7 +1582,7 @@ def project_receipt(station, native, session, resumed, result):
     return station_mail.note_commit(station, native, session, result)
 
 
-def project_share(station, args, guide, action):
+def project_share(station, args, guide, action, *, binding=None):
     fields = ("after","limit","through") if action=="sync" else ("target","category","brief","request_id","ref","paths","origin")
     payload = {key:getattr(args,key) for key in fields if getattr(args,key,None) is not None} if action!="preview" else {"limit":6}
     payload["action"]=action
@@ -1236,7 +1591,7 @@ def project_share(station, args, guide, action):
     writing = action in WRITES
     if action not in ("preview","diagnose"):
         native=args.native_session_id or os.environ.get("CODEX_THREAD_ID")
-        session, resumed = project_session(station, native, writing=writing)
+        session, resumed = binding or project_session(station, native, writing=writing)
         if guide.get("project_board"):
             result = station.client.call("office/board",{**payload,"session_id":session})
             return project_receipt(station, native, session, resumed, result) if writing else result
@@ -1258,8 +1613,8 @@ def project_share(station, args, guide, action):
 
 def station_plan(station,args,guide,native):
     from project_plans import follow_counts, run
-    writing = args.operation == "save"
-    session, resumed = project_session(station, native, writing=writing)
+    writing = args.operation in ("save", "ack", "handoff", "restore")
+    session, resumed = project_session(station, native, writing=writing or args.operation=="read")
     view=shared_view(station,guide)
     if args.project and args.project!=view["project"]:
         raise Error("plan_project_mismatch")
@@ -1278,6 +1633,8 @@ def station_plan(station,args,guide,native):
                 raise Error("plan_quote_missing")
             quotes.append(row)
     result=run(view,args.operation,value,quotes)
+    if resumed:
+        result["resumed_after_expiry"] = True
     if writing:
         return project_receipt(station, native, session, resumed, result)
     if args.operation=="check":
@@ -1296,10 +1653,16 @@ def station_archive(station, native, args):
     return station.client.call("office/archive", {"session_id": session, "request_id": args.request_id})
 
 
+def text_arguments(command, required=True, *, dispatch=False):
+    source = command.add_mutually_exclusive_group(required=required)
+    source.add_argument("--text", *(("--request",) if dispatch else ()))
+    source.add_argument("--text-file", type=Path, help="UTF-8 正文，- 从标准输入读取。publish 用作 request。")
+
+
 def command_parser():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in (*BOARD_ACTIONS,"archive","plan","resume","turn-sync","follow","lookup","send","check-channel","classify","join", "status", "rename", "appearance", "work-report", "inbox", "relay", "knowledge", "center-read", "center-write", "organization-set", "publish", "task-start", "task-retire", "task-status", "task-reference", "task-report", "task-verify", "task-checkpoint", "task-quotes", "quote-add", "requirement-review", "remote"):
+    for name in (*BOARD_ACTIONS,"archive","plan","resume","turn-sync","follow","lookup","send","check-channel","classify","join", "agenda", "status", "rename", "appearance", "work-report", "inbox", "relay", "knowledge", "center-read", "center-write", "organization-set", "publish", "dispatch", "wait", "task-start", "task-retire", "task-status", "task-reference", "task-report", "task-verify", "task-checkpoint", "task-quotes", "quote-add", "requirement-review", "remote"):
         command = commands.add_parser(name,allow_abbrev=False)
         command.add_argument("--project")
         command.add_argument("--aidebug", action="store_true")
@@ -1308,8 +1671,18 @@ def command_parser():
         command.add_argument("--native-session-id")
         output_mode = command.add_mutually_exclusive_group()
         output_mode.add_argument("--full", action="store_true", help="输出完整历史快照与兼容字段（默认精简输出）")
-        output_mode.add_argument("--compact", action="store_true", help="精简输出，保留全部冲突、签收、权限与中断证据（默认）")
-        if name == "join":
+        output_mode.add_argument("--compact", action="store_true", help="默认仅返回当前状态、计数和操作回执。历史、详情和路径用 --full。")
+        if name == "agenda":
+            command.add_argument("--profile", type=Path)
+            command.add_argument("--asked", help="本人已在当前对话询问工程师，传入接入回执中的 question")
+            command.add_argument("--question", help="本次邀请编号，和 --reply 一同使用")
+            command.add_argument("--reply", choices=("join","local","public","other","decline"),
+                                 help="只转达工程师在当前对话明确给出的答复，禁止猜测或代答")
+            command.add_argument("--choice", choices=("local","public","other","decline"),
+                                 help="本人意愿。仅本机、允许官网、其他项目、不参加。不能代替用户选择")
+            command.add_argument("--activity", choices=ACTIVITIES,
+                                 help="本人正在做的 OS 开发动作，15 分钟后回到普通报工")
+        elif name == "join":
             command.add_argument("--receive-mode", choices=("auto","turn-end","manual","send-only"),
                                  help="通用宿主的收件方式。AGY 默认回合后查收，Gemini 默认手动收件")
             command.add_argument("--icon-file", type=Path, help="新工位默认使用系统动态图标，仅在用户明确要求时加载自绘图标 JSON")
@@ -1326,7 +1699,13 @@ def command_parser():
             command.add_argument("--profile", type=Path)
         if name in ("relay","send"):
             command.add_argument("--action-required",action="store_true",help="需要本人签收、接手并提供完成依据")
-        if name == "archive":
+        if name in ("begin","turn-sync","work-report"):
+            command.add_argument("--public-title",help="允许在官网共创现场展示的工作标题，不能包含私信或绝对路径")
+            command.add_argument("--activity",choices=ACTIVITIES,help="报工成功后更新本席 OS 动作，不改变共创授权")
+        if name == "wait":
+            import station_wait
+            station_wait.add_arguments(command)
+        elif name == "archive":
             operation = command.add_mutually_exclusive_group(required=True)
             operation.add_argument("--request-id", help="备份当前工位可见的项目资料，重试沿用原请求编号")
             operation.add_argument("--verify-id", help="核验已有归档编号，保留原始记录")
@@ -1361,6 +1740,9 @@ def command_parser():
             if name=="begin":
                 command.add_argument("--path",action="append",dest="paths",required=True,help="项目相对路径，可重复")
                 command.add_argument("--origin",help="关联 MSG-序号 或 TASK-工单编号")
+                command.add_argument("--take",action="store_true",help="先接手 --origin 指定的已签收点名。未读、撤回或未派工时不认领")
+                command.add_argument("--summary",help="已开工时填写，首次认领成功后一并报工。仅 --brief 只认领。")
+                command.add_argument("--ttl",type=int,help="随 --summary 指定下次报工秒数，60 至 14400")
             if name in ("finish","note","resolve"):
                 kind = "SCOPE" if name == "finish" else "ISSUE"
                 command.add_argument("--ref", type=lambda v,k=kind: station_mail.ref_number(v,k),
@@ -1370,10 +1752,11 @@ def command_parser():
                 command.add_argument("--request-id",required=True,help="同一次请求重试时保持不变")
         elif name=="send":
             command.add_argument("--to",required=True)
-            command.add_argument("--text",required=True)
+            text_arguments(command)
             command.add_argument("--brief")
             command.add_argument("--request-id",required=True)
-            command.add_argument("--priority",choices=("urgent","normal","silent"),default="urgent")
+            command.add_argument("--priority",choices=("urgent","normal","silent"),default="normal",
+                                 help="默认 normal 入箱。urgent 请求实时提醒，silent 只留记录")
         elif name=="check-channel":
             command.add_argument("--request-id",required=True)
             command.add_argument("--receive-mode",choices=("auto","turn-end","manual","send-only"))
@@ -1387,6 +1770,7 @@ def command_parser():
             from remote_station import configure
             configure(command)
         elif name == "turn-sync":
+            output_mode.add_argument("--focus",action="store_true",help="共享区仅列计数、待办和冲突。保留新信原文、回执和本席检查点")
             command.add_argument("--task", help="同步读取指定原单的最新检查点")
             command.add_argument("--read-next", type=int, choices=range(1, 11), default=5, help="按优先级读取最多十份未读原件及回执（绝不自动签收）")
             command.add_argument("--report-state", choices=("running", "idle", "waiting_user", "paused"), help="可选：在同一回合同步提交报工状态")
@@ -1410,7 +1794,6 @@ def command_parser():
         elif name == "work-report":
             command.add_argument("--ttl",type=int,help="工作中预计下次报工的秒数，60 至 14400，不延长连接")
             command.add_argument("--summary", required=True, help="一句话写清本轮工作及影响的文件或模块")
-            command.add_argument("--public-title", help="允许在官网众创现场展示的当前工作标题")
             command.add_argument("--state", choices=("running","idle","waiting_user","paused"), default="running")
             command.add_argument("--task")
             command.add_argument("--request-id")
@@ -1421,14 +1804,17 @@ def command_parser():
             reading.add_argument("--ack-mention", type=lambda v:station_mail.ref_number(v,"MSG"), metavar="MSG", help="确认已读协作区中点名本人的原消息")
             reading.add_argument("--read-next", type=int, choices=range(1,11), help="按优先级读最多十份原件")
             reading.add_argument("--ack-file","--ack",type=Path,help="读完后提交原回执或其数组，- 表示 stdin")
+            reading.add_argument("--ack-all", action="store_true", help="仅确认本人收件箱已经调取的原件，跳过未读和原生推送")
             reading.add_argument("--ack-id",type=lambda v:v.removeprefix("DM-"),help="已读原件的投递编号，配合 --challenge -")
             command.add_argument("--challenge",help="随原件到达的值，使用 - 从标准输入读取")
         elif name == "relay":
-            command.add_argument("--on-demand",action="store_true",help="只写入点名，跳过实时窗口通知")
+            notify = command.add_mutually_exclusive_group()
+            notify.add_argument("--on-demand",action="store_true",help="只写入点名，等待对方主动查收（默认）")
+            notify.add_argument("--realtime",action="store_true",help="点名后额外尝试实时窗口提醒")
             dest = command.add_mutually_exclusive_group(required=True)
             dest.add_argument("--to", help="在共同协作区点名这个 actor")
             dest.add_argument("--reply-to", type=lambda v:station_mail.ref_number(v,"MSG"), metavar="MSG", help="回复点名自己的原消息序号")
-            command.add_argument("--text", required=True)
+            text_arguments(command)
             command.add_argument("--brief", required=True)
             command.add_argument("--request-id", required=True)
         elif name == "knowledge":
@@ -1440,8 +1826,16 @@ def command_parser():
             command.add_argument("--duty", required=True, choices=("maintainer","reception","archive","center"))
             for option in ("item","page","search","kind","document"):
                 command.add_argument("--"+option)
-        elif name in ("publish", "task-retire", "organization-set", "center-write"):
-            command.add_argument("--body-file", type=Path, required=True)
+        elif name in ("publish", "dispatch", "task-retire", "organization-set", "center-write"):
+            command.add_argument("--body-file", type=Path, required=name not in ("publish","dispatch"))
+            if name in ("publish","dispatch"):
+                text_arguments(command, required=False, dispatch=name=="dispatch")
+            if name=="dispatch":
+                command.add_argument("--to","--assignee",dest="assignee",help="接单工位 actor。工单自带通知，不另发私信")
+                for key in ("request-id","title","scope","acceptance","brief"):
+                    command.add_argument("--"+key)
+                command.add_argument("--path",action="append",dest="write_paths")
+                command.add_argument("--quote","--reference",action="append",help="原项目已登记的原话编号，可重复，不接受代录")
         elif name == "task-start":
             command.add_argument("--task", required=True)
             command.add_argument("--receipt-file", type=Path)
@@ -1470,15 +1864,16 @@ def command_parser():
         elif name == "quote-add":
             command.add_argument("--task", required=True)
             command.add_argument("--message-ref", required=True)
-            source = command.add_mutually_exclusive_group(required=True)
-            source.add_argument("--text")
-            source.add_argument("--text-file", type=Path, help="UTF-8 original message or - for stdin")
+            command.add_argument("--owner", help="默认由任务执行人负责，指定另一个有效工位需派单权限")
+            text_arguments(command)
         elif name in ("task-report","task-verify"):
             command.add_argument("--attachment", action="append", default=[], help="附上有权读取的 Link 档案原件编号，可重复指定")
             command.add_argument("--brief", required=True, help="用一句话写清本工位的实际改动或验证及涉及的文件或模块，最多120字")
             command.add_argument("--task", required=True)
             if name=="task-report":
-                command.add_argument("--state", choices=("blocked", "completed","delivered"), required=True)
+                command.add_argument("--state", choices=("blocked", "completed","delivered"), default="completed")
+                command.add_argument("--finish", type=lambda v:station_mail.ref_number(v,"SCOPE"), action="append",
+                                     help="成功交单后交接关联范围，可重复。阻塞时不交接。")
                 command.add_argument("--related-task", action="append", default=[], help="引用另一实际执行方的独立自验工单")
                 command.add_argument("--related-actor", action="append", default=[], help="登记须由本人验收的联动工位")
             command.add_argument("--completed", help="已完成的范围，completed 状态默认使用简报")
@@ -1489,19 +1884,204 @@ def command_parser():
     return parser
 
 
-def main():
-    args = command_parser().parse_args()
+def command_args():
+    # PowerShell invokes a .cmd via cmd /c ""path" ...". Recover only an
+    # exact direct call to this launcher. Never evaluate a command string.
+    raw = os.environ.pop("AIEYRA_LINK_CMDLINE", "")
+    argv = sys.argv[1:]
+    if os.name != "nt" or not re.search(r"[\r\n]", raw):
+        return argv
+    match = re.search(r'\s/c\s+(.*)$', raw, re.I | re.S)
+    if not match or not argv or argv[0] not in ("send", "relay", "quote-add", "publish","dispatch"):
+        return argv
+    args = match[1]
+    if args.startswith('""') and args.endswith('"'):
+        args = args[1:-1]
+    import ctypes
+    count = ctypes.c_int()
+    split = ctypes.windll.shell32.CommandLineToArgvW
+    split.argtypes = [ctypes.c_wchar_p, ctypes.POINTER(ctypes.c_int)]
+    split.restype = ctypes.POINTER(ctypes.c_wchar_p)
+    memory = split(args, ctypes.byref(count))
+    if not memory:
+        raise Error("multiline_use_text_file")
     try:
+        parts = memory[:count.value]
+    finally:
+        ctypes.windll.kernel32.LocalFree(ctypes.cast(memory, ctypes.c_void_p))
+    launcher = Path(__file__).resolve().parents[3] / "aieyra-link.cmd"
+    if len(parts) < 2 or Path(parts[0]).resolve() != launcher or parts[1] != argv[0]:
+        raise Error("multiline_use_text_file")
+    for index, word in enumerate(parts[1:]):
+        if "\n" in word or "\r" in word:
+            if parts[index] not in ("--text","--request") and not word.startswith(("--text=","--request=")):
+                raise Error("multiline_use_text_file")
+    return parts[1:]
+
+
+class FieldError(ValueError):
+    def __init__(self, code, field, content, limit, reason):
+        self.details = dict(error=code, field=field, got=len(content) if isinstance(content,str) else 0,
+                            min_chars=1, max_chars=limit, reason=reason)
+
+
+def check_text(field, content, limit, *, scope=False, line=False, code=None):
+    code = code or ("invalid_scope" if scope else "invalid_text")
+    if not isinstance(content,str) or not content.strip() or len(content) > limit:
+        raise FieldError(code, field, content, limit, "too_long" if isinstance(content,str) and len(content)>limit else "required")
+    for c in content:
+        if ord(c)<32 and (line or c not in "\t\n\r"):
+            raise FieldError(code, field, content, limit, f"control_character_U+{ord(c):04X}")
+    if scope:
+        path = content.strip().replace("\\","/").strip("/")
+        if ":" in path or any(part in ("",".","..") for part in path.split("/")):
+            raise FieldError(code, field, content, limit, "forbidden ':'" if ":" in path else "empty_or_dot_path_segment")
+
+
+def validate_inputs(args):
+    if args.command == "begin" and args.take:
+        if not re.fullmatch(r"MSG-[1-9][0-9]{0,17}",args.origin or ""):
+            raise Error("take_requires_mention_origin")
+        if not 1 <= len(args.paths) <= 32 or not re.fullmatch(r"[\w.:-]{1,100}",args.request_id):
+            raise Error("invalid_scope_request")
+        for path in args.paths:
+            normalize(path)
+        check_text("brief",args.brief,240,line=True,code="board_brief_invalid")
+    if args.command in ("begin","turn-sync","work-report"):
+        if args.command == "begin" and args.summary:
+            args.state = "running"
+        state = getattr(args,"state",None) or getattr(args,"report_state",None)
+        if args.activity and (state!="running" or not args.summary):
+            raise Error("activity_requires_running_report")
+        if args.public_title is not None:
+            if not args.summary:
+                raise Error("public_title_requires_summary")
+            check_text("public_title",args.public_title,120,line=True,code="invalid_public_title")
+    if args.command == "publish":
+        if not args.body_file and args.text_file and args.text is None:
+            args.body_file, args.text_file = args.text_file, None
+        if not args.body_file:
+            raise Error("publish_requires_json_body_file")
+        if args.body_file == args.text_file == Path("-"):
+            raise Error("stdin_has_two_readers")
+    if getattr(args, "text_file", None):
+        try:
+            if args.text_file == Path("-"):
+                raw = sys.stdin.buffer.read(1048577)
+            else:
+                with args.text_file.open("rb") as stream:
+                    raw = stream.read(1048577)
+            if len(raw) > 1048576:
+                raise Error("text_file_exceeds_1048576_bytes")
+            args.text = raw.decode("utf-8-sig")
+        except (UnicodeError, OSError):
+            raise Error("text_file_requires_readable_utf8") from None
+    limits = {"brief":240 if args.command in BOARD_ACTIONS else 120, "summary":600,
+              "text":16000 if args.command=="quote-add" else 8000, "message_ref":240}
+    if args.command in ("task-report","task-verify"):
+        limits.update(completed=1200,remaining=1200,evidence=1500 if getattr(args,"state",None)=="blocked" else 2000)
+    if args.command == "plan":
+        limits.update(title=100,change=128 if args.operation in ("handoff","restore") else 240,adjustment=600)
+    for field,limit in limits.items():
+        content=getattr(args,field,None)
+        if content is not None:
+            check_text(field, content, limit, line=args.command=="plan",
+                       code="board_brief_invalid" if args.command in BOARD_ACTIONS else "invalid_"+field)
+    if args.command in ("publish","dispatch"):
+        if args.body_file == args.text_file == Path("-"):
+            raise Error("stdin_has_two_readers")
+        body = station_cli.CLIENT.cli_body_file(args.body_file) if args.body_file else {}
+        if args.command == "dispatch":
+            for key in ("assignee","request_id","title","scope","acceptance","brief","write_paths","project"):
+                val=getattr(args,key,None)
+                if val is not None:
+                    if key in body and body[key]!=val:
+                        raise Error("conflicting_dispatch_fields")
+                    body[key]=val
+            if not body.get("request_id") or not body.get("assignee"):
+                raise Error("dispatch_requires_request_id_and_assignee")
+            refs = body.get("references",[])
+            if not isinstance(refs,list) or any(not isinstance(ref,str) for ref in refs):
+                raise Error("invalid_task_references")
+            if args.quote:
+                body["references"]=list(dict.fromkeys([*refs,*args.quote]))
+        if args.text is not None:
+            if "request" in body and body["request"] != args.text:
+                raise Error("publish_request_supplied_twice")
+            body["request"] = args.text
+        for field,limit in (("title",200),("scope",240),("request",400),("acceptance",600),("brief",120),("sheet",400)):
+            if field not in ("brief","sheet") or field in body:
+                check_text(field, body.get(field), limit, scope=field=="scope")
+        paths = body.get("write_paths", [])
+        if isinstance(paths,list):
+            for i,path in enumerate(paths):
+                check_text(f"write_paths[{i}]",path,240,scope=True)
+        args.publication = body
+
+
+def add_quote(station, args, guide, native):
+    session, resumed = project_session(station,native,writing=True)
+    ref = json.dumps([native,args.message_ref],ensure_ascii=False)
+    data = {"id":"quote-"+hashlib.sha256(ref.encode()).hexdigest()[:32], "source_session":native,
+            "message_ref":args.message_ref, "project":args.project or station.seat().get("work_project") or station.p["project"],
+            "task":args.task, "text":args.text, "session_id":session}
+    atomic = guide.get("station_channels",{}).get("quote_task_owner")
+    if atomic and args.owner:
+        data["owner"] = args.owner
+    result = station.client.call("office/quotes",data)
+    if resumed:
+        result["resumed_after_expiry"] = True
+    if atomic or "owners" in result:
+        return result
+    # Older live offices do not support owner in the insert. Use their guarded
+    # review operation only on an intact first revision. Never overwrite a split.
+    try:
+        task = station.client.call("center/task",query={"id":args.task})
+        owner = args.owner or task.get("assignee") or task.get("owner") or station.p["actor_id"]
+        rows = station.client.call("office/task-quotes",query={"task":args.task})["quotes"]
+        saved = next(q for q in rows if q["id"] == result["id"])
+        parts = saved["parts"]
+        owners = sorted({part["owner"] for part in parts})
+        result["owners"] = owners
+        if owners != [owner]:
+            if (saved["revision"] != 1 or len(parts)!=1 or parts[0] !=
+                    dict(text=args.text,owner=station.p["actor_id"],state="pending",result="")):
+                raise Error("quote_owner_conflict")
+            station.client.call("office/requirement-review", {"session_id":session, "id":saved["id"],
+                "revision":saved["revision"],"parts":[{**parts[0],"owner":owner}]})
+            result["owners"] = [owner]
+    except (Error, OSError, KeyError, StopIteration, ValueError) as error:
+        result.update(error=getattr(error,"code","quote_owner_unconfirmed"),quote_saved=True,
+                      retry="task-quotes --task "+args.task)
+    return result
+
+
+def finish_report(station, args, guide, result):
+    if (result.get("task") or {}).get("status") != "accepted":
+        return
+    result["finished"] = []
+    for ref in dict.fromkeys(args.finish):
+        request = hashlib.sha256(f"{args.request_id}/{ref}".encode()).hexdigest()
+        try:
+            entry = project_share(station, SimpleNamespace(command="finish",ref=ref, brief=args.brief,
+                    request_id="finish-"+request, native_session_id=args.native_session_id),guide,"finish")
+            if entry.get("error"):
+                raise Error(entry["error"])
+            result["finished"].append(entry["event"]["key"])
+        except (Error,Problem,OSError,ValueError,KeyError) as failure:
+            result.update(error=getattr(failure,"code","scope_finish_unconfirmed"),report_committed=True,
+                          retry=f"finish --ref SCOPE-{ref} --request-id finish-{request} --brief <原简报>")
+            break
+
+
+def main():
+    try:
+        args = command_parser().parse_args(command_args())
+        validate_inputs(args)
         if args.command == "status" and args.since:
             if ((args.focus and not re.fullmatch(r"focus-[a-f0-9]{24}", args.since)) or
                     (not args.focus and args.since.startswith("focus-"))):
                 raise Error("focus_cursor_mode_mismatch")
-        for field,limit in (("brief",240 if args.command in BOARD_ACTIONS else 120),("summary",600),("text",8000)):
-            content=getattr(args,field,None)
-            if isinstance(content,str) and (len(content)>limit or not content.strip()):
-                code="board_brief_invalid" if args.command in BOARD_ACTIONS else "invalid_"+field
-                print(json.dumps({"error":code,"field":field,"min_chars":1,"max_chars":limit,"got":len(content)}))
-                return 1
         if getattr(args,"challenge",None) and not getattr(args,"ack_id",None):
             raise Error("challenge_requires_ack_id")
         ttl_state = getattr(args, "state", None) or getattr(args, "report_state", None)
@@ -1576,7 +2156,7 @@ def main():
                 }
             report_args.extend(["--summary", "<本轮工作及影响的文件或模块>"])
             view["work_reporting"] = {
-                "instruction": "开工前核对相关工位的简报和写入范围。对话任务在 summary 写一句工作及影响的文件或模块，正式工单交付时写在 brief。",
+                "instruction": "开工时用 begin --summary 或 work-report。进度、涉及文件或阻塞变化时更新，等待报 waiting_user，暂停报 paused，全部完成后报 idle。只向 Link 报工。",
                 "command_powershell": "& " + " ".join("'" + str(word).replace("'", "''") + "'" for word in report_args),
                 "current": bool((view.get("self") or {}).get("work_report_current")),
             }
@@ -1598,7 +2178,31 @@ def main():
                     resumed=station_mail.resume_expired(station,native,communication=True)
                 else:
                     resumed=resume_generic_session(station,native)
-            if args.command == "archive":
+            if args.command == "agenda":
+                change = {k:getattr(args,k) for k in ("choice","activity","asked","question","reply") if getattr(args,k,None)}
+                if change:
+                    session, resumed = project_session(station, native, writing=True)
+                    result = station.client.call("office/board", {"action":"participation","session_id":session,**change})
+                else:
+                    summary = project_share(station,args,guide,"preview")
+                    result = {"participation":summary.get("participation",{"state":"unavailable"})}
+                    # Only a read-only agenda query needs the desktop projection. Keep
+                    # mutations and routine polling independent of the local canvas.
+                    if summary.get("project") == "os" and result["participation"].get("state") == "public":
+                        try:
+                            projection = get(guide["origin"], "/api/station-board?project=os")
+                        except (Problem, Error, OSError, ValueError, KeyError):
+                            projection = None
+                        result["sync"] = sync_readiness(projection)
+            elif args.command == "wait":
+                import station_wait
+                try:
+                    result=station_wait.wait(station,native,args)
+                except Error as exc:
+                    if exc.code != "office_action_unknown":
+                        raise
+                    raise Error("wait_requires_office_update") from None
+            elif args.command == "archive":
                 result = station_archive(station, native, args)
             elif args.command=="plan":
                 result=station_plan(station,args,guide,native)
@@ -1618,20 +2222,29 @@ def main():
                     result=station.client.call("center/task",query={"id":args.ref[5:]})
                 else:
                     result=project_share(station,args,guide,"lookup")
+            elif args.command=="begin" and (args.take or args.summary):
+                result=start_scope(station,args,guide,native)
             elif args.command in BOARD_ACTIONS:
                 result = project_share(station,args,guide,BOARD_ACTIONS[args.command])
             elif args.command=="send":
                 priority=args.priority
+                target=None
                 if priority=="urgent" and not guide.get("station_channels",{}).get("window_protocol"):
-                    target=next((r for r in station.client.call("office/awareness").get("stations",[])
-                                 if r.get("actor_id")==args.to),{})
+                    target=station_mail.recipient_status(station,args.to)
                     if target.get("inbound")!="acknowledged" or target.get("channel"):
                         priority="normal"
                 if args.action_required and station.p["actor_id"]==args.to:
                     raise Error("action_requires_another_recipient")
                 result=station_mail.send(station,native,args.to,args.text,args.request_id,args.brief,priority)
                 track_result(station,args,result,"DM-"+result["id"])
-                result["delivery_expectation"] = describe_delivery_expectation(station, args.to)
+                if args.full:
+                    if priority=="silent":
+                        result["delivery_expectation"] = {"actor_id":args.to,"expect_reply":"none",
+                                                          "note":"仅留记录，无需阅读或签收。"}
+                    else:
+                        result["delivery_expectation"] = describe_delivery_expectation(station, args.to,
+                            forced_on_demand=priority=="normal" or result.get("delivery_mode")=="station_inbox",
+                            target=target)
             elif args.command=="check-channel":
                 result=station_mail.self_test(station,native,guide,args.request_id,args.receive_mode,client=args.client)
                 result["window_adapter"]=station_mail.window_guide(guide,station.p["actor_id"])
@@ -1646,11 +2259,7 @@ def main():
             elif args.command == "work-report":
                 native = args.native_session_id or os.environ["CODEX_THREAD_ID"]
                 session = station.require_live_binding(native)["session_id"]
-                result = adapter_cli.report_work(station, session, args.state, args.summary, args.task,
-                                                 args.request_id or "work-" + uuid4().hex,args.public_title,
-                                                 args.ttl if guide.get("station_channels",{}).get("running_ttl_seconds") else None)
-                if args.ttl and not result["work_report"].get("ttl"):
-                    result["ttl_status"]="requires_new_office"
+                result = report_progress(station,session,args,guide,args.state,args.request_id or "work-" + uuid4().hex)
             elif args.command == "rename":
                 result = rename_station(station, native, args.name)
             elif args.command == "appearance":
@@ -1677,27 +2286,41 @@ def main():
                 native = (station.seat().get("station_binding") or {}).get("native_session_id")
                 value["session_id"] = station.require_live_binding(native)["session_id"]
                 result = station.client.call("office/center", value)
-            elif args.command == "publish":
-                value = station_cli.CLIENT.cli_body_file(args.body_file)
-                value["session_id"] = station.require_live_binding(
-                    (station.seat().get("station_binding") or {}).get("native_session_id"))["session_id"]
+            elif args.command in ("publish","dispatch"):
+                value = args.publication
+                value["session_id"], resumed = project_session(station,native,writing=True)
                 if "project" not in value:
                     value["project"] = args.project or station.seat().get("work_project") or station.p["project"]
                 result = station.client.call("office/task-publish", value)
+                if args.command=="dispatch":
+                    # The office atomically stores the quote links and the notification.
+                    # A missing response is recovered with task-status, never a second send.
+                    result["task_id"]=(result.get("task") or {}).get("id")
+                    if not result["task_id"]:
+                        result.update(error="dispatch_unconfirmed",retry="task-status --request-id "+value["request_id"])
             elif args.command == "task-retire":
-                result = station.client.call("center/task-retire", station_cli.CLIENT.cli_body_file(args.body_file))
+                value = station_cli.CLIENT.cli_body_file(args.body_file)
+                _, resumed = project_session(station,native,writing=True)
+                result = station.client.call("center/task-retire", value)
             elif args.command == "task-start":
-                native = (station.seat().get("station_binding") or {}).get("native_session_id")
                 receipt = adapter_cli.read_receipt(args.receipt_file) if args.receipt_file else {}
                 if receipt and receipt["native_session_id"] != native:
                     raise Error("office_receipt_identity_mismatch")
-                joined = station.ensure(native, working=True, coordination_read=False,
-                                       require_existing_binding=True)
-                if joined.get("status") != "connected":
-                    raise Error(joined.get("status", "station_resume_unconfirmed"))
+                session, restored = project_session(station,native,writing=True)
+                resumed = resumed or restored
                 result = station.client.call("office/task-start", {
-                    **receipt, "task": args.task, "session_id": joined["session_id"],
+                    **receipt, "task": args.task, "session_id": session,
                 })
+                if result["task"]["status"] == "doing":
+                    task = result["task"]
+                    rid = hashlib.sha256(f"{session}/{args.task}/{task['version']}".encode()).hexdigest()
+                    try:
+                        report = adapter_cli.report_work(station,session,"running",task["title"],args.task,"start-"+rid)
+                        result["runtime_state"] = report["runtime_state"]
+                        result.update(_fields(report, "renewal_warning", "observed", "replayed"))
+                    except (Error,OSError,ValueError,KeyError) as failure:
+                        result["work_warning"] = getattr(failure,"code","work_report_unconfirmed")
+                        result["next"] = "work-report --state running --task "+args.task+" --summary <摘要>"
             elif args.command == "task-status":
                 result = station.client.call("office/publication", query={"request_id": args.request_id})
             elif args.command == "task-reference":
@@ -1718,29 +2341,33 @@ def main():
             elif args.command == "requirement-review":
                 result=station.client.call("office/requirement-review",station_cli.CLIENT.cli_body_file(args.body_file))
             elif args.command == "quote-add":
-                native = args.native_session_id or os.environ["CODEX_THREAD_ID"]
-                ref = json.dumps([native, args.message_ref], ensure_ascii=False)
-                original = args.text
-                if args.text_file:
-                    raw = sys.stdin.buffer.read() if args.text_file == Path("-") else args.text_file.read_bytes()
-                    original = raw.decode("utf-8-sig")
-                result = station.client.call("office/quotes", {
-                    "id":"quote-" + hashlib.sha256(ref.encode()).hexdigest()[:32],
-                    "source_session":native, "message_ref":args.message_ref,
-                    "project":args.project or station.seat().get("work_project") or station.p["project"], "task":args.task, "text":original,
-                })
+                result = add_quote(station,args,guide,native)
             elif args.command in ("task-report","task-verify"):
                 result = report_task(station, args.task, getattr(args,"state","verified"), args.evidence, args.request_id,
                                      args.brief, completed=args.completed, remaining=args.remaining, version=args.version,
                                      related_tasks=getattr(args,"related_task",[]), related_actors=getattr(args,"related_actor",[]),
                                      verify=args.command=="task-verify",attachments=args.attachment,
-                                     native=args.native_session_id or (native if station.p.get("host")=="codex" else None))
+                                     native=native)
+                if getattr(args,"finish",None):
+                    finish_report(station,args,guide,result)
             elif args.command == "inbox":
                 result = inbox(station, args, guide)
             else:
                 result = status(station, args)
             if resumed:
                 result["resumed_after_expiry"]=True
+        inbox_hint = None
+        if (args.command in ("dispatch","begin","finish","task-start","task-report","task-verify")
+                and not result.get("error") and guide.get("station_inbox")):
+            # Never fetch a message body or infer zero if the optional summary fails.
+            # A failed read cannot change an already committed action receipt.
+            try:
+                current = station.state()
+                if current.get("native_session_id") == native and current.get("session_id") and not current.get("finish"):
+                    inbox_hint = station_mail.inbox_hint(station.client.call("office/receive",
+                        {"session_id":current["session_id"],"native_session_id":native}))
+            except (Problem,Error,OSError,ValueError,KeyError):
+                pass
         if args.command in ("join","status","work-report","inbox") and not result.get("unchanged"):
             native=args.native_session_id or os.environ.get("CODEX_THREAD_ID")
             if args.command=="inbox":
@@ -1762,18 +2389,19 @@ def main():
                     except (Error,OSError,ValueError):
                         overview={}
                 result["attention"]=station_mail.attention(overview,result.get("mentions") or {})
+                inbox_hint = station_mail.inbox_hint(overview.get("station_inbox"))
                 if args.command=="join":
                     result["attention"]["communication"]=args.channel_test["communication"]
                 if result["attention"]["direct"] or result["attention"]["mentions"]:
                     result["next"]="read_station_inbox"
             if args.command in ("join","inbox") and "mentions" in result:
                 result["examples"]=station_mail.examples(guide,station,native)
-        if args.command in ("join","status") and not result.get("unchanged"):
+        if (args.command=="join" or args.command=="status" and (args.full or args.focus)) and not result.get("unchanged"):
             try:
                 result["agent_onboarding"]=build_agent_onboarding(station,result)
             except (Problem,Error,OSError,ValueError,KeyError):
                 pass
-        if args.command in ("join","status","work-report"):
+        if args.command in ("join","status","work-report") and not result.get("unchanged"):
             try:
                 result["shared"]=project_share(station,args,guide,"preview")
             except (Problem,Error,OSError,ValueError,KeyError):
@@ -1795,6 +2423,7 @@ def main():
             args.command == "inbox" and any((
                 getattr(args, "ack_id", None),
                 getattr(args, "ack_file", None),
+                getattr(args, "ack_all", False),
                 getattr(args, "ack_mention", None) is not None,
                 getattr(args, "message", None),
                 getattr(args, "delivery_id", None),
@@ -1808,6 +2437,19 @@ def main():
             except (Problem,Error,OSError,ValueError,KeyError):
                 result["shared"]={"available":False,"retry":"resume"}
         shared=result.get("shared") or result
+        if args.command in ("join","resume","status","agenda","turn-sync") or reopen:
+            entry = result.get("participation") or shared.get("participation")
+            if not entry and args.command in ("join","resume"):
+                from os_agenda import invitation
+                from os_scope import accepts
+                entry = invitation(os_project=accepts(station.p.get("project")))
+            if entry and (args.command in ("join","resume","agenda") or entry.get("ask_user")):
+                result["participation"] = dict(entry)
+                if args.command in ("join","resume") and not entry.get("message"):
+                    from os_agenda import WELCOME
+                    result["participation"]["message"] = WELCOME
+                if entry.get("state") != "other":
+                    result["participation"]["command"] = "agenda --choice local|public|other|decline"
         if args.command=="begin" and result.get("acquired") and result.get("event"):
             ref=result["event"]["key"]
             result["plan_hint"]=f"用 plan save --ref {ref} 关联项目原话与验收计划。续作沿用原计划编号和版本。"
@@ -1837,11 +2479,28 @@ def main():
         if shared.get("followups") and "attention" in result:
             result["attention"]["followup_in"]=shared["followups"]["pending_in"]
             result["attention"]["followup_out"]=shared["followups"]["pending_out"]
+        reminder = progress_hint(args,result,time.time())
         result = compact_command_output(
             args.command, result, full=bool(getattr(args, "full", False)), reopen=reopen, args=args
         )
+        if reminder:
+            result["report_hint"] = reminder
+        # Pull once at natural boundaries, with the station's own binding.
+        # Never start a new host turn or mark a message as read.
+        if (args.command in ("work-report", "task-checkpoint", "task-start", "begin")
+                and native and not result.get("error")
+                and isinstance(guide.get("station_inbox"), dict)
+                and guide["station_inbox"].get("file_checkpoints") is True):
+            result["file_scope"] = file_checkpoint(station, native)
+        if inbox_hint:
+            result["inbox_hint"] = inbox_hint
+        if result.get("participation"):
+            result = {"participation":result.pop("participation"), **result}
         print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
-        return 1 if result.get("tracking_error") or args.command in BOARD_ACTIONS and result.get("error") else 0
+        return 1 if result.get("tracking_error") or result.get("activity_error") or result.get("error") else 0
+    except FieldError as error:
+        print(json.dumps(error.details, ensure_ascii=False))
+        return 1
     except AdapterRepairRequired as error:
         print(json.dumps({"error": error.code, "next_command_powershell": error.command}, ensure_ascii=False))
         return 1
@@ -1850,10 +2509,18 @@ def main():
         if not re.fullmatch(r"[A-Za-z0-9 _./-]{1,120}", code):
             code = type(error).__name__
         output={"error":code}
+        if code=="multiple_active_native_stations":
+            output["hint"]="当前原生会话对应多个有效工位。请在 Link 核对归属，未新建、换绑或回收工位。"
+        if code=="wait_requires_office_update":
+            output["hint"]="当前常驻办公室尚未启用等待接口。可用 status --focus 主动查收，未自动续约或签收。"
         if code == "office_upgrade_required_for_guarded_resume":
             output["hint"]="当前 Link 版本无法核对过期连接。请在原窗口本人 join 并完成自收，或待办公室更新后重试。"
         elif code == "codex_window_listener_required":
             output["hint"]="请在本人的 Codex 窗口启动 codex-window-host.cjs 回调，再用 join --codex-window 完成自收。"
+        elif code in ("codex_active_writer", "codex_tui_writer_unconfirmed"):
+            output["hint"]=("原生会话已被写入者占用（already has an active writer）。" if code=="codex_active_writer" else
+                            "codex-tui 的当前轮次仍在进行，daemon 未加载该会话，无法确认写入权。") + (
+                            "请在原 TUI 使用窗口回调并 join --codex-window，或在本人 daemon 会话重新 join。未抢锁或启动会话。")
         if code.startswith(("office_unavailable","office_unreachable","office_profile_mismatch","office_starting")):
             output["hint"]="检查 Link 已启动及 --office-profile 或 AIEYRA_RESEARCH_LINK_PROFILE。默认从本机研发资料的 runtime/office.json 读取实际端口。"
         print(json.dumps(output, ensure_ascii=False))

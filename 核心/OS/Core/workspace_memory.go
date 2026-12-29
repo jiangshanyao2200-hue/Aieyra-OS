@@ -2,7 +2,7 @@
 // Map: CODEMAP.md
 // Owner: Core/AGENTS.md | ring 0
 // Chains: module-local; query impact before editing
-// Regions: memoryContract; MemoryToolDefinition; archiveMemoryKey; ephemeralArchiveKey; recallArchive; memory; memorySurface; memorySettingsContract; rememberEpisode
+// Regions: memoryContract; MemoryToolDefinition; archiveMemoryKey; ephemeralArchiveKey; lowerByteOffsetToByteIndex; recallArchive; memory; memorySurface; memorySettingsContract; rememberEpisode
 // Impact: python -B scripts/code-atlas.py show Core/workspace_memory.go
 // Rules: follow the linked map and nearest AGENTS; retain semantic/why comments.
 // </AI-CHAIN>
@@ -33,6 +33,26 @@ func MemoryToolDefinition() ToolDefinition {
 
 type archiveMemoryKey struct{}
 type ephemeralArchiveKey struct{}
+
+// 将 strings.ToLower(content) 中的字节偏移准确映射回 content 中的字节位置；
+// 防止 Ⱥ(U+023A->ⱥ 2->3字节) 等大小写字节膨胀造成 content[lo] 越界 panic，或 K(U+212A->k 3->1字节) 导致摘要错位。
+func lowerByteOffsetToByteIndex(content string, lowerByteOffset int) int {
+	if lowerByteOffset <= 0 {
+		return 0
+	}
+	lowerBytes := 0
+	for bytePos, r := range content {
+		if lowerBytes >= lowerByteOffset {
+			return bytePos
+		}
+		if r < utf8.RuneSelf {
+			lowerBytes++
+		} else {
+			lowerBytes += len(strings.ToLower(string(r)))
+		}
+	}
+	return len(content)
+}
 
 // 原文按字节游标从尾部向前读，单次最多256KiB；档案再大也不全量读取。
 func recallArchive(ctx context.Context, a map[string]any) any {
@@ -106,8 +126,8 @@ func recallArchive(ctx context.Context, a map[string]any) any {
 		if at < 0 || content == "" {
 			continue
 		}
-		lo := max(0, at-300)
-		for lo > 0 && !utf8.RuneStart(content[lo]) {
+		lo := max(0, lowerByteOffsetToByteIndex(content, at)-300)
+		for lo > 0 && lo < len(content) && !utf8.RuneStart(content[lo]) {
 			lo--
 		}
 		piece := utf8Prefix(content[lo:], 1800)

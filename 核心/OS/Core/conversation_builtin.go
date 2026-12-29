@@ -17,12 +17,15 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
 
+	"github.com/aieyra/aieyra-os/CORE/internal/privatefile"
 	"github.com/aieyra/aieyra-os/agent/official"
 	programagent "github.com/aieyra/aieyra-os/agent/program"
+	"github.com/aieyra/aieyra-os/contracts/storage"
 )
 
 var builtinContactNames = []string{"eyra", "cota", "vaya"}
@@ -100,12 +103,16 @@ func (m *AgentManager) builtinProfile(c conversationContact) builtinProfile {
 		p.Ring, p.Description = "orbit", "协助 Cota 定位问题，独立复核修改结果。"
 	}
 	file := filepath.Join(filepath.Dir(m.config), "companion-profile.json")
-	info, err := os.Stat(file)
-	if err != nil || info.Size() > 4_000_000 {
+	if storage.CheckProfilePath(file) != nil {
 		return p
 	}
-	data, err := os.ReadFile(file)
+	f, err := privatefile.OpenSnapshot(file)
 	if err != nil {
+		return p
+	}
+	data, err := io.ReadAll(io.LimitReader(f, 4_000_000+1))
+	_ = f.Close()
+	if err != nil || len(data) > 4_000_000 {
 		return p
 	}
 	var saved struct {

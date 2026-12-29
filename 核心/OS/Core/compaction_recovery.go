@@ -20,8 +20,11 @@ import (
 // exhausted local budgets remain terminal. The next call is normal work with
 // exact original context, never a replay of executed tools or another summary.
 func compactionMustStop(ctx context.Context, err error, estimate, inputLimit int) bool {
-	if ctx.Err() != nil || estimate > inputLimit || strings.Contains(err.Error(), "budget exhausted") {
+	if ctx.Err() != nil || estimate > inputLimit || (err != nil && strings.Contains(err.Error(), "budget exhausted")) {
 		return true
+	}
+	if err == nil {
+		return false
 	}
 	var api *APIError
 	if errors.As(err, &api) {

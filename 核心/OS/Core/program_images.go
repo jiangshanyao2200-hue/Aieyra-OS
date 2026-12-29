@@ -64,8 +64,22 @@ func (h *WorkspaceHost) programImages(ctx context.Context, raw json.RawMessage) 
 	if args.Action == "access" {
 		return h.canvasSetAccess(raw)
 	}
+	if args.Action == "iris_usage" {
+		// Resolve ownership without refreshing provider offers, credentials or tools.
+		owner, err := canvasOwner(binding.ProjectID)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true, "owner": owner, "started_at": h.startedAt.UnixMilli()}, nil
+	}
 	if args.Action == "models" {
-		return canvasOptionsWithOffers(h.config, binding.ProjectID, h.canvasOffers(ctx, binding.ProjectID, envelope.Refresh))
+		var contact *conversationContact
+		if manager, e := h.conversationManager(); e == nil {
+			if c, e := manager.readContact(programContactID("iris")); e == nil {
+				contact = &c
+			}
+		}
+		return canvasOptionsWithOffers(h.config, binding.ProjectID, h.canvasOffers(ctx, binding.ProjectID, envelope.Refresh), contact)
 	}
 	creating := args.Action == "create" || args.Action == "generate"
 	id := args.BatchID
@@ -176,6 +190,22 @@ func (h *WorkspaceHost) programImages(ctx context.Context, raw json.RawMessage) 
 		}
 	}
 	ctx = canvasAccounting(ctx, h.config, id, &binding)
+	// Keep the per-order snapshot authoritative. Mirror each successful
+	// update to the same project scope as Iris chat, never on status reads.
+	if args.Action != "status" {
+		save := ctx.Value(imageUsageWriterKey{}).(func(AgentUsage) error)
+		ctx = context.WithValue(ctx, imageUsageWriterKey{}, func(u AgentUsage) error {
+			if err := save(u); err != nil {
+				return err
+			}
+			if u.At != "" && u.SourceID != "" {
+				if manager, e := h.conversationManager(); e == nil {
+					manager.appendBackgroundUsage(owner.SessionID, defaultArtistName, nil, u)
+				}
+			}
+			return nil
+		})
+	}
 	if strings.HasPrefix(binding.Model.ProfileID, canvasCloudPrefix) && (args.Action == "create" || args.Action == "generate" || args.Action == "run" || args.Action == "recover") {
 		if cloud := h.canvasOffers(ctx, binding.ProjectID, false); cloud != nil {
 			ctx = context.WithValue(ctx, canvasCloudKey{}, cloud)

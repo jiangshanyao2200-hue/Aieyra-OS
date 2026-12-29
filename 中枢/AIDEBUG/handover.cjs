@@ -52,14 +52,16 @@ module.exports=async({home,probe,config,check,picture,size,loopback})=>{
   return {x,y,width:document.getElementById('usage-anchor').getBoundingClientRect().width,
    hit:control.contains(document.elementFromPoint(x,y)),context:document.getElementById('compression-count').textContent};
  });
- const available=['deepseek-v4-pro','gpt-5.4','image-slot'];
+ // Only enabled text models belong in the menu. Keep the raw provider
+ // identifiers for the loopback transport and saved conversation boundaries.
+ const available=['DeepSeek V4 Pro','gpt-5.4'];
  async function select(term){
   await chooseSessionModel(cmd,term,available);
   const status=await wire.waitFor('下轮切换与当前任务的单独停止入口',()=>read(t=>{
    const bar=document.querySelector('.session-handoff:not([hidden])'),control=bar?.querySelector('button');
    if(!bar?.innerText.toLowerCase().includes(t)||!control?.getClientRects().length)return;
    return {pending:bar.innerText.includes('下轮切至'),cut:control.textContent,modal:!!document.querySelector('dialog[open]')};
-  },term),6500);
+  },term.toLowerCase()),6500);
   assert(status.pending&&status.cut==='立即中断并切换'&&!status.modal,JSON.stringify(status));
   return status;
  }
@@ -104,7 +106,7 @@ module.exports=async({home,probe,config,check,picture,size,loopback})=>{
  let keys;
  try{
   await loopback({'POST /v1/chat/completions':serve(false),'POST /v1/responses':serve(true)},async port=>{
-   wire.configureModel(config,port,{models:[...available,'gpt-5.4-disabled']});
+   wire.configureModel(config,port,{models:['deepseek-v4-pro','gpt-5.4','image-slot','gpt-5.4-disabled']});
    const temp=paths.load(config),pool=temp.settings.api_profiles;
    pool[1].api_protocol='responses';pool[2].kind='image';pool[3].enabled=false;
    temp.settings.image_profiles=[pool[2].id];temp.settings.image_generation_enabled=true;
@@ -159,7 +161,7 @@ module.exports=async({home,probe,config,check,picture,size,loopback})=>{
    await check('handover.stop',async phase=>{
     phase('中断当前生成，拒收迟到的回执');
     await send(2);
-    const pending=await select('deepseek-v4-pro');
+    const pending=await select('DeepSeek V4 Pro');
     await click('.session-handoff button');
     await wire.waitFor('当前执行正常退出',()=>read(()=>document.querySelector('#stop')?.hidden&&!document.querySelector('.session-handoff button')),9000);
     release[2]();

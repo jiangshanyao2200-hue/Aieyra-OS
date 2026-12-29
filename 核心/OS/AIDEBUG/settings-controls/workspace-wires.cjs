@@ -65,10 +65,10 @@ module.exports=async function({home,folder,report,save,config,handlers,extension
  await waitFor('四张图片就绪',()=>view(id=>document.querySelector('#workspace-module-view')?.dataset.projectId===id&&
   [...document.querySelectorAll('.workspace-world .ws-card img')].filter(n=>n.naturalWidth>0).length===4,projectId),13000);
  await pause(350);
- const links=async expected=>waitFor('屏幕连线与保存方向一致',async()=>{
-  const rows=await view(()=>[...document.querySelectorAll('.ws-wire:not(.is-draft)')].map(n=>[n.dataset.from,n.dataset.to]));
+ const links=async(expected,visible=expected.map(([a,b])=>[a,b,1]))=>waitFor('核对屏幕连线、合并条数和保存方向',async()=>{
+  const rows=await view(()=>[...document.querySelectorAll('.ws-wire:not(.is-draft)')].map(n=>[n.dataset.from,n.dataset.to,n.dataset.count??'1']));
   const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
-  if(!same(rows,expected.map(([a,b])=>[ids[a],ids[b]])))return;
+  if(!same(rows,visible.map(([a,b,count])=>[ids[a],ids[b],String(count)])))return;
   const stored=(await canvas('open',{projectId})).scene.links||[];
   return same(stored.map(e=>[ids.indexOf(e.from),ids.indexOf(e.to),e.fromSide,e.toSide]),expected);
  },6500);
@@ -98,7 +98,7 @@ module.exports=async function({home,folder,report,save,config,handlers,extension
   await view(()=>document.querySelector('.workspace-viewport').focus({preventScroll:true}));
   for(const type of ['keyDown','keyUp'])home.sendInputEvent({type,keyCode,modifiers:['control']});
  };
- const trace=async(a,b)=>{
+ const wirePoint=async(a,b)=>{
   const p=await view(([a,b])=>{
    const edge=[...document.querySelectorAll('.ws-wire')].find(g=>g.dataset.from===a&&g.dataset.to===b);
    const line=edge.querySelector('.ws-wire-hit');
@@ -107,12 +107,48 @@ module.exports=async function({home,folder,report,save,config,handlers,extension
     if(document.elementFromPoint(m.x,m.y)===line)return {x:m.x,y:m.y};
    }
   },[ids[a],ids[b]]);
-  assert(p,'找不到当前连线的点击位置');mouse('mouseMove',p);
+  assert(p,'找不到当前连线的点击位置');return p;
+ };
+ const trace=async(a,b)=>{
+  const p=await wirePoint(a,b);
+  mouse('mouseMove',p);
   await waitFor('悬停只突出这一对端点',()=>view(([a,b])=>document.querySelectorAll('.ws-card[data-wire-endpoint]').length===2&&
     document.querySelector('.ws-card[data-wire-endpoint=from]')?.dataset.placement===a&&
     document.querySelector('.ws-card[data-wire-endpoint=to]')?.dataset.placement===b,[ids[a],ids[b]]),4000);
   return p;
  };
+ phase('横跨第三张图片，移动中间图片不改变两端路线');
+ await drag(0,'right',1);await links([[0,1,'right','left']]);
+ const pathOfWire=()=>view(()=>document.querySelector('.ws-wire-line')?.getAttribute('d'));
+ const original=await pathOfWire();
+ const crossing=await view(id=>{
+  const path=document.querySelector('.ws-wire-line');
+  const p=path.getPointAtLength(path.getTotalLength()/2).matrixTransform(path.getScreenCTM());
+  return document.elementFromPoint(p.x,p.y)?.closest('.ws-card')?.dataset.placement===id;
+ },ids[2]);
+ assert(crossing,'中间图片必须覆盖原线并保留自身命中');
+ await trace(0,1);
+ assert.equal(await view(()=>document.querySelector('.ws-bridge-line')?.getAttribute('d')),original);
+ await shot('wire-through-trace');
+ const middle=await center(card(2));
+ mouse('mouseMove',middle);await pause(100);mouse('mouseDown',middle);
+ try{
+  for(let i=1;i<=10;i++){
+   mouse('mouseMove',{x:middle.x,y:middle.y+18*i*scale},true);
+   await pause(28);
+   assert.equal(await pathOfWire(),original,'拖动无关作品时曲线不应移动');
+  }
+ }finally{mouse('mouseUp',{x:middle.x,y:middle.y+180*scale});}
+ await pause(300);
+ const shift=(await center(card(2))).y-middle.y;
+ assert(shift>100*scale,'中间图片必须真实移动');
+ assert.equal(await pathOfWire(),original);
+ await shot('wire-through-moved');
+ await key('Z');
+ await waitFor('中间图片复位',async()=>Math.abs((await center(card(2))).y-middle.y)<1);
+ await links([[0,1,'right','left']]);
+ await key('Z');await links([]);
+ record('第三张图遮挡与拖动',{shift,previewMatches:true,sameCurve:true,picksPicture:crossing});
  phase('从右图向左拖线并撤销重做');
  const first=[1,0,'right','right'],second=[3,0,'left','right'];
  const sockets=await view(()=>[...document.querySelectorAll('.workspace-world .ws-card[data-placement]')].map(n=>
@@ -163,7 +199,8 @@ module.exports=async function({home,folder,report,save,config,handlers,extension
  const anchor=await trace(3,0);await shot('wire-trace-second');
  await click(anchor);
  const disconnect=await center('.ws-menu button','断开连线');
- assert.deepEqual(await view(()=>[...document.querySelectorAll('.ws-menu button')].map(n=>n.textContent.trim())),['断开连线']);
+ const actions=await view(()=>[...document.querySelectorAll('.ws-menu button')].filter(n=>n.checkVisibility()&&!n.disabled).map(n=>n.textContent.trim()));
+ for(const label of ['改接起点','改接终点','定位起点 A-004','定位终点 A-001','断开连线'])assert(actions.includes(label),'连线菜单缺少可用操作 '+label);
  await click(disconnect);await links([first]);
  await select(3,'left',0);await links([first,second]);
  await select(0,'left',3);await links([first,second]);
@@ -229,6 +266,38 @@ module.exports=async function({home,folder,report,save,config,handlers,extension
  const all=[...expected,[4,1,'right','left']];await links(all);
  mouse('mouseMove',await center(groupSelector+' .ws-folder-title b'));
  await shot('wire-folder');
+ phase('成员与容器连向同一图片，显示合并并分别保存');
+ mouse('mouseMove',await center(card(2)));await pause(150);
+ await click(await center(card(2)+' .ws-link-port[data-side=right]'));
+ await waitFor('点中容器内图片右侧',()=>view(()=>!!document.querySelector('.workspace-world[data-linking]')));
+ mouse('mouseMove',await center(card(1)));await pause(150);
+ await click(await center(card(1)+' .ws-link-port[data-side=left]'));
+ const stored=[...all,[2,1,'right','left']],visible=[...expected.map(([a,b])=>[a,b,1]),[4,1,2]];
+ await links(stored,visible);
+ await shot('wire-folder-merged');
+ phase('按原编号断开与改接一条合并线，焦点不离开画布');
+ const memberAction=async label=>{
+  await click(await wirePoint(4,1));
+  mouse('mouseMove',await center('.ws-menu button','A-003 → A-002'));
+  await click(await center('.ws-submenu button',label));
+ };
+ await memberAction('断开连线');await links(all);
+ // Deliberately keep the native focus left by the submenu. A test that
+ // focuses the viewport here masks Ctrl+Z being swallowed by the SVG.
+ for(const type of ['keyDown','keyUp'])home.sendInputEvent({type,keyCode:'Z',modifiers:['control']});
+ await links(stored,visible);
+ await memberAction('改接终点');
+ await waitFor('进入改接模式',()=>view(()=>!!document.querySelector('.workspace-world[data-reconnecting=to]')));
+ mouse('mouseMove',await center(card(3)));await pause(180);
+ await click(await center(card(3)+' .ws-link-port[data-side=left]'));
+ const changed=[...all,[2,3,'right','left']];
+ await links(changed,[...visible.slice(0,-1),[4,1,1],[4,3,1]]);
+ await shot('wire-folder-reconnected');
+ await key('Z');await links(stored,visible);
+ record('按编号编辑一条合并线',{shortcutRestored:true,reconnected:true,source:2,to:3,undoRestored:true});
+ await key('Z');await links(all);
+ record('撤销成员连线后保留容器连线',{visible:visible.length,saved:stored.length,merged:2,afterUndo:all.length});
+ phase('分别断开和恢复容器两端的连线');
  await cut(card(1),'left');await links(expected);await undoCut();await links(all);
  await cut(groupSelector,'right');await links(expected);await undoCut();await links(all);
  record('轻点断开与长按拉线',{tapImmediately:true,undoButton:true,ctrlZ:true,holdKeepsOriginal:true,

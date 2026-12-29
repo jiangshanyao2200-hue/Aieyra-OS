@@ -354,3 +354,64 @@ test('Navi binds pages and cancellation to its own partition, including the nati
  await assert.rejects(service.executeNavi(owner,open,abort.signal),/cancelled/);
  assert.equal((await service.execute(owner,{action:'tabs'})).tabs.length,3);
 });
+
+test('unscoped executeNavi without browserTask still enforces safeKey, mayLeave and sensitive-field guards',async t=>{
+ const f=fixture(t),owner='program/browser',url='https://browser.test/form',service=f.runtime;
+ const opened=await service.executeNavi(owner,{action:'open',url});
+ assert.equal(opened.ok,true,opened.error);
+ const tab_id=opened.tab_id,page=f.page();
+ const evalCalls=[];
+ const origSend=page.debugger.sendCommand.bind(page.debugger);
+ page.debugger.sendCommand=async(method,args,sessionId)=>{
+  if(method==='Runtime.evaluate'){
+   evalCalls.push(args.expression);
+   if(args.expression.includes('function mayLeave('))return {result:{value:false}};
+   if(args.expression.includes('function keyTarget('))return {result:{value:true}};
+   if(args.expression.includes('Sensitive field needs user control'))return {result:{value:{x:10,y:10,sensitive:true}}};
+  }
+  return origSend(method,args,sessionId);
+ };
+
+ const snap=await service.executeNavi(owner,{action:'snapshot',tab_id});
+ assert.equal(snap.ok,true,snap.error);
+
+ // 1) safeKey must block dangerous shortcuts even when browserTask is omitted.
+ const badKey=await service.executeNavi(owner,{action:'key',tab_id,revision:snap.revision,key:'Control+s'});
+ assert.equal(badKey.ok,false,'unscoped Navi must enforce safeKey');
+
+ // 2) mayLeave must block navigating away from edited pages even when browserTask is omitted.
+ const blockedNav=await service.executeNavi(owner,{action:'navigate',tab_id,url:'https://browser.test/away'});
+ assert.equal(blockedNav.ok,false,'unscoped Navi must enforce mayLeave');
+ assert.match(blockedNav.error,/Page has edits/);
+
+ // 3) fill/click/select must receive navi:true so sensitive-field checks cannot be bypassed.
+ evalCalls.length=0;
+ await service.executeNavi(owner,{action:'fill',tab_id,revision:snap.revision,element_id:'0',value:'hunter2'});
+ const fillExpr=evalCalls.find(expr=>expr.includes('Sensitive field needs user control'));
+ assert.ok(fillExpr,'expected element action evaluation');
+ assert.match(fillExpr,/"navi":true/,'unscoped Navi element action must pass navi:true');
+
+ // Counterexample: non-Navi regular tab keeps navi:false and allows regular key dispatch.
+ const regular=await service.execute('os-regular',{action:'open',url});
+ assert.equal(regular.ok,true,regular.error);
+ const regPage=f.views.find(v=>v.webContents!==page&&v.webContents.getURL()===url).webContents;
+ const regEvals=[];
+ const regOrig=regPage.debugger.sendCommand.bind(regPage.debugger);
+ regPage.debugger.sendCommand=async(method,args,sessionId)=>{
+  if(method==='Runtime.evaluate'){
+   regEvals.push(args.expression);
+   if(args.expression.includes('Sensitive field needs user control'))return {result:{value:{x:10,y:10,sensitive:false}}};
+  }
+  return regOrig(method,args,sessionId);
+ };
+ const regSnap=await service.execute('os-regular',{action:'snapshot',tab_id:regular.tab_id});
+ assert.equal(regSnap.ok,true,regSnap.error);
+ const regKey=await service.execute('os-regular',{action:'key',tab_id:regular.tab_id,revision:regSnap.revision,key:'Control+s'});
+ assert.equal(regKey.ok,true,regKey.error);
+ const regSnap2=await service.execute('os-regular',{action:'snapshot',tab_id:regular.tab_id});
+ regEvals.length=0;
+ await service.execute('os-regular',{action:'fill',tab_id:regular.tab_id,revision:regSnap2.revision,element_id:'0',value:'ok'});
+ const regFillExpr=regEvals.find(expr=>expr.includes('Sensitive field needs user control'));
+ assert.ok(regFillExpr);
+ assert.match(regFillExpr,/"navi":false/,'non-Navi tab must remain navi:false');
+});

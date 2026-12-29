@@ -27,6 +27,22 @@ class ForecastTests(unittest.TestCase):
         self.assertEqual(summary["latest"], "rejected")
         self.assertIn("保留原模型", summary["outcome"])
         self.assertNotIn("private", str(summary))
+        self.assertEqual((summary["forecastScored"], summary["forecastBrier"], summary["forecastFailRate"]), (0, None, None))
+        # Verify prospective Brier and fail-rate aggregation from verified sc_replay_forecasts
+        cli._forecast_store(self.db)
+        self.db.execute(
+            "insert into sc_replay_forecasts values(?,?,?,?,?,?)",
+            ("f1", "a" * 32, "center", "{}", "r1", json.dumps({"outcome": "pass", "brierScore": 0.04})),
+        )
+        self.db.execute(
+            "insert into sc_replay_forecasts values(?,?,?,?,?,?)",
+            ("f2", "b" * 32, "center", "{}", "r2", json.dumps({"outcome": "fail", "brierScore": 0.16})),
+        )
+        with_fb = subconscious.learning_summary(self.db)
+        self.assertEqual(with_fb["withFeedback"], 2)
+        self.assertEqual(with_fb["forecastScored"], 2)
+        self.assertAlmostEqual(with_fb["forecastBrier"], 0.1)
+        self.assertAlmostEqual(with_fb["forecastFailRate"], 0.5)
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -123,6 +139,7 @@ class ForecastTests(unittest.TestCase):
                 cli.feedback(self.db, self.root, frozen['id'])
         for wrong in (dict(finished=stamp(100)), dict(finished=stamp(109)),
                       dict(checks=[['reading.idle', 'pass']]), dict(checks=[['eyra.model', 'pass']]),
+                      dict(checks=[['reading.idle', 'blocked'], ['reading.idle', 'pass'], ['reading.anchor', 'pass']]),
                       dict(passed=False, checks=[['reading.idle', 'blocked']], firstBreak='reading.idle'),
                       dict(passed=False, checks=[['reading.idle', 'fail']])):
             with self.subTest(wrong=wrong), patch.dict(self.run, wrong), self.assertRaises(ValueError):
@@ -164,3 +181,20 @@ class ForecastTests(unittest.TestCase):
         ]
         result = cli.feedback(self.db, self.root, frozen['id'])
         self.assertEqual((result['outcome'], result['deferred'], result['startedAt']), ('fail', 2, 103))
+
+    def test_replay_identity_maps_timeout_and_bad_json_to_value_error_and_rejects_linked_run(self):
+        import subprocess
+        # ForecastTests.setUp patches cli._replay_identity; call the unpatched original directly via __wrapped__ or patch.stopall.
+        frozen = cli.forecast(self.db, self.scope['checks'][0].split('.')[0])
+        self.folder(101)
+        with patch.object(cli.catalog, 'unlinked', return_value=False):
+            with self.assertRaisesRegex(ValueError, '回放目录无效'):
+                cli.feedback(self.db, self.root, frozen['id'])
+        patch.stopall()
+        with patch.object(cli.subprocess, 'run', side_effect=subprocess.TimeoutExpired(['node'], 60)):
+            with self.assertRaisesRegex(ValueError, '超时'):
+                cli._replay_identity('reading')
+        fake_res = type('R', (), {'returncode': 0, 'stdout': '{not-json'})()
+        with patch.object(cli.subprocess, 'run', return_value=fake_res):
+            with self.assertRaisesRegex(ValueError, '格式无效'):
+                cli._replay_identity('reading')

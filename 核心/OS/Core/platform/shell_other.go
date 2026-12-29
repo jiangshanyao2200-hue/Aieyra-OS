@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"strings"
@@ -23,7 +24,25 @@ import (
 	"time"
 
 	"github.com/creack/pty"
+	"golang.org/x/sys/unix"
 )
+
+func setNonBlockingPTYSize(f *os.File, cols, rows uint16) error {
+	raw, err := f.SyscallConn()
+	if err != nil {
+		return err
+	}
+	var ioctlErr error
+	if err := raw.Control(func(fd uintptr) {
+		ioctlErr = unix.IoctlSetWinsize(int(fd), unix.TIOCSWINSZ, &unix.Winsize{
+			Row: rows,
+			Col: cols,
+		})
+	}); err != nil {
+		return err
+	}
+	return ioctlErr
+}
 
 func DefaultShell() (string, error) {
 	for _, name := range []string{"bash", "sh"} {
@@ -42,6 +61,8 @@ type nativeShellProcess struct {
 	output   io.ReadCloser
 	drained  chan struct{}
 	once     sync.Once
+	mu       sync.Mutex
+	reaped   bool
 	terminal *os.File
 }
 
@@ -71,10 +92,14 @@ func StartShellProcess(req ProcessRequest, output io.Writer) (Process, error) {
 			}
 			cmd.Env = append(cmd.Env, "TERM=xterm-256color")
 		}
-		terminal, err := pty.StartWithSize(cmd, &pty.Winsize{Cols: 120, Rows: 30})
+		// Start PTY without calling f.Fd() (which pty.StartWithSize invokes via
+		// pty.Setsize), keeping /dev/ptmx in Go's non-blocking netpoller so Close()
+		// wakes any blocked io.Copy instead of deadlocking Wait().
+		terminal, err := pty.Start(cmd)
 		if err != nil {
 			return nil, err
 		}
+		_ = setNonBlockingPTYSize(terminal, 120, 30)
 		p := &nativeShellProcess{cmd: cmd, input: terminal, output: terminal, terminal: terminal, drained: make(chan struct{})}
 		go func() { io.Copy(output, terminal); close(p.drained) }()
 		return p, nil
@@ -103,15 +128,43 @@ func StartShellProcess(req ProcessRequest, output io.Writer) (Process, error) {
 	return p, nil
 }
 func (p *nativeShellProcess) Write(b []byte) (int, error) { return p.input.Write(b) }
-func (p *nativeShellProcess) Stop() error                 { return syscall.Kill(-p.cmd.Process.Pid, syscall.SIGKILL) }
+func (p *nativeShellProcess) Stop() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.reaped || p.cmd == nil || p.cmd.Process == nil || p.cmd.Process.Pid <= 0 {
+		return nil
+	}
+	err := syscall.Kill(-p.cmd.Process.Pid, syscall.SIGKILL)
+	if errors.Is(err, syscall.ESRCH) {
+		return nil
+	}
+	return err
+}
 func (p *nativeShellProcess) Wait() (int, error) {
+	pid := 0
+	if p.cmd != nil && p.cmd.Process != nil {
+		pid = p.cmd.Process.Pid
+	}
 	err := p.cmd.Wait()
-	_ = p.Stop()
+	p.mu.Lock()
+	p.reaped = true
+	p.mu.Unlock()
+	// Mirror Windows Job Object semantics: terminate any surviving background
+	// descendants in the process group once the shell itself exits.
+	if pid > 0 {
+		_ = syscall.Kill(-pid, syscall.SIGKILL)
+	}
 	select {
 	case <-p.drained:
 	case <-time.After(2 * time.Second):
-		p.output.Close()
-		<-p.drained
+		p.mu.Lock()
+		p.terminal = nil
+		p.mu.Unlock()
+		_ = p.output.Close()
+		select {
+		case <-p.drained:
+		case <-time.After(1 * time.Second):
+		}
 	}
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
@@ -119,11 +172,24 @@ func (p *nativeShellProcess) Wait() (int, error) {
 	}
 	return p.cmd.ProcessState.ExitCode(), err
 }
-func (p *nativeShellProcess) Close() { p.once.Do(func() { p.input.Close(); p.output.Close() }) }
+func (p *nativeShellProcess) Close() {
+	p.once.Do(func() {
+		p.mu.Lock()
+		p.terminal = nil
+		p.mu.Unlock()
+		p.input.Close()
+		p.output.Close()
+	})
+}
 
 func (p *nativeShellProcess) Resize(columns, rows int) error {
+	if columns <= 0 || rows <= 0 || columns > math.MaxInt16 || rows > math.MaxInt16 {
+		return fmt.Errorf("invalid PTY dimensions: %dx%d", columns, rows)
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	if p.terminal == nil {
 		return fmt.Errorf("process has no PTY")
 	}
-	return pty.Setsize(p.terminal, &pty.Winsize{Cols: uint16(columns), Rows: uint16(rows)})
+	return setNonBlockingPTYSize(p.terminal, uint16(columns), uint16(rows))
 }

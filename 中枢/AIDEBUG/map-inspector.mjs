@@ -1,4 +1,4 @@
- const label={pass:'通过',observed:'实窗已验证',fail:'失败',unknown:'未验',blocked:'探查受阻',expired:'证据过期',declared:'已登记',broken:'断链',na:'不适用'};
+const label={pass:'通过',observed:'关联检查通过',fail:'失败',unknown:'未验',blocked:'探查受阻',expired:'证据过期',declared:'已登记',broken:'断链',na:'不适用'};
 const severity={blocking:'阻断',high:'高风险',medium:'中风险',low:'低风险'};
 const groups={core:'Core',desktop:'桌面桥接',ui:'共用 UI',hub:'中枢',halo:'Halo',os:'首页',topbar:'顶栏',contacts:'联系人',settings:'设置',eyra:'Eyra 与历史',api:'API',updates:'软件更新'};
 const markup=`
@@ -62,11 +62,13 @@ function mountMap(root){
    pre.append(code);file.replaceChildren(pre);
   },'hub-link');
  }
- const observation=(url,[first,last]=[])=>link(first===undefined?'实窗收据':'操作回执 · '+(first===last?first:first+'–'+last),url,first===undefined?[]:[first,last]);
+ const observation=(url,[first,last]=[])=>link(first===undefined?'回放收据':'操作回执 · '+(first===last?first:first+'–'+last),url,first===undefined?[]:[first,last]);
+ const checkBasis=row=>row.basis==='static'?'静态检查':row.basis==='isolated-window'?'隔离回放':row.basis==='registered'?'仅登记':'来源待核';
  const nodeFor=row=>nodes.find(n=>n.checks.includes(row.id))??(row.id==='map.core-build'?data.nodes['core.launch']:null);
  function scores(){
-  $('build').textContent='构建 '+data.build.build_id.slice(0,12);
-  $('build').title=data.build.build_id+' · '+date(data.build.built_at);
+  const buildId=typeof data.build?.build_id==='string'?data.build.build_id:'';
+  $('build').textContent='构建 '+(buildId?buildId.slice(0,12):'未知');
+  $('build').title=(buildId||'未知')+' · '+date(data.build?.built_at);
   $('scores').replaceChildren(...data.ratings.map(rate=>{
    const cell=h('div'),value=h('dd');value.append(h('strong',rate.score===null?'待评':rate.score+' 分'),h('small',rate.decided+'/'+rate.applicable));
    cell.append(h('dt',rate.label),value);return cell;
@@ -83,7 +85,7 @@ function mountMap(root){
    data.unresolved.length&&'静态待核对 '+data.unresolved.length,data.notes.length&&'解析未覆盖 '+data.notes.length]));disclosure.append(head);
   for(const r of data.risks){
    const li=h('li'),node=nodeFor(r);
-   li.append(state(r.status),facts(severity[r.risk]),node?button(r.id,()=>choose(node.id),'hub-link'):h('code',r.id));
+   li.append(state(r.status),facts(checkBasis(r),severity[r.risk]),node?button(r.id,()=>choose(node.id),'hub-link'):h('code',r.id));
    if(r.detail&&r.status==='fail')li.append(' '+r.detail);rows.append(li);
   }
   for(const r of [...issues,...data.notes])rows.append(h('li',r.message+(r.line?'\n'+r.file+':'+r.line:'')));
@@ -121,7 +123,7 @@ function mountMap(root){
   };
   const related=data.edges.filter(e=>[e.from,e.to].includes(node.id)),title=h('h2',node.label);
   title.tabIndex=-1;
-  const modules=facts(node.id,node.target,node.moduleTitle||node.module,...(node.editions||[]).map(editionName));
+  const modules=facts(node.id,node.target,node.moduleTitle||node.module,...(node.editions||[]).map(editionName),'离线快照，未附日用记录');
   detail.replaceChildren(title,modules,source(node.source));
   const ratings=data.nodeRatings[node.id]||[];
   if(ratings.length){
@@ -158,8 +160,7 @@ function mountMap(root){
    const evidence=panel('复验'),order={fail:0,blocked:1,expired:2,unknown:3,pass:4,na:5};
    for(const row of matches.sort((a,b)=>order[a.status]-order[b.status])){
     const item=h('div',undefined,'hub-row');item.dataset.check=row.id;
-    item.append(state(row.status),facts(severity[row.risk]),h('code',row.id),h('br'),source(row.source));
-    if(row.basis==='static')item.append(facts('静态检查'));
+    item.append(state(row.status),facts(checkBasis(row),severity[row.risk]),h('code',row.id),h('br'),source(row.source));
     if(row.detail)item.append(h('p',row.detail,'hub-quiet'));
     if(row.observation){
      const run=data.runs.find(r=>r.id===row.run),meta=h('div',undefined,'hub-stamp');

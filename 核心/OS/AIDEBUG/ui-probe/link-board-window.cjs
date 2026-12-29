@@ -1,6 +1,6 @@
 'use strict';
 // Standalone Electron proof. Only an ephemeral foreground test office is eligible.
-// AI-CHAIN: link.entry -> link.sharing | 从独立 Link 打开共享、切换项目、恢复草稿并验证窄屏提交 | link | link.sharing
+// AI-CHAIN: link.entry -> link.sharing | 从独立 Link 核对只读动态、项目切换和窄屏协作收件箱 | link | link.sharing
 const {app,BrowserWindow}=require('electron');
 const assert=require('node:assert/strict'),fs=require('node:fs/promises'),path=require('node:path');
 const {setTimeout:delay}=require('node:timers/promises');
@@ -31,58 +31,42 @@ app.whenReady().then(async()=>{
   await win.loadURL(origin+'/');
   await wait(()=>document.querySelectorAll('.seat').length>=4);
   await run(()=>document.getElementById('open-share').click());
-  const expand=async()=>{
-    await wait(()=>!!document.querySelector('#station-board:popover-open .share-scope[data-scope="SCOPE-1"] summary'));
-    await run(()=>document.querySelector('.share-scope[data-scope="SCOPE-1"]:not([open]) summary')?.click());
-  };
-  await expand();
-  await wait(()=>document.querySelector('#station-board:popover-open')?.innerText.includes('Client/Home'));
-  assert(await run(()=>['回合后收取','仅主动发送','待处理','共享动态'].every(t=>document.getElementById('share-list').innerText.includes(t))));
-  await capture('link-board.png');
+  await wait(()=>document.querySelector('#station-board:popover-open [data-feed="scope:1"]')?.innerText.includes('调整首页的消息区域'));
   assert(await run(()=>{
     const list=document.getElementById('share-list');
-    document.querySelector('#share-nav [data-section="动态"]').click();
-    return list.scrollTop>0&&list.querySelector('.share-followup')?.textContent.includes('正在核对记录')&&
-      list.querySelector('.share-diagnostic')?.textContent.includes('当前')&&document.querySelector('#share-build').hidden;
+    return list.querySelector('[data-feed="issue:2"]')?.innerText.includes('正在核对记录')&&
+      list.querySelector('[data-feed="scope:1"] .feed-author')?.innerText.trim()&&
+      getComputedStyle(list).scrollbarWidth==='none'&&getComputedStyle(list).overflowY==='auto'&&
+      !list.querySelector('time,details,button,input,select,form')&&!list.textContent.includes('隔离计划的原话样本');
   }));
+  await capture('link-board.png');
+  await run(()=>document.getElementById('inbox-view').click());
+  const hasReservation=()=>document.querySelector('#collaboration-inbox .inbox-row[data-kind=owned]')?.innerText.includes('Client/Home');
+  await wait(hasReservation);
   await run(()=>{
-    document.querySelector('#share-issue').click();
-    document.getElementById('share-target').selectedIndex=1;
-    document.getElementById('share-category').value='layout';
-    document.getElementById('share-brief').value='确认接入先后次序';
     const picker=document.getElementById('share-project');
     picker.value='aieyra-ui';picker.dispatchEvent(new Event('change'));
   });
-  await wait(()=>document.querySelector('#share-list')?.innerText.includes('共享动态')&&
-    !document.querySelector('#share-list').textContent.includes('Client/Home'));
-  assert(await run(()=>{
-    if(!document.querySelector('#share-form').hidden||document.querySelector('#share-brief').value)return false;
-    document.querySelector('#share-compose').click();
-    document.querySelector('#share-brief').value='另一个项目的草稿';
+  await wait(()=>{
+    const inbox=document.getElementById('collaboration-inbox');
+    return document.getElementById('share-project').value==='aieyra-ui'&&
+      !!inbox.querySelector('.inbox-empty,.inbox-row')&&!inbox.textContent.includes('Client/Home')&&
+      !document.getElementById('share-list').querySelector('[data-feed="scope:1"]');
+  });
+  await run(()=>{
     const picker=document.getElementById('share-project');
     picker.value='os';picker.dispatchEvent(new Event('change'));
-    return true;
-  }));
-  await expand();
-  await wait(()=>document.querySelector('#share-list')?.innerText.includes('Client/Home')&&
-    document.getElementById('share-brief').value==='确认接入先后次序');
-  assert(await run(()=>document.querySelector('#share-target').selectedIndex===1&&
-    document.querySelector('#share-category').value==='layout'&&!document.querySelector('#share-detail').hidden));
-  await run(()=>document.getElementById('share-send').click());
-  await wait(()=>document.getElementById('share-list').innerText.includes('确认接入先后次序'));
-  await run(()=>{
-    document.getElementById('share-compose').click();
-    document.getElementById('share-brief').value='项目成员可按序补读';
-    document.getElementById('share-send').click();
   });
-  await wait(()=>document.getElementById('share-list').innerText.includes('项目成员可按序补读'));
-  assert(await run(()=>document.querySelector('.share-scope[open]')?.innerText.includes('Client/Home')));
+  await wait(hasReservation);
   win.setContentSize(490,500);
-  await run(()=>document.getElementById('share-issue').click());
-  await wait(()=>innerWidth<550&&document.getElementById('share-form').hidden===false);
+  await wait(()=>innerWidth<550&&document.querySelector('#collaboration-inbox')?.checkVisibility());
   assert(await run(()=>{
     const p=document.getElementById('station-board'),r=p.getBoundingClientRect();
-    return r.x>=0&&r.y>=0&&r.right<=innerWidth&&r.bottom<=innerHeight&&p.scrollWidth<=p.clientWidth+1;
+    const list=document.getElementById('collaboration-inbox');
+    return r.x>=0&&r.y>=0&&r.right<=innerWidth&&r.bottom<=innerHeight&&p.scrollWidth<=p.clientWidth+1&&
+      list.scrollWidth<=list.clientWidth+1&&getComputedStyle(list).scrollbarWidth==='none'&&
+      getComputedStyle(list).overflowY==='auto'&&!list.querySelector('time,details,button,input,select,form')&&
+      !/静默记录|等待主动查收|隔离计划的原话样本/.test(list.textContent);
   }));
   await capture('link-board-narrow.png');
   win.destroy();app.exit(0);

@@ -14,11 +14,11 @@ function createEmbeddedBrowser({attachAgentShell=null,registerDrop=()=>{},author
  const theme=require('./window-theme.cjs').createWindowTheme(config),profileStore=require('./profile.cjs').createProfileStore(config);
  const eyra=()=>{const p=profileStore.read(),appearance=theme.read().settings;return {name:p.eyraName||'Eyra',avatar:p.eyraAvatar||'',size:p.chatLayout?.eyraAvatar,ring:p.roles?.matrix?.ring,innerAnimation:appearance?.inner_animation,spreadAnimation:appearance?.spread_animation};};
  const portalFile=()=>path.join(require('../src/paths.cjs').privatePath(config,'runtime'),'modules','browser','window.json');
- function readPortalBounds(){try{const value=require('./json-storage.cjs').inspectJson(portalFile()).value;return value?.custom===true&&Number.isFinite(value.bounds?.width)&&Number.isFinite(value.bounds?.height)?value:null;}catch{return null;}}
+ function readPortalBounds(){try{const inspected=require('./json-storage.cjs').inspectJson(portalFile());const value=inspected.status==='valid'?inspected.value:null;return value?.custom===true&&Number.isFinite(value.bounds?.width)&&Number.isFinite(value.bounds?.height)?value:null;}catch{return null;}}
  function savePortalBounds(owned){try{fs.mkdirSync(path.dirname(portalFile()),{recursive:true});require('./json-storage.cjs').atomicWriteJson(portalFile(),{version:2,bounds:owned.getBounds(),custom:true});}catch{}}
  const tabGroups=new Map(),groups=new Set(),submissions=new Map(),resumedMessages=new Set();let runtime,selected='',artifactGroup='',shown=false,rect=null,closed=false,workspaceInset=0,work=null,surfaceGroups=null;
- function parentGroup(group,parent,host){if(group.parentView!==parent){group.parentView?.removeChildView(group.container);parent.addChildView(group.container);group.parentView=parent;}if(group.win!==host)group.bindWindow?.(host);}
- function clearWork(){if(!work)return;const old=work;work=null;for(const e of ['destroying','closed'])old.source.removeListener(e,old.release);old.source.removeListener('host-changing',old.moving);for(const e of ['show','hide','resize','minimize','restore'])old.source.removeListener(e,layout);layout();}
+ function parentGroup(group,parent,host){if(group.parentView!==parent){if(group.parentView&&!group.win?.isDestroyed?.())group.parentView.removeChildView(group.container);parent.addChildView(group.container);group.parentView=parent;}if(group.win!==host)group.bindWindow?.(host);}
+ function clearWork(skipLayout=false){if(!work)return;const old=work;work=null;for(const e of ['destroying','closed'])old.source.removeListener(e,old.release);old.source.removeListener('host-changing',old.moving);for(const e of ['show','hide','resize','minimize','restore'])old.source.removeListener(e,layout);if(!skipLayout&&!closed&&!win.isDestroyed())layout();}
  function workSurface(value={},source=win,translated=source===win,owner){
   if(value.visible!==true){if(work?.source===source)clearWork();return {ok:true};}
   if(!source||source.isDestroyed()||!source.isVisible())return {ok:true,hidden:true};
@@ -30,7 +30,7 @@ function createEmbeddedBrowser({attachAgentShell=null,registerDrop=()=>{},author
   const r=value.bounds,z=source.webContents.getZoomFactor(),size=source.view?source.view.getBounds():null,[width,height]=size?[size.width,size.height]:source.getContentSize();
   if(!r||!['x','y','width','height'].every(k=>Number.isFinite(r[k]))||r.width<=0||r.height<=0)throw Error('Invalid browser work surface');
   const x=Math.max(0,Math.ceil(r.x*z)),y=Math.max(0,Math.ceil(r.y*z)),bounds={x,y,width:Math.max(0,Math.min(width-x,Math.floor(r.width*z))),height:Math.max(0,Math.min(height-y,Math.floor(r.height*z)))};
-  if(work?.source!==source){clearWork();work={source,translated,release:()=>clearWork(),moving:()=>{for(const group of groups)if(group.inWork)group.bindWindow(win);}};for(const e of ['destroying','closed'])source.on(e,work.release);source.on('host-changing',work.moving);for(const e of ['show','hide','resize','minimize','restore'])source.on(e,layout);}
+  if(work?.source!==source){clearWork();work={source,translated,release:()=>clearWork(),moving:()=>{if(closed||win.isDestroyed())return;for(const group of groups)if(group.inWork)parentGroup(group,win.contentView,win);}};for(const e of ['destroying','closed'])source.on(e,work.release);source.on('host-changing',work.moving);for(const e of ['show','hide','resize','minimize','restore'])source.on(e,layout);}
   if(work.requestTab!==requestTab){work.tab=requestTab;work.requestTab=requestTab;work.userSelected=false;}
   Object.assign(work,{bounds,offset:workspaceInset,owner});layout();return {ok:true};
  }
@@ -57,6 +57,7 @@ function createEmbeddedBrowser({attachAgentShell=null,registerDrop=()=>{},author
   if(group.mergedTitlebar!==!!merged){group.mergedTitlebar=!!merged;queueMicrotask(()=>{if(!closed&&groups.has(group))group.refreshChrome?.();});}
   if(geometryOnly===true&&(group.detached||(!group.onSurface&&!group.inWork)))continue;
   if(group.detached){
+   if(!group.win||group.win.isDestroyed?.())continue;
    const [width,height]=group.win.getContentSize(),zoom=group.win.webContents.getZoomFactor();
    const bar=attachAgentShell?Math.round(48*zoom):0;
    const contentHeight=Math.max(1,height-bar);
@@ -67,7 +68,9 @@ function createEmbeddedBrowser({attachAgentShell=null,registerDrop=()=>{},author
   const targetGroup=projected?(work.tab?(tabGroups.get(work.tab)||runtime?.status().groups.find(g=>g.active_tab_id===work.tab)?.id):work.userSelected?selected:''):selected;
   const tiles=shown&&rect&&surfaceGroups?.filter(id=>[...groups].some(g=>g.id===id&&!g.detached)),tileIndex=tiles?tiles.indexOf(group.id):-1;
   const active=(tiles?tileIndex>=0:group.id===targetGroup)&&!closed&&(shown&&!!rect||projected&&(work.owner===undefined||group.owner===work.owner)),wasWork=group.inWork;group.onSurface=!!(active&&!projected);group.inWork=!!(active&&projected);
-  const host=group.inWork?(work.source.host||work.source.owner||work.source):win,parent=host.contentView;
+  const host=group.inWork?(work.source.host||work.source.owner||work.source):win;
+  if(!host||host.isDestroyed?.())continue;
+  const parent=host.contentView;
   if(geometryOnly!==true){
    parentGroup(group,parent,host);if(group.inWork&&(!wasWork||group.workSource!==work.source))parent.addChildView(group.container);
    group.workSource=group.inWork?work.source:null;
@@ -83,6 +86,13 @@ function createEmbeddedBrowser({attachAgentShell=null,registerDrop=()=>{},author
  function mount({owner,profile,fp}){
   const container=new View();container.setBackgroundColor?.('#101620');container.setBounds({x:0,y:0,width:fp.width,height:fp.height+96});container.setVisible(false);win.contentView.addChildView(container);
   const shellView=new WebContentsView({webPreferences:{preload:path.join(__dirname,'../src/browser-shell-preload.cjs'),nodeIntegration:false,contextIsolation:true,sandbox:true,backgroundThrottling:true}});
+  if(typeof shellView.webContents?.setWindowOpenHandler==='function')shellView.webContents.setWindowOpenHandler(()=>({action:'deny'}));
+  const blockShellNav=event=>event.preventDefault();
+  if(typeof shellView.webContents?.on==='function'){
+   shellView.webContents.on('will-navigate',blockShellNav);
+   shellView.webContents.on('will-redirect',blockShellNav);
+   shellView.webContents.on('will-frame-navigate',blockShellNav);
+  }
   shellView.setBackgroundColor('#00000000');container.addChildView(shellView);shellView.setBounds({x:0,y:0,width:fp.width,height:fp.height+96});
   let portal=null,disposed=false,transition=null;
   function afterDrafts(key,apply){
@@ -100,8 +110,11 @@ function createEmbeddedBrowser({attachAgentShell=null,registerDrop=()=>{},author
   }
   function dock(returnToMain){
    const old=portal;group.releaseAgentShell?.();group.releaseAgentShell=null;
-   group.presence?.unparent();old.contentView.removeChildView(container);win.contentView.addChildView(container);group.parentView=win.contentView;
-   group.detached=false;portal=null;group.bindWindow(win);selected=group.id;old.removeListener('resize',layout);old.destroy();
+   group.presence?.unparent();
+   if(old&&!old.isDestroyed())try{old.contentView.removeChildView(container);}catch{}
+   if(!win.isDestroyed()){win.contentView.addChildView(container);group.parentView=win.contentView;}
+   group.detached=false;portal=null;group.bindWindow(win);selected=group.id;
+   if(old&&!old.isDestroyed()){old.removeListener('resize',layout);old.destroy();}
    layout();changed();if(returnToMain)onDock();
   }
   function closePortal(){
@@ -129,8 +142,14 @@ function createEmbeddedBrowser({attachAgentShell=null,registerDrop=()=>{},author
      const minWidth=Math.min(spec.minWidth,work.width),minHeight=Math.min(spec.minHeight,work.height);
      const width=Math.min(work.width,Math.max(minWidth,saved.width)),height=Math.min(work.height,Math.max(minHeight,saved.height));
      portal=new BrowserWindow({width,height,minWidth,minHeight,useContentSize:true,show:false,focusable:!offscreen&&!displayDebug,backgroundColor:'#08090b',title:'Aieyra · 浏览器 · '+profile,autoHideMenuBar:true,...(attachAgentShell?{frame:false}:{titleBarStyle:'hidden',titleBarOverlay:{color:'#11151d',symbolColor:'#cbd5e1',height:44}}),webPreferences:{additionalArguments:attachAgentShell?['--aieyra-extension-kind=shell']:[],preload:path.join(__dirname,attachAgentShell?'extension-preload.cjs':'module-background-preload.cjs'),nodeIntegration:false,contextIsolation:true,sandbox:true,offscreen}});
+     portal.webContents.setWindowOpenHandler(()=>({action:'deny'}));
+     const blockPortalNav=event=>event.preventDefault();
+     portal.webContents.on('will-navigate',blockPortalNav);
+     portal.webContents.on('will-redirect',blockPortalNav);
+     portal.webContents.on('will-frame-navigate',blockPortalNav);
      if(attachAgentShell)group.releaseAgentShell=attachAgentShell({kind:'browser',host:portal,control:async(method,args)=>{if(method==='browserNavigation')return group.navigation;if(method==='browserTitlebar')return titlebarCommand(group,args);if(method==='dock')await group.place(false);else if(method==='minimizeWindow')portal.minimize();else if(method==='toggleMaximize')portal.isMaximized()?portal.unmaximize():portal.maximize();else await closePortal();return {ok:true};}});
-     portal.webContents.on('did-finish-load',()=>portal?.webContents.send('module:theme',theme.read()));void portal.loadFile(path.join(__dirname,attachAgentShell?'../ui/settings-window.html':'../ui/module-background.html'));
+     const ownedPortal=portal;
+     ownedPortal.webContents.on('did-finish-load',()=>{if(!disposed&&!closed&&portal===ownedPortal&&!ownedPortal.isDestroyed()&&!ownedPortal.webContents.isDestroyed())ownedPortal.webContents.send('module:theme',theme.read());});void ownedPortal.loadFile(path.join(__dirname,attachAgentShell?'../ui/settings-window.html':'../ui/module-background.html'));
      portal.setMenu(null);if(displayDebug||offscreen)require('../src/window-presentation.cjs').apply(portal,'display');
      if(Number.isFinite(x)&&Number.isFinite(y)){const previous=portal.getBounds(),point={x:Math.round(x),y:Math.round(y)},area=screen.getDisplayNearestPoint(point).workArea;require('./module-window.cjs').restoreModuleBounds(portal,require('./extension-layout.cjs').fit({...previous,x:Math.round(x-previous.width/2),y:Math.round(y-30)},area));}
      group.parentView.removeChildView(container);portal.contentView.addChildView(container);group.parentView=portal.contentView;group.inWork=false;group.detached=true;
@@ -161,7 +180,7 @@ function createEmbeddedBrowser({attachAgentShell=null,registerDrop=()=>{},author
     }
     return afterDrafts(target,()=>typeof target==='function'?Promise.resolve(target()).then(select):select(target));
    },
-   dispose(){if(disposed)return;disposed=true;group.releaseAgentShell?.();group.releaseAgentShell=null;group.modalSource?.release();group.presence?.destroy();groups.delete(group);for(const [tab,id]of tabGroups)if(id===group.id)tabGroups.delete(tab);if(!group.win.isDestroyed())group.parentView.removeChildView(container);if(!group.shell.isDestroyed())group.shell.close();if(portal&&!portal.isDestroyed()){portal.removeListener('resize',layout);portal.destroy();}portal=null;}
+   dispose(){if(disposed)return;disposed=true;group.releaseAgentShell?.();group.releaseAgentShell=null;group.modalSource?.release();group.presence?.destroy();groups.delete(group);for(const [tab,id]of tabGroups)if(id===group.id)tabGroups.delete(tab);if(group.win&&!group.win.isDestroyed())try{group.parentView?.removeChildView(container);}catch{}if(group.shell&&!group.shell.isDestroyed())group.shell.close();if(portal&&!portal.isDestroyed()){portal.removeListener('resize',layout);portal.destroy();}portal=null;}
   };
   group.parentView=win.contentView;groups.add(group);group.modalSource=nativeModal?.register(group.shell,{window:()=>group.win,visible:()=>!disposed&&group.visible()});group.presence=presence?.mount({window:()=>group.win,visible:()=>mainAvailable()&&!group.detached&&!group.inWork&&group.visible()&&!group.panelOverlay,bottomInset:()=>group.shelfHeight??0,onGeometry:({ring})=>{if(group.presenceSize!==ring){group.presenceSize=ring;group.refreshChrome?.();}}});return group;
  }
@@ -204,7 +223,7 @@ function createEmbeddedBrowser({attachAgentShell=null,registerDrop=()=>{},author
  function ensure(){
   authorize();
   if(closed)throw Error('Browser host closed');
-  if(!runtime){let language='zh-CN';try{language=JSON.parse(fs.readFileSync(config,'utf8').replace(/^\uFEFF/, '')).language||language;}catch{}
+  if(!runtime){let language='zh-CN';try{const parsed=require('./json-storage.cjs').inspectJson(config);if(parsed.status==='valid'&&typeof parsed.value?.language==='string'&&parsed.value.language)language=parsed.value.language;}catch{}
    runtime=require('../src/browser-runtime.cjs').createBrowserRuntime({storage:require('../src/paths.cjs').privatePath(config,'browser'),secretExecutable,interfaceConfig:config,language,mount,selectedGroup:()=>selected,onInteract:revealProgramTab,onChange:changed,onArtifactPage:(wc,origin)=>registerDrop(wc,url=>{try{return new URL(url).origin===origin;}catch{return false;}}),accountSession});}
   return runtime;
  }
@@ -265,7 +284,7 @@ function createEmbeddedBrowser({attachAgentShell=null,registerDrop=()=>{},author
  return {projection,workSurface,captureTarget,returnToBrowserTab,refreshProfile(){for(const group of groups)group.refreshChrome?.();},setInset(x){if(x!==workspaceInset){workspaceInset=x;layout(true);}},preview:()=>preview(),async closeModule(){for(const group of [...groups])if(group.detached)await group.closePortal();return {ok:true,...state()};},async placeModule(owner,detached,point={}){let rows=[...groups].filter(g=>!detached||g.owner===owner);if(!rows.length&&detached){await ensure().user(owner,{action:'open'});rows=[...groups].filter(g=>g.owner===owner);}if(detached){const active=rows.find(g=>g.detached)||rows.find(g=>g.id===selected)||rows[0];await active?.place(true,point);}else for(const group of rows)await group.place(false);return {ok:true,...state()};},status:()=>({ok:true,...state()}),surface,revealReference:(owner,reference)=>ensure().revealReference(owner,reference),execute,userMessage,
   async user(owner,args){if(args.action==='titlebar')return titlebarCommand([...groups].find(g=>g.id===selected&&g.onSurface&&!g.detached&&browserSurfaceGroup(g)),args);const result=await ensure().user(owner,args);if(result.tab_id){selected=runtime.status().groups.find(g=>g.active_tab_id===result.tab_id)?.id||selected;changed();}return {...result,...state()};},
   async openArtifact(owner,file){const result=await ensure().openArtifact(owner,file);if(result.tab_id){const group=runtime.status().groups.find(g=>g.owner===owner&&g.active_tab_id===result.tab_id);if(group){artifactGroup=group.id;selected=group.id;changed();onDock();}}return {...result,...state()};},
-  suspend(){lifetime++;clearWork();hide();runtime?.close();runtime=null;selected='';artifactGroup='';surfaceGroups=null;rect=null;tabGroups.clear();resumedMessages.clear();changed();},
-  close(){if(closed)return;lifetime++;clearWork();hide();closed=true;stopTheme();runtime?.close();runtime=null;selected='';artifactGroup='';surfaceGroups=null;rect=null;tabGroups.clear();resumedMessages.clear();ownerContents.removeListener('did-start-navigation',hide);}};
+  suspend(){lifetime++;clearWork(true);hide();runtime?.close();runtime=null;selected='';artifactGroup='';surfaceGroups=null;rect=null;tabGroups.clear();resumedMessages.clear();changed();},
+  close(){if(closed)return;closed=true;lifetime++;clearWork(true);shown=false;try{stopTheme();}finally{try{runtime?.close();}finally{runtime=null;selected='';artifactGroup='';surfaceGroups=null;rect=null;tabGroups.clear();resumedMessages.clear();if(!ownerContents?.isDestroyed?.())ownerContents.removeListener('did-start-navigation',hide);}}}};
 }
 module.exports={createEmbeddedBrowser};

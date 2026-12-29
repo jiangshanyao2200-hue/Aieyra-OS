@@ -279,10 +279,55 @@ func (m *AgentManager) changePackageAgentFor(ctx context.Context, actor string, 
 		if name != current {
 			return rollback(fmt.Errorf("instance version switching cannot change Agent identity"))
 		}
+		expectedPkg := i.Current.Package
+		// Release m.mu during blocking package resolution I/O/RPC, then re-verify
+		// lifecycle, ownership, supervision, revision, idempotency and active state after reacquiring m.mu.
+		m.mu.Unlock()
 		next, err := m.resolveAgentPackage(ctx, identity)
+		m.mu.Lock()
 		if err != nil {
-			return rollback(err)
+			return AgentRecord{}, err
 		}
+		if m.ctx != nil && m.ctx.Err() != nil {
+			return AgentRecord{}, m.ctx.Err()
+		}
+		if m.updateFrozen {
+			return AgentRecord{}, fmt.Errorf("Agent service is frozen for update")
+		}
+		j = m.jobs[p.ID]
+		if j == nil || j.record.Instance == nil || !m.ownsLocked(m.owner, p.ID) {
+			return AgentRecord{}, fmt.Errorf("Agent instance is not owned by this service")
+		}
+		i = j.record.Instance
+		if actor != m.owner {
+			if err := m.packageManagementActorLocked(actor); err != nil {
+				return AgentRecord{}, err
+			}
+			if i.Supervisor != actor {
+				return AgentRecord{}, fmt.Errorf("definition changes require direct supervision")
+			}
+			if i.Disabled {
+				return AgentRecord{}, fmt.Errorf("only the user can enable an instance; disabled instances retain their definition")
+			}
+		}
+		if old, ok := i.Requests[p.RequestID]; ok {
+			if old != signature {
+				return AgentRecord{}, fmt.Errorf("request_id conflict")
+			}
+			return copyRecord(j.record), nil
+		}
+		if i.Revision != *p.ExpectedRevision || i.Current.Package != expectedPkg {
+			return AgentRecord{}, fmt.Errorf("Agent instance revision changed")
+		}
+		if activeAgent(j.record.State) {
+			return AgentRecord{}, fmt.Errorf("Agent is active; inspect and stop or wait before changing its definition")
+		}
+		select {
+		case <-j.done:
+		default:
+			return AgentRecord{}, errAgentFinishing
+		}
+		previous = copyRecord(j.record)
 		if next.Definition.Runtime.DataSchema != i.Current.Definition.Runtime.DataSchema || *next.Definition.ContextProvider != *i.Current.Definition.ContextProvider {
 			return rollback(fmt.Errorf("data or context migration must be completed separately; original instance retained"))
 		}
@@ -333,6 +378,20 @@ func (m *AgentManager) changePackageAgentFor(ctx context.Context, actor string, 
 	}
 	if err := m.validatePackageTeamLocked(p.ID, i.Supervisor, i.TeamRole); err != nil {
 		return rollback(err)
+	}
+	if p.Action == "configure" || p.Action == "switch" || p.Action == "restore_version" {
+		hasAgents := slices.Contains(j.record.Spec.Tools, "agents")
+		for cid, child := range m.jobs {
+			if cid == p.ID || child == nil || child.record.Instance == nil || child.record.Instance.Supervisor != p.ID {
+				continue
+			}
+			if !hasAgents {
+				return rollback(fmt.Errorf("supervisor cannot remove agents capability while supervised members remain"))
+			}
+			if err := m.validatePackageTeamLocked(cid, p.ID, child.record.Instance.TeamRole); err != nil {
+				return rollback(err)
+			}
+		}
 	}
 	mother, _ := ctx.Value(motherPackageManagementKey{}).(bool)
 	if (actor != m.owner || mother) && (p.Tools != nil || p.RestoreTools || p.Action == "switch" || p.Action == "restore_version") {

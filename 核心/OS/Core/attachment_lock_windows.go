@@ -9,7 +9,10 @@
 
 package CORE
 
-import "golang.org/x/sys/windows"
+import (
+	"fmt"
+	"golang.org/x/sys/windows"
+)
 
 // Readers keep snapshots alive for their entire context lifetime. An exclusive
 // collector never waits for readers, and cannot overlap a new reader.
@@ -18,9 +21,18 @@ func lockAttachmentUsage(path string, exclusive bool) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	h, err := windows.CreateFile(p, windows.GENERIC_READ|windows.GENERIC_WRITE, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_ALWAYS, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	h, err := windows.CreateFile(p, windows.GENERIC_READ|windows.GENERIC_WRITE, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_ALWAYS, windows.FILE_ATTRIBUTE_NORMAL|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
 	if err != nil {
 		return nil, err
+	}
+	var info windows.ByHandleFileInformation
+	if err = windows.GetFileInformationByHandle(h, &info); err != nil {
+		_ = windows.CloseHandle(h)
+		return nil, err
+	}
+	if info.FileAttributes&(windows.FILE_ATTRIBUTE_REPARSE_POINT|windows.FILE_ATTRIBUTE_DIRECTORY) != 0 {
+		_ = windows.CloseHandle(h)
+		return nil, fmt.Errorf("attachment lock must be a regular file: %s", path)
 	}
 	flags := uint32(0)
 	if exclusive {

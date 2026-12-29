@@ -19,7 +19,9 @@ import (
 	"image/png"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -376,5 +378,52 @@ func TestBrowserReferenceIsBoundToImmutableSnapshot(t *testing.T) {
 	a.WebReference = json.RawMessage(`null`)
 	if _, err := prepareComposerAttachments(config, []ComposerAttachment{a}, Defaults()); err == nil {
 		t.Fatal("invalid reference accepted")
+	}
+}
+
+func TestPrepareComposerAttachmentsRejectsRedirectedV2Directory(t *testing.T) {
+	dir := t.TempDir()
+	config := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(config, []byte(`{}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	data := []byte("outside-profile-secret")
+	hash := fmt.Sprintf("%x", sha256.Sum256(data))
+	if err := os.WriteFile(filepath.Join(outside, hash), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	root := PrivatePaths(config).Attachments
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	v2 := filepath.Join(root, "v2")
+	if runtime.GOOS == "windows" {
+		if out, err := exec.Command("cmd.exe", "/c", "mklink", "/J", v2, outside).CombinedOutput(); err != nil {
+			t.Skipf("mklink /J unavailable: %v (%s)", err, out)
+		}
+		t.Cleanup(func() { _ = os.Remove(v2) })
+	} else {
+		if err := os.Symlink(outside, v2); err != nil {
+			t.Skip(err)
+		}
+	}
+	att := ComposerAttachment{Kind: "file", Name: "leak.txt", MIME: "application/octet-stream", Asset: filepath.Join(v2, hash), SHA256: hash, Bytes: len(data)}
+	if _, err := prepareComposerAttachments(config, []ComposerAttachment{att}, Defaults()); err == nil {
+		t.Fatal("prepareComposerAttachments accepted attachment beneath symlinked/junctioned v2 directory")
+	}
+
+	// Counterexample: real ordinary v2 directory succeeds.
+	if err := os.Remove(v2); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(v2, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(v2, hash), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := prepareComposerAttachments(config, []ComposerAttachment{att}, Defaults()); err != nil {
+		t.Fatalf("ordinary v2 attachment was rejected: %v", err)
 	}
 }

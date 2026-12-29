@@ -22,6 +22,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/aieyra/aieyra-os/CORE/internal/privatefile"
 )
 
 func TestImageDurableBatchResumesOnlyUnsentAndDefaultsHigh(t *testing.T) {
@@ -204,5 +206,32 @@ func TestImagePaidOutputCanRecoverLocallyWithoutChargingAgain(t *testing.T) {
 	listed, err := runImageGen(context.Background(), config, rawJSON(map[string]any{"action": "list"}))
 	if err != nil || len(listed.Batches) != 1 || listed.Batches[0].Completed != 1 {
 		t.Fatal(listed, err)
+	}
+}
+
+func TestImageBatchWriteSnapshotUnderConcurrentOpenReader(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "batch-snap.json")
+	batch := &imageBatch{
+		Version: 1,
+		ID:      "batch-snap-1",
+		Items:   []imageBatchItem{{Index: 1, RequestID: "req-snap-1", State: "prepared"}},
+	}
+	if err := saveImageBatch(file, batch); err != nil {
+		t.Fatal(err)
+	}
+	reader, err := privatefile.OpenSnapshot(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+
+	batch.Items[0].State = "completed"
+	if err := saveImageBatch(file, batch); err != nil {
+		t.Fatalf("saveImageBatch failed while concurrent OpenSnapshot reader held file: %v", err)
+	}
+	loaded, err := loadImageBatch(file)
+	if err != nil || loaded.Items[0].State != "completed" {
+		t.Fatalf("expected completed imageBatch, got %+v err=%v", loaded, err)
 	}
 }

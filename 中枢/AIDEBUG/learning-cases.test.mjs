@@ -136,7 +136,17 @@ test('hub.local abstains with one label and never learns from held labels or syn
   assert.equal(p.observedDeadline,p.expectedDeadline);
  }
  loaded.records.push(previous('center',true));
+ // A constant signal is discarded during fitting. With an unseen holdout
+ // scene there is still no matching feature, even with both labels present.
+ const unmatched=evaluate(loaded,cutoff);
+ assert.equal(unmatched.metrics.local.state,'in-memory');
+ assert.equal(unmatched.rows.find(r=>r.split==='holdout').probability,null);
+ // Supply a different signal from a distinct check, so the held drag
+ // signal has support without sharing the held scene or its outcome.
+ loaded.records.push({...previous('contacts',false),rule:'focus',check:'contacts.profile',program:'contacts',
+  facts:{unchanged:true,focusRestored:true,explicitEdit:true}});
  const second=evaluate(loaded,cutoff);
+ assert.equal(second.metrics.training,3);
  const prediction=second.rows.find(r=>r.split==='holdout').probability;
  assert.ok(Number.isFinite(prediction));
  row.oracle=false;

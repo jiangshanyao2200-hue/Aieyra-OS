@@ -45,6 +45,12 @@ func nativePartsMatchProtocol(parts []any, google bool) bool {
 	return true
 }
 
+func unmarshalUseNumber(data []byte, dst any) error {
+	dec := json.NewDecoder(strings.NewReader(string(data)))
+	dec.UseNumber()
+	return dec.Decode(dst)
+}
+
 func BuildNativeWithImages(s Profile, messages []Message, stream bool, tools []ToolDefinition, resolve ResolveImages) map[string]any {
 	messages = sanitizeCrossProtocolToolIDs(labelRuntimeObservations(messages), s)
 	google := s.Protocol == ProtocolGoogle
@@ -53,7 +59,9 @@ func BuildNativeWithImages(s Profile, messages []Message, stream bool, tools []T
 	for _, m := range messages {
 		if m.Role == RoleSystem {
 			if len(turns) == 0 {
-				system = append(system, m.Content)
+				if strings.TrimSpace(m.Content) != "" {
+					system = append(system, m.Content)
+				}
 				continue
 			}
 			m.Role = RoleUser
@@ -64,7 +72,7 @@ func BuildNativeWithImages(s Profile, messages []Message, stream bool, tools []T
 		role := m.Role
 		var parts []any
 		if m.Role == RoleAssistant && sameOrigin(m.Provider, s.Provider, s.Generic) && len(m.NativeContent) > 0 {
-			_ = json.Unmarshal(m.NativeContent, &parts)
+			_ = unmarshalUseNumber(m.NativeContent, &parts)
 			if !nativePartsMatchProtocol(parts, google) {
 				parts = nil
 			} else if !google && len(m.ToolCalls) > 0 {
@@ -121,7 +129,7 @@ func BuildNativeWithImages(s Profile, messages []Message, stream bool, tools []T
 				}
 				for _, call := range m.ToolCalls {
 					var args map[string]any
-					if json.Unmarshal([]byte(call.Function.Arguments), &args) != nil || args == nil {
+					if unmarshalUseNumber([]byte(call.Function.Arguments), &args) != nil || args == nil {
 						args = map[string]any{}
 					}
 					if google {
@@ -221,6 +229,15 @@ func BuildNativeWithImages(s Profile, messages []Message, stream bool, tools []T
 		case "text":
 			txt, _ := block["text"].(string)
 			return txt != ""
+		case "tool_result":
+			switch c := block["content"].(type) {
+			case string:
+				return c != ""
+			case []any:
+				return len(c) > 0
+			default:
+				return c != nil
+			}
 		default:
 			return true
 		}
@@ -261,7 +278,7 @@ func BuildNativeWithImages(s Profile, messages []Message, stream bool, tools []T
 		ordered := orderedTools(tools)
 		defs := make([]any, 0, len(ordered))
 		for i, t := range ordered {
-			def := map[string]any{"name": t.Name, "description": t.Description, "input_schema": t.Parameters}
+			def := map[string]any{"name": t.Name, "description": t.Description, "input_schema": SanitizeOpenAIToolSchema(t.Parameters)}
 			if i == len(ordered)-1 {
 				def["cache_control"] = ephemeralCache()
 			}

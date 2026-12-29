@@ -38,6 +38,9 @@ func (s *Settings) SubconsciousSettings() (*Settings, bool) {
 	found := false
 	for _, c := range s.ProviderConnections {
 		if c.ID == p.ConnectionID && NormalizeBaseURL(c.BaseURL) == NormalizeBaseURL(p.BaseURL) {
+			if c.Enabled != nil && !*c.Enabled {
+				return nil, false
+			}
 			found = true
 			break
 		}

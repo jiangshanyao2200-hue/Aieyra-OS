@@ -1,6 +1,6 @@
 // AI-CHAIN: workspace.artist -> workspace.canvas | Only a number shown for this turn may be used. Bind again after inference and on dispatch.
 import {domainId,cardSize,getVersion,getCard,getGroup,layoutFolder,fitContainer,makeFolder,moveInto,dissolve,placeCopy,
-  connectCards,disconnectCards,reference,restoreCards,binFolders,adjacentSlot,imageScale,removeFromGroup} from './scene.mjs';
+  connectCards,disconnectCards,linkConflict,reference,restoreCards,binFolders,adjacentSlot,imageScale,removeFromGroup} from './scene.mjs';
 import {irisScene,arrange,currentTargets,removePictures} from './image-workflow.mjs';
 import {containerSize} from './mosaic.mjs';
 import {cardAddress} from './address.mjs';
@@ -56,8 +56,16 @@ export function canvasBinding(s,act,allowed){
     return [entries,group(getGroup(s,removed.get(p.ids?.[0]||p.placementId).folder?.containerId))];
   });
   const affected=new Set(rows.flatMap(p=>p.ids?[p.containerId,...p.ids]:[p.placementId]));
-  const links=(s.links||[]).filter(e=>affected.has(e.from)||affected.has(e.to)).map(e=>[e.from,e.to]);
-  const stamp=JSON.stringify([s.projectId,state,links,s.selected]);
+  const links=(s.links||[]).filter(e=>affected.has(e.from)||affected.has(e.to)).map(e=>[e.from,e.to,e.fromSide,e.toSide]);
+  // A member's visible socket belongs to its frame. The card ID alone
+  // cannot validate a delayed connect/disconnect after resizing that frame.
+  const frames=op==='link'||op==='unlink'?rows.map(p=>{
+    if(p.ids||!p.containerId)return null;
+    const f=getGroup(s,p.containerId);
+    if(!f)throw changed();
+    return [f.containerId,f.x,f.y,f.width,f.height,f.ids];
+  }):null;
+  const stamp=JSON.stringify([s.projectId,state,links,s.selected,frames]);
   return {rows,stamp};
 }
 
@@ -139,6 +147,7 @@ export async function runCanvas(ctx,result){
       case 'link':case 'unlink':{
         check(rows.length===2);
         const [from,to]=rows.map(row=>row.placementId||row.containerId);
+        check(linkConflict(s,from,to)!=='siblings',op==='link'?'同一容器内的图片无需连线':'同一容器内不显示连线，请先将图片移出容器再断开');
         check(op==='link'?connectCards(s,from,to):disconnectCards(s,from,to)||disconnectCards(s,to,from),'连线状态没有变化');
         return (op==='link'?'已连接 ':'已断开 ')+name+'。';
       }

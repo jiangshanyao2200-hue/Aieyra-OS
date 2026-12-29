@@ -118,7 +118,7 @@ function observe(){
 // Exercise the actual hit surface. A bounding box around a district must
 // never become an implicit navigation button in the gaps between terminals.
 async function samplePicking({view,call,picture,phase}){
- phase('逐点检查图标热区、八区留白和同一节点的方向计数');
+ phase('逐点检查图标热区、各区留白和同一节点的方向计数');
  const survey=await view(()=>{
   const stage=document.querySelector('.hub-stage'),gaps=[],wrong=[],icons=new Set();
   let samples=0,leaf;
@@ -136,13 +136,15 @@ async function samplePicking({view,call,picture,phase}){
    for(const [dx,dy] of [[39,-33],[-39,-33],[39,33],[-39,33],[30,-20],[-30,-20],[30,20],[-30,20]]){
     const a=x+dx,b=y+dy,target=document.elementFromPoint(a,b);
     if(!target||!stage.contains(target)||target.closest('.hub-neuron,button,[data-orbit-control]'))continue;
-    gaps.push({x:a,y:b});break;
+    gaps.push({x:a,y:b,zone:el.dataset.zone});break;
    }
   }
   return {samples,wrong,gaps,leaf,icons:icons.size};
  });
  assert.deepEqual(survey.wrong,[]);
- assert.equal(survey.gaps.length,8);
+ const zones=require('./network.json').zones.map(z=>z.id).sort();
+ assert(zones.includes('dev.functions')&&zones.includes('dev.library'));
+ assert.deepEqual(survey.gaps.map(p=>p.zone).sort(),zones,'each distinct region needs an inert gap');
  const read=()=>view(()=>{
   const stage=document.querySelector('.hub-stage'),readout=stage.querySelector('.hub-readout');
   return {zoom:stage.querySelector('.hub-network').dataset.zoom,station:stage.dataset.station||'',
@@ -154,10 +156,10 @@ async function samplePicking({view,call,picture,phase}){
    unrelated:[...stage.querySelectorAll('.hub-direction')].some(el=>![el.dataset.from,el.dataset.to].includes('core.rpc'))};
  });
  const clean=await read();
- await call({op:'hover',...survey.gaps[0],ms:660});
+ await call({op:'hover',x:survey.gaps[0].x,y:survey.gaps[0].y,ms:660});
  assert.equal((await read()).glance,'');
  for(const p of survey.gaps){
-  await call({op:'click',...p,ms:70});
+  await call({op:'click',x:p.x,y:p.y,ms:70});
   const result=await read();
   assert(!result.station&&!result.selected&&!result.card&&!result.boxes&&result.zoom===clean.zoom,JSON.stringify(result));
  }
@@ -177,7 +179,7 @@ async function samplePicking({view,call,picture,phase}){
 }
 function validateOverview({points,...data},expected){
  assert.equal(data.count,expected);
- assert(!data.rings&&!data.captions&&data.namedRegions.length===8&&data.names<expected&&data.names>=9&&
+ assert(!data.rings&&!data.captions&&data.namedRegions.length===require('./network.json').zones.length&&data.names<expected&&data.names>=9&&
   !data.bad.length&&!data.out.length&&!data.issues.length,JSON.stringify(data));
  return data;
 }
@@ -293,15 +295,40 @@ async function inspectRoute({home,call,key,picture,camera,phase}){
 function probeGeometry(owners){
  const canvas=document.querySelector('.hub-volume'),ctx=canvas.getContext('2d');
  if(!ctx)return false;
- const {clearRect,moveTo,bezierCurveTo}=ctx;
+ const {clearRect,moveTo,bezierCurveTo,stroke}=ctx;
+ // Batched network strokes use Path2D. Capture their endpoints in local
+ // coordinates and apply the real context transform only at stroke time.
+ const proto=window.Path2D?.prototype,batches=new WeakMap(),seen=new Set();
+ const pathMove=proto?.moveTo,pathCurve=proto?.bezierCurveTo;
  let start,paths=[];
- ctx.clearRect=function(...args){paths=[];return clearRect.apply(this,args);};
+ ctx.clearRect=function(...args){paths=[];seen.clear();return clearRect.apply(this,args);};
  ctx.moveTo=function(x,y){start={x,y};return moveTo.call(this,x,y);};
  ctx.bezierCurveTo=function(...args){
   const m=this.getTransform();
   paths.push([m.transformPoint(start),m.transformPoint({x:args[4],y:args[5]})]);
   return bezierCurveTo.apply(this,args);
  };
+ if(proto){
+  proto.moveTo=function(x,y){
+   if(!batches.has(this))batches.set(this,{curves:[]});
+   batches.get(this).start={x,y};
+   return pathMove.call(this,x,y);
+  };
+  proto.bezierCurveTo=function(...args){
+   const rec=batches.get(this),end={x:args[4],y:args[5]};
+   if(rec?.start){rec.curves.push([rec.start,end]);rec.start=end;}
+   return pathCurve.apply(this,args);
+  };
+  ctx.stroke=function(...args){
+   const path=args[0],result=stroke.apply(this,args),rec=batches.get(path);
+   if(rec&&!seen.has(path)){
+    seen.add(path);
+    const m=this.getTransform();
+    for(const [a,b] of rec.curves)paths.push([m.transformPoint(a),m.transformPoint(b)]);
+   }
+   return result;
+  };
+ }
  Object.defineProperty(window,'hubMeshSample',{configurable:true,get(){
   if(!paths.length)return;
   const stage=canvas.parentNode,rect=stage.getBoundingClientRect();
@@ -340,9 +367,13 @@ function probeGeometry(owners){
    edges:paths.length,nodes:nodes.length,drawn:canvas.checkVisibility()&&!ctx.isContextLost()};
  }});
  window.endHubMeshProbe=()=>{
-  Object.assign(ctx,{clearRect,moveTo,bezierCurveTo});
+  Object.assign(ctx,{clearRect,moveTo,bezierCurveTo,stroke});
+  if(proto)Object.assign(proto,{moveTo:pathMove,bezierCurveTo:pathCurve});
   delete window.hubMeshSample;delete window.endHubMeshProbe;
  };
+ // Rebuild pre-existing cached paths under the temporary probe. The same
+ // batches must still follow the SVG terminals when reused during the pan.
+ if(proto)canvas.dispatchEvent(new Event('contextrestored'));
  return true;
 }
 async function fallbackWhileReading({home,picture}){

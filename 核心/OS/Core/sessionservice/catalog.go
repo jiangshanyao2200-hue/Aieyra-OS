@@ -17,7 +17,22 @@ import (
 	"fmt"
 	"io"
 	"os"
+
+	"github.com/aieyra/aieyra-os/contracts/storage"
 )
+
+func hasControlChar(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+func isUnsafeDirPath(p string) bool {
+	return storage.IsUnsafeLocalPath(p)
+}
 
 const MaxCatalogBytes = 32 << 20
 const catalogFile = "sessions.json"
@@ -77,6 +92,10 @@ func catalogBytes(root *os.Root) ([]byte, error) {
 		return nil, err
 	}
 	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil || !opened.Mode().IsRegular() || !os.SameFile(st, opened) || opened.Size() > MaxCatalogBytes {
+		return nil, fmt.Errorf("会话目录已变更或不是普通文件，原件已保留")
+	}
 	data, err := io.ReadAll(io.LimitReader(f, MaxCatalogBytes+1))
 	if err != nil {
 		return nil, err
@@ -89,6 +108,9 @@ func catalogBytes(root *os.Root) ([]byte, error) {
 func catalogDigest(data []byte) string { return fmt.Sprintf("%x", sha256.Sum256(data)) }
 
 func LoadCatalog[S IdentifiedSession](directory string) (*Catalog[S], string, error) {
+	if isUnsafeDirPath(directory) {
+		return nil, "", fmt.Errorf("会话目录路径无效")
+	}
 	root, err := os.OpenRoot(directory)
 	if err != nil {
 		return nil, "", err
@@ -113,6 +135,9 @@ func LoadCatalog[S IdentifiedSession](directory string) (*Catalog[S], string, er
 // when its revision is unchanged; it is not a filesystem CAS against writers
 // that ignore the ownership lease. Failed commits leave the old pointer intact.
 func CommitCatalog[S IdentifiedSession](directory string, c *Catalog[S], expected string) (string, error) {
+	if isUnsafeDirPath(directory) {
+		return "", fmt.Errorf("会话目录路径无效")
+	}
 	if err := c.Validate(); err != nil {
 		return "", err
 	}

@@ -105,3 +105,55 @@ func TestNativeRouteKeepsModelEscapedAndOutputValuesIndependent(t *testing.T) {
 		t.Fatal(next, err)
 	}
 }
+
+func TestAdapterRejectsDotSegmentModelTraversal(t *testing.T) {
+	badAlias := Definition{
+		Schema:       "aieyra.api/1",
+		Protocol:     "google_generate",
+		Path:         "/v1/models/{model}:generateContent",
+		ModelAliases: map[string]string{"alias": ".."},
+	}
+	if err := badAlias.Validate(); err == nil {
+		t.Fatal("Validate accepted dot-segment model alias")
+	}
+	validDef := Definition{
+		Schema:   "aieyra.api/1",
+		Protocol: "google_generate",
+		Path:     "/v1/models/{model}/generate",
+	}
+	if err := validDef.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for _, badModel := range []string{"..", ".", "", "bad\nmodel", "bad\tmodel", "bad\x7fmodel"} {
+		if _, _, _, err := validDef.Prepare("https://example.test", "google_generate", badModel, false, map[string]any{}); err == nil {
+			t.Fatalf("Prepare accepted traversal/control model %q", badModel)
+		}
+	}
+	// Reject invalid UTF-8 bytes in Decode.
+	if _, err := Decode([]byte("{\"schema\":\"aieyra.api/1\",\"protocol\":\"chat_completions\",\"path\":\"/\xff\"}")); err == nil {
+		t.Fatal("Decode accepted invalid UTF-8")
+	}
+	// Reject case-colliding overlapping parameter defaults.
+	overlapDef := Definition{
+		Schema:   "aieyra.api/1",
+		Protocol: "chat_completions",
+		Defaults: []Field{
+			{Spec: parameters.Spec{Key: "x_a", Type: "string", WirePath: []string{"Vendor", "mode"}}, Value: "a"},
+			{Spec: parameters.Spec{Key: "x_b", Type: "string", WirePath: []string{"vendor", "mode"}}, Value: "b"},
+		},
+	}
+	if err := overlapDef.Validate(); err == nil {
+		t.Fatal("Validate accepted case-colliding overlapping parameter defaults")
+	}
+	// Reject trailing empty query/fragment/backslash/control chars in Prepare base URL.
+	for _, badBase := range []string{
+		"https://example.test/v1?",
+		"https://example.test/v1#",
+		"https://example.test\\v1",
+		"https://example.test/v1\t",
+	} {
+		if _, _, _, err := validDef.Prepare(badBase, "google_generate", "gemini-2.5", false, map[string]any{}); err == nil {
+			t.Fatalf("Prepare accepted malformed base URL %q", badBase)
+		}
+	}
+}

@@ -9,10 +9,14 @@ package fstools
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"hash/fnv"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -21,6 +25,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/aieyra/aieyra-os/contracts/protocol"
+	"github.com/aieyra/aieyra-os/contracts/storage"
 )
 
 const (
@@ -30,6 +35,7 @@ const (
 	MaxReadBytes        = 48 << 10
 	MaxGrepMatches      = 120
 	MaxGlobResults      = 200
+	MaxWalkEntries      = 50000
 	MaxEditableFileSize = 8 << 20 // 8 MiB
 )
 
@@ -186,31 +192,95 @@ type EditResult struct {
 	Error        *ErrorDetail       `json:"error,omitempty"`
 }
 
-var pathLocks sync.Map
+var pathLocks [256]sync.Mutex
 
 func lockPath(abs string) func() {
 	key := strings.ToLower(filepath.Clean(abs))
-	v, _ := pathLocks.LoadOrStore(key, &sync.Mutex{})
-	mu := v.(*sync.Mutex)
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(key))
+	mu := &pathLocks[h.Sum32()%uint32(len(pathLocks))]
 	mu.Lock()
 	return mu.Unlock
 }
 
+var reservedWinDeviceName = regexp.MustCompile(`(?i)^(?:con|prn|aux|nul|conin\$|conout\$|com[0-9]|lpt[0-9])$`)
+
+func hasControlRune(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+func hasReservedDeviceSegment(p string) bool {
+	for _, seg := range strings.FieldsFunc(p, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if seg == "" {
+			continue
+		}
+		stem := seg
+		if dot := strings.IndexByte(stem, '.'); dot >= 0 {
+			stem = stem[:dot]
+		}
+		stem = strings.TrimRight(stem, " ")
+		if reservedWinDeviceName.MatchString(stem) {
+			return true
+		}
+	}
+	return false
+}
+
+func isUNCPath(p string) bool {
+	if len(p) >= 2 && (p[0] == '\\' || p[0] == '/') && (p[1] == '\\' || p[1] == '/') {
+		return true
+	}
+	return strings.HasPrefix(p, `\??\`) || strings.HasPrefix(p, `/??/`)
+}
+
+var errReservedDevice = errors.New("path 不能包含 Windows 保留设备名")
+
 func resolvePath(root, raw string, relocate func(string) string) (string, error) {
+	if hasControlRune(raw) {
+		return "", fmt.Errorf("path 不能包含控制字符")
+	}
 	p := strings.TrimSpace(raw)
 	if p == "" {
 		return "", fmt.Errorf("path 不能为空")
 	}
-	if strings.ContainsRune(p, 0) {
-		return "", fmt.Errorf("path 不能包含 NUL 字符")
+	if isUNCPath(p) {
+		return "", fmt.Errorf("不支持访问网络 UNC 或 NT 设备路径")
+	}
+	if hasReservedDeviceSegment(p) {
+		return "", errReservedDevice
 	}
 	if relocate != nil {
 		p = relocate(p)
+		if hasControlRune(p) || isUNCPath(p) {
+			return "", fmt.Errorf("不支持访问网络 UNC 或控制字符路径")
+		}
+		if hasReservedDeviceSegment(p) {
+			return "", errReservedDevice
+		}
 	}
 	if !filepath.IsAbs(p) {
 		p = filepath.Join(root, p)
 	}
 	return filepath.Abs(p)
+}
+
+type fileDigestKey struct{}
+
+// WithFileDigest captures the whole file as read or published by one Execute
+// call. The host keeps this out of the public result until it checks the grant.
+func WithFileDigest(ctx context.Context, target *string) context.Context {
+	return context.WithValue(ctx, fileDigestKey{}, target)
+}
+
+func captureFileDigest(ctx context.Context, data []byte) {
+	if target, _ := ctx.Value(fileDigestKey{}).(*string); target != nil {
+		*target = fmt.Sprintf("%x", sha256.Sum256(data))
+	}
 }
 
 func Execute(ctx context.Context, root string, call protocol.ToolCall, relocate func(string) string) any {
@@ -219,7 +289,7 @@ func Execute(ctx context.Context, root string, call protocol.ToolCall, relocate 
 	}
 	switch call.Function.Name {
 	case "read_file":
-		return executeRead(root, call.Function.Arguments, relocate)
+		return executeRead(ctx, root, call.Function.Arguments, relocate)
 	case "grep_search":
 		return executeGrep(ctx, root, call.Function.Arguments, relocate)
 	case "glob_files":
@@ -231,7 +301,7 @@ func Execute(ctx context.Context, root string, call protocol.ToolCall, relocate 
 	}
 }
 
-func executeRead(root, rawArgs string, relocate func(string) string) ReadResult {
+func executeRead(ctx context.Context, root, rawArgs string, relocate func(string) string) ReadResult {
 	var args struct {
 		Path      string `json:"path"`
 		FilePath  string `json:"file_path"`
@@ -260,20 +330,41 @@ func executeRead(root, rawArgs string, relocate func(string) string) ReadResult 
 	}
 	abs, err := resolvePath(root, args.Path, relocate)
 	if err != nil {
+		if errors.Is(err, errReservedDevice) {
+			return ReadResult{OK: false, Path: args.Path, Error: &ErrorDetail{Code: "not_regular_file", Message: "目标是 Windows 保留设备名，拒绝读取以防阻塞或内存耗尽"}}
+		}
 		return ReadResult{OK: false, Path: args.Path, Error: &ErrorDetail{Code: "invalid_path", Message: err.Error()}}
 	}
-	info, err := os.Stat(abs)
+	info, err := os.Lstat(abs)
 	if err != nil {
 		return ReadResult{OK: false, Path: abs, Error: &ErrorDetail{Code: "not_found", Message: err.Error(), Hint: "请先用 glob_files 确认准确路径"}}
+	}
+	if storage.IsRedirectedEntry(abs, info) {
+		return ReadResult{OK: false, Path: abs, Error: &ErrorDetail{Code: "symlink_not_allowed", Message: "不支持读取符号链接或重解析点，请改用真实文件路径"}}
 	}
 	if info.IsDir() {
 		return ReadResult{OK: false, Path: abs, Error: &ErrorDetail{Code: "is_directory", Message: "目标是目录而非文件", Hint: "请改用 glob_files 列出目录内容"}}
 	}
+	if !info.Mode().IsRegular() {
+		return ReadResult{OK: false, Path: abs, Error: &ErrorDetail{Code: "not_regular_file", Message: "目标不是普通文件（如设备、管道或套接字），拒绝读取以防阻塞或内存耗尽"}}
+	}
+	if err := rejectSymlinkAncestors(abs); err != nil {
+		if errors.Is(err, errSymlinkNotAllowed) {
+			return ReadResult{OK: false, Path: abs, Error: &ErrorDetail{Code: "symlink_not_allowed", Message: "不支持经由符号链接目录读取文件，请改用真实路径"}}
+		}
+		return ReadResult{OK: false, Path: abs, Error: &ErrorDetail{Code: "read_failed", Message: err.Error()}}
+	}
 	if info.Size() > MaxEditableFileSize {
 		return ReadResult{OK: false, Path: abs, Error: &ErrorDetail{Code: "file_too_large", Message: fmt.Sprintf("文件过大 (%d bytes > %d bytes)", info.Size(), MaxEditableFileSize), Hint: "请用 grep_search 定位后再读取特定片段"}}
 	}
-	data, err := os.ReadFile(abs)
+	data, err := readBoundedRegularFile(abs, MaxEditableFileSize)
 	if err != nil {
+		if errors.Is(err, errEditNonRegular) {
+			return ReadResult{OK: false, Path: abs, Error: &ErrorDetail{Code: "not_regular_file", Message: "目标不是普通文件，拒绝读取"}}
+		}
+		if errors.Is(err, errEditTooLarge) {
+			return ReadResult{OK: false, Path: abs, Error: &ErrorDetail{Code: "file_too_large", Message: fmt.Sprintf("文件超过读取上限 (%d bytes)", MaxEditableFileSize), Hint: "请用 grep_search 定位后再读取特定片段"}}
+		}
 		return ReadResult{OK: false, Path: abs, Error: &ErrorDetail{Code: "read_failed", Message: err.Error()}}
 	}
 	if isLikelyBinary(data) {
@@ -294,6 +385,7 @@ func executeRead(root, rawArgs string, relocate func(string) string) ReadResult 
 		start = 1
 	}
 	if total == 0 {
+		captureFileDigest(ctx, data)
 		return ReadResult{OK: true, Path: abs, TotalLines: 0, StartLine: 1, EndLine: 0, LineEnding: lineEnding, Content: ""}
 	}
 	if start > total {
@@ -326,6 +418,7 @@ func executeRead(root, rawArgs string, relocate func(string) string) ReadResult 
 		b.WriteString(entry)
 		actualEnd = i
 	}
+	captureFileDigest(ctx, data)
 	return ReadResult{
 		OK:         true,
 		Path:       abs,
@@ -439,11 +532,11 @@ func executeGrep(ctx context.Context, root, rawArgs string, relocate func(string
 				return
 			}
 		}
-		info, err := os.Stat(p)
-		if err != nil || info.IsDir() || info.Size() > 2<<20 {
+		info, err := os.Lstat(p)
+		if err != nil || info.IsDir() || storage.IsRedirectedEntry(p, info) || !info.Mode().IsRegular() || info.Size() > 2<<20 {
 			return
 		}
-		data, err := os.ReadFile(p)
+		data, err := readBoundedRegularFile(p, 2<<20)
 		if err != nil || isLikelyBinary(data) {
 			return
 		}
@@ -494,13 +587,17 @@ func executeGrep(ctx context.Context, root, rawArgs string, relocate func(string
 		}
 	}
 
-	info, err := os.Stat(base)
+	info, err := os.Lstat(base)
 	if err != nil {
 		return GrepResult{OK: false, Query: args.Query, BasePath: base, Error: &ErrorDetail{Code: "not_found", Message: err.Error()}}
+	}
+	if storage.IsRedirectedEntry(base, info) || rejectSymlinkAncestors(base) != nil {
+		return GrepResult{OK: false, Query: args.Query, BasePath: base, Error: &ErrorDetail{Code: "symlink_not_allowed", Message: "不支持经由符号链接或重解析点搜索"}}
 	}
 	if !info.IsDir() {
 		scanFile(base)
 	} else {
+		walked := 0
 		_ = filepath.WalkDir(base, func(p string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return nil
@@ -508,10 +605,26 @@ func executeGrep(ctx context.Context, root, rawArgs string, relocate func(string
 			if ctx.Err() != nil || truncated {
 				return filepath.SkipAll
 			}
+			walked++
+			if walked > MaxWalkEntries {
+				truncated = true
+				return filepath.SkipAll
+			}
+			if d.Type()&os.ModeSymlink != 0 {
+				return nil
+			}
 			if d.IsDir() {
-				if p != base && shouldSkipDir(d.Name()) {
-					return filepath.SkipDir
+				if p != base {
+					if shouldSkipDir(d.Name()) {
+						return filepath.SkipDir
+					}
+					if di, lerr := os.Lstat(p); lerr != nil || storage.IsRedirectedEntry(p, di) {
+						return filepath.SkipDir
+					}
 				}
+				return nil
+			}
+			if !d.Type().IsRegular() {
 				return nil
 			}
 			scanFile(p)
@@ -546,6 +659,12 @@ func executeGlob(ctx context.Context, root, rawArgs string, relocate func(string
 			return GlobResult{OK: false, Pattern: pat, Error: &ErrorDetail{Code: "invalid_path", Message: err.Error()}}
 		}
 	}
+	if info, lerr := os.Lstat(base); lerr == nil && storage.IsRedirectedEntry(base, info) {
+		return GlobResult{OK: false, Pattern: pat, BasePath: base, Error: &ErrorDetail{Code: "symlink_not_allowed", Message: "不支持经由符号链接或重解析点枚举"}}
+	}
+	if rerr := rejectSymlinkAncestors(base); rerr != nil && errors.Is(rerr, errSymlinkNotAllowed) {
+		return GlobResult{OK: false, Pattern: pat, BasePath: base, Error: &ErrorDetail{Code: "symlink_not_allowed", Message: "不支持经由符号链接或重解析点枚举"}}
+	}
 	limit := args.MaxResults
 	if limit <= 0 {
 		limit = 100
@@ -557,7 +676,10 @@ func executeGlob(ctx context.Context, root, rawArgs string, relocate func(string
 		rel   string
 		mtime int64
 	}
+	matcher := compileGlobMatcher(pat)
 	var found []item
+	walkTruncated := false
+	walked := 0
 	_ = filepath.WalkDir(base, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
@@ -565,9 +687,22 @@ func executeGlob(ctx context.Context, root, rawArgs string, relocate func(string
 		if ctx.Err() != nil {
 			return filepath.SkipAll
 		}
+		walked++
+		if walked > MaxWalkEntries {
+			walkTruncated = true
+			return filepath.SkipAll
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
 		if d.IsDir() {
-			if p != base && shouldSkipDir(d.Name()) {
-				return filepath.SkipDir
+			if p != base {
+				if shouldSkipDir(d.Name()) {
+					return filepath.SkipDir
+				}
+				if di, lerr := os.Lstat(p); lerr != nil || storage.IsRedirectedEntry(p, di) {
+					return filepath.SkipDir
+				}
 			}
 			return nil
 		}
@@ -576,7 +711,7 @@ func executeGlob(ctx context.Context, root, rawArgs string, relocate func(string
 			return nil
 		}
 		relSlash := filepath.ToSlash(rel)
-		if matchGlob(pat, relSlash) {
+		if matcher(relSlash) {
 			var mt int64
 			if info, e := d.Info(); e == nil {
 				mt = info.ModTime().UnixNano()
@@ -591,8 +726,8 @@ func executeGlob(ctx context.Context, root, rawArgs string, relocate func(string
 		}
 		return found[i].rel < found[j].rel
 	})
-	truncated := len(found) > limit
-	if truncated {
+	truncated := walkTruncated || len(found) > limit
+	if len(found) > limit {
 		found = found[:limit]
 	}
 	files := make([]string, len(found))
@@ -602,17 +737,22 @@ func executeGlob(ctx context.Context, root, rawArgs string, relocate func(string
 	return GlobResult{OK: true, Pattern: pat, BasePath: base, Files: files, Total: len(files), Truncated: truncated}
 }
 
-// matchGlob supports standard '*' / '?' plus recursive '**' path wildcards.
-func matchGlob(pattern, target string) bool {
+// compileGlobMatcher precompiles standard '*' / '?' plus recursive '**' path wildcards once per glob walk.
+// Patterns and targets are slash-normalized, so use path.Match (never filepath.Match, which
+// treats '/' as an ordinary byte on Windows and lets '*' cross directory boundaries).
+func compileGlobMatcher(pattern string) func(string) bool {
 	if !strings.Contains(pattern, "**") {
-		if ok, _ := filepath.Match(pattern, target); ok {
-			return true
+		hasSlash := strings.Contains(pattern, "/")
+		return func(target string) bool {
+			if ok, _ := path.Match(pattern, target); ok {
+				return true
+			}
+			if !hasSlash {
+				ok, _ := path.Match(pattern, path.Base(target))
+				return ok
+			}
+			return false
 		}
-		if !strings.Contains(pattern, "/") {
-			ok, _ := filepath.Match(pattern, filepath.Base(target))
-			return ok
-		}
-		return false
 	}
 	var b strings.Builder
 	b.WriteString("^")
@@ -639,7 +779,12 @@ func matchGlob(pattern, target string) bool {
 	b.WriteString("$")
 	re, err := regexp.Compile(b.String())
 	if err != nil {
-		return false
+		return func(string) bool { return false }
 	}
-	return re.MatchString(target)
+	return re.MatchString
+}
+
+// matchGlob supports standard '*' / '?' plus recursive '**' path wildcards.
+func matchGlob(pattern, target string) bool {
+	return compileGlobMatcher(pattern)(target)
 }

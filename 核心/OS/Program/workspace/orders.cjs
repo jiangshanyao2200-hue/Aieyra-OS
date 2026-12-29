@@ -1,5 +1,5 @@
 // AI-CHAIN: workspace.canvas -> core.rpc | Write intent before dispatch. A reload only reads the original order.
-// AI-NODE: workspace.receipt | 回执记录 | Program/workspace/orders.cjs | studio.persist, studio.orders
+// AI-NODE: workspace.receipt | 回执记录 | Program/workspace/orders.cjs | studio.persist, studio.orders, studio.recovery
 // AI-CHAIN: workspace.receipt -> workspace.original | 版本与原件索引 | studio | studio.persist
 'use strict';
 const path=require('node:path');
@@ -55,7 +55,7 @@ function createCanvasOrders({store,imageCall,notify=()=>{}}){
   // Admission, including checks across distinct request ids, and the first
   // journal write are one short transaction. Never hold this queue while
   // sending a generation to the provider or waiting for a cancellation.
-  async function reserve(job,check,agentCheck){
+  async function reserve(job,check,agentCheck,access){
     return store.serial(async()=>{
       const {projectId,id}=job;
       const before=await read(projectId,id);
@@ -74,13 +74,13 @@ function createCanvasOrders({store,imageCall,notify=()=>{}}){
       const scene=job.reference||agentCheck?await store.scene(projectId):null;
       checkAdmission(index,job,!!agentCheck,scene?.irisTurns);
       if(job.reference){
-        const p=scene?.placements.find(p=>p.placementId===job.placementId&&p.artifactId===job.artifactId);
+        const p=scene?.placements.find(p=>p.placementId===job.reference.placementId&&p.artifactId===job.reference.artifactId);
         if(!p||p.coordRef&&p.coordRef!==job.coord||
-           !scene.artifacts?.[job.artifactId]?.versions?.some(v=>v.versionId===job.reference.versionId&&v.file===job.reference.file))
+           !scene.artifacts?.[job.reference.artifactId]?.versions?.some(v=>v.versionId===job.reference.versionId&&v.file===job.reference.file))
           throw Error('参考图位置或版本已改变，未提交');
         checkedImages(scene,job.reference,projectId);
-        if(agentCheck)await agentCheck(scene);
-      }else if(agentCheck)await agentCheck(scene);
+        if(agentCheck)await agentCheck(scene,access);
+      }else if(agentCheck)await agentCheck(scene,access);
       job.changed=Date.now();
       const copied=await writeOrder(await jobPath(projectId,id),job);
       active.set(projectId+'/'+id,job);updateIndex(index,job);
@@ -96,9 +96,9 @@ function createCanvasOrders({store,imageCall,notify=()=>{}}){
       // persistence failure, or cancellation. It may not erase bytes, drop a
       // paid cachedImage, undo a ledger repair, or restart a stopped task.
       if(before?.output&&(!snapshot.output||!before.accountingPending||snapshot.output.sha256!==before.output.sha256)||
-         before?.state==='cancelled'&&!snapshot.output&&!snapshot.cachedImage||
+         (before?.state==='cancelled'||before?.state==='failed')&&!snapshot.output&&!snapshot.cachedImage||
          before?.cachedImage&&!snapshot.output&&(!snapshot.cachedImage||snapshot.state!=='persistence_failed')||
-         before?.state==='unknown'&&running.has(snapshot.state)&&!snapshot.cancelRequested)
+         before?.state==='unknown'&&running.has(snapshot.state))
         return publicJob(before);
       if(before?.cancelRequested){
         snapshot.cancelRequested=true;
@@ -167,9 +167,10 @@ function createCanvasOrders({store,imageCall,notify=()=>{}}){
     });
     let last;
     const pending=[];
+    const newerJob=(a,b)=>!b||b.changed<a.changed||b.changed===a.changed&&(b.started<a.started||b.started===a.started&&b.id.localeCompare(a.id)<0);
     for(const job of jobs){
       if(['completed','cancelled','failed'].includes(job.state)){
-        if(!last||last.changed<=job.changed)last=job;
+        if(newerJob(job,last))last=job;
       }else pending.push(job);
     }
     let delivery;
@@ -191,7 +192,7 @@ function createCanvasOrders({store,imageCall,notify=()=>{}}){
   function control(job,action){
     return imageCall({...job.owner,action,batch_id:job.id});
   }
-  async function apply(job,reply){
+  async function apply(job,reply,{exiting=false}={}){
     verifyReceipt(job,reply);
     if(job.output){
       if(!job.accountingPending)return publicJob(job);
@@ -206,7 +207,7 @@ function createCanvasOrders({store,imageCall,notify=()=>{}}){
     job.usage=reply.usage||[];
     job.cancelRequested=!!(job.cancelRequested||reply.cancel_requested);
     job.state=reply.remote_unknown?'unknown':reply.state;
-    if(job.state==='prepared'&&!active.has(job.projectId+'/'+job.id))job.state='interrupted';
+    if(job.state==='prepared'&&(exiting||!active.has(job.projectId+'/'+job.id)))job.state='interrupted';
     if(job.cancelRequested&&['prepared','running'].includes(job.state))job.state='cancelling';
     job.error=reply.failed?.[0]?.message||'';
     const image=reply.images?.[0];
@@ -222,7 +223,7 @@ function createCanvasOrders({store,imageCall,notify=()=>{}}){
     }
     return save(job);
   }
-  async function refresh(job,action='status'){
+  async function refresh(job,action='status',opts){
     let reply;
     try{
       reply=await control(job,action);
@@ -236,7 +237,7 @@ function createCanvasOrders({store,imageCall,notify=()=>{}}){
       job.error=reason(e);
       return save(job);
     }
-    return apply(job,reply);
+    return apply(job,reply,opts);
   }
   // An intent already committed to disk can never fall through to create on
   // replay, including the uncertain window between the two host processes.
@@ -262,13 +263,17 @@ function createCanvasOrders({store,imageCall,notify=()=>{}}){
     const route=available.find(m=>m.ready&&m.profile_id===model?.profile_id&&m.model_id===model?.model_id&&m.config_revision===model?.config_revision);
     if(!route)throw Error('模型连接已改变，请重新选择。草稿已保留');
     if(ref&&!route.edit)throw Error('当前模型仅支持文生图，参考图和文字已保留');
+    // Only the verified Iris grant may derive a new work from a bound
+    // reference. The source still goes through version and file checks.
+    const independent=!!(ref&&checkSelection&&p.independent);
     const payload={...owner,action:'create',request_id:id,prompt,...(size?{size}:{}),operation:ref?'edit':'generate',
       model_binding:{profile_id:route.profile_id,model_id:route.model_id,config_revision:route.config_revision},
       coord_ref:p.coord,target_artifact_id:p.artifactId};
     if(ref){
       const scene=await store.scene(projectId);
       const version=scene?.artifacts?.[ref.artifactId]?.versions?.find(v=>v.versionId===ref.versionId);
-      if(!version||version.file!==ref.file||ref.artifactId!==p.artifactId||ref.placementId!==p.placementId||
+      if(!version||version.file!==ref.file||(independent?scene.artifacts[p.artifactId]||scene.placements.some(x=>x.placementId===p.placementId):
+         ref.artifactId!==p.artifactId||ref.placementId!==p.placementId)||
         !scene.placements.some(card=>card.placementId===ref.placementId&&card.artifactId===ref.artifactId))throw Error('参考图版本已变化，尚未发送');
       payload.images=[];
       for(const source of checkedImages(scene,ref,projectId)){
@@ -278,10 +283,10 @@ function createCanvasOrders({store,imageCall,notify=()=>{}}){
       payload.source_artifact_id=ref.artifactId;
       payload.source_version_id=ref.versionId;
     }
-    const job={projectId,id,owner,prompt,...(size?{size}:{}),model:payload.model_binding,reference:ref||null,
+    const job={projectId,id,owner,prompt,...(size?{size}:{}),model:payload.model_binding,reference:ref||null,...(independent?{independent:true}:{}),
       coord:p.coord,artifactId:p.artifactId,placementId:p.placementId,position:p.position,
       started:Date.now(),state:'queued',submitted:0,reissueOf:p.reissueOf};
-    const {reserved,joined}=await reserve(job,check,checkSelection);
+    const {reserved,joined}=await reserve(job,check,checkSelection,access);
     if(joined)return joined;
     try{
       notify({projectId,job:reserved});
@@ -289,15 +294,15 @@ function createCanvasOrders({store,imageCall,notify=()=>{}}){
       let created;
       try{created=await imageCall(payload);verifyReceipt(job,created);}
       catch(e){job.error=reason(e);job.state='failed';return await save(job);}
-      if(job.cancelRequested)return await refresh(job,'cancel');
-      if(created.state!=='prepared')return await apply(job,created);
+      if(job.cancelRequested)return await refresh(job,'cancel',{exiting:true});
+      if(created.state!=='prepared')return await apply(job,created,{exiting:true});
       job.state='submitting';
       await save(job);
-      if(job.cancelRequested)return await refresh(job,'cancel');
+      if(job.cancelRequested)return await refresh(job,'cancel',{exiting:true});
       let result;
       try{result=await control(job,'run');}
-      catch(e){job.error=reason(e);return await refresh(job);}
-      try{return await apply(job,result);}
+      catch(e){job.error=reason(e);return await refresh(job,'status',{exiting:true});}
+      try{return await apply(job,result,{exiting:true});}
       catch(e){
         // A response with an invalid binding is never imported. Preserve the
         // request as uncertain so another submit cannot cause a second charge.

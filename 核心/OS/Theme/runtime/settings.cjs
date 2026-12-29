@@ -11,6 +11,7 @@
 // OS 页面与 Agent 共用独立配置；不会读写 Terminal 外观、模型设置或个人图像。
 const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
 const cfg=require('../../Core/platform/config-file.cjs');
+const ownership=require('../../Contracts/storage/ownership.cjs');
 const themes=require('./overrides.cjs');
 const presets=require('./presets.cjs');
 const fonts={
@@ -52,43 +53,100 @@ function number(value,min,max,label,integer=false){if(!Number.isFinite(value)||v
 const LOOK=/^(?:color|background(?:-(?:color|image|position(?:-[xy])?|size|repeat|attachment|clip|origin|blend-mode))?|border(?:-(?:top|right|bottom|left|block|inline)(?:-(?:start|end))?)?-(?:color|style)|border(?:-(?:top|bottom|start|end)-(?:left|right|start|end))?-radius|outline-(?:color|style)|box-shadow|text-shadow|text-decoration(?:-(?:line|color|style|thickness))?|text-transform|font-(?:family|weight|style)|accent-color|caret-color|scrollbar-color|backdrop-filter|transition(?:-[a-z]+)*|animation-(?:duration|timing-function|delay|iteration-count|direction|fill-mode|play-state)|fill|stroke|stop-color)$/i;
 const THEME_AT_RULES=/^@(?:media|supports|keyframes)\b/i,THEME_MAX=24000,UNIT_MAX={px:64,pt:48,em:4,rem:4,ex:8,ch:8,'%':100},FREE_UNITS=new Set(['s','ms','deg','turn','rad','grad','x','dppx','dpi']);
 let layoutCache=null;
-// 界面 CSS/脚本里被尺寸、位置、可见性等属性用到的变量（含间接引用），主题不能改。
+// 界面 CSS/脚本里被尺寸、位置、可见性等属性用到的变量（含间接引用和 @import 样式表），主题不能改。
 function layoutVariables(){
- if(layoutCache)return layoutCache;const dir=path.join(__dirname,'../../Client/Desktop/ui'),uses=new Map(),tainted=new Set();
- let files=[];try{files=fs.readdirSync(dir).filter(n=>/\.(?:css|mjs|html)$/.test(n));}catch{}
- if(!files.length)tainted.add('*');
- for(const n of files){
-  const raw=fs.readFileSync(path.join(dir,n),'utf8');
-  if(!n.endsWith('.mjs'))for(const [,prop,value] of raw.replace(/\/\*[\s\S]*?\*\//g,' ').matchAll(/([-\w]+)\s*:\s*([^;{}\x22]*)/g))for(const [,v] of value.matchAll(/var\(\s*(--[\w-]+)/g)){if(!uses.has(v))uses.set(v,new Set());uses.get(v).add(prop.startsWith('--')?prop:prop.toLowerCase());}
-  if(!n.endsWith('.css'))for(const [,v] of raw.matchAll(/(?:getPropertyValue\(\s*['\x22`]|var\(\s*)(--[\w-]+)/g))tainted.add(v);
+ if(layoutCache)return layoutCache;
+ const repoRoot=path.resolve(__dirname,'../../../..');
+ const dirs=[
+  path.join(__dirname,'../../Client/Desktop/ui'),
+  path.join(__dirname,'../official/default'),
+  path.join(__dirname,'../runtime'),
+  path.join(__dirname,'../../Halo/official'),
+  path.join(__dirname,'../../Halo/runtime'),
+  path.join(__dirname,'../../Program/os'),
+  path.join(__dirname,'../../Program/os/servers'),
+  path.join(__dirname,'../../Program/workspace'),
+  path.join(__dirname,'../../Program/operations'),
+  path.join(__dirname,'../../Program/code'),
+  path.join(__dirname,'../../../../中枢/UI'),
+ ];
+ const uses=new Map(),tainted=new Set(),visited=new Set(),queue=[];
+ for(const dir of dirs){
+  let names=[];try{names=fs.readdirSync(dir).filter(n=>/\.(?:css|mjs|html)$/.test(n));}catch{}
+  for(const n of names)queue.push(path.resolve(dir,n));
+ }
+ if(!queue.length)tainted.add('*');
+ while(queue.length){
+  const full=queue.pop();
+  if(visited.has(full))continue;
+  const rel=path.relative(repoRoot,full);
+  if(rel.startsWith('..')||path.isAbsolute(rel))continue;
+  visited.add(full);
+  let raw;try{const st=fs.lstatSync(full);if(!st.isFile()||st.isSymbolicLink())continue;raw=fs.readFileSync(full,'utf8');}catch{continue;}
+  const ext=path.extname(full).toLowerCase();
+  if(ext==='.css'){
+   const stripped=raw.replace(/\/\*[\s\S]*?\*\//g,' ');
+   for(const m of stripped.matchAll(/@import\s+(?:url\(\s*)?['"]([^'"\r\n]+)['"]/gi)){
+    const target=m[1].split(/[?#]/)[0];
+    if(target&&!/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(target))queue.push(path.resolve(path.dirname(full),target));
+   }
+  }
+  if(ext!=='.mjs'){
+   const stripped=raw.replace(/\/\*[\s\S]*?\*\//g,' ');
+   for(const [,prop,value] of stripped.matchAll(/([-\w]+)\s*:\s*([^{};]*)/g)){
+    for(const [,v] of value.matchAll(/var\(\s*(--[\w-]+)/g)){if(!uses.has(v))uses.set(v,new Set());uses.get(v).add(prop.startsWith('--')?prop:prop.toLowerCase());}
+   }
+  }
+  if(ext!=='.css')for(const [,v] of raw.matchAll(/(?:getPropertyValue\(\s*['"`]|var\(\s*)(--[\w-]+)/g))tainted.add(v);
  }
  for(let changed=true;changed;){changed=false;for(const [name,consumers] of uses)if(!tainted.has(name)&&[...consumers].some(c=>c.startsWith('--')?tainted.has(c):!LOOK.test(c))){tainted.add(name);changed=true;}}
  return layoutCache=tainted;
 }
 // 与浏览器同样切分：注释换成空白，字符串换成空串；未闭合、跨行或带转义一律拒绝。
 function plainCss(css){
- let out='',i=0;
+ let out='',noComments='',i=0;
  while(i<css.length){const c=css[i];
-  if(c==='/'&&css[i+1]==='*'){const end=css.indexOf('*/',i+2);if(end<0)return null;out+=' ';i=end+2;continue;}
-  if(c==='\x22'||c==="'"){let j=i+1;for(;j<css.length&&css[j]!==c;j++)if(/[\r\n\\]/.test(css[j]))return null;if(j>=css.length)return null;out+='\x22\x22';i=j+1;continue;}
-  out+=c;i++;}
- return out;
+  if(c==='/'&&css[i+1]==='*'){const end=css.indexOf('*/',i+2);if(end<0)return null;out+=' ';noComments+=' ';i=end+2;continue;}
+  if(c==='"'||c==="'"){let j=i+1;for(;j<css.length&&css[j]!==c;j++)if(/[\r\n\f\\\x00-\x08\x0b\x0e-\x1f\x7f]/.test(css[j]))return null;if(j>=css.length)return null;out+='""';noComments+=css.slice(i,j+1);i=j+1;continue;}
+  out+=c;noComments+=c;i++;}
+ return {text:out,noComments};
 }
 function themeCssSafe(css){
- if(typeof css!=='string'||css.length>THEME_MAX||/[\\<]/.test(css))return false;
- const text=plainCss(css);if(text===null)return false;
- if(/url\s*\(|image-set|src\s*\(|@import|expression\s*\(|-moz-binding|javascript:|https?:|\b(?:calc|clamp|min|max)\s*\(/i.test(text))return false;
- const frames=new Set([...text.matchAll(/@keyframes\s+([-\w]+)/gi)].map(m=>m[1])),layout=layoutVariables();
- for(const [,raw,mark] of text.matchAll(/([^{};]*)([{};]|$)/g)){
+ if(typeof css!=='string'||css.length>THEME_MAX||/[\\<\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(css))return false;
+ const parsed=plainCss(css);if(parsed===null)return false;
+ const {text,noComments}=parsed;
+ if(/url\s*\(|image-set|image\s*\(|cross-fade\s*\(|element\s*\(|paint\s*\(|attr\s*\(|env\s*\(|src\s*\(|@import|expression\s*\(|-moz-binding|javascript:|vbscript:|https?:|data:|blob:|file:|\b(?:calc|clamp|min|max)\s*\(/i.test(noComments))return false;
+ if(/url\s*\(|image-set|image\s*\(|cross-fade\s*\(|element\s*\(|paint\s*\(|attr\s*\(|env\s*\(|src\s*\(|@import|expression\s*\(|-moz-binding|javascript:|vbscript:|https?:|data:|blob:|file:|\b(?:calc|clamp|min|max)\s*\(/i.test(text))return false;
+ const frames=new Set(),layout=layoutVariables(),tokens=[...text.matchAll(/([^{};]*)([{};]|$)/g)];
+ let depth=0;
+ for(const [,raw,mark] of tokens){
+  const part=raw.trim();
+  if(mark==='{'){
+   if(part.startsWith('@')){
+    if(!THEME_AT_RULES.test(part))return false;
+    const kf=/^@keyframes\s+([-\w]+)\s*$/i.exec(part);
+    if(/^@keyframes\b/i.test(part)){
+     if(depth!==0||!kf)return false;
+     frames.add(kf[1]);
+    }
+   }
+   depth++;continue;
+  }
+  if(mark==='}'){
+   depth--;if(depth<0)return false;
+  }
+ }
+ if(depth!==0)return false;
+ for(const [,raw,mark] of tokens){
   const part=raw.trim();if(!part)continue;
-  if(mark==='{'){if(part.startsWith('@')&&!THEME_AT_RULES.test(part))return false;continue;}
+  if(mark==='{')continue;
   const colon=part.indexOf(':');if(colon<1||part.startsWith('@'))return false;
   const name=part.slice(0,colon).trim(),value=part.slice(colon+1).replace(/!\s*important\s*$/i,'').trim();
   if(name.startsWith('--')){if(layout.has('*')||layout.has(name))return false;}
-  // 只能播放主题自己定义的动画，借不到界面里的淡出、收起动画。
+  // 只能播放主题自己在顶层定义的动画，借不到界面里的淡出、收起动画。
   else if(/^animation-name$/i.test(name)){if(!value.split(',').every(v=>frames.has(v.trim())||v.trim()==='none'))return false;}
   else if(!LOOK.test(name)||/shadow|filter/i.test(name)&&/var\s*\(/i.test(value))return false;
-  for(const [,n,unit] of value.replace(/#[0-9a-f]{3,8}\b/gi,' ').matchAll(/(?<![\w-])(-?(?:\d+\.?\d*|\.\d+))([a-z%]+)/gi)){const u=unit.toLowerCase();if(FREE_UNITS.has(u))continue;if(!(u in UNIT_MAX)||Math.abs(Number(n))>UNIT_MAX[u])return false;}
+  for(const [,n,unit] of value.replace(/#[0-9a-f]{3,8}\b/gi,' ').matchAll(/(?<![\w-])(-?(?:\d+\.?\d*|\.\d+))([a-z%]+)/gi)){const u=unit.toLowerCase();if(FREE_UNITS.has(u))continue;if(!own(UNIT_MAX,u)||Math.abs(Number(n))>UNIT_MAX[u])return false;}
  }
  return true;
 }
@@ -150,12 +208,36 @@ function merge(base,patch,track=true){
  return out;
 }
 const FILE_MAX=2*1024*1024;
+function readBoundedOrdinaryFile(file,maxBytes){
+ ownership.checkPath(path.dirname(path.resolve(file)));
+ let lst;
+ try{lst=fs.lstatSync(file,{bigint:true});}catch(e){if(e?.code==='ENOENT')return null;throw e;}
+ if(lst.isSymbolicLink()||!lst.isFile()||lst.nlink>1n)throw Error('外观配置文件不是普通文件');
+ if(lst.size>BigInt(maxBytes))throw Error('外观配置过大');
+ const flags=fs.constants.O_RDONLY|(fs.constants.O_NOFOLLOW||0)|(fs.constants.O_NONBLOCK||0);
+ const fd=fs.openSync(file,flags);
+ try{
+  const fst=fs.fstatSync(fd,{bigint:true});
+  if(!fst.isFile()||fst.nlink>1n||fst.dev!==lst.dev||fst.ino!==lst.ino)throw Error('外观配置文件身份异常');
+  if(fst.size>BigInt(maxBytes))throw Error('外观配置过大');
+  const chunks=[];let total=0;const chunk=Buffer.allocUnsafe(Math.min(65536,maxBytes+1));
+  while(true){
+   const n=fs.readSync(fd,chunk,0,chunk.length,null);
+   if(n<=0)break;
+   total+=n;if(total>maxBytes)throw Error('外观配置过大');
+   chunks.push(Buffer.from(chunk.subarray(0,n)));
+  }
+  return Buffer.concat(chunks,total);
+ }finally{fs.closeSync(fd);}
+}
 function createAppearanceStore(config){
  const file=path.join(path.dirname(config),'os-appearance.json');
  function load(){
-  let raw;try{const st=fs.statSync(file);if(st.size>FILE_MAX)throw Error('外观配置过大');raw=fs.readFileSync(file);}catch(e){if(e.code==='ENOENT')return {version:'missing',settings:defaults()};throw e;}
-  if(raw.length>FILE_MAX)throw Error('外观配置过大');
-  const saved=JSON.parse(raw.toString('utf8').replace(/^\uFEFF/,''));if(typeof saved?.theme_css==='string'&&!themeCssSafe(saved.theme_css))delete saved.theme_css;
+  const raw=readBoundedOrdinaryFile(file,FILE_MAX);
+  if(raw===null)return {version:'missing',settings:defaults()};
+  const saved=JSON.parse(raw.toString('utf8').replace(/^\uFEFF/,''));
+  object(saved,'appearance');
+  if(typeof saved?.theme_css==='string'&&!themeCssSafe(saved.theme_css))delete saved.theme_css;
   let themeError='';if(saved.layout_theme){try{merge(defaults(),{layout_theme:saved.layout_theme});}catch(e){themeError=e.message;delete saved.layout_theme;}}
   if(saved.inner_animation==='profile')saved.inner_animation='pulse';
   // Full snapshots include old factory values. Preserve explicitly edited fields.
@@ -179,11 +261,17 @@ function createAppearanceStore(config){
    return cfg.withWriteLock(file,expected,()=>{
     const before=load().settings,settings=merge(before,patch),temp=file+'.'+crypto.randomUUID()+'.tmp',bytes=JSON.stringify(settings)+'\n';
     if(Buffer.byteLength(bytes)>FILE_MAX)throw Error('外观配置过大，原文件已保留');
-    try{fs.writeFileSync(temp,bytes,{flag:'wx',mode:0o600});require('../../Client/Desktop/host/center-revisions.cjs').recordChange(config,'appearance',{before:expected,after:crypto.createHash('sha256').update(bytes).digest('hex'),fields:Object.keys(settings).filter(key=>!require('node:util').isDeepStrictEqual(before[key],settings[key])),reason:'更新外观'},()=>cfg.replaceConfigFile(temp,file,expected));}finally{if(fs.existsSync(temp))fs.unlinkSync(temp);}
+    try{
+     const fd=fs.openSync(temp,'wx',0o600);
+     try{fs.writeFileSync(fd,bytes);fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
+     require('../../Client/Desktop/host/center-revisions.cjs').recordChange(config,'appearance',{before:expected,after:crypto.createHash('sha256').update(bytes).digest('hex'),fields:Object.keys(settings).filter(key=>!require('node:util').isDeepStrictEqual(before[key],settings[key])),reason:'更新外观'},()=>cfg.replaceConfigFile(temp,file,expected));
+    }finally{
+     try{fs.unlinkSync(temp);}catch(err){if(err?.code!=='ENOENT'){/* best-effort temp cleanup; never mask primary outcome */}}
+    }
     return read();
    });
   }catch(e){return {ok:false,code:e.code||'invalid_appearance',error:e.message};}
  }
  return {read,update};
 }
-module.exports={createAppearanceStore,defaults,merge,fonts,fields,regions};
+module.exports={createAppearanceStore,defaults,merge,fonts,fields,regions,themeCssSafe};

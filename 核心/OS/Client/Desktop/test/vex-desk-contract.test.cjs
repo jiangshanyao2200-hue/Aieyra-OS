@@ -106,3 +106,54 @@ test('Vex does not report a saved screenshot when a peer omits its PNG',async t=
   assert.equal(fs.readdirSync(tmp).some(name=>name.endsWith('.png')),false);
  }
 });
+
+test('center-bridge rejects invalid replay scenes, unknown wire_gateway actions, and symlink/closed-bridge sandbox escapes', async t => {
+ const os = require('node:os');
+ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'aieyra-cb-sec-'));
+ t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+ const kbDir = path.join(tmp, '中枢', 'AIDEBUG', '知识库');
+ const outsideDir = path.join(tmp, 'outside');
+ fs.mkdirSync(kbDir, { recursive: true });
+ fs.mkdirSync(outsideDir, { recursive: true });
+ const bridge = createCenterBridge({
+  root: path.join(tmp, '核心', 'OS'),
+  edition: { can: () => true },
+  authorizeSession: async () => true,
+  readActiveScopes: async () => [],
+ });
+
+ // 1) Invalid replay scene names (empty or CLI flag injection) are rejected cleanly.
+ for (const badScene of ['', '--fault', '../center', 'UPPER']) {
+  const res = await bridge.call('_center_lab', { tool: 'center_run_verify', args: { stage: 'replay', scene: badScene } }, 's1');
+  assert.equal(res.ok, false);
+  assert.equal(res.code, 'INVALID_SCENE', `bad scene ${badScene} must be rejected`);
+ }
+
+ // 2) knowledge_propose rejects parent directory symlinks and dangling file symlinks escaping kbRoot.
+ let symOk = false;
+ try {
+  fs.symlinkSync(outsideDir, path.join(kbDir, 'escape-dir'), 'junction');
+  symOk = true;
+ } catch {}
+ if (symOk) {
+  const esc = await bridge.call('_center_lab', {
+   tool: 'knowledge_propose',
+   args: { doc_path: '中枢/AIDEBUG/知识库/escape-dir/pwn.md', content: '# bad', confirmed: true },
+  }, 's1');
+  assert.equal(esc.ok, false);
+  assert.equal(esc.code, 'INVALID_DOC_PATH');
+  assert.equal(fs.existsSync(path.join(outsideDir, 'pwn.md')), false);
+ }
+
+ // 3) Once closed, sandbox_lifecycle start refuses immediately.
+ await bridge.close();
+ const afterClose = await bridge.call('_center_lab', { tool: 'sandbox_lifecycle', args: { action: 'start' } }, 's1');
+ assert.equal(afterClose.ok, false);
+ assert.equal(afterClose.code, 'BRIDGE_CLOSED');
+
+ // 4) Source contract: replay child spawns with ELECTRON_RUN_AS_NODE='1' and wire_gateway_audit rejects unknown actions.
+ const src = fs.readFileSync(path.join(__dirname, '../host/center-bridge.cjs'), 'utf8');
+ assert.match(src, /ELECTRON_RUN_AS_NODE:\s*'1'/);
+ assert.match(src, /startingSandboxes/);
+ assert.match(src, /未知协议网关审计动作/);
+});

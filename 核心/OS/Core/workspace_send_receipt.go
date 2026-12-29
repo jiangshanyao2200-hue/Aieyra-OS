@@ -2,7 +2,7 @@
 // Map: CODEMAP.md
 // Owner: Core/AGENTS.md | ring 0
 // Chains: module-local; query impact before editing
-// Regions: sendReceipt
+// Regions: otherContextHasInputLocked; sendReceipt
 // Impact: python -B scripts/code-atlas.py show Core/workspace_send_receipt.go
 // Rules: follow the linked map and nearest AGENTS; retain semantic/why comments.
 // </AI-CHAIN>
@@ -13,6 +13,27 @@ import (
 	"encoding/json"
 	"fmt"
 )
+
+// An ID already held by another conversation rules out a fresh send, even
+// when the caller changed the body. Only sendReceipt can confirm the content.
+func (w *Workspace) otherContextHasInputLocked(id string) bool {
+	if w.contextBook == nil {
+		return false
+	}
+	for i := range w.contextBook.Sessions {
+		s := &w.contextBook.Sessions[i]
+		if s.ID == w.contextBook.Active {
+			continue
+		}
+		for j := range s.Messages {
+			m := &s.Messages[j]
+			if m.ID == id && workspaceChatInput(*m) {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 // Read only: a missing receipt is unknown, never permission to replay an old
 // runtime's input in the current conversation. No model or archive is opened.

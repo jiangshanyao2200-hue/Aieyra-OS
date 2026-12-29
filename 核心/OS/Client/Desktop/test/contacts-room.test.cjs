@@ -185,6 +185,20 @@ test('renewal during a send keeps the lock until settlement, and invalidates lat
  assert.equal(next.text,draft.text);assert.equal(next.sending,false);assert.equal(f.posts.length,1);
 });
 
+test('a delivered send clears the shared draft even when same-account renewal happened mid-flight',async()=>{
+ const f=renewalRoom(),{draft}=await f.save((await f.room()).draft,'已发出的消息');
+ let done;
+ f.delivery(()=>new Promise(r=>{done=r;}));
+ const pending=f.send(draft);
+ f.renew();
+ done({ok:true});
+ assert.equal((await pending).code,'ROOM_CHANGED');
+ const after=(await f.room()).draft;
+ assert.equal(after.text,'','delivered message must not remain stuck in shared draft after renewal');
+ assert.equal(after.sending,false);
+ assert.equal(f.posts.length,1);
+});
+
 test('sign out, different user, different seat, disabled and invalid membership clear suspended drafts',async()=>{
  for(const kind of ['signedOut','disabled','invalid','switch','seat','logout']){
   const f=renewalRoom(),{draft}=await f.save((await f.room()).draft,'仅本人');

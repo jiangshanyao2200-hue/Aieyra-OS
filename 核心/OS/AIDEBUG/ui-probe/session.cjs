@@ -268,14 +268,24 @@ module.exports=function session({home,extensions,folder,report,nativeHit}){
     if(!exact&&!n.point)throw Error('target '+n.state+(n.blockedBy?' by '+n.blockedBy:''));
     if(n.disabled&&!['hover','scroll'].includes(op))throw Error('target disabled');
     const dest=exact?{x:q.x,y:q.y}:n.point;
-    await observe();point=await move(s,doc,dest,chain);
-    const actual=await doc.eval({op:'inspect',...dest});
-    if(!await doc.eval({op:'contains',ref:n.ref,other:actual.ref}))throw Error('target changed before input');
+    const aim=async()=>{
+     point=await move(s,doc,dest,chain);
+     const actual=await doc.eval({op:'inspect',...dest});
+     if(!await doc.eval({op:'contains',ref:n.ref,other:actual.ref}))throw Error('target changed before input');
+    };
+    await observe();await aim();
     if(op==='scroll')await send(s,'mouseWheel',point,{deltaX:q.dx||0,deltaY:q.dy??160,modifiers:q.ctrlKey?2:0});
     if(['click','double','context','down','drag'].includes(op)){
      // CDP delivers into a renderer directly; Windows normally activates the hit view on mouse-down.
-     if(!s.owner.isFocused())s.owner.focus();
-     if(!s.wc.isFocused())s.wc.focus();
+     let activating=false;
+     if(!s.owner.isFocused()){s.owner.focus();activating=true;}
+     if(!s.wc.isFocused()){s.wc.focus();activating=true;}
+     if(activating){
+      // A late activation blur cancels a captured dock press. Allow a paint, then recheck both hit layers.
+      await bounded('activate renderer '+s.id,()=>s.wc.executeJavaScript(
+       'new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))'),3500);
+      await aim();
+     }
      const button=op==='context'?'right':'left',buttons=button==='right'?2:1;
      for(let i=1;i<=(op==='double'?2:1);i++){
       await send(s,'mousePressed',point,{button,buttons,clickCount:i});down=true;

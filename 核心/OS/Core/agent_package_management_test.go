@@ -13,6 +13,8 @@ import (
 	"context"
 	"net/http"
 	"reflect"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -187,5 +189,37 @@ func TestAgentPackageSendCannotBypassSupervisorsCurrentTools(t *testing.T) {
 		if saved.Generation != 0 || saved.State != "idle" || len(saved.Turns) != 0 {
 			t.Errorf("%s rejected send consumed a turn", route)
 		}
+	}
+}
+
+func TestPackageSupervisorCannotDropAgentsToolWhileSubordinatesMounted(t *testing.T) {
+	_, _, service, dir, identity := packageAgentFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		fixtureAnswer(w, "ok", "ok", nil)
+	})
+	sup := newPackageAgent(t, service, identity, "sup-create", dir)
+	sub := newPackageAgent(t, service, identity, "sub-create", dir)
+	// Grant supervisor "agents" and mount sub under sup directly for invariant verification.
+	service.mu.Lock()
+	service.jobs[sup.ID].record.Spec.Tools = []string{"agents", "read_file"}
+	service.jobs[sup.ID].record.Instance.Current.AllowedTools = []string{"agents", "read_file"}
+	service.jobs[sup.ID].record.Instance.Current.Tools = []string{"agents", "read_file"}
+	service.jobs[sub.ID].record.Instance.Supervisor = sup.ID
+	service.mu.Unlock()
+
+	emptyTools := []string{"read_file"}
+	rev := sup.Instance.Revision
+	_, err := service.changePackageAgentFor(context.Background(), service.owner, agentPackageCommand{
+		Action:           "configure",
+		ID:               sup.ID,
+		RequestID:        "drop-agents-while-supervised",
+		ExpectedRevision: &rev,
+		Tools:            &emptyTools,
+	})
+	if err == nil || !strings.Contains(err.Error(), "agents") {
+		t.Fatalf("supervisor was allowed to remove agents capability with mounted subordinate: err=%v", err)
+	}
+	after, err := service.Status(service.owner, sup.ID)
+	if err != nil || !slices.Contains(after.Spec.Tools, "agents") {
+		t.Fatalf("failed configure did not roll back supervisor tools: %+v err=%v", after.Spec.Tools, err)
 	}
 }

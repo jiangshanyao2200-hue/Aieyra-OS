@@ -107,7 +107,8 @@ async function readModelMenu({home,owner,probe,picture}){
    return root&&getComputedStyle(root).opacity==='1'&&items.length&&{
     count:items.length,checked:items.filter(b=>b.getAttribute('aria-checked')==='true').length,
     radius:getComputedStyle(root).borderBottomLeftRadius,
-    scrollbar:getComputedStyle(root).scrollbarWidth,height:root.clientHeight,scrollHeight:root.scrollHeight,
+    scrollbar:getComputedStyle(root.querySelector('.surface-model-list')).scrollbarWidth,height:root.clientHeight,
+    scrollHeight:root.querySelector('.surface-model-list').scrollHeight,
    };
   }),4000);
   const seam=await wire.evaluate(home,()=>document.getElementById('status-anchor').getBoundingClientRect().bottom);
@@ -125,10 +126,11 @@ async function readModelMenu({home,owner,probe,picture}){
 async function popups({home,owner,config,officialAccount,handlers,probe,check,picture}){
  const size=desktopSize(owner,probe);
  const call=q=>probe.command(q),wait=(surface,visible=true)=>call({op:'wait-surface',surface,visible,ms:4500});
- wire.configureModel(config,1,{models:['wire-alpha','wire-beta']});
+ wire.configureModel(config,1,{models:['wire-alpha','wire-beta','deepseek-v4-pro']});
  {
   const {settings,version}=paths.load(config);
-  const [a,b]=settings.api_profiles;
+  const [a,b,deepSeek]=settings.api_profiles;
+  deepSeek.compact_at_tokens=0;
   Object.assign(a,{compact_at_tokens:0,context_window:64000,context_window_source:'user_config'});
   Object.assign(b,{context_window:2000000,context_window_source:'provider_catalog'});
   paths.save(config,require('../../核心/OS/Client/Desktop/src/model-pool.cjs').synchronize(settings),version);
@@ -142,7 +144,7 @@ async function popups({home,owner,config,officialAccount,handlers,probe,check,pi
    await size.set(640);
    const narrow=await readModelMenu({home,owner,probe,picture});
    for(const sample of [first,reopened,narrow]){
-    assert.equal(sample.menuReady.count,2,'模型菜单必须呈现两条样本');
+    assert.equal(sample.menuReady.count,3,'模型菜单必须呈现三条样本');
     assert.equal(sample.menuReady.checked,1,'只应有一个当前模型');
    }
    // Verify clicking a model row opens inline parameter drawer (thinking + context + protocol badge + confirm -> actually persists)
@@ -150,6 +152,17 @@ async function popups({home,owner,config,officialAccount,handlers,probe,check,pi
    await call({op:'click',selector:'#model-display',ms:0});
    const paramSurface=await wait('surface-menu');
    const paramWc=webContents.fromId(paramSurface.id);
+   const filter=await wire.evaluate(paramWc,()=>{
+    const input=document.querySelector('.surface-model-search'),title=document.querySelector('.surface-model-title');
+    const a=title.getBoundingClientRect(),b=input.getBoundingClientRect();
+    function search(q){
+     input.value=q;input.dispatchEvent(new Event('input'));
+     return [...document.querySelectorAll('.surface-model-item:not([hidden]) .surface-model-name')].map(el=>el.textContent);
+    }
+    const matched=search('deepseek-v4'),empty=search('zzzzz').length===0&&!document.querySelector('.surface-model-empty').hidden;
+    return {aligned:a.right<=b.left&&a.top<b.bottom&&b.top<a.bottom,matched,empty,current:title.querySelector('strong')?.textContent,restored:search('').length};
+   });
+   assert.deepEqual(filter,{aligned:true,matched:['DeepSeek V4 Pro'],empty:true,current:'wire-alpha',restored:3});
    const paramDrawer=await wire.evaluate(paramWc,async()=>{
     const items=[...document.querySelectorAll('.surface-model-item > button[role=menuitemradio]')];
     const zero=items.find(row=>row.textContent.includes('wire-alpha'))||items[0];
@@ -160,7 +173,7 @@ async function popups({home,owner,config,officialAccount,handlers,probe,check,pi
      limit:zero.nextElementSibling.querySelector('.sm-ctx-max')?.textContent||'',
      badge:zero.querySelector('.surface-model-meta')?.textContent
     };
-    const target=items.find(row=>row!==zero);
+    const target=items.find(row=>row.textContent.includes('wire-beta'));
     target?.click();
     await new Promise(r=>setTimeout(r,140));
     const drawer=target?.nextElementSibling;
@@ -226,7 +239,29 @@ async function popups({home,owner,config,officialAccount,handlers,probe,check,pi
    assert(retained.before==='关闭'&&retained.after==='关闭',JSON.stringify(retained));
    await delay(240);
    assert(paths.load(config).settings.api_profiles.every(p=>p.compact_at_tokens===0));
-   return {first,reopened,narrow,paramDrawer,paramShot,off,retained};
+   // Keep the synthetic 2M catalog test above distinct from the known
+   // DeepSeek profile, whose context limit comes from the model catalog.
+   await call({op:'click',selector:'#model-display',ms:0});
+   const pick=webContents.fromId((await wait('surface-menu')).id);
+   const limit=await wire.evaluate(pick,async()=>{
+    const button=[...document.querySelectorAll('[role=menuitemradio]')].find(row=>row.textContent.includes('DeepSeek V4 Pro'));
+    if(!button)throw Error('菜单缺少 DeepSeek V4 Pro');
+    button.click();await new Promise(resolve=>setTimeout(resolve,260));
+    const drawer=button.nextElementSibling;
+    const limit=drawer.querySelector('.sm-ctx-max')?.textContent;
+    drawer.querySelector('.sm-btn-confirm').click();
+    return limit;
+   });
+   await wait('surface-menu',false);
+   assert.equal(limit,'Max 1M');
+   const label=await wire.waitFor('切换后顶栏显示 DeepSeek 的名称和版本',()=>wire.evaluate(home,()=>{
+    const el=document.getElementById('model-name'),button=document.getElementById('model-display');
+    if(el.textContent!=='DeepSeek V4 Pro'||getComputedStyle(el).opacity!=='1'||button.dataset.expanded!=='true')return false;
+    return {name:el.textContent,width:el.getBoundingClientRect().width,clipped:el.scrollWidth>el.clientWidth+1};
+   }),5500);
+   assert(label.width>0&&!label.clipped,JSON.stringify(label));
+   const modelShot=await picture();
+   return {first,reopened,narrow,filter,paramDrawer,paramShot,off,retained,label,limit,modelShot};
   });
   // AI-CHECK: popups.cancel | function | high
   await check('popups.cancel',async()=>{
@@ -794,43 +829,25 @@ async function topbar({home,owner,config,core,officialAccount,handlers,probe,che
    // published as the new session while the second read is still pending.
    release();release=null;
    const after=await readout(b,b.id);
-    // Watch one natural open and close. Idle time is event driven; this
-    // sampler reads layout only while the actual control is moving.
-    const cycle=await view(()=>new Promise(resolve=>{
-     const control=document.querySelector('#model-display'),label=control.querySelector('#model-name'),icon=control.querySelector('svg');
-     const samples=[],timer=setTimeout(()=>end('timeout'),21600);
-     let frame=0,finished=false;
-     const monitor=new MutationObserver(changes=>{
-      const next=control.dataset.expanded;
-      if(!changes.some(r=>r.oldValue!==next)||finished||!['true','false'].includes(next))return;
-      if(samples.some(s=>s.next===next))return;
-      const measure={next,frames:0,visible:0,intersections:0,minGap:Infinity,minWidth:Infinity,maxWidth:0};
-      samples.push(measure);
-      const start=performance.now();
-      function tick(t){
-       if(finished)return;
-       const a=label.getBoundingClientRect(),b=icon.getBoundingClientRect(),box=control.getBoundingClientRect();
-       measure.frames++;measure.minWidth=Math.min(measure.minWidth,box.width);measure.maxWidth=Math.max(measure.maxWidth,box.width);
-       if(Number(getComputedStyle(label).opacity)>.05&&Math.min(a.right,box.right)>Math.max(a.left,box.left)){
-        measure.visible++;
-        const gap=b.left-Math.min(a.right,box.right);
-        measure.minGap=Math.min(measure.minGap,gap);
-        if(gap<0&&a.left<b.right)measure.intersections++;
-       }
-       if(t<start+560)frame=requestAnimationFrame(tick);else if(samples.length===2)end('completed');
-      }
-      frame=requestAnimationFrame(tick);
-     });
-     function end(state){
-      finished=true;clearTimeout(timer);monitor.disconnect();cancelAnimationFrame(frame);
-      resolve({state,wide:control.dataset.wide,held:control.matches(':hover,:focus-within'),samples});
-     }
-     monitor.observe(control,{attributeOldValue:true,attributeFilter:['data-expanded']});
-    }));
-    assert.equal(cycle.samples.length,2,JSON.stringify(cycle));
-    for(const t of cycle.samples){
-     assert(t.visible>=2&&t.maxWidth-t.minWidth>=10&&t.minGap>=6&&!t.intersections,JSON.stringify(cycle));
-    }
+   // The label now stays readable across two natural usage rotations.
+   const cycle=await view(()=>new Promise(resolve=>{
+    const control=document.querySelector('#model-display'),label=control.querySelector('#model-name'),icon=control.querySelector('svg');
+    const metric=document.querySelector('#usage-current'),samples=[];
+    const sample=()=>{
+     const a=label.getBoundingClientRect(),b=icon.getBoundingClientRect(),box=control.getBoundingClientRect();
+     samples.push({text:label.textContent,visible:getComputedStyle(label).opacity==='1'&&a.left>=box.left-1&&a.width>0,
+      gap:b.left-a.right,metric:metric.dataset.metric,width:box.width,expanded:control.dataset.expanded});
+    };
+    const monitor=new MutationObserver(()=>{
+     if(metric.dataset.metric===samples.at(-1)?.metric)return;
+     sample();if(samples.length>=3)end();
+    });
+    function end(){monitor.disconnect();clearTimeout(timer);resolve(samples);}
+    const timer=setTimeout(end,12500);
+    setTimeout(()=>{sample();monitor.observe(metric,{attributeFilter:['data-metric']});},550);
+   }));
+   assert.equal(cycle.length,3,JSON.stringify(cycle));
+   for(const sample of cycle)assert(sample.visible&&sample.text===after.label&&sample.gap>=6&&sample.expanded==='true'&&Math.abs(sample.width-cycle[0].width)<1,JSON.stringify(cycle));
    return {first:before,second:after,priorResponseHeld:held,viewport:wide,cycle};
   });
   handlers.set('conversation',saved.conversation);
@@ -977,7 +994,7 @@ async function topbar({home,owner,config,core,officialAccount,handlers,probe,che
    };
    const moved=await shift(.2,expected);
    const restored=await shift(.8,original);
-   // Exercise the two renderer-only slots with real input. The destination
+   // Check Home against the next visible slot with real input. The destination
    // is its exact center in both directions; a trailing Home click is a bug.
    const rendererMoves=[];
    const swapInline=async(source,destination,want)=>{
@@ -993,7 +1010,7 @@ async function topbar({home,owner,config,core,officialAccount,handlers,probe,che
     const send=(type,p)=>home.sendInputEvent({type,x:p.x,y:p.y,button:'left',clickCount:1,modifiers:type==='mouseMove'?['leftButtonDown']:[]});
     send('mouseDown',before.source);await delay(40);
     try{send('mouseMove',before.target);await delay(70);}finally{send('mouseUp',before.target);}
-    const sample=await wire.waitFor('首页与运营中心换位 '+source,async()=>{
+    const sample=await wire.waitFor('首页与 Code 换位 '+source,async()=>{
      const result=await view(async id=>{
       const button=document.getElementById('dock-'+id),target=button.getBoundingClientRect();
       const menu=document.getElementById('dock-sessions').getBoundingClientRect();
@@ -1007,9 +1024,9 @@ async function topbar({home,owner,config,core,officialAccount,handlers,probe,che
     rendererMoves.push({source,destination,...sample});
     await delay(190);
    };
-   const shifted=original.map(id=>id==='home'?'operations':id==='operations'?'home':id);
-   assert.equal(Math.abs(original.indexOf('home')-original.indexOf('operations')),1);
-   for(const [from,to] of [['home','operations'],['operations','home']]){
+   const shifted=original.map(id=>id==='home'?'code':id==='code'?'home':id);
+   assert.equal(Math.abs(original.indexOf('home')-original.indexOf('code')),1);
+   for(const [from,to] of [['home','code'],['code','home']]){
     await swapInline(from,to,shifted);await swapInline(from,to,original);
    }
    frames[0].order={original,moved,restored,rendererMoves};
@@ -1228,7 +1245,10 @@ async function topbar({home,owner,config,core,officialAccount,handlers,probe,che
     const preview=document.getElementById('system-alert-preview');
     const closeBtn=document.getElementById('system-alert-close');
     const previewRect=preview?.getBoundingClientRect();
-    return {ok:true,health:rt.snapshot().health,slotVisible:!slot.hidden,severity:bubble.dataset.severity,sevColor:bubble.style.getPropertyValue('--sev-color'),previewVisible:!!preview&&!preview.hidden,previewRight:previewRect?.right,closeHidden:!!closeBtn&&(closeBtn.hidden||getComputedStyle(closeBtn).display==='none')};
+    return {ok:true,health:rt.snapshot().health,slotVisible:!slot.hidden,severity:bubble.dataset.severity,sevColor:bubble.style.getPropertyValue('--sev-color'),previewVisible:!!preview&&!preview.hidden,
+     previewCenter:(previewRect.left+previewRect.right)/2,viewportCenter:innerWidth/2,
+     previewBottom:previewRect.bottom,composerTop:document.getElementById('composer')?.getBoundingClientRect().top||innerHeight,
+     barRight:document.getElementById('status-anchor').getBoundingClientRect().right,closeHidden:!!closeBtn&&(closeBtn.hidden||getComputedStyle(closeBtn).display==='none')};
    });
    assert(immune.ok&&immune.slotVisible&&immune.severity==='critical'&&immune.sevColor&&immune.previewVisible&&immune.closeHidden,JSON.stringify(immune));
    await call({op:'click',selector:'#system-bubble'});
@@ -1249,7 +1269,9 @@ async function topbar({home,owner,config,core,officialAccount,handlers,probe,che
     const sameRow=!!(titleRect&&timeRect&&Math.abs(titleRect.top-timeRect.top)<12&&timeRect.left>=titleRect.right-2);
     return {count:items.length,popRight:popRect?.right,headline:first.querySelector('.system-title')?.textContent,dotColor:getComputedStyle(first.querySelector('.system-sev-dot')).backgroundColor,cardVisible:true,cardTopLayer:card.matches(':popover-open'),sameRow,cardLevel:card.querySelector('.shc-level')?.textContent,cardReason:card.querySelector('.shc-reason')?.textContent};
    }),2500);
-   assert(opened.count>=2&&Math.abs((opened.popRight||0)-(immune.previewRight||0))<=3&&opened.headline&&opened.cardVisible&&opened.cardTopLayer&&opened.sameRow&&opened.cardReason&&!opened.headline.includes('ECONNRESET'),JSON.stringify({immune,opened}));
+   // Short notices follow the composer. The open panel follows the top bar.
+   assert(Math.abs(immune.previewCenter-immune.viewportCenter)<=3&&immune.previewBottom<=immune.composerTop+1,JSON.stringify(immune));
+   assert(opened.count>=2&&Math.abs(opened.popRight-immune.barRight)<=3&&opened.headline&&opened.cardVisible&&opened.cardTopLayer&&opened.sameRow&&opened.cardReason&&!opened.headline.includes('ECONNRESET'),JSON.stringify({immune,opened}));
    const shot=await picture();
    await view(()=>{
     const pop=document.getElementById('system-popover');
@@ -1411,7 +1433,7 @@ async function contacts({home,owner,config,core,probe,check,picture}){
    assert.equal(roomState,'signedOut');
    assert(await wire.evaluate(home,()=>document.querySelector('.gr-room form').hidden&&document.querySelector('.gr-room .gr-empty').checkVisibility()));
    const publicRoom=await picture();
-   await click('.gr-room [data-close]',350);
+   await call({op:'key',key:'Escape',ms:350});
    const detached=async selector=>wire.waitFor('独立窗口 '+selector,async()=>{
     const {webContents}=require('electron');
     for(const wc of webContents.getAllWebContents()){
@@ -1502,7 +1524,11 @@ async function contacts({home,owner,config,core,probe,check,picture}){
     return {ok:sameNodes&&closed&&(before.length===1?selectedIdx===0:selectedIdx===1),sameNodes,selectedIdx,count:before.length,closed};
    });
    assert(mentionStable.ok,'群聊 @ 候选按方向键时节点应保持原地不重建：'+JSON.stringify(mentionStable));
-   await click('.gv-back',500);
+   await click('#group-view .gv-members-button');
+   await wire.waitFor('成员菜单可见',()=>wire.evaluate(home,()=>document.querySelector('#group-members')?.checkVisibility()&&!document.querySelector('#group-view .gv-back')),4000);
+   await call({op:'key',key:'Escape',ms:160});
+   assert(await wire.evaluate(home,()=>document.querySelector('#group-members')?.hidden&&document.body.dataset.view==='group-view'));
+   await call({op:'key',key:'Escape',ms:500});
    await wire.waitFor('退出群聊回到首页',()=>wire.evaluate(home,()=>document.body.dataset.view!=='group-view'),4000);
    await open('people');await call({op:'wait',selector:face});
    const teamCheck=await wire.evaluate(home,()=>{
@@ -1519,7 +1545,7 @@ async function contacts({home,owner,config,core,probe,check,picture}){
      shared:community.dataset.team==='true'&&community.className===team.className&&!document.querySelector('[data-folder="aieyra-work-team"]'),team:b.map(n=>n.querySelector('.sd-name').textContent),
      fixed:b.every(n=>!n.draggable&&n.querySelector('.sd-person-open')&&!n.querySelector('.sd-person-actions'))};
    });
-   assert.deepEqual(teamCheck.names,['Aieyra 共创','艾拉团队']);
+   assert.deepEqual(teamCheck.names,['Aieyra OS 共创','艾拉团队']);
    assert(teamCheck.shared);
    assert(teamCheck.fixed&&teamCheck.tabs===3&&teamCheck.team.includes('Vera')&&teamCheck.team.includes('Navi'),JSON.stringify(teamCheck));
    const menus=await require('./menu-check.cjs').contacts({wire,home,call,face,picture});
@@ -2065,7 +2091,9 @@ async function appearance({home,owner,probe,config,core,check,picture,handlers})
      noOverflow:document.getElementById('settings-body').scrollWidth<=document.getElementById('settings-body').clientWidth+2,
     };
    });
-   assert(!state.hasSystemTab&&state.tabs.length===4,'系统外观标签应已移除且保留 4 个外观分页：'+JSON.stringify(state));
+   assert(!state.hasSystemTab,'已移除的系统外观分页不应再次出现');
+   assert.deepEqual(state.tabs.map(t=>t.id),['look-tab-text','look-tab-status','look-tab-people','look-tab-layout','look-tab-sidebar'],
+    '外观需显示正文、状态、头像与名字、版面和对话侧栏五页');
    assert(state.uiScale==='standard'&&state.scale==='1'&&state.font.includes('Inter')&&state.noOverflow,'系统界面应锁定单一最佳默认字体与标准比例：'+JSON.stringify(state));
    const homeState=await wire.evaluate(home,()=>{
     const cs=getComputedStyle(document.body);
@@ -2172,23 +2200,29 @@ async function appearance({home,owner,probe,config,core,check,picture,handlers})
   const adjust=async(wc,program,key,number,paint=wc)=>{
    await show(wc,program);
    const click=selector=>call({op:'click',selector,surface:wc.id,ms:225});
-   const button='.paper-quick [data-wall="'+key+'"]';
+   const button='.paper-quick:not([hidden]) [data-wall="'+key+'"]';
    await click(button);
-   const verify=()=>wire.evaluate(wc,()=>{
-    const input=document.querySelector('#paper-range input'),b=input.getBoundingClientRect(),s=getComputedStyle(input);
-    return {visible:input.checkVisibility(),vertical:b.height>b.width,writing:s.writingMode,inside:b.top>=0&&b.bottom<innerHeight};
-   });
-   const ui=await verify();assert(ui.visible&&ui.vertical&&ui.inside,JSON.stringify(ui));
+   const ui=await wire.evaluate(wc,selector=>{
+    const control=document.querySelector(selector);
+    const panel=document.getElementById(control?.getAttribute('aria-controls'));
+    if(!panel?.matches('.paper-range:not([hidden])')||!control.closest('.paper-quick').contains(panel))return {visible:false};
+    const input=panel.querySelector('input[type=range]');
+    if(!input)return {visible:false};
+    const b=input.getBoundingClientRect(),s=getComputedStyle(input);
+    return {id:panel.id,visible:input.checkVisibility()&&control.getAttribute('aria-expanded')==='true',
+      vertical:b.height>b.width,writing:s.writingMode,inside:b.top>=0&&b.bottom<innerHeight};
+   },button);
+   assert(ui.visible&&ui.vertical&&ui.inside,JSON.stringify(ui));
    if(!quick.shots[program])quick.shots[program]=await picture(wc.id);
-   if(number===null)await wire.evaluate(wc,()=>document.querySelector('#paper-range input').dispatchEvent(new KeyboardEvent('keydown',{key:'Delete',bubbles:true})));
+   if(number===null)await wire.evaluate(wc,id=>document.getElementById(id).querySelector('input').dispatchEvent(new KeyboardEvent('keydown',{key:'Delete',bubbles:true})),ui.id);
    else{
-    await wire.evaluate(wc,n=>{
-     const input=document.querySelector('#paper-range input');input.focus({preventScroll:true});
+    await wire.evaluate(wc,([id,n])=>{
+     const input=document.getElementById(id).querySelector('input');input.focus({preventScroll:true});
      input.value=String(n);input.dispatchEvent(new Event('input',{bubbles:true}));
-    },number*(key==='blur'?1:100));
+    },[ui.id,number*(key==='blur'?1:100)]);
     await same(paint,key,number);
     assert.notEqual(await own(program,key),number,'预览期间提前写入');
-    await wire.evaluate(wc,()=>document.querySelector('#paper-range input').dispatchEvent(new Event('change',{bubbles:true})));
+    await wire.evaluate(wc,id=>document.getElementById(id).querySelector('input').dispatchEvent(new Event('change',{bubbles:true})),ui.id);
    }
    await wire.waitFor('独立设置写回 '+program+'/'+key,async()=>await own(program,key)===number,6500);
    const decoration=await wire.waitFor('背景标记更新 '+program+'/'+key,()=>wire.evaluate(wc,([s,independent])=>{
@@ -2289,7 +2323,7 @@ async function appearance({home,owner,probe,config,core,check,picture,handlers})
    await adjust(home,'hub','blur',null);await same(home,'blur',profile.backgroundBlur);await same(home,'veil',0);
    await adjust(home,'hub','veil',null);await same(home,'veil',profile.backgroundOpacity);
    const boards={};
-   for(const [program,selector] of [['workspace','#workspace-module-view .workspace-viewport'],['operations','#operations-module-view .ops-viewport']]){
+   for(const [program,selector] of [['workspace','#workspace-module-view .workspace-viewport']]){
     const dock='#dock-'+program;
     if(!await wire.evaluate(home,s=>!!document.querySelector(s)?.checkVisibility(),dock))continue;
     await call({op:'click',selector:dock,ms:270});
@@ -2351,7 +2385,7 @@ async function appearance({home,owner,probe,config,core,check,picture,handlers})
     const a=document.querySelector('#screen > .chat-layer-mini .chat-layer-avatar');
     if(!a?.checkVisibility({visibilityProperty:true}))return null;
     const avatar=a.getBoundingClientRect();
-    return ['.paper-quick','#paper-range'].map(k=>{
+    return ['.paper-quick:not([hidden])','.paper-quick:not([hidden]) .paper-range:not([hidden])'].map(k=>{
      const r=document.querySelector(k).getBoundingClientRect();
      return Math.max(r.left-avatar.right,avatar.left-r.right,r.top-avatar.bottom,avatar.top-r.bottom);
     });
@@ -2360,7 +2394,7 @@ async function appearance({home,owner,probe,config,core,check,picture,handlers})
    quick.shots.home=await picture(home.id);
    await call({op:'click',selector:'.paper-quick [data-wall="veil"]',ms:220});
    const editor=await settings.open('profile');
-   await wire.waitFor('设置画布就绪',()=>wire.evaluate(editor,()=>document.getElementById('view-content').dataset.camera==='0.0,0.0,1.0000'),6500);
+   await wire.waitFor('设置就绪',()=>wire.evaluate(editor,()=>document.getElementById('status-anchor')?.dataset.ready==='true'),6500);
    const geom=()=>wire.evaluate(editor,()=>{
     const p=document.getElementById('onboarding'),b=document.getElementById('settings-body');
     return {camera:document.getElementById('view-content').dataset.camera,origin:p.style.transform==='',width:p.clientWidth,
@@ -2368,7 +2402,7 @@ async function appearance({home,owner,probe,config,core,check,picture,handlers})
      scrollable:b.scrollHeight>b.clientHeight&&['auto','scroll','overlay'].includes(getComputedStyle(b).overflowY),
      keys:document.querySelectorAll('.settings-camera button').length};
    });
-   const initial=await geom();assert(initial.origin&&!initial.pins&&initial.keys===5,JSON.stringify(initial));
+   const initial=await geom();assert(initial.origin&&!initial.pins&&initial.keys===0&&!initial.camera,JSON.stringify(initial));
    quick.settingsEntry=await wire.evaluate(editor,()=>{
     const e=performance.getEntriesByName('settings-interactive')[0];
     return {ready:document.getElementById('status-anchor')?.dataset.ready==='true',documentToReadyMs:Math.round(e?.startTime||0)};
@@ -2398,65 +2432,24 @@ async function appearance({home,owner,probe,config,core,check,picture,handlers})
    const factor=editor.getZoomFactor();
    const ctrl=await wheel('#settings-body',-120,false,['control']);
    assert.equal(editor.getZoomFactor(),factor);
-   const resetCamera=async()=>{await show(editor,'settings');await useEditor('.settings-camera .canvas-fit');};
-   await resetCamera();
+   await wire.evaluate(editor,()=>{document.getElementById('settings-body').scrollTop=0;});
    const scroll=await wheel('#settings-body',-110);
-   assert.notEqual(scroll.camera,initial.camera);assert.equal(scroll.scroll,0);
    const limit=await wheel('#settings-body',-90,true);
    const reverse=await wheel('#settings-body',90);
-   assert.notEqual(limit.camera,scroll.camera);
-   assert.notEqual(reverse.camera,limit.camera);
-   assert(limit.scroll>0&&Math.abs(reverse.scroll-limit.scroll)<2,JSON.stringify({scroll,limit,reverse}));
-   await resetCamera();
-   await wire.evaluate(editor,()=>{document.querySelector('#settings-body').scrollTop=0;});
-   const title='#appearance-settings .settings-head h2';
-   const localState=()=>wire.evaluate(editor,()=>{
-    const n=document.querySelector('#appearance-settings');
-    return {selected:n.hasAttribute('data-canvas-focus'),scale:Number(n.style.scale)||1};
-   });
-   const noLocalZoom={selected:false,scale:1};
-   await useEditor(title);assert.deepEqual(await localState(),noLocalZoom);
-   assert.equal((await geom()).camera,initial.camera);
-   const focused=await wheel('#settings-body',-70);
-   const local=await localState();
-   assert.notEqual(focused.camera,initial.camera);
-   assert.deepEqual(local,noLocalZoom);
-   const returned=await wheel('#settings-body',70);
-   assert(Math.abs(Number(returned.camera.split(',')[2])-1)<.005);
-   await useEditor(title);assert.deepEqual(await localState(),noLocalZoom);
-   await resetCamera();
-   const edge=await wheel('#onboarding',-180);
-   assert.notEqual(edge.camera,initial.camera,JSON.stringify(edge));
-   await show(editor,'settings');await useEditor('.settings-camera .canvas-fit');
-   const drag=async control=>{
-    const at=await wire.evaluate(editor,control=>{
-     const p=document.querySelector(control?'#profile-tab':'#onboarding'),r=p.getBoundingClientRect();
-     return {x:Math.round(r.left+(control?r.width/2:3)),y:Math.round(r.top+(control?r.height/2:5))};
-    },control);
-    for(const [type,n] of [['mouseMove',0],['mouseDown',0],['mouseMove',1],['mouseMove',2],['mouseUp',2]])
-     editor.sendInputEvent({type,x:at.x+16*n,y:at.y+10*n,button:'left',clickCount:1,modifiers:type==='mouseUp'?[]:['leftButtonDown']});
-    await delay(165);return geom();
-   };
-   const overTab=await wheel('#profile-tab',-110);
-   assert.notEqual(overTab.camera,initial.camera,'无滚动范围时，页签上的滚轮仍缩放整页');
-   await show(editor,'settings');await useEditor('.settings-camera .canvas-fit');
-   const pan=await drag(false);assert.equal(pan.camera,'32.0,20.0,1.0000',JSON.stringify(pan));
-   await show(editor,'settings');await useEditor('.settings-camera .canvas-fit');
-   assert.equal((await drag(true)).camera,initial.camera);
+   assert(scroll.scrollable&&scroll.scroll>0&&limit.scroll>=scroll.scroll&&reverse.scroll<limit.scroll,JSON.stringify({scroll,limit,reverse}));
    await useEditor('#profile-tab');
-   await show(editor,'settings');await useEditor('.settings-camera .canvas-zoom button:first-child');
-   const moved=await geom();assert.notEqual(moved.camera,initial.camera);
-   const blank=await wheel('#view-content',-90);assert.notEqual(blank.camera,moved.camera,JSON.stringify({moved,blank}));
-   const back=await wheel('#view-content',90);
-   assert(Math.abs(Number(back.camera.split(',')[2])-.8)<.005,JSON.stringify(back));
-   const inside=await wheel('#settings-body',180);
-   assert.notEqual(inside.camera,back.camera,JSON.stringify({inside,back}));
-   await show(editor,'settings');await useEditor('.settings-camera .canvas-fit');assert((await geom()).origin);
-   await useEditor('.settings-camera .canvas-zoom button:last-child');
-   const zoom=await geom();assert.notEqual(zoom.camera,initial.camera);
-   assert.notEqual((await wheel('#settings-body',-100)).camera,zoom.camera,JSON.stringify(zoom));
-   await show(editor,'settings');await useEditor('.settings-camera .canvas-fit');assert((await geom()).origin);
-   quick.canvas={initial,ctrl,scroll,limit,edge,reverse,focused,returned,local,overTab,pan,moved,blank,back,inside,zoom};
+   const profileView=await geom();
+   assert.equal(profileView.scroll,0);
+   const pos=await wire.evaluate(editor,()=>{
+    const r=document.querySelector('#onboarding').getBoundingClientRect();
+    return {x:Math.round(r.left+3),y:Math.round(r.top+5)};
+   });
+   for(const [type,n] of [['mouseMove',0],['mouseDown',0],['mouseMove',1],['mouseMove',2],['mouseUp',2]])
+    editor.sendInputEvent({type,x:pos.x+16*n,y:pos.y+10*n,button:'left',clickCount:1,modifiers:type==='mouseUp'?[]:['leftButtonDown']});
+   await delay(165);
+   const drag=await geom();
+   for(const view of [ctrl,scroll,limit,reverse,profileView,drag])assert(view.origin&&!view.camera&&!view.keys,JSON.stringify(view));
+   quick.settingsScroll={initial,ctrl,scroll,limit,reverse,profile:profileView,drag};
    quick.shots.settings=await picture(editor.id);
    const select=await wire.evaluate(editor,()=>{
     const tab=document.querySelector('.settings-tabs button');
@@ -2794,13 +2787,19 @@ async function eyra({home,owner,core,probe,check,picture}){
   },'settings');
   // AI-CHECK: eyra.matrix | ui | high
   await check('eyra.matrix',()=>require('./matrix-home.cjs').verify({home,settings,call,picture,wire}));
+  let executorSurface='home';
   // AI-CHECK: eyra.executor | function | high
   await check('eyra.executor',async()=>{
-   const contact=(await contactCall(core)({action:'contacts'})).find(row=>row.program==='executor');
-   assert(contact?.id,'联系人中需要有执行者');
+   const people=await contactCall(core)({action:'contacts'});
+   const hidden=people.filter(row=>['executor','workspace','iris','operations'].includes(row.program));
+   for(const program of ['executor','workspace'])assert(hidden.some(row=>row.program===program&&row.id),'保留 Code 角色 '+program);
+   const contact=people.find(row=>row.program==='workstation');
+   assert(contact?.id,'使用可见的 Vera 核对内置成员资料');
    await call({op:'click',selector:'#dock-sessions',ms:420});
    await call({op:'click',selector:'#sd-tab-people'});
    await revealContact(home,contact.id);
+   assert(await wire.evaluate(home,ids=>![...document.querySelectorAll('#home-inbox [data-key]')]
+    .some(n=>ids.includes(n.dataset.key)),hidden.map(row=>'person:'+row.id)),'历史程序角色不得出现在联系人抽屉');
    const member='#home-inbox [data-key='+JSON.stringify('person:'+contact.id)+']';
    assert(await wire.evaluate(home,sel=>!document.querySelector(sel+' .sd-person-actions'),member));
    await call({op:'click',selector:member+' .sd-person-open',ms:360});
@@ -2814,7 +2813,8 @@ async function eyra({home,owner,core,probe,check,picture}){
     return !node.hidden&&node.dataset.projectId;
    }),6000);
    const overlay=await call({op:'wait-surface',surface:'folded-overlay',ms:10000});
-   await call({op:'wait',surface:overlay.id,selector:'.chat-layer-avatar',ms:8000});
+   executorSurface='folded-overlay';
+   await call({op:'wait',surface:overlay.id,selector:'body[data-program-page=workspace][data-chat-transition=idle] .chat-layer-avatar',ms:8000});
    await call({op:'click',surface:overlay.id,selector:'.chat-layer-avatar',ms:400});
    const input={surface:overlay.id,selector:'#message:not(:disabled)'};
    await call({op:'wait',...input,ms:10000});
@@ -2844,13 +2844,14 @@ async function eyra({home,owner,core,probe,check,picture}){
    await wire.waitFor('观察者会话显示执行者核验答复',()=>wire.evaluate(webContents.fromId(overlay.id),expected=>
     document.body.dataset.programPage==='workspace'&&document.querySelector('.program-messages')?.innerText.includes(expected),executorMarker),10000);
    const shot=await picture('folded-overlay');
+   executorSurface='home';
    await call({op:'click',selector:'#dock-home',ms:450});
    await call({op:'wait',selector:'body[data-view=home] #os-launcher'});
    await call({op:'click',selector:'#screen .chat-layer-avatar',ms:460});
    await call({op:'wait',selector:'body[data-view=home] #conversation'});
    assert.deepEqual(executorRequests.map(r=>r.step).sort(),['fc_aria-run','fc_mira-link','fc_mira-read','fc_mira-send','msg_aria-reply','msg_mira-reply']);
    return {route,terminalReceipt:record,dispatched:true,shot};
-  },'folded-overlay');
+  },()=>executorSurface);
   const send=async text=>{
    await call({op:'wait',selector:'#message',ms:12000});await call({op:'click',selector:'#message'});
    await call({op:'type',selector:'#message',text});
@@ -3274,89 +3275,40 @@ async function eyra({home,owner,core,probe,check,picture}){
  });
 }
 
-async function operations({home,handlers,probe,check,picture,core,config,owner}){
- const click=selector=>probe.command({op:'click',selector,ms:300});
- const wait=selector=>probe.command({op:'wait',selector});
- const read=handlers.get('operationsSnapshot');
- try{
-  // AI-CHECK: operations.snapshot | chain | blocking
-  await check('operations.snapshot',async()=>{
-   assert.equal(typeof read,'function');
-   const {project}=require('../../核心/OS/Program/operations/reader.cjs');
-   const at=Math.floor(Date.now()/1000);
-   const g={name:'Demo',kind:'token',cost:.26,rate:.4,base:1,matched:1,count:2,
-    requests:2,credits:1,input:15,output:3,cache:0,missing:['pending'],drift:[],
-    failures:1,lastFailure:at,e404:0,e502:1,buckets:[1,0,0,0,0,0,0,1]};
-   const snapshot={name:'New API',service:'fixture',at,quoted:at,maxBonus:15,groups:[g]};
-   assert.throws(()=>project({...snapshot,groups:[{...g,requests:3}]}));
-   assert.equal(project({...snapshot,other:123}).other,undefined);
-   handlers.set('operationsSnapshot',(p,...args)=>p?.action==='canvas'?read(p,...args):({ok:true,data:project(snapshot)}));
-   return {offline:true,validated:true};
-  });
-  // AI-CHECK: operations.entry | ui | high
-  await check('operations.entry',async()=>{
-   await wait('#dock-operations');await click('#dock-operations');await wait('#operations-module-view .ops-group');
-   const view=await wire.evaluate(home,()=>document.body.dataset.view);
-   assert.equal(view,'operations-module-view');return {view};
-  });
-  // AI-CHECK: operations.canvas | ui | high
-  await check('operations.canvas',async()=>{
-   const stats=()=>wire.evaluate(home,()=>({margin:document.querySelector('.ops-row strong')?.textContent,
-    failures:document.querySelector('.ops-flag')?.textContent,zoom:document.querySelector('.ops-level')?.textContent}));
-   const first=await stats();assert.equal(first.margin,'35%');assert.ok(first.failures.includes('1'));
-   const corner=await wire.evaluate(home,()=>({x:innerWidth-8,y:innerHeight-8}));
-   await probe.command({op:'hover',...corner,ms:250});
-   assert(await wire.evaluate(home,()=>!document.querySelector('.ops-bonus,.ops-add,.ops-zoom .canvas-actions,.ops-project-actions [aria-label="项目设置"]')&&document.querySelectorAll('.ops-zoom button').length===5));
-   await click('#operations-module-view [aria-label="放大"]');assert.notEqual((await stats()).zoom,first.zoom);
-   await click('.ops-zoom .canvas-fit');await click('.ops-details');await wait('.ops-inspector .ops-notes');
-   assert(await wire.evaluate(home,()=>document.querySelector('.ops-notes')?.innerText.includes('pending')));
-   const shot=await picture();await click('.ops-inspector .ops-side-title button');
-   const changes=await wire.evaluate(home,()=>{
-    const project=document.querySelector('.ops-frame[data-project="new-api"]'),tile=project.querySelector('.ops-tile');
-    const measure=n=>[n.offsetWidth,n.offsetHeight],key=(n,k)=>n.querySelector(':scope > .canvas-resize').dispatchEvent(new KeyboardEvent('keydown',{key:k,bubbles:true,cancelable:true}));
-    const original=measure(project);
-    key(project,'ArrowRight');key(project,'ArrowDown');const resized=measure(project);key(project,'Home');
-    const toggle=tile.querySelector('.ops-expand');toggle.click();
-    const expanded=measure(tile);key(tile,'ArrowDown');const grown=measure(tile);key(tile,'Home');toggle.click();
-    const projectToggle=project.querySelector('.ops-project-head .ops-expand');projectToggle.click();
-    const collapsed=project.querySelector('.ops-grid').hidden;projectToggle.click();
-    return {original,resized,expanded,grown,collapsed,reopened:!project.querySelector('.ops-grid').hidden};
-   });
-   assert(changes.collapsed&&changes.reopened&&changes.resized[0]>changes.original[0]&&changes.resized[1]>changes.original[1]&&changes.grown[1]>changes.expanded[1],JSON.stringify(changes));
-   const moduleKey='.ops-frame[data-project="new-api"] .ops-tile:first-child .ops-expand';
-   await wire.evaluate(home,s=>document.querySelector(s).click(),moduleKey);
-   await probe.command({op:'hover',...corner,ms:300});
-   await click('.ops-zoom .canvas-fit');
-   const bounds=()=>wire.evaluate(home,s=>{
-    const tile=document.querySelector(s).closest('.ops-tile'),frame=tile.closest('.ops-frame');
-    const grip=tile.querySelector(':scope > .canvas-resize'),r=grip.getBoundingClientRect();
-    const x=r.x+r.width/2,y=r.y+r.height/2;
-    return {x,y,hit:grip.contains(document.elementFromPoint(x,y)),dims:[frame.offsetWidth,frame.offsetHeight,tile.offsetWidth,tile.offsetHeight]};
-   },moduleKey);
-   const before=await bounds(),scale=home.getZoomFactor();
-   assert(before.hit,JSON.stringify(before));
-   const mouse=(type,dx=0)=>home.sendInputEvent({type,x:Math.round((before.x+dx)*scale),y:Math.round(before.y*scale),
-    button:'left',clickCount:1,modifiers:type==='mouseMove'&&dx?['leftButtonDown']:[]});
-   let preview;
-   mouse('mouseMove');await delay(60);mouse('mouseDown');
-   try{
-    await delay(50);mouse('mouseMove',14);await delay(50);mouse('mouseMove',52);
-    preview=await wire.waitFor('模块向外拉动时项目跟随',async()=>{
-     const r=await bounds();return r.dims[0]>before.dims[0]&&r.dims[2]>before.dims[2]?r:null;
-    },1800);
-    home.sendInputEvent({type:'keyDown',keyCode:'Escape'});home.sendInputEvent({type:'keyUp',keyCode:'Escape'});
-    await delay(80);
-   }finally{mouse('mouseUp',52);}
-   const after=await bounds();assert.deepEqual(after.dims,before.dims,'取消拉伸应同时恢复项目和模块');
-   changes.cancel={before:before.dims,preview:preview.dims,after:after.dims,shot:await picture()};
-   await wire.evaluate(home,s=>document.querySelector(s).click(),moduleKey);
-   await probe.command({op:'hover',...corner,ms:245});
-   await click('.ops-zoom .canvas-fit');
-   const work=await require('./operations-check.cjs')({wire,home,handlers,probe,config,core,picture,size:desktopSize(owner,probe)});
-   await click('#dock-home');
-   return {first,shot,work,changes};
-  });
- }finally{if(read)handlers.set('operationsSnapshot',read);}
+// Historical readers stay available to inspect saved data offline. The desktop
+// no longer mounts this program or exposes its account and canvas operations.
+// AI-NODE: operations.entry | 已停用的运营入口 | 核心/OS/Program/operations/reader.cjs | operations.entry
+// AI-NODE: operations.canvas | 运营历史资料 | 核心/OS/Program/operations/reader.cjs | operations.canvas, operations.snapshot
+async function operations({home,handlers,check,core}){
+ // AI-CHECK: operations.snapshot | chain | blocking
+ await check('operations.snapshot',async()=>{
+  const {project}=require('../../核心/OS/Program/operations/reader.cjs');
+  const g={name:'Demo',kind:'token',cost:.26,rate:.4,base:1,matched:1,count:2,
+   requests:2,credits:1,input:15,output:3,cache:0,missing:['pending'],drift:[],
+   failures:1,lastFailure:Math.floor(Date.now()/1000),e404:0,e502:1,buckets:[1,0,0,0,0,0,0,1]};
+  const snapshot={name:'New API',service:'fixture',at:Math.floor(Date.now()/1000),quoted:1,maxBonus:15,groups:[g]};
+  assert.throws(()=>project({...snapshot,groups:[{...g,requests:3}]}));
+  assert.equal(project({...snapshot,other:123}).other,undefined);
+  return {offline:true,validated:true};
+ });
+ // AI-CHECK: operations.entry | ui | high
+ await check('operations.entry',async()=>{
+  const result=await wire.evaluate(home,async()=>({
+   entry:!!document.querySelector('#dock-operations,#operations-module-view'),
+   slot:(await window.aieyra.moduleState()).order.includes('operations'),
+   bridge:!!window.aieyra.operationsSnapshot,
+   loaded:performance.getEntriesByType('resource').some(r=>r.name.includes('/Program/operations/'))
+  }));
+  assert(!Object.values(result).some(Boolean));assert(!handlers.has('operationsSnapshot'));
+  return result;
+ });
+ // AI-CHECK: operations.canvas | chain | high
+ await check('operations.canvas',async()=>{
+  await assert.rejects(core('workspace.operations',{action:'read'}),/运营画布不可用/);
+  const rows=await core('workspace.conversation',{action:'contacts'});
+  assert(!rows.some(c=>c.program==='operations'&&!c.archived_contact));
+  return {disabled:true};
+ });
 }
 
 async function workspace({home,owner,config,core,handlers,probe,check,picture,fault}){
@@ -3379,6 +3331,7 @@ async function workspace({home,owner,config,core,handlers,probe,check,picture,fa
   const world=pane.querySelector('.workspace-world'),matrix=new DOMMatrixReadOnly(getComputedStyle(world).transform);
   return {visible:true,bounds,content:rect(document.getElementById('view-content')),hit:pane.contains(document.elementFromPoint(x,y)),
    children:world.childElementCount,homeVisible:shown(screen),
+   shelf:shown(world.querySelector(':scope > .ws-cast-shelf'))&&!pane.querySelector('.ws-cast-launch,.ws-cast-plane'),
    resident:pane.querySelectorAll(':scope > .workspace-overlay > .iris-chat-layer > .ws-mini > .ws-artist[data-canvas-object="artist"]').length,
    planes:!!pane.querySelector(':scope > .workspace-overlay .ws-nav')&&!pane.querySelector('.ws-projects,.ws-coord,.ws-to-artist'),studio:!!pane.querySelector('.ws-studio'),
    camera:{x:matrix.e,y:matrix.f,scale:matrix.a},focused:document.activeElement===pane};
@@ -3610,7 +3563,7 @@ async function workspace({home,owner,config,core,handlers,probe,check,picture,fa
      return {id:b.id,active:b.getAttribute('aria-pressed')==='true',hit:b.contains(document.elementFromPoint(r.left+17,r.top+r.height/2))};
     });
     const pane=document.querySelector('#system-windows .os-float[data-active]');
-    const surface=pane?.querySelector('.pc-main')||pane,project=pane?.querySelector('.pc-head')?.getBoundingClientRect();
+    const surface=pane?.querySelector('.pc-main')||pane,project=pane?.querySelector('.pc-head:not([hidden])')?.getBoundingClientRect();
     return {items,title:pane?.querySelector('.os-caption strong')?.textContent,view:pane?.dataset.window||document.body.dataset.view,hidden:bar.hidden,tabs:!!document.querySelector('.pc-tabs,#matrix-computer-view'),top:bar.getBoundingClientRect().top,bottom:bar.getBoundingClientRect().bottom,
      titlebar:document.getElementById('status-anchor').getBoundingClientRect().bottom,body:surface?.getBoundingClientRect().top,aligned:!project||project.top>=bar.getBoundingClientRect().bottom-1||project.left>=bar.getBoundingClientRect().right};
    });
@@ -3657,7 +3610,7 @@ async function workspace({home,owner,config,core,handlers,probe,check,picture,fa
    assert(fold.below<=1,'环境页默认尺寸应可直接看到三层状态和操作 '+JSON.stringify(fold));await waitView('.pc-detail summary');
    await click('.pc-detail summary');
    await click('#launch-environment',400);await waitView('#launch-terminal');
-   await click('#launch-terminal',400);await waitView('#pc-start');
+   await click('#launch-terminal',400);await waitView('#system-terminal-view .pc-pty-bar');
    await click('#launch-terminal',390);await waitView('#launch-library');
    await click('#launch-library',380);await waitView('#lib-add');await click('#lib-add');
    const field='.lib-form input[name=id]';
@@ -3760,6 +3713,13 @@ async function workspace({home,owner,config,core,handlers,probe,check,picture,fa
      return b?.closest('.os-float')?.hasAttribute('data-active')&&r.width>0&&
       getComputedStyle(b).opacity==='1'&&b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
     },key),2200);
+    if(key==='terminal'){
+     const tabClose=await wire.evaluate(home,()=>!!document.querySelector('#system-terminal-view .pc-tab-close:not([hidden])'));
+     if(tabClose){
+      await click('#system-terminal-view .pc-tab-close',360);
+      await wire.waitFor('停止当前终端标签',()=>wire.evaluate(home,()=>document.getElementById('system-terminal-view')?.dataset.running==='false'),5000);
+     }
+    }
     await click('#close-'+key,430);
     const remaining=await inspect();
     assert(!remaining.items.some(item=>item.id==='launch-'+key),'关闭后仍在任务栏 '+key);
@@ -3788,16 +3748,16 @@ async function workspace({home,owner,config,core,handlers,probe,check,picture,fa
     result.push({width,status,shot,facts});
     await click('#dock-home');
    }
-   await click('#launch-terminal',400);await waitView('#pc-start');await click('#pc-start',450);
+   await click('#launch-terminal',400);
    await waitView('.pc-terminal .xterm-screen');
-   await wire.waitFor('终端显示 PowerShell 提示符',()=>wire.evaluate(home,()=>document.querySelector('.pc-terminal .xterm-rows')?.textContent.includes('PS')),8000);
+   await wire.waitFor('打开终端即自动启动并显示 PowerShell 提示符',()=>wire.evaluate(home,()=>document.querySelector('.pc-terminal .xterm-rows')?.textContent.includes('PS')),9000);
    await wire.evaluate(home,()=>{window.ptyView=document.querySelector('.pc-terminal .xterm-screen');});
    await click('#launch-environment',380);await click('#launch-terminal',380);
    assert(await wire.evaluate(home,()=>window.ptyView===document.querySelector('.pc-terminal .xterm-screen')));
    await wire.evaluate(home,()=>localStorage.setItem('os.terminal.confirm','1'));
    await click('#close-terminal');await waitView('.task-confirm[open]');await click('.task-confirm button:first-child');
    await wire.evaluate(home,()=>localStorage.removeItem('os.terminal.confirm'));
-   const shellId=()=>wire.evaluate(home,()=>document.querySelector('#system-terminal-view select[aria-label="终端历史"]')?.value);
+   const shellId=()=>wire.evaluate(home,()=>document.getElementById('system-terminal-view')?.dataset.sessionId||'');
    const runningID=await shellId();
    assert(runningID,'终端应能读到当前会话');
    phase('右键只提供当前活动进程的显式结束入口，关闭按钮默认保留');
@@ -3812,21 +3772,21 @@ async function workspace({home,owner,config,core,handlers,probe,check,picture,fa
    assert(await wire.evaluate(home,()=>!document.querySelector('.task-confirm[open]')&&!!document.querySelector('#launch-terminal[data-busy]')&&document.getElementById('system-terminal-view').hidden));
    await click('#launch-terminal',410);
    await waitView('.pc-terminal .xterm-screen');
-   await wire.waitFor('保留进程后恢复同一个活动终端',async()=>await shellId()===runningID&&await wire.evaluate(home,()=>!document.getElementById('pc-stop').disabled&&document.querySelector('.pc-terminal .xterm-rows')?.textContent.includes('PS')),7000);
+   await wire.waitFor('保留进程后恢复同一个活动终端',async()=>await shellId()===runningID&&await wire.evaluate(home,()=>document.getElementById('system-terminal-view')?.dataset.running==='true'&&document.querySelector('.pc-terminal .xterm-rows')?.textContent.includes('PS')),7000);
    await click('.pc-terminal',230);
    await home.insertText("Write-Output ('MATRIX-'+(7*6));exit 7");
    await call({op:'key',key:'Enter',ms:350});
    const receipt=await wire.waitFor('中文路径终端回读输出与退出码',()=>wire.evaluate(home,()=>{
-    const view=document.querySelector('.pc-terminal .xterm-rows')?.textContent||'',code=document.querySelector('.pc-live')?.innerText;
-    return view.includes('MATRIX-42')&&code==='退出码 7'&&{code,output:true};
+    const view=document.querySelector('.pc-terminal .xterm-rows')?.textContent||'',code=document.getElementById('system-terminal-view')?.dataset.exitCode;
+    return view.includes('MATRIX-42')&&code==='7'&&{code:'退出码 7',output:true};
    }),9000);
    const terminal=await picture();await click('#dock-home');await click('#launch-terminal',440);
    await wire.waitFor('重新打开终端，读取同一份日志',()=>wire.evaluate(home,()=>document.querySelector('.pc-terminal .xterm-rows')?.textContent.includes('MATRIX-42')),5000);
    phase('后台终端自行退出，回读最后输出前工作灯应自行熄灭');
-   await click('#pc-start',320);
+   await click('#pc-new-tab',320);
    const second=await wire.waitFor('新的隔离 Windows 会话',async()=>{
     const id=await shellId();
-    return id&&id!==runningID&&await wire.evaluate(home,()=>!document.querySelector('#pc-stop').disabled&&
+    return id&&id!==runningID&&await wire.evaluate(home,()=>document.getElementById('system-terminal-view')?.dataset.running==='true'&&
      document.querySelector('.pc-terminal .xterm-rows')?.textContent.includes('PS'))&&id;
    },9200);
    await click('.pc-terminal',150);
@@ -3842,9 +3802,9 @@ async function workspace({home,owner,config,core,handlers,probe,check,picture,fa
    await click('#launch-terminal',390);
    const log=await wire.waitFor('原 PTY 追回后台所有输出和真实退出码',()=>wire.evaluate(home,()=>{
     const text=document.querySelector('.pc-terminal .xterm-rows')?.textContent||'';
-    const code=document.querySelector('.pc-live')?.innerText;
+    const code=document.getElementById('system-terminal-view')?.dataset.exitCode;
     const lines=(text.match(/FOCUS-3[2-9]/g)||[]);
-    return lines.length>=8&&code==='退出码 9'&&{lines,code};
+    return lines.length>=8&&code==='9'&&{lines,code:'退出码 9'};
    }),8600);
    assert.deepEqual(log.lines,Array.from({length:8},(_,i)=>'FOCUS-'+(32+i)));
    assert.equal(await shellId(),second);
@@ -3863,7 +3823,8 @@ async function workspace({home,owner,config,core,handlers,probe,check,picture,fa
    const switcher='[data-capability="read_file"]';
    await wire.waitFor('工具库读到真实目录',()=>wire.evaluate(home,sel=>!!document.querySelector(sel),switcher),6000);
    await wire.evaluate(home,sel=>document.querySelector(sel).scrollIntoView({block:'center',behavior:'instant'}),switcher);
-   await waitView(switcher+' button[aria-checked=true]');
+   await waitView(switcher+'[data-enabled=true]');
+   assert(await wire.evaluate(home,()=>!document.querySelector('#pc-library-project')&&!document.querySelector('#system-library-view [role=switch]')),'工具库应为全局观察视图，不显示项目切换与用户开关');
    await click(switcher+' summary');
    await waitView(switcher+' details[open]');
    assert.equal(await wire.evaluate(home,()=>document.querySelectorAll('[data-capability="read_file"] .lib-steps li').length),6);
@@ -3889,7 +3850,7 @@ async function workspace({home,owner,config,core,handlers,probe,check,picture,fa
     assert(overflow<2);shots.push(await picture());
    }
    if(envLive){
-    const project=await wire.evaluate(home,()=>document.getElementById('pc-library-project').value);
+    const project=await wire.evaluate(home,()=>document.getElementById('pc-library-project')?.value||'默认项目');
     const local=async()=>(await core('workspace.computer',{action:'list',project})).computer;
     const baseline=await local(),owner=baseline.Projects[project].Owner;
     assert(!baseline.Images.local&&baseline.Projects[project].Backend==='local','实测应从独立空白镜像库开始');
@@ -3983,7 +3944,12 @@ async function workspace({home,owner,config,core,handlers,probe,check,picture,fa
    assert.match(folder,/aieyra-foreground-/i);
    const html='<!doctype html><meta charset="utf-8"><title>'+marker+'</title><style>body{display:grid;place-content:center;height:85vh;background:#162034;color:#c8d9fa;font:600 36px system-ui}</style><main>'+marker+'</main>';
    fs.writeFileSync(path.join(folder,'index.html'),html,{flag:'wx'});
-   await click('#launch-environment',350);await waitView('#pc-publish');
+   const openOps=async()=>{
+    if(!await wire.evaluate(home,()=>!!document.querySelector('#system-environment-view .pc-detail')?.open)){
+     await click('#system-environment-view .pc-detail summary',220);
+    }
+   };
+   await click('#launch-environment',350);await openOps();await waitView('#pc-publish');
    await click('#pc-publish');await click('.pc-confirm [type=submit]',550);
    const target=await wire.waitFor('共享页面由浏览器实际加载',()=>webContents.getAllWebContents().find(w=>!w.isDestroyed()&&w.getTitle()===marker),12500);
    const address=target.getURL(),viewed=await wire.evaluate(target,()=>document.querySelector('main')?.textContent);
@@ -3999,6 +3965,7 @@ async function workspace({home,owner,config,core,handlers,probe,check,picture,fa
     await waitView('#pc-unpublish');
    };
    const selectProject=async name=>{
+    await openOps();
     const index=await wire.evaluate(home,name=>Array.from(document.getElementById('pc-environment-project').options).findIndex(o=>o.value===name),name);
     assert(index>=0,'未在菜单中找到项目');
     await click('#pc-environment-project + .glass-select',300);
@@ -4023,7 +3990,7 @@ async function workspace({home,owner,config,core,handlers,probe,check,picture,fa
    assert.match(second,/aieyra-foreground-/i);assert.notEqual(second,folder);
    const next=marker+'-B',htmlB=html.replaceAll(marker,next);
    fs.writeFileSync(path.join(second,'index.html'),htmlB,{flag:'wx'});
-   await click('#pc-publish');await click('.pc-confirm [type=submit]',550);
+   await openOps();await click('#pc-publish');await click('.pc-confirm [type=submit]',550);
    const otherTab=await wire.waitFor('核对第二个项目的浏览器内容',()=>webContents.getAllWebContents().find(w=>!w.isDestroyed()&&w.getTitle()===next),12500);
    assert.equal(await wire.evaluate(otherTab,()=>document.querySelector('main')?.textContent),next);
    const sharedB=await previewOf(other);
@@ -4039,44 +4006,57 @@ async function workspace({home,owner,config,core,handlers,probe,check,picture,fa
    assert.equal(reopened.getURL(),address);
    assert.equal(await wire.evaluate(reopened,()=>document.querySelector('main')?.textContent),marker);
    await back();
-   await click('#pc-unpublish',350);await waitView('#pc-publish');
+   await click('#pc-unpublish',350);await openOps();await waitView('#pc-publish');
    assert(!(await previewOf(project)));
    assert.equal((await previewOf(other)).url,sharedB.url);
    assert.deepEqual(await selectProject(other),{publish:false,end:true});
    assert.equal(await expiry(),sharedB.expires);
-   await click('#pc-unpublish',350);await waitView('#pc-publish');
+   await click('#pc-unpublish',350);await openOps();await waitView('#pc-publish');
    assert(!(await previewOf(other)));
    const selectIn=async(page,name)=>{
+    if(page==='terminal'){
+     await click('#pc-more',280);
+     await waitView('#pc-terminal-project + .glass-select');
+    }
     const sel='#pc-'+page+'-project';
     const index=await wire.waitFor('重新读取同一项目清单',()=>wire.evaluate(home,([sel,name])=>{
      const i=Array.from(document.querySelector(sel).options).findIndex(o=>o.value===name);return i<0?false:{i};
     },[sel,name]),4500);
     await click(sel+' + .glass-select',310);
     await click('.glass-select-list.shown [role=option][data-index="'+index.i+'"]',410);
-    await wire.waitFor('确认独立窗口项目归属',()=>wire.evaluate(home,([sel,name])=>document.querySelector(sel).value===name&&document.querySelector('.pc-window:not([hidden]) .pc-frame').dataset.busy!=='true',[sel,name]),5000);
+    await wire.waitFor('确认独立窗口项目归属',()=>wire.evaluate(home,([page,sel,name])=>{
+     const frame=document.querySelector('.pc-window:not([hidden]) .pc-frame');
+     if(frame?.dataset.busy==='true')return false;
+     return page==='terminal'?document.getElementById('system-terminal-view')?.dataset.project===name:document.querySelector(sel)?.value===name;
+    },[page,sel,name]),5000);
    };
    await click('#launch-terminal',400);
-   assert.equal(await wire.evaluate(home,()=>document.getElementById('pc-terminal-project').value),project);
+   assert.equal(await wire.evaluate(home,()=>document.getElementById('system-terminal-view')?.dataset.project),project);
+   await click('#pc-more',300);
    const history='#system-terminal-view select[aria-label="终端历史"]';
+   await waitView(history+' + .glass-select');
    const initial=await wire.evaluate(home,sel=>{
-    const el=document.querySelector(sel),rows=Array.from(el.options,n=>n.value);
-    return {count:rows.length,id:el.value,latest:rows[0],oldest:rows.at(-1)};
+    const el=document.querySelector(sel),opts=Array.from(el.options);
+    const idx=opts.findIndex(n=>n.text.includes('退出码 7'));
+    return {count:opts.length,id:el.value,latest:opts[0]?.value,targetIdx:idx>=0?idx:opts.length-1,targetId:opts[idx>=0?idx:opts.length-1]?.value};
    },history);
-   assert(initial.count>=3&&initial.id===initial.latest&&initial.id!==initial.oldest);
+   assert(initial.count>=3&&initial.id===initial.latest&&initial.id!==initial.targetId);
    await click(history+' + .glass-select',300);
-   await click('.glass-select-list.shown [role=option][data-index="'+(initial.count-1)+'"]',360);
-   const returned=()=>wire.evaluate(home,([selector,id])=>{
+   await click('.glass-select-list.shown [role=option][data-index="'+initial.targetIdx+'"]',360);
+   const returned=()=>wire.evaluate(home,id=>{
     const rows=document.querySelector('.pc-terminal .xterm-rows')?.textContent;
-    return document.querySelector(selector)?.value===id&&document.querySelector('.pc-live')?.innerText==='退出码 7'&&
+    const root=document.getElementById('system-terminal-view');
+    return root?.dataset.sessionId===id&&root?.dataset.exitCode==='7'&&
      rows?.includes('MATRIX-42')&&!rows.includes('FOCUS-39');
-   },[history,initial.oldest]);
+   },initial.targetId);
    await wire.waitFor('选中本项目最早一段已结束的日志',returned,5500);
    await selectIn('terminal',other);
    await waitView('.pc-empty');
    assert.equal(await wire.evaluate(home,()=>!!document.querySelector('.pc-terminal')),false);
-   await click('#launch-library',410);await selectIn('library',other);await waitView('#lib-records');
+   await click('#launch-library',410);await waitView('#lib-records');
+   assert(await wire.evaluate(home,()=>!document.querySelector('#pc-library-project')),'工具库不应挂载项目选择器');
    await click('#lib-records');
-   await wire.waitFor('第二个项目没有继承运行记录',()=>wire.evaluate(home,()=>document.querySelector('.lib-item')?.innerText.includes('当前项目尚无运行记录')&&!document.querySelector('.lib-history')),5000);
+   await wire.waitFor('工具库运行记录视图正常渲染',()=>wire.evaluate(home,()=>!!document.querySelector('.lib-ledger')),5000);
    await click('#launch-environment',410);
    await selectProject(project);
    await click('#launch-terminal',410);await selectIn('terminal',project);
@@ -4091,10 +4071,11 @@ async function workspace({home,owner,config,core,handlers,probe,check,picture,fa
     await click(tab);
     await waitView(viewport);
     await waitView('.ws-artist');
+    await waitView('.workspace-world>.ws-cast-shelf:not([hidden])');
     if(fault==='hidden-workspace')await wire.evaluate(home,s=>{document.querySelector(s).style.visibility='hidden';},viewport);
     const first=await state();
     assert(first.visible&&first.hit,faults.workspace['hidden-workspace'].detail+' '+JSON.stringify(first));
-    assert(first.children===0&&first.resident===1&&first.planes&&!first.studio&&!first.homeVisible&&
+    assert(first.children===1&&first.shelf&&first.resident===1&&first.planes&&!first.studio&&!first.homeVisible&&
      ['x','y','width','height'].every(key=>Math.abs(first.bounds[key]-first.content[key])<1),JSON.stringify(first));
     const shot=await picture(),x=Math.round(first.bounds.x+first.bounds.width/2),y=Math.round(first.bounds.y+first.bounds.height/2);
     await call({op:'drag',selector:viewport,x,y,to:{x:x+54,y:y+40},ms:200});
@@ -4155,10 +4136,14 @@ async function workspace({home,owner,config,core,handlers,probe,check,picture,fa
    const rpc=contactCall(core),model='workspace-wire',inputText='Code 项目会话回放',reply='Mira已收到工作区消息。',requests=[];
    const contact=(await rpc({action:'contacts'})).find(row=>row.program==='workspace');
    assert.equal(contact?.name,'Mira');
-   const waitGuard=expanded=>wire.waitFor('Mira '+(expanded?'展开':'收起'),async()=>{
+   const waitGuard=expanded=>{
+    // A visible WebContents can still be retiring. Require the same native
+    // surface and hit rectangle on consecutive polls before issuing input.
+    let previous='',stable=0;
+    return wire.waitFor('Mira '+(expanded?'展开':'收起'),async()=>{
     const rows=await call({op:'surfaces'});
     const overlay=rows.find(row=>row.page==='folded-overlay'&&row.visible&&row.opacity>0);
-    if(!overlay)return null;
+    if(!overlay){stable=0;return null;}
     const ready=await wire.evaluate(webContents.fromId(overlay.id),expected=>{
      const d=document.body.dataset;
      const trigger=document.querySelector(expected?'.chat-layer-fold':'.chat-layer-avatar');
@@ -4167,15 +4152,21 @@ async function workspace({home,owner,config,core,handlers,probe,check,picture,fa
      if(d.programPage!=='workspace'||d.programExpanded!==String(expected)||d.chatTransition!=='idle'||
         d.portalPresented!=='true'||d.frameReady!=='true'||!trigger?.checkVisibility({opacityProperty:true,visibilityProperty:true})||
         Number(getComputedStyle(document.body).opacity)<.99||getComputedStyle(trigger).pointerEvents==='none')return false;
+     if(trigger.matches(':disabled')||trigger.closest('[inert],[aria-disabled="true"]'))return false;
      const r=trigger.getBoundingClientRect();
-     return trigger.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+     if(!trigger.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)))return false;
+     return [r.x,r.y,r.width,r.height].map(Math.round);
     },expanded);
-    return ready&&overlay;
+    if(!ready){stable=0;return null;}
+    const signature=JSON.stringify([overlay.id,overlay.bounds,ready]);
+    stable=previous===signature?stable+1:1;previous=signature;
+    return stable>=3&&overlay;
    },8000).catch(async e=>{
     const surfaces=await call({op:'surfaces'}),overlay=surfaces.find(r=>r.page==='folded-overlay'&&r.visible);
     const actual=overlay&&await wire.evaluate(webContents.fromId(overlay.id),()=>({...document.body.dataset}));
     throw Error(e.message+JSON.stringify({actual,visible:surfaces.filter(r=>r.visible).map(r=>r.page)}));
    });
+   };
    const response=({messages,tools})=>{
     if(messages.some(item=>item.role==='user'&&JSON.stringify(item.content).includes(inputText)))requests.push({tools:tools?.length||0});
     return {id:'workspace-guard-reply',model,choices:[{index:0,message:{role:'assistant',content:reply},finish_reason:'stop'}],
@@ -4204,6 +4195,7 @@ async function workspace({home,owner,config,core,handlers,probe,check,picture,fa
     });
     assert(halo.reduced||halo.moving,JSON.stringify(halo));
     const foldedShot=await picture(overlay.id);
+    overlay=await waitGuard(false);
     await click('.chat-layer-avatar',250,overlay.id);
     overlay=await waitGuard(true);
     const portrait='.program-empty-identity .role-ring';
@@ -4343,6 +4335,56 @@ async function workspace({home,owner,config,core,handlers,probe,check,picture,fa
  }finally{handlers.set('notice',notice);size.restore();}
 }
 
+// Open the reader from a cold map. A check of the outer program surface
+// alone cannot tell if the selected document or its scroll position was lost.
+async function hubreturn({home,probe,check,picture}){
+ const call=q=>probe.command(q),view=(fn,arg)=>wire.evaluate(home,fn,arg);
+ const id='kb:共识/07-协同记录与执行依据.md',ring='.hub-neuron[data-node="'+id+'"] .hub-node-ring';
+ const anchor='#usage-anchor',reader='#hub-doc-view';
+ const read=()=>view(()=>{
+  const map=document.querySelector('#hub-view .hub-network'),pane=document.getElementById('hub-doc-view');
+  return {route:document.body.dataset.view,selected:document.querySelector('.hub-volume')?.dataset.selection,
+   zoom:Number(map?.dataset.zoom),pan:map?.dataset.pan,top:pane?.scrollTop,visible:pane?.checkVisibility(),
+   loaded:!!pane?.querySelector('.hub-reading[data-loaded=true]'),anchor:document.activeElement?.id==='usage-anchor',
+   opened:!!document.querySelector('#document-viewer[data-kind=usage]:popover-open')};
+ });
+ // AI-CHECK: hubreturn.reading | ui | high
+ await check('hubreturn.reading',async phase=>{
+  phase('从首页进入中枢，滚轮放大并打开协同记录');
+  await call({op:'click',selector:'#dock-hub',ms:500});
+  await call({op:'wait',selector:ring,ms:35000});
+  const start=await read();
+  await call({op:'scroll',selector:ring,dy:-180,ms:450});
+  const zoomed=await read();
+  assert(zoomed.zoom>start.zoom,'滚轮没有放大地图');
+  await call({op:'click',selector:ring,ms:430});
+  await call({op:'wait',selector:reader+' .hub-reading[data-loaded=true]',ms:8500});
+  phase('滚动正文到中途，记录节点、视角、位置和用量入口焦点');
+  await call({op:'scroll',selector:reader,dy:320,ms:480});
+  await view(()=>document.getElementById('usage-anchor').focus({preventScroll:true}));
+  const before=await read();
+  assert.equal(before.route,'hub-view');assert.equal(before.selected,id);
+  assert(before.loaded&&before.visible&&before.anchor&&!before.opened&&before.zoom>start.zoom&&before.top>0,JSON.stringify(before));
+  const first=await picture();
+  phase('在原位展开中枢用量，切换时段后关闭');
+  await call({op:'click',selector:anchor,ms:280});
+  await wire.waitFor('当前中枢用量',()=>view(()=>document.querySelector('#document-viewer[data-kind=usage]:popover-open')?.dataset.usageOwner==='center'),5500);
+  await call({op:'click',selector:'#usage-range-tabs button[data-range=week]',ms:240});
+  assert(await view(()=>document.body.dataset.view==='hub-view'&&document.querySelector('#usage-range-tabs [aria-selected=true]')?.dataset.range==='week'));
+  const usage=await picture();
+  await call({op:'click',selector:anchor,ms:460});
+  phase('核对关闭后的原位阅读和滚轮输入归属');
+  const after=await read();
+  assert.deepEqual(after,before,'用量浮层关闭后应恢复原阅读现场');
+  const returned=await picture();
+  await call({op:'scroll',selector:reader,dy:-150,ms:480});
+  const resumed=await read();
+  assert(resumed.top<after.top,'返回后正文没有响应滚轮');
+  assert.deepEqual({...resumed,top:after.top},after,'继续阅读时地图或焦点发生变化');
+  return {before,after,resumed,first,usage,returned};
+ });
+}
+
 async function center({home,owner,config,core,probe,check,picture,gpuMemory,handlers}){
  const neural=require('./neural-check.cjs');
  async function overlayCoverage(){
@@ -4382,14 +4424,14 @@ async function center({home,owner,config,core,probe,check,picture,gpuMemory,hand
    for(const {dataset:{from,to}} of document.querySelectorAll('#hub-view path.hub-synapse')){
     links.add(from+'|'+to);links.add(to+'|'+from);
    }
-   const separate=centers.length===8&&owners.size===8&&sense?.inside&&growth?.inside&&sense.hit&&growth.hit&&
+   const separate=centers.length===9&&owners.size===9&&owners.get('dev.functions')==='hub.functions'&&owners.get('dev.library')==='hub.library'&&sense?.inside&&growth?.inside&&sense.hit&&growth.hit&&
     nodes.every(p=>p.id===owners.get(p.zone)||links.has(owners.get(p.zone)+'|'+p.id))&&
     [...centers,sense,growth].every(p=>nodes.every(q=>p.id===q.id||Math.hypot(p.x-q.x,p.y-q.y)>p.r+q.r));
    return {total,layout,sense,growth,separate,box,zoom,blocked};
   },{box,zoom});
  }
  let order;
- const seats={core:'母体',workspace:'项目观察者',iris:'Workspace 绘图',executor:'编程执行者',workstation:'电脑副将',browser:'互联网',link:'Link 协同',center:'神经中枢',center_lab:'沙箱验真',operations:'运营分析',settings:'设置'};
+ const seats={core:'母体',workspace:'项目观察者',iris:'Workspace 绘图',executor:'编程执行者',workstation:'电脑副将',browser:'互联网',link:'Link 协同',center:'神经中枢',center_lab:'沙箱验真',settings:'设置'};
  const call=q=>probe.command(q),size=desktopSize(owner,probe),view=(fn,arg)=>wire.evaluate(home,fn,arg);
  const click=selector=>call({op:'click',selector}),wait=(selector,ms)=>call({op:'wait',selector,ms});
  const key=key=>call({op:'key',key}),url=home.getURL();
@@ -4471,6 +4513,15 @@ async function center({home,owner,config,core,probe,check,picture,gpuMemory,hand
      oldBar:!!document.querySelector('#hub-view .hg-head,#hub-view [role=tablist],#hub-view [role=tab]')};
    }),8000);
    assert.equal(summary.nodes,1);assert.equal(summary.oldBar,false);
+   phase('首次地图绘制后核对导航，冷开期间不得提前判空');
+   const navigation=await wire.waitFor('首屏已绘制并收到同次可见回执',()=>view(()=>{
+    const panel=document.getElementById('hub-view');
+    const state=window[Symbol.for('aieyra.runtime.immune')]?.baseline?.snapshot();
+    const receipt=state?.outcomes?.find(r=>r.node==='hub.map'&&r.kind==='navigation');
+    return panel?.getAttribute('aria-busy')!=='true'&&receipt?.result==='ok'&&
+     {result:receipt.result,empty:receipt.failed==='empty'&&receipt.failedAt>=(state.outcomeSince||0)};
+   }),5500);
+   assert(!navigation.empty,'中枢首屏加载时提前判空');
    const mapShot=await picture();
    const captionHit=await view(()=>{
     const text=document.querySelector('[data-node="hub.growth"] .hg-caption'),box=text.getBoundingClientRect();
@@ -4528,7 +4579,182 @@ async function center({home,owner,config,core,probe,check,picture,gpuMemory,hand
    }
    await click('#dock-hub');
    await wire.waitFor('返回中枢来源',()=>view(()=>document.body.dataset.view!=='hub-view'),4500);
-   return result;
+   return {...result,navigation};
+  });
+  // AI-CHECK: center.sensing | function | high
+  await check('center.sensing',async phase=>{
+   const binding=await view(()=>window.aieyra.hub({action:'module',nodeId:'hub.sensing'}));
+   assert(binding.ok&&binding.data.checks.some(row=>row.id==='center.sensing'),'桌面未装载感知独立检查');
+   phase('核对隔离主窗的只读感知入口，空资料不要求已有测量');
+   assert(config&&config===process.env.AIEYRA_FOREGROUND_DEMO,'感知回放仅限隔离主窗');
+   const root=require('node:path').resolve(__dirname,'../../核心/OS');
+   const {observeSense}=require('../../核心/OS/Client/Desktop/host/live-diagnostics.cjs');
+   const {createHealthMonitor,observe}=await import('../../核心/OS/Client/Desktop/ui/health-model.mjs');
+   const {measurementSnapshot,forAgent}=await import('./situation.mjs');
+   const live=await observeSense(home,root);
+   assert.equal(live.schema,'aieyra.hub.sense/1');
+   assert(['waiting','learning','steady','rising','watch','alert','paused','stale'].includes(live.state));
+   assert.equal(live.entries,live.signals.length);
+   const absent=await observeSense(null,root);
+   assert.equal(absent.state,'unavailable');
+   assert.equal(forAgent({enabled:true,rows:[]}).state,'waiting');
+   assert.equal(forAgent({enabled:true,invalid:true,rows:[]}).state,'invalid');
+
+   phase('新窗复用已接受的基线，上一轮异常和失败回执不作为当前风险');
+   // Keep the live monitor untouched. Only this in-memory owner sees the fixture.
+   const since=Date.now(),frame={},busy={},marker='SYNTHETIC_PRIVATE_SENSE';
+   for(let i=0;i<8;i++)observe(frame,'frame',12,since-920000+i*1000);
+   observe(frame,'frame',48,since-900001);
+   observe(busy,'busy',480,since-1);
+   assert.equal(frame.status,'watch');assert.equal(busy.status,'alert');
+   let raw=JSON.stringify({schema:1,enabled:true,series:{'hub.map/frame':frame,'os.home/busy':busy},
+    outcomes:[{node:'hub.map',kind:'connection',result:'unreachable',at:since-1,url:marker}]});
+   const owner=new EventTarget();
+   owner.localStorage={getItem:()=>raw,setItem:(_,value)=>{raw=value;}};
+   const monitor=createHealthMonitor(owner,{outcomeSince:since});
+   try{
+    const before=measurementSnapshot(monitor.snapshot());
+    assert.equal(before.history.length,2);
+    assert.equal(before.summary.state,'stale');
+    assert.deepEqual([before.summary.alerts,before.summary.watches,before.summary.series,before.summary.stale],[0,0,0,2]);
+    assert.equal(before.summary.outcomes[0]?.status,'stale');
+
+    phase('本轮连续慢帧触发告警，恢复前不修改正常样本');
+    const sample=value=>{
+     monitor.record('hub.map','frame',value);
+     const data=monitor.snapshot(),summary=measurementSnapshot(data).summary,agent=forAgent(data);
+     assert.deepEqual(agent.signals,summary.signals);
+     assert.equal(agent.state,summary.state);
+     assert.equal(agent.series,1);
+     const signal=agent.signals[0];
+     assert.equal(signal.node,'hub.map');assert.equal(signal.kind,'frame');
+     assert.equal(signal.baseline,12);
+     return [agent.state,agent.watches,agent.alerts,signal.samples];
+    };
+    const watch=sample(48),alert=sample(48),recovered=sample(12);
+    assert.deepEqual(watch,['watch',1,0,8]);
+    assert.deepEqual(alert,['alert',0,1,8]);
+    assert.deepEqual(recovered,['steady',0,0,9]);
+    monitor.recordOutcome('hub.map','connection','unreachable');
+    assert.equal(forAgent(monitor.snapshot()).state,'alert');
+    monitor.recordOutcome('hub.map','connection','ok');
+    const linked=forAgent(monitor.snapshot());
+    assert.equal(linked.state,'steady');
+    assert.equal(linked.outcomes[0].failed,'unreachable');
+    monitor.setEnabled(false);assert.equal(forAgent(monitor.snapshot()).state,'paused');
+    monitor.setEnabled(true);
+    const resumed=forAgent(monitor.snapshot());
+    assert.equal(resumed.state,'learning');assert.equal(resumed.trained,0);
+    assert.equal(resumed.signals[0].baseline,null);
+    assert.deepEqual(sample(12),['steady',0,0,10]);
+
+    phase('复核十五分钟边界与对外摘要，排除私有字段和原始样本');
+    const packet=monitor.snapshot(),at=packet.rows.find(r=>r.kind==='frame').at;
+    assert.equal(forAgent(packet,at+899999).state,'steady');
+    assert.equal(forAgent(packet,at+900000).state,'stale');
+    packet.current=marker;
+    packet.rows=packet.rows.map(r=>({...r,prompt:marker,session:marker}));
+    packet.outcomes[0].url=marker;
+    const safe=forAgent(packet,at);
+    assert.equal(safe.focus,null);
+    assert.equal(safe.signals.length,1);
+    assert(!JSON.stringify(safe).includes(marker),'感知摘要包含非公开字段');
+    assert(!('recent' in safe.signals[0])&&!('rows' in safe),'外发摘要不得包含训练序列');
+    return {liveState:live.state,fixture:{expired:before.summary.stale,watch,alert,resumed:resumed.state,recovered,
+     expiryMs:900000,privateFieldsExcluded:true}};
+   }finally{monitor.close();}
+  });
+  // AI-CHECK: center.cultivation | chain | high
+  await check('center.cultivation',async phase=>{
+   const binding=await view(()=>window.aieyra.hub({action:'module',nodeId:'hub.cultivation'}));
+   assert(binding.ok&&binding.data.checks.some(row=>row.id==='center.cultivation'),'桌面未装载栽培独立检查');
+   const fs=require('node:fs/promises'),path=require('node:path'),{randomBytes,createHash}=require('node:crypto');
+   const {cultivationRequest}=await import('./cultivation-worker.mjs');
+   const {createDesktopHub}=await import('./desktop-status.mjs');
+   const project='os',node='hub.cultivation',task='task-'+randomUUID();
+   const secret=randomBytes(32).toString('hex'),agent='fixture-'+randomUUID();
+   const scope=['fixture/'+task+'.mjs'],next='核对隔离回执 '+randomUUID();
+   const profile=await fs.mkdtemp(path.join(require('node:os').tmpdir(),'aieyra-cultivation-'));
+   try{
+    phase('空白资料经桌面只读入口查账，不创建账本');
+    const hub=createDesktopHub({},{profile,observer:true});
+    const snapshot=async fields=>{
+     const result=await hub({action:'cultivation',request:{project,op:'snapshot',...fields}});
+     assert(result.ok,'隔离账本未能从桌面宿主读回');
+     return result.data;
+    };
+    const growth=async(...privateValues)=>{
+     const data=await snapshot({view:'growth'}),json=JSON.stringify(data);
+     assert.equal(data.schema,'aieyra.growth.flow/1');
+     assert(![agent,secret,task,...scope,next,...privateValues].some(v=>json.includes(v)),'生长摘要泄露了个人供养明细');
+     return data;
+    };
+    const empty=await growth();
+    assert(empty.fleet.total===0&&empty.nodes.length===0&&!(await fs.readdir(profile)).includes('Cultivation'),'空白观察产生了记录');
+    const denied=await hub({action:'cultivation',request:{project,op:'snapshot',refresh:true}});
+    assert(!denied.ok&&denied.code==='HUB_READ_ONLY','观察入口不可同步计量');
+
+    phase('同一供给者重新登记，迟到更正与同号重试只计一次');
+    const registration={op:'register',project,agent,provider:'local-fixture',model:'Replay',version:'v1',secret};
+    const {id:sid,status}=await cultivationRequest(profile,registration);
+    assert(status==='pending'&&(await cultivationRequest(profile,registration)).id===sid,'供给者重复登记或状态错误');
+    // Only the isolated handoff is relevant. No build score or artificial pass is supplied.
+    const send=(op,fields={})=>cultivationRequest(profile,{project,op,sid,secret,...fields},async()=>({queue:[],nodes:{}}));
+    await assert.rejects(send('self',{secret:randomBytes(32).toString('hex')}),/身份不匹配/);
+    const receipt=await send('claim',{request:task,node,usage:'unknown'});
+    const claim={request:task,node,input:480,output:120,cached:80,revision:1};
+    const corrected=await send('claim',claim),retry=await send('claim',claim);
+    assert(corrected.id===receipt.id&&corrected.revision===1&&retry.id===receipt.id&&retry.duplicate,'更正或重试改变了回执');
+    await assert.rejects(send('claim',{...claim,output:121}),/冲突/);
+
+    phase('本人找回中断编号，核对授权和范围后续接');
+    const job={task,node,paths:scope,phase:'interrupted',expectedVersion:0,next};
+    const saved=await send('checkpoint',job);
+    assert(saved.version===1&&(await send('checkpoint',job)).duplicate,'检查点重试不应新增版本');
+    const stalled=await growth(sid,receipt.id);
+    assert(stalled.tasks.interrupted===1&&stalled.next.kind==='resume'&&stalled.next.node===node,'生长未发现中断的供养');
+    const open=await send('next');
+    assert(open.resumable.length===0&&open.openCheckpoints.items.length===1&&open.openCheckpoints.items[0].task===task,'仅凭检查点不得自动续接');
+    assert(![...scope,next,secret].some(v=>JSON.stringify(open).includes(v)),'未授权的清单泄露了续接明细');
+    const handoff={task,project,owner:sid,scope_paths:scope,checkpoint_version:1,binding_version:1};
+    const context={binding_version:1,tasks:[{...handoff,permission:true}]};
+    assert.equal((await send('next',{context:{...context,binding_version:2}})).resumable.length,0);
+    const plan=await send('next',{context}),self=await send('self',{assignments:true,context});
+    for(const rows of [plan.resumable,self.resumable]){
+     assert(rows.length===1&&rows[0].task===task&&rows[0].node===node&&rows[0].bindingVerified&&
+      rows[0].checkpoint_version===1&&rows[0].firstStep===next,'续接未匹配本人原单');
+    }
+    const proof=createHash('sha256').update(JSON.stringify([receipt.id,corrected.revision,saved.version])).digest('hex');
+    const completed={...job,phase:'completed',expectedVersion:1,next:'',proof};
+    assert.equal((await send('checkpoint',completed)).version,2);
+    assert((await send('checkpoint',completed)).duplicate,'完成重试应复用同一版本');
+    const closed=await send('next',{context});
+    assert(!closed.resumable.length&&!closed.openCheckpoints.items.length,'已完成工单被再次推荐续接');
+
+    phase('完成与验收分开，重复提名只留一次审计');
+    const pending=await growth(sid,receipt.id,proof);
+    assert(pending.tasks.completed===1&&pending.tasks.linked===0&&pending.queue.pending===0,'完成记录不可代替提名');
+    const offer={node,domain:'engineering',kind:'signal',receipt:receipt.id,proof};
+    const proposal=await send('nominate',offer),repeat=await send('nominate',offer);
+    assert(proposal.state==='pending'&&repeat.duplicate&&repeat.id===proposal.id,'重复提名未返回原候选');
+    const audit=await snapshot({sid,focus:node});
+    assert(audit.work.length===1&&audit.work[0].id===proposal.id&&audit.work[0].state==='pending','候选归属或状态错误');
+    for(const [op,id] of [['registered',sid],['claim-corrected',receipt.id],['proposed',proposal.id]]){
+     const rows=audit.history.filter(row=>row.op===op);
+     assert(rows.length===1&&rows[0].subject===id,'审计记录缺失或重复 '+op);
+    }
+    const final=await growth(sid,receipt.id,proof,proposal.id),source=final.sources.claimed;
+    assert(source.receipts===1&&source.input===480&&source.output===120&&source.cached===80&&
+     !final.sources.unknown.receipts&&!final.sources.metered.receipts&&!final.sources.estimated.receipts,'自报用量被重复或混合计入');
+    assert(final.fleet.total===1&&final.fleet.pending===1&&final.tasks.total===1&&final.tasks.linked===1&&
+     !final.tasks.interrupted&&final.queue.pending===1&&final.queue.awaitingActivation===1&&
+     final.queue.accepted===0&&final.next.kind==='supplier'&&final.next.node===node,'供给尚待人工核对');
+    return {isolated:true,observer:true,registered:final.fleet.total,receipts:source.receipts,claimed:source.input+source.output,
+     cached:source.cached,interrupted:stalled.tasks.interrupted,resumed:plan.resumable.length,completed:final.tasks.completed,
+     linked:final.tasks.linked,pending:final.queue.pending,accepted:final.queue.accepted,auditUnique:true,privacy:true};
+   }finally{
+    await fs.rm(profile,{recursive:true,force:true,maxRetries:5,retryDelay:100});
+   }
   });
   // AI-CHECK: center.entry | ui | high
   const auditMode=process.env.AIEYRA_AIDEBUG_CENTER;
@@ -4698,10 +4924,12 @@ async function center({home,owner,config,core,probe,check,picture,gpuMemory,hand
    assert.deepEqual(await positions(),front);
    assert.deepEqual(await camera(),pose);
    const rearNames=await view(()=>{
-    const names=[...document.querySelectorAll('.hub-neuron[data-region] .hub-node-label')].map(n=>n.getBoundingClientRect()).filter(r=>r.width);
-    return {visible:names.length,noBottomChrome:!document.querySelector('.hub-orientation,.hub-navigation-hint')};
+    const names=[...document.querySelectorAll('.hub-neuron[data-region] .hub-node-label')].filter(n=>n.getBoundingClientRect().width);
+    const zones=names.map(n=>n.closest('.hub-neuron').dataset.zone).sort();
+    return {visible:names.length,zones,noBottomChrome:!document.querySelector('.hub-orientation,.hub-navigation-hint')};
    });
-   assert(rearNames.visible===8&&rearNames.noBottomChrome,JSON.stringify(rearNames));
+   assert.deepEqual(rearNames.zones,require('./network.json').zones.map(z=>z.id).sort());
+   assert(rearNames.noBottomChrome,JSON.stringify(rearNames));
    preview.rightDrag={fixed:front&&Object.keys(front).length,rearNames,shot:await picture()};
    await key('0');await delay(360);assert.deepEqual(await positions(),front);
    preview.flight=await neural.flightSample({home,phase});
@@ -4819,15 +5047,20 @@ async function center({home,owner,config,core,probe,check,picture,gpuMemory,hand
    await key('Escape');
    await wire.waitFor('一次退出回到主板',()=>view(()=>document.getElementById('hub-node-card').hidden),3000);
    await reset();assert(await view(()=>!document.getElementById('hub-record')));
-   phase('全景只显示地图，隐藏消息栏与搜索，模型参数留在原会话');
+   phase('中枢地图保持只读，顶栏可操作 Nova 会话模型和用量');
    await showTools();
    const glance=await view(()=>({
     chrome:document.querySelectorAll('.hub-observation,#hub-find,.city-find').length,
-    model:!!document.querySelector('#model-display')?.checkVisibility(),search:document.querySelector('#city-search').hidden,
+    model:(()=>{
+     const button=document.querySelector('#model-display');
+     if(!button?.checkVisibility()||button.disabled)return false;
+     const r=button.getBoundingClientRect();
+     return button.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
+    })(),search:document.querySelector('#city-search').hidden,
     usage:!!document.querySelector('#usage-anchor')?.checkVisibility(),ticker:!!document.querySelector('#usage-current')?.checkVisibility(),
     nodes:document.querySelectorAll('.hub-neuron').length
    }));
-   assert(!glance.chrome&&!glance.model&&!glance.ticker&&glance.usage&&glance.search&&glance.nodes>100,JSON.stringify(glance));
+   assert(!glance.chrome&&glance.model&&!glance.ticker&&glance.usage&&glance.search&&glance.nodes>100,JSON.stringify(glance));
    glance.shot=await picture();
    glance.menus=await require('./menu-check.cjs').center({wire,home,call,picture,size});
    const base=await view(()=>{
@@ -4947,7 +5180,16 @@ async function center({home,owner,config,core,probe,check,picture,gpuMemory,hand
    await call({op:'click',selector:library,ms:420});
    await wait('.hub-scene .hv-stage');
    await singleSurface();
-   assert(await view(()=>!!document.querySelector('.hub-inline-facts')&&!document.querySelector('.hub-open-guide')));
+   const shelf=await view(()=>{
+    const report=document.querySelector('#hub-doc-view .hub-material-report[data-shelf=ui]');
+    const demos=[...report.querySelectorAll('.hub-shelf-demo')];
+    return {samples:demos.map(el=>el.dataset.sample).sort(),inert:demos.every(el=>el.inert),
+     motion:report.querySelectorAll('.hub-shelf-motion .hub-shelf-row').length,
+     visible:report.checkVisibility()&&!!report.querySelector('.hub-shelf-total')?.innerText,
+     extra:!!document.querySelector('.hub-open-guide,.hub-shelf-help')};
+   });
+   assert.deepEqual(shelf.samples,require('./知识库/素材库/registry.json').components.map(c=>c.id).sort());
+   assert(shelf.visible&&shelf.inert&&!shelf.extra&&shelf.motion===await view(()=>document.querySelectorAll('.hub-neuron[data-kind="motion-sample"]').length)&&shelf.motion>0,JSON.stringify(shelf));
    const stationShot=await picture();
    const resized=await view(()=>{
     const c=document.getElementById('hub-node-card'),grip=c.querySelector('.canvas-resize');
@@ -4995,13 +5237,17 @@ async function center({home,owner,config,core,probe,check,picture,gpuMemory,hand
      head.scrollWidth<=head.clientWidth+1&&stats.every(s=>s.getAttribute('aria-label'))&&
      docView.getBoundingClientRect().width>area.width*.85&&!card.querySelector('.hub-node-visual,.hub-card-summary,.hub-card-runtime');
     const screenPanel=card?.parentElement?.classList.contains('hub-stage')===true&&getComputedStyle(card).scale==='none'&&!card.closest('.hub-world');
-    const rightOfNode=!!nodeBox&&!!cardBox&&cardBox.left>nodeBox.right;
+    const stageBox=card.closest('.hub-stage').getBoundingClientRect();
+    const direction=card.dataset.direction;
+    const roomLeft=nodeBox.left-stageBox.left,roomRight=stageBox.right-nodeBox.right;
+    const besideNode=direction==='right'?roomRight>=roomLeft-2&&cardBox.left>nodeBox.right:
+     direction==='left'&&roomLeft>=roomRight-2&&cardBox.right<nodeBox.left;
     const libNode=document.querySelector('#hub-view .hub-neuron[data-node="hub.library"]');
     const libFocusOutline=libNode?getComputedStyle(libNode).outlineStyle:'';
     if(!card||card.hidden||!docText.trim()||panes.length!==1)return false;
-    return {title:card.querySelector('.hub-card-name')?.textContent,zoom,screenPanel,panes:panes.length,hasFacts,unified,rightOfNode,noBoxOutline:libFocusOutline==='none',hasBackFab:backFab.checkVisibility()};
+    return {title:card.querySelector('.hub-card-name')?.textContent,zoom,screenPanel,panes:panes.length,hasFacts,unified,direction,besideNode,noBoxOutline:libFocusOutline==='none',hasBackFab:backFab.checkVisibility()};
    }),3500);
-   assert(focusedCard.panes===1&&focusedCard.screenPanel&&focusedCard.hasBackFab&&focusedCard.hasFacts&&focusedCard.unified&&focusedCard.rightOfNode&&focusedCard.noBoxOutline,JSON.stringify(focusedCard));
+   assert(focusedCard.panes===1&&focusedCard.screenPanel&&focusedCard.hasBackFab&&focusedCard.hasFacts&&focusedCard.unified&&focusedCard.besideNode&&focusedCard.noBoxOutline,JSON.stringify(focusedCard));
    const detailShot=await picture();
    await call({op:'hover',selector:'.hub-brief',ms:130});
    assert(await view(()=>!document.querySelector('.hub-metric-hint:not([hidden])')&&!document.getElementById('hub-score-ring').matches('button,[role=button]')));
@@ -5113,12 +5359,12 @@ async function center({home,owner,config,core,probe,check,picture,gpuMemory,hand
    await waitView('conversation-view');
    assert.equal(await view(()=>document.body.dataset.conversationId),sample.sessions[0].id);
    await view(()=>{document.getElementById('dock-hub')?.focus();});
-   return {shot,single,recordShot,knowledgeShot,indexState,stationShot,masterShot,osMasterOk,detailShot,metricShot,hoverShot,signalShot,smallPanel,nodeSwitchFrameMs:switches,held,glance,readOnlyDocument,focusedCard,detachedHubSurface,base,tip,station,readOnly:true,resumed:sample.sessions[0].id};
+   return {shot,single,recordShot,knowledgeShot,indexState,stationShot,shelf,masterShot,osMasterOk,detailShot,metricShot,hoverShot,signalShot,smallPanel,nodeSwitchFrameMs:switches,held,glance,readOnlyDocument,focusedCard,detachedHubSurface,base,tip,station,readOnly:true,resumed:sample.sessions[0].id};
   });
   // AI-CHECK: center.city | function | high
   await check('center.city',async phase=>{
    await click('#dock-hub');await waitView('hub-view');await wait(node('hub.library')+' .hub-node-ring');await reset();
-   phase('核对每个登记元件、全量源码和八种中心封装');
+   phase('核对每个登记元件、全量源码和各区中心封装');
    const inventory=await view(()=>{
     const stage=document.querySelector('.hub-stage'),city=stage.aieyraCity.codeCity;
     const forms=[...stage.querySelectorAll('.hub-neuron[data-region]')].map(el=>el.dataset.form);
@@ -5128,7 +5374,8 @@ async function center({home,owner,config,core,probe,check,picture,gpuMemory,hand
    assert.equal(inventory.components,require('./知识库/素材库/registry.json').components.length);
    assert.equal(inventory.buildings,city.totalFiles);
    assert.equal(inventory.bridges,city.bridges.length);
-   assert.equal(new Set(inventory.forms).size,8);
+   assert.equal(new Set(inventory.forms).size,require('./network.json').zones.length);
+   assert(inventory.forms.includes('dev.functions')&&inventory.forms.includes('dev.library'));
    phase('停留半秒查看开发区直连，移开立即清理');
    const libTarget='#hub-view .hub-neuron[data-node="hub.library"] .hub-node-ring';
    await call({op:'hover',...await stagePoint(.06,.08),ms:50});
@@ -5188,7 +5435,7 @@ async function center({home,owner,config,core,probe,check,picture,gpuMemory,hand
    phase('搜索工作区接口，从桌面字面引用打开真实分发与目录行');
    for(const type of ['keyDown','keyUp'])home.sendInputEvent({type,keyCode:'F',modifiers:['control']});
    const field='#city-search input';
-   const rpc=city.workspaceRPC.find(r=>r.name==='workspace.operations');
+   const rpc=city.workspaceRPC.find(r=>r.name==='workspace.conversation');
    const caller=rpc.mentions.find(r=>r.file.endsWith('/host/main.cjs'));
    await wait(field);await call({op:'type',selector:field,text:rpc.name});
    const rpcResult='.city-result[data-city-id="code:'+caller.file+'"]';
@@ -5658,7 +5905,7 @@ async function center({home,owner,config,core,probe,check,picture,gpuMemory,hand
     assert(preview.overflow<=2,JSON.stringify(preview));
     if(id==='runtime.core'){assert.deepEqual(preview.pipeline,['收到任务','处理','保存']);assert(preview.text.includes('流程示意'));}
     if(id==='runtime.shell')assert(preview.text.includes('中枢')&&!preview.text.includes('个入口'),preview.text);
-    if(id==='runtime.chat')assert(preview.text.includes('Aieyra 共创')&&preview.text.includes('艾拉团队'));
+    if(id==='runtime.chat')assert(preview.text.includes('Aieyra OS 共创')&&preview.text.includes('艾拉团队'));
     if(id==='runtime.settings')assert(preview.text.includes('正文字号')&&preview.text.includes('动效'));
     if(id==='runtime.immune'){
      assert(preview.text.includes('留存记录'));
@@ -6240,7 +6487,7 @@ async function browser({home,owner,folder,config,core,probe,check,picture}){
  const click=selector=>call({op:'click',selector,ms:360});
  const actions=[];
  let address,verified=false,failure='';
- const page='<!doctype html><meta charset=utf-8><title>Navi · 本地测试</title><style>body{font:18px system-ui;max-width:38em;margin:9% auto;background:#182331;color:#eff8ff}button,input{font:inherit;color:inherit;border:1px solid #6795b5;border-radius:9px;background:#233849;padding:12px;margin:6px}output{display:block;color:#83e5c9;margin:1em}</style><h1>行程备忘</h1><p>核对码 '+nonce+'</p><label>目的地 <input id="dest"></label><button id="save">记录</button><output id="receipt"></output><script>let count=0;document.querySelector("#save").onclick=()=>document.querySelector("#receipt").textContent="已记录 "+document.querySelector("#dest").value+" · "+(++count)</script>';
+ const page='<!doctype html><meta charset=utf-8><title>Navi · 本地测试</title><style>body{font:18px system-ui;max-width:38em;margin:9% auto;background:#182331;color:#eff8ff}button,input{font:inherit;color:inherit;border:1px solid #6795b5;border-radius:9px;background:#233849;padding:12px;margin:6px}output{display:block;color:#83e5c9;margin:1em}</style><h1>行程备忘</h1><p>核对码 '+nonce+'</p><label>目的地 <input id="dest" autocomplete="off"></label><button id="save">记录</button><output id="receipt"></output><script>const key="navi-"+document.querySelector("p").textContent,result=document.querySelector("#receipt");const saved=sessionStorage.getItem(key);if(saved){result.textContent=saved;result.dataset.restored="true"}let count=0;document.querySelector("#save").onclick=()=>{const entry="已记录 "+document.querySelector("#dest").value+" · "+(++count);sessionStorage.setItem(key,entry);result.textContent=entry}</script>';
  const respond=({messages,tools})=>{
   const names=(tools||[]).map(t=>t.function?.name||t.name);
   const reply=message=>({id:'navi-'+randomUUID(),model,choices:[{index:0,message:{role:'assistant',...message},finish_reason:message.tool_calls?'tool_calls':'stop'}],usage:{prompt_tokens:95,completion_tokens:22,total_tokens:117}});
@@ -6502,6 +6749,18 @@ async function browser({home,owner,folder,config,core,probe,check,picture}){
    await wire.evaluate(webContents.fromId(shell.id),url=>{
     const input=document.getElementById('address');input.value=url;input.dispatchEvent(new Event('input',{bubbles:true}));input.form.requestSubmit();
    },address+'#same-tab');
+   await wire.waitFor('已编辑的页面阻止覆盖',()=>bar(()=>document.getElementById('notice')?.textContent.includes('Page has edits')),4500);
+   assert.equal(target.getURL(),address);
+   assert.equal(await wire.evaluate(target,()=>document.getElementById('dest').value),'港湾-'+nonce);
+   // 只有隔离页内的记录确已持久化，才由使用者明确刷新并重试原标签导航。
+   await menuInput({op:'click',selector:'#reload',ms:450});
+   await wire.waitFor('重新载入本页保存的记录',async()=>!target.isLoading()&&
+    await wire.evaluate(target,()=>document.querySelector('output[data-restored]')?.textContent)===text,6500);
+   await menuInput({op:'click',selector:'#address-toggle',ms:300});
+   await checkInput();
+   await wire.evaluate(webContents.fromId(shell.id),url=>{
+    const input=document.getElementById('address');input.value=url;input.dispatchEvent(new Event('input',{bubbles:true}));input.form.requestSubmit();
+   },address+'#same-tab');
    await wire.waitFor('原标签导航',()=>target.getURL()===address+'#same-tab',4500);
    assert.equal((await addressGeometry()).id,beforeInput.id);
    assert.equal((await addressGeometry()).count,beforeInput.count);
@@ -6743,5 +7002,5 @@ const sera=ctx=>require('./sera.cjs')({...ctx,loopback,rpc:contactCall(ctx.core)
 // AI-CHECK: homecold.first-input | chain | high
 // AI-CHECK: homearchive.first-input | chain | high
 const homeStart=scene=>ctx=>ctx.check(scene+'.first-input',phase=>require('../../核心/OS/AIDEBUG/ui-probe/home-cold.cjs')({...ctx,phase,scene}));
-const scenes={homecold:homeStart('homecold'),homearchive:homeStart('homearchive'),foundation:ctx=>require('./foundation.cjs')({...ctx,settings:settingsControls(ctx.probe)}),operations,browser,studio,capacity,partners,handover,sera,reading:require('./reading.cjs'),topbar,popups,pages:pagination,contacts,appearance,eyra,workspace,center,models,link:require('./link-coordination.cjs'),'live-coding':liveCoding};
+const scenes={homecold:homeStart('homecold'),homearchive:homeStart('homearchive'),foundation:ctx=>require('./foundation.cjs')({...ctx,settings:settingsControls(ctx.probe)}),operations,browser,studio,capacity,partners,handover,sera,reading:require('./reading.cjs'),topbar,popups,pages:pagination,contacts,appearance,eyra,workspace,center,hubreturn,models,link:require('./link-coordination.cjs'),'live-coding':liveCoding};
 module.exports={run};

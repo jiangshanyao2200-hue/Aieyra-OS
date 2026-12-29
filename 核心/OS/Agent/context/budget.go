@@ -40,6 +40,9 @@ func (b Budget) WorkingLimit() int {
 	return b.InputLimit()
 }
 func (b Budget) Threshold() int {
+	if b.Percent <= 0 {
+		return 0
+	}
 	if b.Working > 0 {
 		return b.WorkingLimit() * b.Percent / 100
 	}
@@ -73,27 +76,83 @@ func (b Budget) AccommodateRequiredInput(required int) Budget {
 	return b
 }
 
+func scrubOpaqueWireValue(v any) any {
+	switch x := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		typ, _ := x["type"].(string)
+		redactedBlock := typ == "redacted_thinking" || typ == "reasoning.encrypted"
+		for k, val := range x {
+			switch k {
+			case "encrypted_content", "signature", "thoughtSignature", "thought_signature", "inlineData":
+				continue
+			case "data":
+				if redactedBlock {
+					continue
+				}
+			}
+			out[k] = scrubOpaqueWireValue(val)
+		}
+		return out
+	case []any:
+		out := make([]any, len(x))
+		for i, item := range x {
+			out[i] = scrubOpaqueWireValue(item)
+		}
+		return out
+	default:
+		return v
+	}
+}
+
+func scrubOpaqueWireJSON(raw json.RawMessage) json.RawMessage {
+	if len(raw) == 0 {
+		return raw
+	}
+	var v any
+	if json.Unmarshal(raw, &v) != nil {
+		return raw
+	}
+	return rawJSON(scrubOpaqueWireValue(v))
+}
+
 // 本地预算采取保守估算；实际 usage 只允许提高校准系数，避免低估陌生文本。
 func EstimateMessages(messages []protocol.Message) int {
 	n := 3
 	for _, m := range messages {
 		n += len(m.Images) * 1200 // 图像 token 单独估算，不把 base64 当作文字。
+		m.ReasoningDetails = nil
+		m.ExtraContent = nil
 		if len(m.ResponseItems) > 0 || len(m.NativeContent) > 0 {
-			// 加密推理是服务端续接凭证，不是base64字符对应的输入token。
-			items := make([]json.RawMessage, 0, len(m.ResponseItems))
-			for _, raw := range m.ResponseItems {
-				var v map[string]any
-				if json.Unmarshal(raw, &v) == nil {
-					delete(v, "encrypted_content")
-					items = append(items, rawJSON(v))
-				} else {
-					items = append(items, raw)
+			// 加密推理与续接签名是服务端凭证，不是 base64 字符对应的输入 token。
+			if len(m.ResponseItems) > 0 {
+				items := make([]json.RawMessage, 0, len(m.ResponseItems))
+				for _, raw := range m.ResponseItems {
+					items = append(items, scrubOpaqueWireJSON(raw))
 				}
+				m.ResponseItems = items
 			}
-			m.ResponseItems = items
+			if len(m.NativeContent) > 0 {
+				m.NativeContent = scrubOpaqueWireJSON(m.NativeContent)
+			}
 			m.Content = ""
 			m.ReasoningContent = ""
 			m.ToolCalls = nil
+		} else if len(m.ToolCalls) > 0 {
+			calls := make([]protocol.ToolCall, len(m.ToolCalls))
+			copy(calls, m.ToolCalls)
+			for i := range calls {
+				calls[i].ExtraContent = nil
+			}
+			m.ToolCalls = calls
+		}
+		if len(m.IncompleteTools) > 0 {
+			incomplete := make([]protocol.ToolCall, len(m.IncompleteTools))
+			copy(incomplete, m.IncompleteTools)
+			for i := range incomplete {
+				incomplete[i].ExtraContent = nil
+			}
+			m.IncompleteTools = incomplete
 		}
 		data, _ := json.Marshal(m)
 		ascii, other := 0, 0
@@ -117,11 +176,20 @@ type TokenMeter struct {
 }
 
 func (m TokenMeter) Estimate(messages []protocol.Message) int {
-	// 缓存前缀已获得服务端精确计数时，只估新增内容，避免长中文会话被提前压缩。
-	if m.PromptTokens > 0 && len(messages) >= len(m.Prefix) && reflect.DeepEqual(messages[:len(m.Prefix)], m.Prefix) {
-		return int(math.Ceil(float64(m.PromptTokens)*1.03)) + EstimateMessages(messages[len(m.Prefix):]) - 3
+	scale := m.Scale
+	if math.IsNaN(scale) || math.IsInf(scale, 0) || scale < 1 {
+		scale = 1
 	}
-	return int(math.Ceil(float64(EstimateMessages(messages))*max(1, m.Scale) + m.Offset))
+	offset := m.Offset
+	if math.IsNaN(offset) || math.IsInf(offset, 0) || offset < 0 {
+		offset = 0
+	}
+	// 缓存前缀已获得服务端精确计数时，按已校准比例估算新增内容，避免长中文会话被提前压缩或大回执漏估。
+	if m.PromptTokens > 0 && len(messages) >= len(m.Prefix) && reflect.DeepEqual(messages[:len(m.Prefix)], m.Prefix) {
+		delta := EstimateMessages(messages[len(m.Prefix):])
+		return int(math.Ceil(float64(m.PromptTokens)*1.03+float64(delta)*scale)) - 3
+	}
+	return int(math.Ceil(float64(EstimateMessages(messages))*scale + offset))
 }
 
 func (m *TokenMeter) ObserveRequest(messages []protocol.Message, actual int) {
@@ -134,6 +202,12 @@ func (m *TokenMeter) ObserveRequest(messages []protocol.Message, actual int) {
 }
 func (m *TokenMeter) Observe(estimated, actual int) {
 	if estimated > 0 && actual > 0 {
+		if math.IsNaN(m.Scale) || math.IsInf(m.Scale, 0) || m.Scale < 0 {
+			m.Scale = 0
+		}
+		if math.IsNaN(m.Offset) || math.IsInf(m.Offset, 0) || m.Offset < 0 {
+			m.Offset = 0
+		}
 		// 中转可能添加固定前缀；不能把它的开销乘到每个新增工具结果上。
 		ratio := float64(actual) / float64(estimated) * 1.1
 		m.Scale = max(m.Scale, min(2, ratio))

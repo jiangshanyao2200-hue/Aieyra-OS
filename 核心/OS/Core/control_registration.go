@@ -14,11 +14,32 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/aieyra/aieyra-os/CORE/internal/privatefile"
+	"github.com/aieyra/aieyra-os/contracts/storage"
 )
+
+func hasControlDotDot(raw string) bool {
+	norm := strings.ReplaceAll(raw, "\\", "/")
+	for _, seg := range strings.Split(norm, "/") {
+		if seg == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+func validateControlPath(raw string) error {
+	if storage.IsUnsafeLocalPath(raw) || hasControlDotDot(raw) {
+		return fmt.Errorf("指挥中心路径包含非法字符、越界片段或不受支持的设备前缀")
+	}
+	return nil
+}
 
 // Keep the bridge's default policy within the tools of the registered runtime.
 func (c *MatrixControl) controlTools() []string {
@@ -68,15 +89,25 @@ func (c *MatrixControl) writeControlRegistration(dir, created, exe string) error
 			models = append(models, profile.ID)
 		}
 	}
+	if err := storage.CheckProfilePath(dir); err != nil {
+		return fmt.Errorf("指挥中心注册目录无效或存在重定向：%w", err)
+	}
 	id := fmt.Sprintf("os-%x", sha256.Sum256([]byte(fmt.Sprintf("%s\n%d\n%s\n%s", c.manager.owner, os.Getpid(), exe, created))))[:43]
 	local := filepath.Join(dir, "os-sessions", id)
-	if err = os.MkdirAll(filepath.Join(local, "work"), 0700); err != nil {
+	workDir := filepath.Join(local, "work")
+	if err = storage.CheckProfilePath(workDir); err != nil {
+		return fmt.Errorf("指挥中心会话目录无效或存在重定向：%w", err)
+	}
+	if err = os.MkdirAll(workDir, 0700); err != nil {
 		return err
+	}
+	if err = storage.CheckProfilePath(workDir); err != nil {
+		return fmt.Errorf("指挥中心会话目录无效或存在重定向：%w", err)
 	}
 	config := map[string]any{
 		"version": 1, "mode": "os", "discovery_ref": c.file,
 		"expected_session": c.manager.owner, "expected_pid": os.Getpid(), "expected_executable": exe,
-		"expected_created_at": created, "state_dir": filepath.Join(local, "bridge"), "work_root": filepath.Join(local, "work"),
+		"expected_created_at": created, "state_dir": filepath.Join(local, "bridge"), "work_root": workDir,
 		"allowed_models": models,
 		// 原桥默认策略与当前宿主实际能力取交集。
 		"allowed_tools":    c.controlTools(),
@@ -86,9 +117,20 @@ func (c *MatrixControl) writeControlRegistration(dir, created, exe string) error
 	if err = WriteMatrixJSON(path, config); err != nil {
 		return err
 	}
-	raw, err := os.ReadFile(path)
+	if err = storage.CheckProfilePath(path); err != nil {
+		return err
+	}
+	bf, err := privatefile.OpenSnapshot(path)
 	if err != nil {
 		return err
+	}
+	raw, err := io.ReadAll(io.LimitReader(bf, (1<<20)+1))
+	_ = bf.Close()
+	if err != nil {
+		return err
+	}
+	if len(raw) > 1<<20 {
+		return fmt.Errorf("指挥中心桥接配置文件过大")
 	}
 	err = WriteMatrixJSON(filepath.Join(local, "source.json"), map[string]any{
 		"version": 1, "id": id, "session_id": c.manager.owner, "pid": os.Getpid(), "executable": exe,
@@ -113,8 +155,16 @@ func controlRegistrationDirectory(exe string) (string, error) {
 		return "", err
 	}
 	directory := os.Getenv("AIEYRA_CONTROL_DATA_DIR")
+	if directory != "" {
+		if err := validateControlPath(directory); err != nil {
+			return "", err
+		}
+	}
 	if directory == "" {
 		if dataRoot := os.Getenv("AIEYRA_CONTROL_DATA"); dataRoot != "" {
+			if err := validateControlPath(dataRoot); err != nil {
+				return "", err
+			}
 			if !filepath.IsAbs(dataRoot) {
 				return "", fmt.Errorf("指挥中心数据根必须为绝对路径")
 			}
@@ -135,33 +185,50 @@ func controlRegistrationDirectory(exe string) (string, error) {
 			}
 			locator = filepath.Join(base, "Aieyra Control", "storage.json")
 		}
+		if err := validateControlPath(locator); err != nil {
+			return "", err
+		}
 		if !filepath.IsAbs(locator) {
 			return "", fmt.Errorf("指挥中心存储定位文件必须为绝对路径")
 		}
-		raw, err := os.ReadFile(locator)
+		if err := storage.CheckProfilePath(locator); err != nil {
+			return "", fmt.Errorf("指挥中心存储定位文件路径无效：%w", err)
+		}
+		lf, err := privatefile.OpenSnapshot(locator)
 		if err == nil {
+			raw, readErr := io.ReadAll(io.LimitReader(lf, (64<<10)+1))
+			_ = lf.Close()
+			if readErr != nil || len(raw) > 64<<10 {
+				return "", fmt.Errorf("指挥中心存储定位文件无效或过大")
+			}
 			var value struct {
 				Schema   int    `json:"schema_version"`
 				DataRoot string `json:"data_root"`
 			}
-			if err = json.Unmarshal(bytes.TrimPrefix(raw, []byte{0xef, 0xbb, 0xbf}), &value); err != nil || value.Schema != 1 || !filepath.IsAbs(value.DataRoot) {
+			if err = json.Unmarshal(bytes.TrimPrefix(raw, []byte{0xef, 0xbb, 0xbf}), &value); err != nil || value.Schema != 1 || validateControlPath(value.DataRoot) != nil || !filepath.IsAbs(value.DataRoot) {
 				return "", fmt.Errorf("指挥中心存储定位文件无效")
 			}
 			directory = filepath.Join(value.DataRoot, "shared")
 		} else if os.IsNotExist(err) {
 			directory = filepath.Join(root, "Control", "共享库", "私有数据", "Aieyra Control", "data", "shared")
-			if _, err = os.Stat(directory); os.IsNotExist(err) {
+			if _, err = os.Lstat(directory); os.IsNotExist(err) {
 				return "", nil
 			}
 		} else {
 			return "", err
 		}
 	}
+	if err := validateControlPath(directory); err != nil {
+		return "", err
+	}
 	if !filepath.IsAbs(directory) {
 		return "", fmt.Errorf("指挥中心数据目录必须为绝对路径")
 	}
-	info, err := os.Stat(directory)
-	if err != nil || !info.IsDir() {
+	if err := storage.CheckProfilePath(directory); err != nil {
+		return "", fmt.Errorf("指挥中心现有存储包含重定向：%w", err)
+	}
+	info, err := os.Lstat(directory)
+	if err != nil || !info.IsDir() || storage.IsRedirectedEntry(directory, info) {
 		return "", fmt.Errorf("指挥中心现有存储不可用；拒绝新建空工位")
 	}
 	real, err := filepath.EvalSymlinks(directory)
@@ -172,9 +239,11 @@ func controlRegistrationDirectory(exe string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	relative, err := filepath.Rel(software, real)
-	if err != nil || relative == "." || (relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator))) {
-		return "", fmt.Errorf("指挥中心私有存储不能位于软件目录内")
+	if runtime.GOOS != "windows" || strings.EqualFold(filepath.VolumeName(software), filepath.VolumeName(real)) {
+		relative, err := relCaseAware(software, real)
+		if err != nil || relative == "." || (relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator))) {
+			return "", fmt.Errorf("指挥中心私有存储不能位于软件目录内")
+		}
 	}
 	return directory, nil
 }

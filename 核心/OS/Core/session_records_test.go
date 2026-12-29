@@ -12,6 +12,8 @@ package CORE
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"strings"
@@ -88,5 +90,114 @@ func TestSessionDirectoryRejectsInvalidTreeBeforeRecoveryWrites(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestApplyToolTurnDuplicateAndPartialReceiptsNoPanicAndPreservesMutationFence(t *testing.T) {
+	hashArgs := func(name, args string) string {
+		sum := sha256.Sum256([]byte(name + "\x00" + args))
+		return hex.EncodeToString(sum[:])
+	}
+	readCall := ToolCall{ID: "c1", Type: "function", Function: FunctionCall{Name: "read_file", Arguments: `{"path":"a.txt"}`}}
+	patchCall := ToolCall{ID: "c2", Type: "function", Function: FunctionCall{Name: "apply_patch", Arguments: `{"patch":"*** Begin Patch\n*** End Patch"}`}}
+	uncertainOut := `{"ok":false,"state":"interrupted_unknown","error":{"code":"interrupted_unknown"}}`
+	readOut := `{"ok":true}`
+
+	// Duplicate receipt keys must be rejected by ValidateToolTurn instead of panicking applyToolTurn.
+	dupRec := ToolReceipt{Key: "inv1:c1", ArgumentHash: hashArgs("read_file", readCall.Function.Arguments), Output: readOut}
+	dupTurn := ToolTurn{
+		InvocationID: "inv1",
+		Messages: []Message{
+			{Role: RoleAssistant, ToolCalls: []ToolCall{readCall}},
+			{Role: RoleTool, ToolCallID: "c1", Content: readOut},
+		},
+		Receipts: []ToolReceipt{dupRec, dupRec},
+	}
+	var rs RestoredSession
+	if err := rs.applyToolTurn(dupTurn); err == nil {
+		t.Fatal("duplicate receipts were accepted")
+	}
+
+	// Partial / out-of-order receipt for [read_file, apply_patch] must still mark mutation + uncertainty.
+	patchRec := ToolReceipt{Key: "inv2:c2", ArgumentHash: hashArgs("apply_patch", patchCall.Function.Arguments), Output: uncertainOut}
+	partialTurn := ToolTurn{
+		InvocationID: "inv2",
+		Messages: []Message{
+			{Role: RoleAssistant, ToolCalls: []ToolCall{readCall, patchCall}},
+			{Role: RoleTool, ToolCallID: "c1", Content: readOut},
+			{Role: RoleTool, ToolCallID: "c2", Content: uncertainOut},
+		},
+		Receipts: []ToolReceipt{patchRec},
+	}
+	rs = RestoredSession{}
+	if err := rs.applyToolTurn(partialTurn); err != nil {
+		t.Fatalf("partial receipt turn failed: %v", err)
+	}
+	if !rs.GenerationMutation || !rs.GenerationUncertain {
+		t.Fatalf("partial receipt bypassed mutation/uncertainty fence: mut=%v unc=%v", rs.GenerationMutation, rs.GenerationUncertain)
+	}
+
+	// Nil receipts for a mutating tool turn must also mark mutation + uncertainty from tool output.
+	nilRecTurn := partialTurn
+	nilRecTurn.InvocationID = "inv3"
+	nilRecTurn.Receipts = nil
+	rs = RestoredSession{}
+	if err := rs.applyToolTurn(nilRecTurn); err != nil {
+		t.Fatalf("nil receipt turn failed: %v", err)
+	}
+	if !rs.GenerationMutation || !rs.GenerationUncertain {
+		t.Fatalf("nil receipts bypassed mutation/uncertainty fence: mut=%v unc=%v", rs.GenerationMutation, rs.GenerationUncertain)
+	}
+
+	// Counterexample: read-only tool turn keeps mutation and uncertainty false.
+	roTurn := ToolTurn{
+		InvocationID: "inv4",
+		Messages: []Message{
+			{Role: RoleAssistant, ToolCalls: []ToolCall{readCall}},
+			{Role: RoleTool, ToolCallID: "c1", Content: readOut},
+		},
+		Receipts: []ToolReceipt{{Key: "inv4:c1", ArgumentHash: hashArgs("read_file", readCall.Function.Arguments), Output: readOut}},
+	}
+	rs = RestoredSession{}
+	if err := rs.applyToolTurn(roTurn); err != nil {
+		t.Fatalf("read-only turn failed: %v", err)
+	}
+	if rs.GenerationMutation || rs.GenerationUncertain {
+		t.Fatalf("read-only turn falsely tripped fence: mut=%v unc=%v", rs.GenerationMutation, rs.GenerationUncertain)
+	}
+}
+
+func TestSessionArchiveStartClosesLockAndGCLeaseOnAppendFailure(t *testing.T) {
+	dir := t.TempDir()
+	config := filepath.Join(dir, "Config", "config.json")
+	if err := os.MkdirAll(filepath.Dir(config), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(config, []byte(`{}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	a, err := NewSessionArchive(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Pre-create a directory at a.Path so a.Append("meta", ...) fails after a.Lock() succeeds.
+	if err := os.MkdirAll(a.Path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Start("local-model"); err == nil {
+		a.Close()
+		t.Fatal("expected Start to fail when archive path is a directory")
+	}
+	// Both session lock and attachment GC lease must have been released on error.
+	if err := a.Lock(); err != nil {
+		t.Fatalf("session lock leaked after failed Start: %v", err)
+	}
+	a.Close()
+	assets := filepath.Join(PrivatePaths(config).Attachments, "v2")
+	if err := os.MkdirAll(assets, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if gc := collectAttachments(config); gc.Skipped == "active_context" {
+		t.Fatalf("attachment GC lease leaked after failed Start: %+v", gc)
 	}
 }

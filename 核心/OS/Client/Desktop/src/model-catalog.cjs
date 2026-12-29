@@ -54,7 +54,9 @@ const reference=p=>indexes().channel.get(provider(p)+'\0'+p.model);
 function gatewayGPT(p){
  return !p.adapter_package&&(!p.kind||p.kind==='chat')&&provider(p)==='aieyra-gateway'&&snapshot.gateway_protocols?.[String(p.model||'').replace(/^openai\//,'')]==='responses';
 }
-const museKind=p=>provider(p)==='aieyra-gateway'?({'muse-spark':'chat','muse-image':'image','muse-video':'video'}[p.model]||''):'';
+const MUSE_KINDS=Object.assign(Object.create(null),{'muse-spark':'chat','muse-image':'image','muse-video':'video'});
+const PUBLISHERS=Object.assign(Object.create(null),{openai:'openai',google:'google','x-ai':'xai',xai:'xai',anthropic:'anthropic',deepseek:'deepseek'});
+const museKind=p=>provider(p)==='aieyra-gateway'?(MUSE_KINDS[p.model]||''):'';
 const find=p=>{const m=reference(p);return m?.protocols.includes(p.api_protocol)?m:undefined;};
 function rule(p){
  if(p.template_parameters)return;
@@ -68,7 +70,7 @@ function rule(p){
 function nativeReference(id){
  const name=String(id||'').replace(/:free$/,''),rows=indexes().native,exact=rows.get(name);
  if(exact)return exact;
- const slash=name.indexOf('/'),publisher={openai:'openai',google:'google','x-ai':'xai',xai:'xai',anthropic:'anthropic',deepseek:'deepseek'}[name.slice(0,slash)];
+ const slash=name.indexOf('/'),publisher=slash>=0?PUBLISHERS[name.slice(0,slash)]:undefined;
  if(slash>=0&&publisher){const row=rows.get(name.slice(slash+1));if(row?.provider===publisher)return row;}
  const grok=/^(grok-\d[\d.]*)-build(?:-fast)?$/.exec(name);
  if(grok){const row=rows.get(grok[1]);if(row?.provider==='xai')return row;}
@@ -264,21 +266,38 @@ function apply(s,body){
  const p=s.api_profiles?.find(p=>p.id===s.active_profile),r=p&&rule(p);if(!r)return false;
  for(const k of ['reasoning','thinking','output_config','reasoning_effort','thinking_budget','enable_thinking','tool_stream'])delete body[k];
  const opts=clone(r.defaults||{}),check=require('./model-capabilities.cjs').checkValue;
+ let budgetProvided=false,thinkingModeSpec=null;
  for(const f of r.parameter_specs){
-  if(Object.hasOwn(s.model_options||{},f.key)&&check(f,s.model_options[f.key]))opts[f.key]=s.model_options[f.key];
-  else if(p.adapter==='deepseek'){
+  if(f.key==='thinking_mode')thinkingModeSpec=f;
+  if(Object.hasOwn(s.model_options||{},f.key)&&check(f,s.model_options[f.key])){
+   opts[f.key]=s.model_options[f.key];
+   if(f.key==='reasoning_budget')budgetProvided=true;
+  }else if(p.adapter==='deepseek'){
    if(f.key==='reasoning_enabled')opts[f.key]=s.thinking_type!=='disabled';
    else if(f.key==='reasoning_effort'&&check(f,s.reasoning_effort))opts[f.key]=s.reasoning_effort;
-   else if(f.key==='thinking_mode')opts[f.key]=s.thinking_type==='disabled'?'disabled':'enabled';
+   else if(f.key==='thinking_mode')opts[f.key]=s.thinking_type==='disabled'?'disabled':(f.values?.includes('adaptive')?'adaptive':'enabled');
   }
  }
- if(r.always_thinking){opts.reasoning_enabled=true;if(Object.hasOwn(opts,'thinking_mode'))opts.thinking_mode='enabled';}
+ if(r.always_thinking){
+  opts.reasoning_enabled=true;
+  if(Object.hasOwn(opts,'thinking_mode')||thinkingModeSpec){
+   const cur=opts.thinking_mode;
+   if(!cur||cur==='disabled'||(thinkingModeSpec&&!check(thinkingModeSpec,cur))){
+    opts.thinking_mode=thinkingModeSpec&&!thinkingModeSpec.values?.includes('enabled')&&thinkingModeSpec.values?.includes('adaptive')?'adaptive':'enabled';
+   }
+  }
+ }
  if(r.stream_only&&body.stream!==true){opts.reasoning_enabled=false;opts.thinking_mode='disabled';}
- if(Object.hasOwn(s.model_options||{},'reasoning_budget')&&!r.ignore_budget)delete opts.reasoning_effort;
+ if(budgetProvided&&!r.ignore_budget)delete opts.reasoning_effort;
  if(r.ignore_budget)delete opts.reasoning_budget;
  if(opts.reasoning_enabled===false||opts.thinking_mode==='disabled'){delete opts.reasoning_effort;delete opts.reasoning_budget;}
- for(const f of r.parameter_specs)if(Object.hasOwn(opts,f.key)&&check(f,opts[f.key])){
-  let target=body;for(const part of f.wire_path.slice(0,-1))target=target[part]??={};target[f.wire_path.at(-1)]=clone(opts[f.key]);
+ for(const f of r.parameter_specs)if(Array.isArray(f.wire_path)&&f.wire_path.length&&Object.hasOwn(opts,f.key)&&check(f,opts[f.key])){
+  let target=body;
+  for(const part of f.wire_path.slice(0,-1)){
+   if(!target[part]||typeof target[part]!=='object'||Array.isArray(target[part]))target[part]={};
+   target=target[part];
+  }
+  target[f.wire_path.at(-1)]=clone(opts[f.key]);
  }
  return true;
 }

@@ -17,13 +17,47 @@ function waitTransient(attempt) {
  while (Date.now() < deadline) {}
 }
 
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const isUnsafePath = p => typeof p !== 'string' || !p || /[\x00-\x1f\x7f]/.test(p) || /^[\\/]{2}/.test(p);
+
+function assertOrdinaryAncestors(target) {
+ if (isUnsafePath(target)) throw Error('Invalid password store');
+ const parts = [];
+ for (let cur = path.resolve(target); ; cur = path.dirname(cur)) {
+  parts.push(cur);
+  if (path.dirname(cur) === cur) break;
+ }
+ for (let i = parts.length - 1; i >= 0; i--) {
+  let st;
+  try { st = fs.lstatSync(parts[i]); } catch (e) { if (e.code === 'ENOENT') break; throw e; }
+  if (st.isSymbolicLink()) throw Error('Invalid password store');
+ }
+}
+
 function readRegularUtf8WithRetry(target, maxBytes) {
+ assertOrdinaryAncestors(target);
  let lastError = null;
  for (let attempt = 0; attempt < 5; attempt++) {
   try {
    const info = fs.lstatSync(target);
    if (!info.isFile() || info.isSymbolicLink() || info.size > maxBytes) throw Error('Invalid password store');
-   return fs.readFileSync(target, 'utf8');
+   const fd = fs.openSync(target, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+   try {
+    const fst = fs.fstatSync(fd);
+    if (!fst.isFile() || fst.size > maxBytes || (info.ino && fst.ino && (fst.dev !== info.dev || fst.ino !== info.ino))) throw Error('Invalid password store');
+    const chunks = [], buf = Buffer.allocUnsafe(Math.min(65536, fst.size + 1));
+    let total = 0;
+    for (;;) {
+     const n = fs.readSync(fd, buf, 0, Math.min(buf.length, maxBytes + 1 - total), null);
+     if (n <= 0) break;
+     total += n;
+     if (total > maxBytes) throw Error('Invalid password store');
+     chunks.push(Buffer.from(buf.subarray(0, n)));
+    }
+    return Buffer.concat(chunks, total).toString('utf8');
+   } finally {
+    fs.closeSync(fd);
+   }
   } catch (error) {
    lastError = error;
    if (!TRANSIENT_FS_CODES.has(String(error?.code || '').toUpperCase()) || attempt >= 4) throw error;
@@ -45,7 +79,8 @@ function credentialOrigin(value) {
 }
 
 function validate(value) {
- return value && typeof value.username === 'string' && value.username.length <= 320 &&
+ return value && typeof value === 'object' && !Array.isArray(value) &&
+  typeof value.username === 'string' && value.username.length <= 320 && !/[\x00-\x1f\x7f]/.test(value.username) &&
   typeof value.password === 'string' && value.password.length > 0 && value.password.length <= 4096;
 }
 
@@ -53,45 +88,62 @@ function createBrowserPasswords(storage, safeStorage, atomicWriteJson) {
  const dir = path.join(storage, 'passwords');
  const loaded = new Map();
  const available = () => !!safeStorage?.isEncryptionAvailable() && safeStorage.getSelectedStorageBackend?.() !== 'basic_text';
- const file = profile => path.join(dir, profileId(profile) + '.json');
+ const file = id => path.join(dir, id + '.json');
  function read(profile) {
-  if (loaded.has(profile)) return loaded.get(profile);
-  const target = file(profile);
+  const id = profileId(profile);
+  if (loaded.has(id)) return loaded.get(id);
+  const target = file(id);
   let result;
   try {
    const data = JSON.parse(readRegularUtf8WithRetry(target, 32 * 1024 * 1024));
-   if (data.version !== 1 || typeof data.save !== 'boolean' || !data.entries ||
+   if (!data || typeof data !== 'object' || Array.isArray(data) || data.version !== 1 || typeof data.save !== 'boolean' || !data.entries ||
        typeof data.entries !== 'object' || Array.isArray(data.entries)) throw Error('Invalid password store');
-   result = {save:data.save, entries:new Map(Object.entries(data.entries))};
+   const cleanEntries = new Map();
+   for (const [k, v] of Object.entries(data.entries)) {
+    if (!FORBIDDEN_KEYS.has(k) && typeof v === 'string' && v.length <= 65536) cleanEntries.set(k, v);
+   }
+   result = {save:data.save, entries:cleanEntries};
   } catch (error) {
    if (error.code !== 'ENOENT') throw error;
    result = {save:true, entries:new Map()};
   }
-  loaded.set(profile,result);
+  loaded.set(id,result);
   return result;
  }
  function write(profile, data) {
+  const id = profileId(profile);
+  const payload = {version:1, save:data.save, entries:Object.fromEntries(data.entries)};
+  if (Buffer.byteLength(JSON.stringify(payload), 'utf8') > 32 * 1024 * 1024) throw Error('Password store exceeds size limit');
+  assertOrdinaryAncestors(dir);
   fs.mkdirSync(dir, {recursive:true});
-  atomicWriteJson(file(profile), {version:1, save:data.save, entries:Object.fromEntries(data.entries)});
-  loaded.set(profile,data);
+  atomicWriteJson(file(id), payload);
+  loaded.set(id,data);
  }
  function originFor(profile, url) {
-  return profile === 'aieyra-account' ? null : credentialOrigin(url);
+  try {
+   if (profileId(profile) === 'aieyra-account') return null;
+  } catch {
+   return null;
+  }
+  return credentialOrigin(url);
  }
  return {
   status(profile, url) {
-   if (profile === 'aieyra-account') return {available:false};
    try {
-    const data = read(profile), origin = originFor(profile, url);
+    const id = profileId(profile);
+    if (id === 'aieyra-account') return {available:false};
+    const data = read(id), origin = originFor(id, url);
     return {available:available(), save:data.save, saved:!!origin && data.entries.has(origin), origins:[...data.entries.keys()].filter(key=>credentialOrigin(key)===key).sort(), origin};
    } catch {
     return {available:false};
    }
   },
   setSaving(profile, save) {
-   if (profile === 'aieyra-account' || typeof save !== 'boolean' || !available()) throw Error('Password storage is unavailable');
-   const data = read(profile);
-   if (save !== data.save) write(profile, {...data, save});
+   if (typeof save !== 'boolean' || !available()) throw Error('Password storage is unavailable');
+   const id = profileId(profile);
+   if (id === 'aieyra-account') throw Error('Password storage is unavailable');
+   const data = read(id);
+   if (save !== data.save) write(id, {...data, save});
   },
   save(profile, url, credentials) {
    const origin = originFor(profile, url);
@@ -100,13 +152,14 @@ function createBrowserPasswords(storage, safeStorage, atomicWriteJson) {
    if (!data.save) return false;
    const previous = data.entries.get(origin);
    if (previous) {
-    let decoded;
+    let decoded = null;
     try { decoded = JSON.parse(safeStorage.decryptString(Buffer.from(previous, 'base64'))); }
-    catch { return false; }
-    if (decoded.username === credentials.username && decoded.password === credentials.password) return true;
+    catch { decoded = null; }
+    if (decoded && decoded.username === credentials.username && decoded.password === credentials.password) return true;
    }
    const entries=new Map(data.entries);
-   entries.set(origin, safeStorage.encryptString(JSON.stringify(credentials)).toString('base64'));
+   const sanitized={username:credentials.username,password:credentials.password};
+   entries.set(origin, safeStorage.encryptString(JSON.stringify(sanitized)).toString('base64'));
    write(profile, {...data,entries});
    return true;
   },

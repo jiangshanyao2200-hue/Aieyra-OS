@@ -56,7 +56,8 @@ function createFileDropRouter({ipcMain,send}){
   wc.on?.('render-process-gone',abandon);
   wc.on?.('did-start-navigation',navigate);
  }
- ipcMain.handle('workspace:dropFiles',(event,p={})=>{
+ ipcMain.handle('workspace:dropFiles',(event,raw)=>{
+  const p=raw&&typeof raw==='object'&&!Array.isArray(raw)?raw:{};
   const target=targets.get(event.sender);
   if(!target||!event.senderFrame||event.senderFrame!==event.sender.mainFrame)return {ok:false,error:'此页面不能添加附件'};
   const {queue,allowed}=target;
@@ -83,7 +84,7 @@ function createFileDropRouter({ipcMain,send}){
     }
    }
    const paths=p.paths||[],files=p.files||[];
-   if(!Array.isArray(paths)||!Array.isArray(files)||!paths.length&&!files.length||paths.length+files.length>10||paths.some(x=>typeof x!=='string'||x.length>32768))throw Error('每次最多拖入 10 个文件');
+   if(!Array.isArray(paths)||!Array.isArray(files)||!paths.length&&!files.length||paths.length+files.length>10||paths.some(x=>typeof x!=='string'||!x.trim()||x.length>32768||x.includes('\0')||/^(?:\\\\|\/\/|\/\\|\\\/)/.test(x.trim())))throw Error('每次最多拖入 10 个有效本地文件');
    let total=0;
    for(const f of files){if(!f||typeof f.name!=='string'||f.name.length>255||!(f.bytes instanceof Uint8Array)||f.bytes.byteLength>32*1024*1024)throw Error('文件内容无效或超过 32 MiB');total+=f.bytes.byteLength;}
    if(total>64*1024*1024)throw Error('附件合计最多 64 MiB');

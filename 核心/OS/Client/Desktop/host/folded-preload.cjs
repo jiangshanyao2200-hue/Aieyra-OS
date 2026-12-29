@@ -43,9 +43,11 @@ ipcRenderer.on('folded:frame',(_e,p)=>{
  if(!sameOwner(p)){ownerVersion++;programQueue=Promise.resolve();}
  programFrame={program:p.program,task_id:p.task_id,core_epoch:p.core_epoch,project_id:p.project_id,frame_revision:p.frame_revision};
 });
-// Runs only on registered application surfaces. No file API is exposed to pages.
-window.addEventListener('dragover',e=>{if(Array.from(e.dataTransfer?.types||[]).includes('Files')){e.preventDefault();e.dataTransfer.dropEffect='copy';}});
+// Runs only on registered main-frame application surfaces. Reject synthetic drops.
+if(process.isMainFrame){
+window.addEventListener('dragover',e=>{if(!e.isTrusted)return;if(Array.from(e.dataTransfer?.types||[]).includes('Files')){e.preventDefault();e.dataTransfer.dropEffect='copy';}});
 window.addEventListener('drop',async e=>{
+ if(!e.isTrusted)return;
  const own=programFrame,version=ownerVersion;
  const input=Array.from(e.dataTransfer?.files||[]);if(!input.length)return;e.preventDefault();e.stopImmediatePropagation();
  // Capture File handles during the drop. A later path-only drop must not
@@ -56,6 +58,7 @@ window.addEventListener('drop',async e=>{
  }
  return receive(own,version,input,false);
 },true);
+}
 async function receive(own,version,input,program){
  let ticket;
  try{

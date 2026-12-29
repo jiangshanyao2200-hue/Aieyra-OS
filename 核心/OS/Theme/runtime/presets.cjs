@@ -14,7 +14,7 @@ const own=(o,k)=>Object.hasOwn(o,k),clone=structuredClone,MAX=512*1024;
 const idValid=id=>typeof id==='string'&&/^[a-z][a-z0-9_.-]{1,127}$/.test(id);
 function assertPresetID(id){if(!idValid(id))throw Error('预设标识无效');}
 function keys(value,names){if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).some(k=>!names.includes(k)))throw Error('预设包含未知字段');}
-function nameValid(name){if(typeof name!=='string'||!name.trim()||Buffer.byteLength(name)>160||/[\x00-\x1f]/.test(name))throw Error('预设名称无效');}
+function nameValid(name){if(typeof name!=='string'||!name.trim()||Buffer.byteLength(name)>160||/[\x00-\x1f\x7f]/.test(name))throw Error('预设名称无效');}
 function checkBase(theme){
  keys(theme,['id','digest','version','definition']);if(!idValid(theme.id))throw Error('预设主题身份无效');
  const {id,...base}=theme;validateProfiles({[id]:{schema:1,base,origin:base.digest,history:{},overrides:[]}});
@@ -33,7 +33,9 @@ function resolve(preset,defaults){
  return applyThemeValues(base,preset.values);
 }
 function parsePreset(value){
- const bytes=typeof value==='string'?Buffer.from(value):Buffer.from(JSON.stringify(value));if(bytes.length>MAX)throw Error('主题预设超过512 KiB');
+ const text=typeof value==='string'?value:JSON.stringify(value);
+ if(typeof text!=='string')throw Error('主题预设格式无效');
+ const bytes=Buffer.from(text);if(bytes.length>MAX)throw Error('主题预设超过512 KiB');
  const preset=JSON.parse(bytes.toString('utf8').replace(/^\uFEFF/,''));validatePreset(preset);return preset;
 }
 function validatePresets(value={}){
@@ -51,7 +53,7 @@ function savePreset({profiles,selection,presets},command){
   if(Object.keys(command).length!==3)throw Error('预设导入参数无效');next[command.id]=parsePreset(command.preset);
  }else if(command.action==='save'){
   if(command.preset!==undefined)throw Error('预设保存参数无效');nameValid(command.name);
-  const profile=profiles?.[selection?.id];if(!profile)throw Error('请先应用一个主题');
+  const profile=profiles&&typeof profiles==='object'&&typeof selection?.id==='string'&&own(profiles,selection.id)?profiles[selection.id]:null;if(!profile)throw Error('请先应用一个主题');
   const view=materialize(profile);if(view.suspended||view.conflicts.length)throw Error('请先处理主题冲突，再保存预设');
   let parent;if(command.parent!==undefined){if(!idValid(command.parent)||!own(next,command.parent))throw Error('父预设不存在');parent=next[command.parent];if(parent.theme.id!==selection.id)throw Error('预设不能继承不同主题');}
   const baseline=parent?resolve(parent,profile.base.definition):profile.base.definition;
@@ -68,7 +70,8 @@ function applyPreset(profiles,selection,presets,command){
 }
 function applyAuthorPreset(profiles,selection,command){
  keys(command,['action','id']);if(command.action!=='author'||!selection)throw Error('请先应用一个主题');
- const profile=profiles[selection.id],definition=resolveThemePreset(profile.base.definition,command.id);
+ const profile=profiles&&typeof profiles==='object'&&typeof selection.id==='string'&&own(profiles,selection.id)?profiles[selection.id]:null;if(!profile)throw Error('请先应用一个主题');
+ const definition=resolveThemePreset(profile.base.definition,command.id);
  return editTheme(profiles,selection.id,{action:'inherit',base:profile.base,definition});
 }
 function exportPreset(presets,id){assertPresetID(id);const entries=validatePresets(presets);if(!own(entries,id))throw Error('预设不存在');return JSON.stringify(entries[id])+'\n';}

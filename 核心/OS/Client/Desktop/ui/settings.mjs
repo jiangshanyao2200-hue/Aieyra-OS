@@ -7,7 +7,7 @@
 // Rules: follow the linked map and nearest AGENTS; retain semantic/why comments.
 // </AI-CHAIN>
 
-import {mountSettingsCanvas} from '../../../Program/settings/settings-canvas.mjs';
+import {bindSettingsScroll} from '../../../Program/settings/settings-canvas.mjs';
 import {setupSettingsController,checkSettings} from './settings-controller.mjs';
 import {setupScrollEdges} from './scroll-edges.mjs';
 import {subscribeWindowTheme} from './window-theme.mjs';
@@ -133,9 +133,9 @@ export async function mountSettings(api,extension){
     if(error)reportSystemError(text,node);
     else node.textContent=text;
   };
-  let canvas;
+  const stopWheel=bindSettingsScroll(document);
   const controller=setupSettingsController(api,{notice}),windowControls=setupSettingsWindow(api,extension,{notice,onVisibility:visible=>{
-    controller.visibility(visible);if(!visible)canvas?.hide();
+    controller.visibility(visible);
   }});
   const theme=subscribeWindowTheme(api,document.body,{onProfile:value=>{void controller.refreshProfile(value).catch(error=>notice(error.message,true));}});
   const backdrop=document.createElement('div');
@@ -156,14 +156,13 @@ export async function mountSettings(api,extension){
   let backdropUpdated=false;
   const stopBackdrop=window.aieyraSettingsSurface?.onBackdrop(value=>{backdropUpdated=true;paintBackdrop(value);});
   const stopScroll=setupScrollEdges();
-  window.addEventListener('beforeunload',()=>{canvas?.close();windowControls.close();controller.close();stopScroll();stopBackdrop?.();wallpaper.disconnect();theme.close();},{once:true});
+  window.addEventListener('beforeunload',()=>{stopWheel();windowControls.close();controller.close();stopScroll();stopBackdrop?.();wallpaper.disconnect();theme.close();},{once:true});
   try{
     const [initial,bootstrap]=await Promise.all([windowControls.initialize(),readSettingsBootstrap(api)]);
     if(bootstrap===null)return;
     if(!backdropUpdated)paintBackdrop(initial.workspaceBackdrop);
     theme.applyInitial({profile:bootstrap.profile,appearance:bootstrap.appearance});
     await controller.initialize(bootstrap);
-    canvas=mountSettingsCanvas(document);
     $('status-anchor').dataset.ready='true';
     window.performance?.mark?.('settings-interactive');
   }catch(error){notice(error.message,true);}

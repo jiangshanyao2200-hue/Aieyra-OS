@@ -59,7 +59,7 @@ export function createThemeSounds({createAudio=()=>new Audio(),now=()=>performan
   for(const q of next.ask_requests||[])if(q.state==='pending'&&q.id&&q.generation===generation)pending.push('ask:'+q.generation+':'+q.id);
   for(const id of pending)if(!questions.has(id)){questions.add(id);events.add('attention.pending');}
   // Bound lifetime state. Exhaustion rearms silently instead of replaying it.
-  if(questions.size>1024||roles.size>256){questions=new Set(pending);roles.clear();baseline=true;}
+  if(questions.size>1024||roles.size>256){questions=new Set(pending);roles.clear();baseline=true;return;}
   const suppress=baseline;baseline=false;
   if(!suppress)for(const name of ['task.failed','attention.pending','task.completed'])if(events.has(name)){play(name);break;}
  }
@@ -67,11 +67,11 @@ export function createThemeSounds({createAudio=()=>new Audio(),now=()=>performan
 }
 
 export function setupThemeSounds({document:doc=document,subscribeVisibility}={}){
- const runtime=createThemeSounds();let hostVisible=true;
+ const runtime=createThemeSounds();let hostVisible=true,disposed=false;
  const sync=()=>runtime.setVisible(hostVisible&&!doc.hidden);
  const unsubscribe=subscribeVisibility?.(value=>{hostVisible=value===true||value?.visible===true;sync();});
  doc.addEventListener('visibilitychange',sync);sync();
- const dispose=()=>{unsubscribe?.();doc.removeEventListener('visibilitychange',sync);runtime.dispose();};
- doc.defaultView.addEventListener('pagehide',dispose,{once:true});
- return runtime;
+ const dispose=()=>{if(disposed)return;disposed=true;doc.defaultView?.removeEventListener('pagehide',dispose);unsubscribe?.();doc.removeEventListener('visibilitychange',sync);runtime.dispose();};
+ doc.defaultView?.addEventListener('pagehide',dispose,{once:true});
+ return {...runtime,dispose};
 }

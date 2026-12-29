@@ -23,9 +23,39 @@
 from pathlib import Path
 import json
 import os
+import re
+import stat
 import sys
 
 SOURCE_ROOT = Path(__file__).resolve().parents[1]
+STATION_ALIAS = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}\Z")
+WIN_RESERVED = re.compile(r"^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|\Z)", re.IGNORECASE)
+MAX_META_JSON = 64 * 1024
+
+
+def _read_bounded_json(path, limit=MAX_META_JSON):
+    path = Path(path)
+    if path.is_symlink():
+        raise ValueError("symlink_metadata_rejected")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    fd = os.open(path, flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > limit:
+            raise ValueError("invalid_metadata_file")
+        chunks = []
+        total = 0
+        while True:
+            chunk = os.read(fd, min(16384, limit + 1 - total))
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > limit:
+                raise ValueError("metadata_file_too_large")
+            chunks.append(chunk)
+    finally:
+        os.close(fd)
+    return json.loads(b"".join(chunks).decode("utf-8-sig"))
 
 
 # @chain-region installation_root | calls: Path, Path(os.environ.get('AIEYRA_CONTROL_HOME', SOURCE_ROOT)).resolve, os.environ.get
@@ -70,9 +100,12 @@ def office_client_root(aidebug=False):
     if sys.platform=="win32" and len(SOURCE_ROOT.parents)>6:
         root=SOURCE_ROOT.parents[6]
         marker=root/"中枢/Core/profile.json"
-        if marker.is_file() and (root/"核心/OS/Program/official/link/product/office").resolve()==SOURCE_ROOT:
-            layout=json.loads(marker.read_text(encoding="utf-8-sig"))
-            if layout.get("schema")==1 and layout.get("installation")=="AieyraOS-PublicSource" and layout.get("profile")=="CoreData":
+        if marker.is_file() and not marker.is_symlink() and (root/"核心/OS/Program/official/link/product/office").resolve()==SOURCE_ROOT:
+            try:
+                layout=_read_bounded_json(marker)
+            except (OSError, ValueError):
+                layout={}
+            if isinstance(layout, dict) and layout.get("schema")==1 and layout.get("installation")=="AieyraOS-PublicSource" and layout.get("profile")=="CoreData":
                 return external_path(user_storage_base()/"AieyraOS-PublicSource/CoreData/Programs/Link Office")
     return standalone_data_root(aidebug)
 
@@ -97,13 +130,16 @@ def storage_locator():
 
 # @chain-region external_path | calls: Path, SOURCE_ROOT.resolve, ValueError, installation_root, target.is_absolute, target.is_relative_to, target.resolve
 def external_path(value):
+    raw = str(value)
+    if not raw or any(ord(ch) < 32 or ord(ch) == 127 for ch in raw) or raw.startswith(("\\\\", "//", "/\\", "\\/")):
+        raise ValueError("private_storage_must_be_local_path")
     target = Path(value)
     if not target.is_absolute():
         raise ValueError("private_storage_must_be_absolute")
     target = target.resolve()
     software_roots = [installation_root(), SOURCE_ROOT.resolve()]
     for software in software_roots:
-        if target == software or target.is_relative_to(software):
+        if target == software or target.is_relative_to(software) or software.is_relative_to(target):
             raise ValueError("private_storage_must_be_outside_software")
     return target
 
@@ -114,10 +150,10 @@ def data_root():
     if override:
         return external_path(override)
     locator = storage_locator()
-    if locator.exists():
+    if locator.exists() or locator.is_symlink():
         try:
-            value = json.loads(locator.read_text(encoding="utf-8-sig"))
-            if value.get("schema_version") != 1 or not isinstance(value.get("data_root"), str):
+            value = _read_bounded_json(locator)
+            if not isinstance(value, dict) or value.get("schema_version") != 1 or not isinstance(value.get("data_root"), str):
                 raise ValueError()
             target = external_path(value["data_root"])
         except (OSError, ValueError, AttributeError, TypeError) as error:
@@ -137,7 +173,13 @@ def shared_directory():
 
 
 def station_profile(alias):
-    return data_root() / "agents/stations" / (alias + ".json")
+    if not isinstance(alias, str) or not STATION_ALIAS.fullmatch(alias) or ".." in alias or WIN_RESERVED.match(alias):
+        raise ValueError("invalid_station_alias")
+    base = data_root() / "agents/stations"
+    candidate = base / (alias + ".json")
+    if candidate.is_symlink() or not candidate.resolve().is_relative_to(base.resolve()):
+        raise ValueError("invalid_station_alias")
+    return candidate
 
 
 # @chain-region configuration_file | calls: data_root
@@ -149,8 +191,8 @@ def configuration_file():
 def initialize(configuration=None):
     root = data_root()
     for name in ("config", "shared", "agents", "desktop", "logs", "cache", "updates", "backups"):
-        (root / name).mkdir(parents=True, exist_ok=True)
-    (root / "shared/projects").mkdir(exist_ok=True)
+        (root / name).mkdir(mode=0o700, parents=True, exist_ok=True)
+    (root / "shared/projects").mkdir(mode=0o700, exist_ok=True)
     target = configuration_file()
     if not target.exists():
         project = os.environ.get("AIEYRA_RESEARCH_LINK_PROJECT")
@@ -171,9 +213,14 @@ def initialize(configuration=None):
             ],
         }
         # Exclusive creation preserves a concurrently created user configuration.
+        if target.is_symlink():
+            raise ValueError("invalid_configuration_file")
         try:
-            with target.open("x", encoding="utf-8") as f:
+            fd = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
                 json.dump(value, f, ensure_ascii=False, indent=2)
+                f.flush()
+                os.fsync(f.fileno())
         except FileExistsError:
             pass
     return root

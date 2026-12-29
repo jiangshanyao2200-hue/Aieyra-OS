@@ -10,6 +10,7 @@
 package CORE
 
 import (
+	"fmt"
 	"path/filepath"
 
 	"github.com/aieyra/aieyra-os/contracts/storage"
@@ -26,30 +27,62 @@ func newPrivateShellManager(config, root, dir string) (*ShellManager, error) {
 	return shell, err
 }
 
+// Caller holds m.mu. Reading an archived image must not retarget a live turn.
+func (m *AgentManager) shellOwnerLocked(job *agentJob, record AgentRecord) error {
+	if job == nil || m.jobs[record.ID] != job || job.record.ID != record.ID || job.record.DeletionPending {
+		return fmt.Errorf("会话不存在或正在清理")
+	}
+	if job.record.Generation != record.Generation {
+		return fmt.Errorf("会话代次已变化，请刷新后重试")
+	}
+	return m.ctx.Err()
+}
+
 // One runtime owns each agent's processes for the life of the manager. A new
 // model turn changes only the generation stamped on newly started processes;
 // existing sessions never migrate their identity or replay after a restart.
 func (m *AgentManager) shellForRun(job *agentJob, record AgentRecord) (*ShellManager, error) {
+	check := func() error {
+		if err := m.shellOwnerLocked(job, record); err != nil {
+			return err
+		}
+		if job.record.State != record.State || job.record.State == "cancelling" || job.record.State == "cancelled" {
+			return fmt.Errorf("任务已停止或状态已变化")
+		}
+		return nil
+	}
 	m.mu.Lock()
-	shell := job.shell
-	m.mu.Unlock()
-	if shell == nil {
-		var err error
-		shell, err = newPrivateShellManager(m.config, record.Spec.Workdir, filepath.Join(m.dir, record.ID+".shell"))
+	if err := check(); err != nil {
+		m.mu.Unlock()
+		return nil, err
+	}
+	if job.shell == nil {
+		// Restoring journals can take time. Revalidate after I/O and keep
+		// the first runtime installed for this job, releasing any spare.
+		m.mu.Unlock()
+		candidate, err := newPrivateShellManager(m.config, record.Spec.Workdir, filepath.Join(m.dir, record.ID+".shell"))
 		if err != nil {
 			return nil, err
 		}
 		m.mu.Lock()
-		if err = m.ctx.Err(); err != nil {
+		if err = check(); err != nil {
 			m.mu.Unlock()
-			shell.Close()
+			candidate.Close()
 			return nil, err
 		}
-		job.shell = shell
-		m.mu.Unlock()
+		if job.shell == nil {
+			job.shell = candidate
+		} else {
+			defer candidate.Close()
+		}
 	}
+	defer m.mu.Unlock()
+	shell := job.shell
 	shell.mu.Lock()
+	defer shell.mu.Unlock()
+	if shell.closed || shell.generation > record.Generation {
+		return nil, fmt.Errorf("终端已关闭或代次已变化")
+	}
 	shell.generation = record.Generation
-	shell.mu.Unlock()
 	return shell, nil
 }

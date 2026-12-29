@@ -19,9 +19,11 @@ import (
 	"io"
 	"maps"
 	"path"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 type Definition struct {
@@ -53,9 +55,162 @@ type Team struct {
 var identifier = regexp.MustCompile(`^[a-z][a-z0-9_.-]{0,95}$`)
 var version = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
 
+var rawMessageType = reflect.TypeOf(json.RawMessage(nil))
+
+func structJSONFields(t reflect.Type) map[string]reflect.Type {
+	fields := map[string]reflect.Type{}
+	var collect func(reflect.Type)
+	collect = func(cur reflect.Type) {
+		for cur != nil && cur.Kind() == reflect.Pointer {
+			cur = cur.Elem()
+		}
+		if cur == nil || cur.Kind() != reflect.Struct {
+			return
+		}
+		for i := 0; i < cur.NumField(); i++ {
+			f := cur.Field(i)
+			if !f.IsExported() {
+				continue
+			}
+			tag := f.Tag.Get("json")
+			if tag == "-" {
+				continue
+			}
+			name := strings.Split(tag, ",")[0]
+			if f.Anonymous && name == "" {
+				collect(f.Type)
+				continue
+			}
+			if name == "" {
+				name = f.Name
+			}
+			fields[name] = f.Type
+		}
+	}
+	collect(t)
+	return fields
+}
+
+func validateStrictJSONObject(raw []byte, out any) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	if tok != json.Delim('{') {
+		return fmt.Errorf("agent definition must be a JSON object")
+	}
+	if err := validateStrictJSONObjectBody(dec, reflect.TypeOf(out), 0); err != nil {
+		return err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return fmt.Errorf("agent definition must contain one JSON value")
+	}
+	return nil
+}
+
+func validateStrictJSONObjectBody(dec *json.Decoder, target reflect.Type, depth int) error {
+	if depth > 64 {
+		return fmt.Errorf("agent definition exceeds maximum nesting depth")
+	}
+	for target != nil && target.Kind() == reflect.Pointer {
+		target = target.Elem()
+	}
+	var fields map[string]reflect.Type
+	var mapElem reflect.Type
+	if target != nil && target != rawMessageType {
+		switch target.Kind() {
+		case reflect.Struct:
+			fields = structJSONFields(target)
+		case reflect.Map:
+			mapElem = target.Elem()
+		}
+	}
+	seen := map[string]bool{}
+	for dec.More() {
+		kTok, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		key, ok := kTok.(string)
+		if !ok {
+			return fmt.Errorf("agent definition JSON key must be a string")
+		}
+		if seen[key] {
+			return fmt.Errorf("duplicate agent JSON key: %s", key)
+		}
+		seen[key] = true
+		var childType reflect.Type
+		if fields != nil {
+			ft, exists := fields[key]
+			if !exists {
+				return fmt.Errorf("unknown or invalid agent JSON field: %s", key)
+			}
+			childType = ft
+		} else if mapElem != nil {
+			childType = mapElem
+		}
+		if err := validateStrictJSONValue(dec, childType, depth+1); err != nil {
+			return err
+		}
+	}
+	end, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	if end != json.Delim('}') {
+		return fmt.Errorf("unterminated agent JSON object")
+	}
+	return nil
+}
+
+func validateStrictJSONValue(dec *json.Decoder, target reflect.Type, depth int) error {
+	if depth > 64 {
+		return fmt.Errorf("agent definition exceeds maximum nesting depth")
+	}
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok {
+		return nil
+	}
+	switch delim {
+	case '{':
+		return validateStrictJSONObjectBody(dec, target, depth)
+	case '[':
+		for target != nil && target.Kind() == reflect.Pointer {
+			target = target.Elem()
+		}
+		var elemType reflect.Type
+		if target != nil && target != rawMessageType && (target.Kind() == reflect.Slice || target.Kind() == reflect.Array) {
+			elemType = target.Elem()
+		}
+		for dec.More() {
+			if err := validateStrictJSONValue(dec, elemType, depth+1); err != nil {
+				return err
+			}
+		}
+		end, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		if end != json.Delim(']') {
+			return fmt.Errorf("unterminated agent JSON array")
+		}
+		return nil
+	default:
+		return fmt.Errorf("unexpected JSON delimiter")
+	}
+}
+
 func decode(data []byte, out any) error {
-	if len(data) > 64<<10 {
-		return fmt.Errorf("agent definition exceeds 64 KiB")
+	if len(data) == 0 || len(data) > 64<<10 || !utf8.Valid(data) {
+		return fmt.Errorf("agent definition exceeds 64 KiB or is not valid UTF-8")
+	}
+	if err := validateStrictJSONObject(data, out); err != nil {
+		return err
 	}
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.DisallowUnknownFields()
@@ -82,12 +237,33 @@ func validNames(names []string) bool {
 // Prompt references retain the existing indexed public-resource namespace.
 // Actual files, fragments and private overrides are resolved by the host.
 func validPrompt(ref string) bool {
+	if !utf8.ValidString(ref) || len(ref) > 500 || strings.ContainsAny(ref, "\\:") {
+		return false
+	}
+	for _, r := range ref {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
 	parts := strings.Split(ref, "#")
-	if len(parts) > 2 || len(parts) == 2 && strings.TrimSpace(parts[1]) == "" || len(ref) > 500 || strings.ContainsAny(ref, "\\:\x00\r\n") {
+	if len(parts) > 2 || len(parts) == 2 && strings.TrimSpace(parts[1]) == "" {
 		return false
 	}
 	p := parts[0]
-	return p != "" && !strings.HasPrefix(p, "/") && path.Clean(p) == p && p != ".." && !strings.HasPrefix(p, "../") && strings.HasSuffix(p, ".txt")
+	if p == "" || strings.HasPrefix(p, "/") || path.Clean(p) != p || p == ".." || strings.HasPrefix(p, "../") || !strings.HasSuffix(p, ".txt") {
+		return false
+	}
+	base := path.Base(p)
+	return base != ".txt" && !strings.HasPrefix(base, ".")
+}
+
+func hasAgentControlChar(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
 }
 
 func ParseDefinition(data []byte) (Definition, error) {
@@ -95,7 +271,7 @@ func ParseDefinition(data []byte) (Definition, error) {
 	if err := decode(data, &d); err != nil {
 		return d, err
 	}
-	if d.Schema != 1 || !identifier.MatchString(d.ID) || !version.MatchString(d.Version) || strings.TrimSpace(d.Name) == "" || len(d.Name) > 128 {
+	if d.Schema != 1 || !identifier.MatchString(d.ID) || !version.MatchString(d.Version) || strings.TrimSpace(d.Name) == "" || len(d.Name) > 128 || !utf8.ValidString(d.Name) || hasAgentControlChar(d.Name) {
 		return Definition{}, fmt.Errorf("invalid agent identity or schema")
 	}
 	if d.ContextProvider != nil {

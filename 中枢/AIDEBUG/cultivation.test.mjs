@@ -623,7 +623,7 @@ test('planNextWork M77-C2 binding protection: binding_invalid priority, version 
  assert.equal(partialCkptOnly.resumable[0].bindingVerified,false);
  assert.equal(partialCkptOnly.resumable[0].bindingStatus,'partial_unverified');
 
- // 6) MSG-87 real nested Link status projection: context.self.{binding_version,binding_invalid,transport}
+ // 6) real nested Link status projection: context.self.{binding_version,binding_invalid,transport}
  //    vs tasks[].{id,status,write_paths,checkpoint:{version,state,updated,binding_version}},
  //    plus strict non-disclosure of other actors' checkpoint versions / sessions / archives.
  const nestedMatch=planNextWork(activeId,quality,{
@@ -768,7 +768,7 @@ test('planNextWork deep gaps: capability bestDomain, duplicate/self/anonymous oc
  assert.deepEqual(storeNested.resumable.map(r=>r.task),['task-link-nested']);
  assert.equal(storeNested.resumable[0].bindingVerified,true);
 
- // 7) MSG-88 fail-closed adversarial cross-checks:
+ // 7) fail-closed adversarial cross-checks:
  //    cross-project, terminal status with stale paused checkpoint, checkpoint.binding_invalid=true,
  //    flat binding_version contradicting self/checkpoint, flat transport:'connected' trying to mask self revoked.
  const advId={id:'worker',status:'active',ranks:{engineering:{tier:2,cap:4,rollback:false}}};
@@ -788,12 +788,14 @@ test('component registry preserves consumers and binds former interaction gaps t
  const root=fileURLToPath(new URL('../..',import.meta.url));
  const reg=JSON.parse(fs.readFileSync(path.join(root,'中枢/AIDEBUG/知识库/素材库/registry.json'),'utf8'));
  assert.equal(reg.categories.length,6);
- assert.equal(reg.components.length,42);
+ assert.equal(reg.components.length,43);
+ assert.equal(new Set(reg.components.map(c=>c.id)).size,reg.components.length);
  const restored=new Map([
   ['ctrl.glass-select',['active','busy']],['ctrl.range',['disabled']],
   ['ctrl.color-picker',['disabled']],['box.confirm',['reduced-motion']],
   ['motion.hover-glide',['reduced-motion']],['ctrl.dialog-input',['invalid']],
-  ['fb.save-result',['reduced-motion']],['fb.busy-control',['error']]
+  ['fb.save-result',['reduced-motion']],['fb.busy-control',['error']],
+  ['ui.chat-stream',['tool-running','tool-done','reduced-motion']]
  ]);
  for(const c of reg.components){
   assert(fs.existsSync(path.join(root,c.source)),'missing source: '+c.source);
@@ -1432,6 +1434,74 @@ test('overlapping failures keep the distinct next step and independent scoped ev
  assert.equal(planNextWork(actor,scoped).recommended.length,2);
 });
 
+test('parallel recommendations preserve an independent failure after grouping a shared assertion',()=>{
+ const seats=['one','two'].map(id=>({id,status:'active',ranks:{engineering:{tier:2,cap:2}}}));
+ const nodes=[{id:'core.a',module:'core',checkIds:['a','b']},{id:'core.b',module:'core',checkIds:['a','c']}];
+ const nodePaths={'core.a':['src/a.go'],'core.b':['src/b.go']};
+ const rows=['a','b','c'].map(id=>({id,state:'fail',buildId:'current',finished:500}));
+ const quality=(more=[],signals=[])=>assessQuality({nodes},[...rows,...more],{buildId:'current',time:1000,signals});
+ const q=quality();
+ for(const team of [seats,[...seats].reverse()]){
+  const p=planParallelWork(team,q,{nodePaths});
+  assert.equal(p.advisoryOnly,true);
+  assert.equal(p.assignedSeats,2);
+  assert.deepEqual(p.allocations.map(r=>[r.node,r.checks]),[['core.a',['a','b']],['core.b',['c']]]);
+  assert.deepEqual(p.allocations.flatMap(r=>[r.node,...r.relatedNodes]),['core.a','core.b']);
+  assert.match(p.allocations[1].firstStep,/ c /);
+ }
+ // A single suggestion still explains all nodes affected by the shared failure.
+ assert.deepEqual(planParallelWork([seats[0]],q,{nodePaths}).allocations[0].relatedNodes,['core.b']);
+ const retested=rows.map(row=>({...row,state:'pass',finished:900}));
+ const onlyShared=planParallelWork(seats,quality(retested.slice(1)),{nodePaths});
+ assert.equal(onlyShared.assignedSeats,1);
+ assert.deepEqual(onlyShared.allocations[0].checks,['a']);
+ assert.deepEqual(onlyShared.allocations[0].relatedNodes,['core.b']);
+ assert.equal(planParallelWork(seats,quality(retested),{nodePaths}).assignedSeats,0);
+ const frame={node:'core.b',kind:'frame',status:'watch',at:950,label:'帧间隔'};
+ const rising=quality(retested,[{...frame,status:'steady',accepted:8,recent:[8,9,10,11,12,13,14,15],last:15,ceiling:16}]);
+ assert.equal(rising.nodes['core.b'].trend.kind,'frame');
+ for(const drift of [quality(retested,[frame]),rising]){
+  const watch=planParallelWork(seats,drift,{nodePaths});
+  assert.deepEqual(watch.allocations.map(r=>[r.node,r.reason,r.checks]),[['core.b','observation',[]]]);
+ }
+});
+
+test('all 512 three-node failure mappings retain each distinct check once on disjoint scopes',()=>{
+ const ids=['a','b','c'],seats=ids.map(id=>({id,status:'active',ranks:{engineering:{tier:2,cap:2}}}));
+ const nodePaths=Object.fromEntries(ids.map(k=>['core.'+k,['src/'+k+'.go']]));
+ for(let mask=0;mask<512;mask++){
+  const nodes=ids.map((id,i)=>({id:'core.'+id,module:'core',
+   checkIds:ids.filter((_,j)=>mask&(1<<(i*3+j)))})).filter(n=>n.checkIds.length);
+  const q=assessQuality({nodes},ids.map(id=>({id,state:'fail'})));
+  const {allocations}=planParallelWork(seats,q,{nodePaths});
+  const checks=allocations.flatMap(a=>a.checks),listed=allocations.flatMap(a=>[a.node,...a.relatedNodes]);
+  assert.equal(new Set(listed).size,listed.length,'duplicate node at '+mask);
+  assert.equal(new Set(checks).size,checks.length,'duplicate check at '+mask);
+  assert.deepEqual(new Set(checks),new Set(nodes.flatMap(n=>n.checkIds)),'missing check at '+mask);
+ }
+});
+
+test('parallel recommendations still exclude shared files, assets, ancestors and unknown scopes',()=>{
+ const seats=['one','two'].map(id=>({id,status:'active',ranks:{engineering:{tier:2,cap:2}}}));
+ const nodes=[{id:'core.a',checkIds:['a','b']},{id:'core.b',checkIds:['a','c']}];
+ const q=assessQuality({nodes},['a','b','c'].map(id=>({id,state:'fail'})));
+ for(const [a,b] of [
+  [['src/a.go'],['SRC/A.go']],
+  [['src/a.go','assets/icon.svg'],['src/b.go','ASSETS\\icon.svg']],
+  [['src'],['src/b.go']],
+  [['src/a.go'],undefined],
+  [['src/a.go'],['../src/b.go']],
+ ]){
+  const p=planParallelWork(seats,q,{nodePaths:{'core.a':a,'core.b':b}});
+  assert.equal(p.assignedSeats,1);
+  assert.deepEqual(p.allocations[0].paths,a);
+ }
+ const nodePaths={'core.a':['src/a.go'],'core.b':['src/b.go']};
+ assert.equal(planParallelWork(seats,q,{nodePaths,occupiedScopes:[{owner:'peer',paths:[]}]}).assignedSeats,0);
+ const held=planParallelWork([{...seats[0],openNodes:['core.b']},seats[1]],q,{nodePaths});
+ assert.ok(held.allocations.every(r=>r.node!=='core.b'&&!r.relatedNodes.includes('core.b')));
+});
+
 test('planParallelWork partitions disjoint nodes, checks and file scopes across parallel seats',()=>{
  const mkSeat=(id,agent,status='active')=>({id,agent,status,ranks:{engineering:{tier:2,cap:2},interface:{tier:2,cap:2}}});
  const seats=[
@@ -1666,4 +1736,241 @@ test('parallel command authenticates all seats before one host read, resumes pri
   finally{db.close();}
   return quality();
  }),/停用/);
+});
+test('task identifiers can be reused for receipts without bypassing credential rejection',t=>{
+ const {agent}=fixture(t);
+ const task='task-0001',r={request:task,node:'os.home',input:8,output:2,cached:3};
+ agent('checkpoint',{task,node:r.node,phase:'doing',next:'核对回执',paths:['src/sample.mjs'],expectedVersion:0});
+ const receipt=agent('claim',r);
+ assert.equal(agent('claim',r).duplicate,true);
+ assert.throws(()=>agent('claim',{...r,input:9}),/冲突/);
+ assert.notEqual(agent('claim',{...r,request:'batch:task-0001'}).id,receipt.id);
+ assert.notEqual(agent('claim',{...r,request:'task_0001'}).id,receipt.id);
+ for(const request of ['sk-abc','batch:sk-abc','task-sk-abc','risk-sk-abc','desk-sk-abc','task-1:SK-abc','task-bearer','task-https://x','xsk-abc','task-'+'a'.repeat(146)])
+  assert.throws(()=>agent('claim',{...r,request}),/短标识/);
+ for(const safePrefix of ['risk-20261226','hub-cache-risk-01','desk-sync-1','disk-check-1','mask-eval-1']){
+  const rec=agent('claim',{...r,request:safePrefix});
+  assert.ok(rec.id,'safe word prefix should be accepted: '+safePrefix);
+ }
+ const records=agent('self').records;
+ assert.equal(records.length,1);
+ assert.deepEqual([records[0].requests,records[0].input,records[0].output,records[0].cached],[8,64,16,24]);
+});
+
+test('growth attributes stalled work to the node only and clears the count on recovery',t=>{
+ const {agent,owner}=fixture(t);
+ const work={node:'os.home',task:'private-item',phase:'interrupted',next:'private-note',paths:['private/fixture.mjs'],expectedVersion:0};
+ const snapshot=()=>owner('snapshot',{view:'growth'});
+ agent('checkpoint',work);
+ const first=snapshot(),row=first.nodes.find(n=>n.node===work.node);
+ assert.equal(row.interrupted,1);assert.equal(row.blocked,0);
+ assert.equal(first.next.kind,'resume');assert.equal(first.next.node,work.node);
+ assert.doesNotMatch(JSON.stringify(first),/private-item|private-note|fixture.mjs/);
+ agent('checkpoint',{...work,expectedVersion:1,phase:'blocked'});
+ const second=snapshot().nodes.find(n=>n.node===work.node);
+ assert.equal(second.interrupted,0);assert.equal(second.blocked,1);
+ agent('checkpoint',{...work,expectedVersion:2,phase:'completed'});
+ const final=snapshot();
+ assert.equal(final.tasks.blocked,0);assert.equal(final.nodes[0].blocked,0);
+ assert.notEqual(final.next.kind,'resume');
+});
+test('an authenticated supplier discovers unfinished IDs without turning a note into permission',t=>{
+ const {agent,s,owner}=fixture(t);
+ const job={task:'task-resume-1',node:'os.home',paths:['private/entry.mjs'],phase:'interrupted',
+  next:'private instruction',proof:digest('private'),expectedVersion:0};
+ agent('checkpoint',job);
+ const q=assessQuality(net,[{id:'one',state:'fail'}]);
+ const self=agent('self'),plan=agent('next',{quality:q});
+ assert.deepEqual(self.checkpoints,[]);
+ assert.deepEqual(plan.resumable,[]);
+ assert.deepEqual(self.openCheckpoints.items,[{task:job.task,node:job.node,phase:'interrupted',version:1,updated:10000000}]);
+ assert.deepEqual(plan.openCheckpoints,self.openCheckpoints);
+ assert.equal(plan.openCheckpoints.more,false);
+ assert(!plan.recommended.some(r=>r.node===job.node));
+ assert.doesNotMatch(JSON.stringify(plan),/private instruction|private\/entry/);
+ assert(!JSON.stringify(plan).includes(job.proof));
+ assert(!JSON.stringify(owner('snapshot',{view:'growth'})).includes(job.task));
+ const other=agent('register',{...reg,agent:'seat-two',secret:digest(88)});
+ assert.deepEqual(agent('self',{sid:other.id,secret:digest(88)}).openCheckpoints.items,[]);
+ assert.throws(()=>agent('self',{sid:other.id}));
+ assert.deepEqual(agent('next',{quality:q,context:{actor:'other'}}).openCheckpoints,undefined);
+ const handoff={task:job.task,scope_paths:job.paths,owner:s.id,permission:true};
+ assert.equal(agent('next',{quality:q,context:{tasks:[handoff]}}).resumable[0].node,'os.home');
+ agent('checkpoint',{...job,phase:'completed',expectedVersion:1,next:''});
+ assert.equal(agent('self').openCheckpoints.items.length,0);
+ assert(agent('next',{quality:q}).recommended.some(r=>r.node===job.node));
+});
+test('an open checkpoint list is bounded, interruption first, and disappears on revocation',t=>{
+ const {agent,owner}=fixture(t);
+ for(let i=0;i<14;i++)agent('checkpoint',{task:'ticket-'+i,node:'os.home',phase:i?'doing':'interrupted',
+  paths:['src/a.mjs'],next:'verify',expectedVersion:0});
+ const a=agent('self').openCheckpoints,b=agent('self',{context:{openOffset:12}}).openCheckpoints;
+ assert.equal(a.items.length,12);assert.equal(a.more,true);assert.equal(b.more,false);
+ assert.equal(a.items[0].phase,'interrupted');
+ assert.equal(new Set([...a.items,...b.items].map(r=>r.task)).size,14);
+ owner('status',{state:'revoked'});
+ assert.equal(agent('self').openCheckpoints,undefined);
+ assert.equal(agent('next').openCheckpoints,undefined);
+});
+test('the OS planner never picks a foreign handoff if only the top-level project is supplied',()=>{
+ const seat={id:'seat',status:'active',ranks:{engineering:{tier:1}}};
+ const task={task:'wrong',project:'external',owner:'seat',phase:'interrupted',permission:true,scope_paths:['a.mjs']};
+ assert.equal(planNextWork(seat,nightExample,{tasks:[task]}).resumable.length,0);
+ assert.throws(()=>planNextWork(seat,nightExample,{project:'external',tasks:[task]}),/项目/);
+});
+test('a confirmed resumption reserves the node even without a path map or with a different entry path',()=>{
+ const job={task:'r',node:'sample',phase:'interrupted',version:1,paths:['source/a.mjs'],next:'check'};
+ const seat={id:'seat',status:'active',ranks:{engineering:{tier:1}},checkpoints:[job]};
+ const handoff={task:'r',permission:true,owner:seat.id,scope_paths:job.paths};
+ const sample=nightExample.nodes.sample;
+ const other={...sample,id:'other',dimensions:[{...sample.dimensions[0],checks:['other.one']}]};
+ const q={queue:['sample','other'],nodes:{sample,other}};
+ for(const nodePaths of [{},{sample:['different/a.mjs']}]){
+  const p=planNextWork(seat,q,{nodePaths,tasks:[handoff]});
+  assert.deepEqual(p.resumable.map(r=>r.node),['sample']);
+  assert.deepEqual(p.recommended.map(r=>r.node),['other']);
+  assert.ok(p.unavailable.some(i=>i.node==='sample'&&i.kind==='in_progress'));
+ }
+});
+test('self assignments keep the same resumptions as next without a second evidence read',async t=>{
+ const {cultivationRequest}=await import('./cultivation-worker.mjs');
+ const profile=fs.mkdtempSync(path.join(os.tmpdir(),'aieyra-renew-'));
+ t.after(()=>fs.rmSync(profile,{force:true,recursive:true}));
+ const account=await cultivationRequest(profile,reg);
+ const auth={project:'os',sid:account.id,secret:reg.secret};
+ const job={task:'renew',node:'os.home',phase:'interrupted',paths:['src/renew.mjs'],next:'verify',expectedVersion:0};
+ await cultivationRequest(profile,{...auth,op:'checkpoint',...job});
+ let reads=0;
+ const source=async()=>{reads++;return assessQuality(net,[{id:'one',state:'fail'}]);};
+ const task={task:job.task,permission:true,owner:account.id,scope_paths:job.paths};
+ const context={tasks:[task]};
+ const p=await cultivationRequest(profile,{...auth,op:'next',context},source);
+ const s=await cultivationRequest(profile,{...auth,op:'self',assignments:true,context},source);
+ assert.equal(reads,2);assert.equal(p.resumable.length,1);
+ assert.deepEqual(s.resumable,p.resumable);
+ assert(!s.assignments.some(a=>a.node===job.node));
+ const denied=await cultivationRequest(profile,{...auth,op:'self',assignments:true,context:{tasks:[{...task,permission:false}]}},source);
+ assert.deepEqual(denied.resumable,[]);
+});
+test('parallel assignments reserve unfinished nodes across seats even without a handoff',async t=>{
+ const {cultivationRequest}=await import('./cultivation-worker.mjs');
+ const profile=fs.mkdtempSync(path.join(os.tmpdir(),'aieyra-batch-'));
+ t.after(()=>fs.rmSync(profile,{force:true,recursive:true}));
+ const seats=[];
+ for(const agent of ['one','two']){
+  const secret=digest(agent),account=await cultivationRequest(profile,{...reg,agent,secret});
+  seats.push({sid:account.id,secret});
+ }
+ const request={op:'parallel',project:'os',seats,context:{nodePaths:{'os.home':['src/a.mjs']}}};
+ const quality=async()=>assessQuality(net,[{id:'one',state:'fail'}]);
+ const plan=()=>cultivationRequest(profile,request,quality);
+ assert((await plan()).allocations.some(a=>a.node==='os.home'));
+ const job={project:'os',op:'checkpoint',...seats[1],node:'os.home',task:'private-job',phase:'interrupted',
+  paths:['private/orig.mjs'],expectedVersion:0,next:'private note'};
+ await cultivationRequest(profile,job);
+ const withOpen=await plan();
+ assert(!withOpen.allocations.some(a=>a.node==='os.home'));
+ assert.doesNotMatch(JSON.stringify(withOpen),/private|openNodes|openCheckpoints/);
+ await cultivationRequest(profile,{...job,phase:'completed',expectedVersion:1,next:''});
+ assert((await plan()).allocations.some(a=>a.node==='os.home'));
+});
+
+test('parallel resumes use an independent owned alternative in either seat order, never a denied or occupied one',()=>{
+ const job=(task,node,phase='doing')=>({task,node,phase,version:1,paths:['src/'+task+'.mjs'],next:'Check evidence'});
+ const seat=(id,checkpoints)=>({id,status:'active',ranks:{engineering:{tier:1,cap:1}},checkpoints});
+ const single=seat('one',[job('first','sample')]);
+ const primary=job('second','sample'),alternative=job('alternate','other','paused');
+ for(const variant of ['available','absent','denied','unknown','invalid','occupied']){
+  const flexible=seat('two',variant==='absent'?[primary]:[primary,alternative]);
+  const tasks=[single,flexible].flatMap(s=>s.checkpoints.map(c=>({
+   project:'os',task:c.task,owner:s.id,permission:true,phase:c.phase,checkpoint_version:c.version,scope_paths:c.paths
+  })));
+  const alt=tasks.find(t=>t.task===alternative.task);
+  if(variant==='denied')alt.permission=false;
+  if(variant==='unknown')delete alt.permission;
+  if(variant==='invalid')alt.binding_invalid=true;
+  const occupiedScopes=variant==='occupied'?[{owner:'peer',paths:['SRC/alternate.mjs']}]:[];
+  for(const seats of [[single,flexible],[flexible,single]]){
+   const plan=planParallelWork(seats,nightExample,{tasks,occupiedScopes});
+   const expected=variant==='available'?2:1;
+   assert.equal(plan.assignedSeats,expected,variant);
+   assert.equal(plan.unassigned.length,2-expected);
+   assert.equal(new Set(plan.allocations.map(a=>a.node)).size,expected);
+   for(const a of plan.allocations){
+    assert.equal(a.mode,'resume');
+    const owned=seats.find(s=>s.id===a.seatId).checkpoints.find(c=>c.task===a.task);
+    assert.ok(owned);
+    assert.equal(a.node,owned.node);assert.deepEqual(a.paths,owned.paths);
+   }
+   if(variant==='available'){
+    assert.deepEqual(Object.fromEntries(plan.allocations.map(a=>[a.seatId,a.task])),{one:'first',two:'alternate'});
+   }else assert.equal(plan.allocations[0].node,'sample');
+  }
+ }
+});
+
+test('a denied or conflicting handoff cannot be replaced by unrelated fresh work',()=>{
+ const owner={id:'owner',status:'active',ranks:{engineering:{tier:1,cap:1}}};
+ const nodePaths={sample:['src/available.mjs']};
+ const task={owner:owner.id,task:'open',phase:'doing',permission:true,scope_paths:['src/held.mjs']};
+ assert.equal(planParallelWork([owner],nightExample,{nodePaths}).assignedSeats,1);
+ for(const context of [
+  {tasks:[{...task,permission:false}]},
+  {tasks:[{...task,permission:undefined}]},
+  {tasks:[{...task,binding_invalid:true}]},
+  {tasks:[task],occupiedScopes:[{owner:'peer',paths:['src/held.mjs']}]}
+ ]){
+  const plan=planParallelWork([owner],nightExample,{nodePaths,...context});
+  assert.equal(plan.assignedSeats,0);
+  assert.deepEqual(plan.allocations,[]);
+ }
+});
+
+test('parallel recommendations leave the only eligible node for a seat with a pending review',()=>{
+ const base=nightExample.nodes.sample;
+ const node=id=>({...base,id,dimensions:[{...base.dimensions[0],checks:[id+'.one']}]});
+ const q={queue:['a','b'],nodes:{a:node('a'),b:node('b')}};
+ const nodePaths={a:['src/a.mjs'],b:['src/b.mjs']};
+ const one={id:'one',status:'active',ranks:{engineering:{tier:1,cap:1}}};
+ const two={...one,id:'two',underReview:['b']};
+ for(const seats of [[one,two],[two,one]]){
+  const plan=planParallelWork(seats,q,{nodePaths});
+  assert.equal(plan.assignedSeats,2);assert.equal(plan.unassigned.length,0);
+  assert.deepEqual(Object.fromEntries(plan.allocations.map(a=>[a.seatId,a.node])),{one:'b',two:'a'});
+  for(const a of plan.allocations){
+   assert.equal(a.mode,'new');
+   assert.deepEqual(a.paths,nodePaths[a.node]);
+   assert.deepEqual(a.checks,[a.node+'.one']);
+  }
+  for(const paths of [nodePaths.b,['src/B.mjs']]){
+   const busy=planParallelWork(seats,q,{nodePaths,occupiedScopes:[{owner:'peer',paths}]});
+   assert.equal(busy.assignedSeats,1);assert.equal(busy.unassigned.length,1);
+   assert.equal(busy.allocations[0].node,'a');
+  }
+  const none=planParallelWork(seats,q,{nodePaths,occupiedScopes:[{owner:'peer',paths:['src']}]});
+  assert.equal(none.assignedSeats,0);
+ }
+});
+
+test('512 small recommendation graphs keep the maximum number of independent seats, including chains of alternatives',()=>{
+ const ids=['a','b','c'];
+ const nodes=Object.fromEntries(ids.map(id=>[id,{...nightExample.nodes.sample,id,
+  dimensions:[{...nightExample.nodes.sample.dimensions[0],checks:[id+'.one']}]}]));
+ const quality={queue:ids,nodes};
+ const nodePaths=Object.fromEntries(ids.map(id=>[id,['src/'+id+'.mjs']]));
+ const count=(allowed,i=0,claimed=[])=>{
+  if(i===allowed.length)return 0;
+  let best=count(allowed,i+1,claimed);
+  for(const id of allowed[i])if(!claimed.includes(id))best=Math.max(best,1+count(allowed,i+1,[...claimed,id]));
+  return best;
+ };
+ for(let bits=0;bits<512;bits++){
+  const allowed=ids.map((_,i)=>ids.filter((_,j)=>bits&(1<<(3*i+j))));
+  const seats=allowed.map((choices,i)=>({id:'seat'+i,status:'active',ranks:{engineering:{tier:1,cap:1}},
+   underReview:ids.filter(id=>!choices.includes(id))}));
+  const result=planParallelWork(seats,quality,{nodePaths});
+  assert.equal(result.assignedSeats,count(allowed),JSON.stringify(allowed));
+  assert.equal(new Set(result.allocations.map(a=>a.node)).size,result.assignedSeats);
+  for(const a of result.allocations)assert.ok(allowed[Number(a.seatId.at(-1))].includes(a.node));
+ }
 });

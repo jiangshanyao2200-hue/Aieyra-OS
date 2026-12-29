@@ -298,3 +298,106 @@ test('concurrent modification during rename retry aborts with conflict instead o
  }
 });
 
+test('attachment-references preserves multi-window refs, prunes stale pending receipts, rejects falsy JSON, and handles Windows case aliases',async t=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'aieyra-attref-w9-'));
+ t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const config=path.join(root,'config.json');
+ fs.writeFileSync(config,'{}');
+ const owner='e'.repeat(32);
+ const refs=createAttachmentReferences(config,owner);
+ const h1='1'.repeat(64),h2='2'.repeat(64);
+ const refFile=path.join(require('../src/paths.cjs').privatePath(config,'attachments'),'references-v2',owner+'.json');
+
+ // 1) Multi-window begin()/sync(): Window B opening and syncing [] must NOT wipe Window A's pinned h1.
+ const tA=refs.begin();
+ const s1=await refs.stage(async()=>[{sha256:h1}]);
+ await refs.sync({token:tA,sequence:1,hashes:[h1],receipts:[s1.receipt]});
+ const tB=refs.begin();
+ await refs.sync({token:tB,sequence:1,hashes:[],receipts:[]});
+ let disk=JSON.parse(fs.readFileSync(refFile,'utf8'));
+ assert.deepEqual(disk.refs,[h1],'opening window B must not unpin window A live attachment');
+
+ // 2) Out-of-order stale sync on same view still prunes acknowledged pending receipts instead of leaking forever.
+ const s2=await refs.stage(async()=>[{sha256:h2}]);
+ await refs.sync({token:tA,sequence:3,hashes:[h1],receipts:[]});
+ const stale=await refs.sync({token:tA,sequence:2,hashes:[h1,h2],receipts:[s2.receipt]});
+ assert.equal(stale.stale,true);
+ disk=JSON.parse(fs.readFileSync(refFile,'utf8'));
+ assert.equal(Object.hasOwn(disk.pending,s2.receipt),false,'stale sync from known view must still prune pending receipt');
+
+ // 3) Falsy/corrupt JSON journal fails closed without silently overwriting.
+ const badOwner='f'.repeat(32);
+ const badFile=path.join(path.dirname(refFile),badOwner+'.json');
+ for(const raw of ['null','false','0','""','{broken']){
+  fs.writeFileSync(badFile,raw);
+  const badRefs=createAttachmentReferences(config,badOwner);
+  await assert.rejects(badRefs.pinSend('s1',[h1]),/损坏/);
+  assert.equal(fs.readFileSync(badFile,'utf8'),raw);
+ }
+
+ // 4) Windows drive/folder case difference must NOT falsely trigger redirected directory error.
+ if(process.platform==='win32'){
+  const {ordinaryDirectory}=require('../host/attachment-references.cjs');
+  const lowerDir=root.replace(/^[A-Z]:/,m=>m.toLowerCase());
+  await assert.doesNotReject(ordinaryDirectory(lowerDir));
+ }
+});
+
+test('attachments blocks symlinks, self-heals interrupted GC metadata EEXIST, enforces chooseBatch TOTAL_LIMIT, and tolerates Windows case',async t=>{
+ const {createAttachmentStore}=require('../host/attachments.cjs');
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'aieyra-att-w9-'));
+ t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const config=path.join(root,'config.json');
+ fs.writeFileSync(config,'{}');
+ const owner='a'.repeat(32);
+ const store=createAttachmentStore(config,{managed:true,owner});
+
+ // 1) Interrupted GC leaves v2/<sha>.json behind while v2/<sha> was deleted -> re-staging must succeed instead of EEXIST!
+ const payload=Buffer.from('hello-world-attachment');
+ const first=(await store.stageFileBytes({name:'a.txt',bytes:payload}))[0];
+ fs.unlinkSync(first.asset);
+ assert.equal(fs.existsSync(first.asset+'.json'),true);
+ const restaged=(await store.stageFileBytes({name:'a.txt',bytes:payload}))[0];
+ assert.equal(restaged.sha256,first.sha256);
+ assert.equal(fs.existsSync(first.asset),true);
+
+ // 2) Windows case-normalized readVerified.
+ if(process.platform==='win32'){
+  const lowerEntry={...restaged,asset:restaged.asset.replace(/^[A-Z]:/,m=>m.toLowerCase())};
+  const verified=await store.readVerified(lowerEntry);
+  assert.deepEqual(verified,payload);
+ }
+
+ // 3) chooseBatch enforces cumulative TOTAL_LIMIT (64 MiB) across multiple valid 25 MiB files.
+ const bigFiles=[];
+ for(let i=0;i<3;i++){
+  const f=path.join(root,`big-${i}.bin`);
+  const buf=Buffer.alloc(25*1024*1024,i+1);
+  fs.writeFileSync(f,buf);
+  bigFiles.push(f);
+ }
+ const batch=await store.chooseBatch(bigFiles);
+ assert.equal(batch.attachments.length,2,'2x25MiB=50MiB fits, 3rd file (75MiB) must be rejected');
+ assert.equal(batch.warnings.length,1);
+ assert.match(batch.warnings[0],/64 MiB/);
+});
+
+test('config-file blocks symlinked/junctioned ancestor directory even when expected is undefined and preserves write() errors',t=>{
+ const cfgFile=require('../../../Core/platform/config-file.cjs');
+ const outer=fs.mkdtempSync(path.join(os.tmpdir(),'aieyra-cfg-anc-'));
+ const target=fs.mkdtempSync(path.join(os.tmpdir(),'aieyra-cfg-tgt-'));
+ t.after(()=>{fs.rmSync(outer,{recursive:true,force:true});fs.rmSync(target,{recursive:true,force:true});});
+ const linked=path.join(outer,'Config');
+ fs.symlinkSync(target,linked,process.platform==='win32'?'junction':'dir');
+ const file=path.join(linked,'config.json');
+ assert.throws(()=>cfgFile.version(file),err=>err.code==='config_symlink');
+ assert.throws(()=>cfgFile.withWriteLock(file,undefined,()=>{}),err=>err.code==='config_symlink');
+ assert.deepEqual(fs.readdirSync(target),[]);
+ // Counterexample: ordinary directory works and preserves primary error thrown inside write().
+ const realDir=path.join(outer,'RealConfig');
+ fs.mkdirSync(realDir);
+ const realFile=path.join(realDir,'config.json');
+ assert.throws(()=>cfgFile.withWriteLock(realFile,undefined,()=>{throw Object.assign(Error('primary-boom'),{code:'PRIMARY'});}),err=>err.code==='PRIMARY');
+ assert.equal(fs.existsSync(realFile+'.write-lock'),false);
+});
+

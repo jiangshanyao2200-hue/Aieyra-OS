@@ -16,8 +16,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strings"
 	"sync"
+
+	"github.com/aieyra/aieyra-os/contracts/privacy"
 )
 
 type subActivity struct {
@@ -68,17 +69,22 @@ func (w *Workspace) subconsciousView() map[string]any {
 	// One settings read per snapshot, outside the streaming lock.
 	if w.manager != nil {
 		keys, _ := w.manager.redactionSecrets()
-		for i := range list {
-			a := &list[i]
-			for _, key := range keys {
-				a.Thought = strings.ReplaceAll(a.Thought, key, "[redacted]")
-				a.Body = strings.ReplaceAll(a.Body, key, "[redacted]")
-				a.Summary = strings.ReplaceAll(a.Summary, key, "[redacted]")
-				a.Title = strings.ReplaceAll(a.Title, key, "[redacted]")
-				a.Tool = strings.ReplaceAll(a.Tool, key, "[redacted]")
+		variants := privacy.SecretVariants(keys)
+		if len(variants) > 0 {
+			for i := range list {
+				a := &list[i]
+				a.Thought = privacy.RedactWithVariants(a.Thought, variants)
+				a.Body = privacy.RedactWithVariants(a.Body, variants)
+				a.Summary = privacy.RedactWithVariants(a.Summary, variants)
+				a.Title = privacy.RedactWithVariants(a.Title, variants)
+				a.Tool = privacy.RedactWithVariants(a.Tool, variants)
 				for j := range a.Steps {
-					a.Steps[j] = strings.ReplaceAll(a.Steps[j], key, "[redacted]")
+					a.Steps[j] = privacy.RedactWithVariants(a.Steps[j], variants)
 				}
+			}
+			if d, ok := view["diary"].(subDiary); ok {
+				d.Title = privacy.RedactWithVariants(d.Title, variants)
+				view["diary"] = d
 			}
 		}
 	}

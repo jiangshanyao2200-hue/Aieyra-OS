@@ -226,3 +226,64 @@ func TestModelDiagnosticWorkerEOFReleasesHTTPRequest(t *testing.T) {
 		t.Fatal("HTTP not cancelled")
 	}
 }
+
+func TestModelDiagnosticRedactsSecretInReplyAndEncodedError(t *testing.T) {
+	s, _, _ := adapterFixture(t)
+	specialSecret := "sk-diag+secret/with&chars=99"
+	s.APIKey = specialSecret
+	urlEncoded := "sk-diag%2Bsecret%2Fwith%26chars%3D99"
+	jsonEscaped := `sk-diag+secret\/with\u0026chars=99`
+
+	mode := "ok"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if mode == "error" {
+			w.WriteHeader(400)
+			io.WriteString(w, `{"error":{"message":"bad key `+urlEncoded+` and `+jsonEscaped+`"}}`)
+			return
+		}
+		// Echo raw, URL-encoded, and JSON-escaped forms plus a large integer (>2^53) in 2xx reply
+		io.WriteString(w, `{"status":"completed","opaque_integer":9007199254740993,"echo_raw":"Bearer `+specialSecret+`","echo_url":"https://x.test?key=`+urlEncoded+`","echo_esc":"`+jsonEscaped+`"}`)
+	}))
+	defer server.Close()
+	s.BaseURL = server.URL
+	s.APIProfiles[0].BaseURL = server.URL
+	if err := s.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	req := modelDiagnosticRequest{
+		Config:    s.Path(),
+		Profile:   s.ActiveProfile,
+		Identity:  s.ProviderIdentity(),
+		Selection: s.apiAdapterSelection(),
+		TimeoutMS: 2000,
+		Body:      rawJSON(map[string]any{"model": s.Model, "stream": false, "max_output_tokens": 128, "input": "echo"}),
+	}
+	res := modelDiagnostic(context.Background(), req)
+	if !res.OK {
+		t.Fatalf("expected ok diagnostic reply, got: %+v", res)
+	}
+	replyStr := string(res.Reply)
+	if !strings.Contains(replyStr, "9007199254740993") {
+		t.Fatalf("large integer precision corrupted in redacted reply: %s", replyStr)
+	}
+	for _, needle := range []string{specialSecret, urlEncoded, "with&chars=99"} {
+		if strings.Contains(replyStr, needle) {
+			t.Fatalf("2xx diagnostic reply leaked secret form %q: %s", needle, replyStr)
+		}
+	}
+	if !json.Valid(res.Reply) {
+		t.Fatalf("redacted 2xx reply is not valid JSON: %s", replyStr)
+	}
+
+	mode = "error"
+	errRes := modelDiagnostic(context.Background(), req)
+	if errRes.OK || errRes.Status != 400 {
+		t.Fatalf("expected 400 error reply, got: %+v", errRes)
+	}
+	for _, needle := range []string{specialSecret, urlEncoded, jsonEscaped} {
+		if strings.Contains(errRes.Error, needle) {
+			t.Fatalf("error diagnostic reply leaked encoded secret form %q: %s", needle, errRes.Error)
+		}
+	}
+}

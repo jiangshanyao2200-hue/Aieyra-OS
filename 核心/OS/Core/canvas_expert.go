@@ -4,6 +4,7 @@ package CORE
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/aieyra/aieyra-os/CORE/internal/privatefile"
+	"github.com/aieyra/aieyra-os/contracts/storage"
 )
 
 const defaultArtistName = "Iris"
@@ -81,11 +83,18 @@ var errArtistProfile = errors.New("该项目绘图专家的登记记录无法核
 // newer registry. Older 0.3.2 records contain only the original request ID.
 func readDrawingRegistration(dir, project string) (drawingRegistration, error) {
 	var empty, row drawingRegistration
-	meta, err := os.Lstat(filepath.Join(dir, artistFile))
+	if err := storage.CheckProfilePath(dir); err != nil {
+		return empty, errArtistProfile
+	}
+	target := filepath.Join(dir, artistFile)
+	if err := storage.CheckProfilePath(target); err != nil {
+		return empty, errArtistProfile
+	}
+	meta, err := os.Lstat(target)
 	if errors.Is(err, os.ErrNotExist) {
 		return empty, os.ErrNotExist
 	}
-	if err != nil || !meta.Mode().IsRegular() || meta.Size() > artistFileLimit {
+	if err != nil || !meta.Mode().IsRegular() || storage.IsRedirectedEntry(target, meta) || meta.Size() > artistFileLimit {
 		return empty, errArtistProfile
 	}
 	root, err := os.OpenRoot(dir)
@@ -93,7 +102,16 @@ func readDrawingRegistration(dir, project string) (drawingRegistration, error) {
 		return empty, errArtistProfile
 	}
 	defer root.Close()
-	data, err := root.ReadFile(artistFile)
+	f, err := root.Open(artistFile)
+	if err != nil {
+		return empty, errArtistProfile
+	}
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil || !opened.Mode().IsRegular() || !os.SameFile(meta, opened) || opened.Size() > artistFileLimit {
+		return empty, errArtistProfile
+	}
+	data, err := io.ReadAll(io.LimitReader(f, artistFileLimit+1))
 	if err != nil || len(data) > artistFileLimit || !utf8.Valid(data) || json.Unmarshal(data, &row) != nil ||
 		row.Kind != "canvas_expert" || row.Project != project || row.ID != canvasArtist || row.Domain != "image" ||
 		!portableRequest.MatchString(row.Request) || !row.valid() || row.Name == "" {
@@ -202,7 +220,14 @@ func registerDrawingMember(dir, project string, enabled bool, a portableArgs) (a
 		if len(data) > artistFileLimit {
 			return nil, errors.New("已达到登记记录容量，原回执均已保留")
 		}
-		if err = privatefile.WriteSnapshot(filepath.Join(dir, artistFile), data); err != nil {
+		if err := storage.CheckProfilePath(dir); err != nil {
+			return nil, errArtistProfile
+		}
+		target := filepath.Join(dir, artistFile)
+		if err := storage.CheckProfilePath(target); err != nil {
+			return nil, errArtistProfile
+		}
+		if err = privatefile.WriteSnapshot(target, data); err != nil {
 			return nil, err
 		}
 	}

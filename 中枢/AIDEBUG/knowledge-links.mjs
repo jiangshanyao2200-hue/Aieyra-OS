@@ -1,4 +1,5 @@
 // AI-CHAIN: hub.knowledge -> hub.map | Knowledge links use only indexed documents and never open a file URL. | center | center.map
+import {recentPath,reviewedTopics,topicScore} from './knowledge-context.mjs';
 // Resolve relative Markdown names against the document, independent of the desktop URL.
 export function knowledgeReference(source,raw,documents){
  if(!source||typeof raw!=='string'||!documents)return null;
@@ -39,6 +40,7 @@ export function consensusMatches(docs,query){
  }
  const hits=[];
  for(const d of docs){
+  const recent=q&&d.file.endsWith('/'+recentPath)?new Map(reviewedTopics(d.text).map(t=>[t.title,t])):null;
   const current=d.file.endsWith('/INDEX.md')||d.file.includes('/共识/模块/');
   const sections=d.text.split(/(?=^##\s+)/m);
   for(const part of sections){
@@ -47,10 +49,11 @@ export function consensusMatches(docs,query){
    const title=(text.match(/^#{1,3}\s+(.+)/m)?.[1]||base(d.file)).trim();
    const position=text.toLowerCase().indexOf(q);
    const heading=title.toLowerCase().includes(q);
-   if(q&&!heading&&position<0)continue;
+   const topic=recent?.get(title),relevance=topic?topicScore(topic,q):0;
+   if(q&&!heading&&position<0&&!relevance)continue;
    const start=position>=480?Math.max(0,position-100):0;
    const excerpt=(start?'…':'')+text.slice(start,start+Math.max(520,q.length+100));
-   const rank=(current?4:0)+(heading?2:0)+(d.file.includes('/共识/')?1:0);
+   const rank=relevance?8+relevance:(current?4:0)+(heading?2:0)+(d.file.includes('/共识/')?1:0);
    hits.push({file:d.file,title,excerpt,rank});
   }
  }
@@ -96,7 +99,6 @@ export function queryConsensus(files,read,query=''){
   if(entry)matches.push({file,kind,...entry});
   else gaps.push(file+' 需要一段独立、非空且不超过 600 字的接手说明');
  }
- // The public edition carries contributor guidance and has no personal profile.
  current(root+(names.has(root+publicGuide)?publicGuide:userGuide),'user');
  if(!subject)current(root+judgment,'judgment');
  let state='available';

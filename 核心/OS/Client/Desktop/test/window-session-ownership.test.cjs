@@ -255,6 +255,56 @@ test('extensions: standalone conversation rejects generation-less cancel, reload
  assert.equal(h.ext.state().windows.find(w=>w.key===key)?.title,'Original');
 });
 
+test('detached rooms reveal once after both documents mount and reuse the existing host',async t=>{
+ for(const room of [{id:'a'.repeat(32),name:'Project'},null]){
+  const h=makeExtensionsHarness();
+  t.after(()=>h.ext.close());
+  const key=h.ext.registerGroup(room),open=()=>h.ext.open({key,detached:true});
+  const first=open(),again=open();
+  const win=h.ext.window(key),wc=win.webContents,host=win.host;
+  wc.mainFrame.url=pathToFileURL(path.join(DESKTOP,'ui/index.html')).href+'?extension=contacts';
+  let shown=0;
+  host.on('show',()=>shown++);
+  wc.emit('did-finish-load');
+  await h.callIpc(wc,'sessionFocus',{kind:'contacts'});
+  const target=room?{kind:'group',id:room.id}:{kind:'growth'};
+  const mounted=()=>h.callIpc(wc,'sessionFocus',{...target,roomMounted:true});
+  if(room)host.webContents.emit('did-finish-load');
+  else await mounted();
+  assert.equal(shown,0);
+  if(room)await mounted();
+  else host.webContents.emit('did-finish-load');
+  assert.equal((await first).placement,'detached');
+  assert.equal((await again).visible,true);
+  assert.equal(shown,1);
+  host.minimize();
+  await open();
+  assert.equal(win.host,host);
+  assert.equal(shown,2);
+  assert.equal(host.isMinimized(),false);
+ }
+});
+
+test('a late room mount cannot revive a hidden host and a missing renderer signal has a deadline',async()=>{
+ const {prepareDetachedRoom}=require('../host/extensions.cjs');
+ for(const action of ['hide','closed','host-changing','host-error','timeout']){
+  const win=Object.assign(new EventEmitter(),{
+   stageDetached(){},isDestroyed:()=>false,host:{isDestroyed:()=>false}
+  });
+  const record={window:win,visible:true,requested:true,ready:Promise.resolve(),loadGeneration:1};
+  let shown=0;
+  const opening=prepareDetachedRoom(record,()=>shown++,5),early=record.roomOpening;
+  if(action==='timeout')await opening;
+  else{
+   win.emit(action,Error('unavailable'));
+   await assert.rejects(opening);
+  }
+  early.mounted();win.emit('host-ready');
+  assert.equal(shown,action==='timeout'?1:0);
+  assert.deepEqual(win.eventNames(),[]);
+ }
+});
+
 test('extensions: dock/park lifecycle avoids minimize->restore visibility bounce and aborts dock after destroy',async t=>{
  const parked=new Set(),visEvents=[];
  const desk={
@@ -501,4 +551,208 @@ test('folded-overlay: blocks minimized/parked reads & actions, stale Gen-1/pre-m
  winState.visible=false;win.emit('hide');
  assert.equal((await handlers.get('folded:action')(ev,{action:'stop',task_id:'contact-mira',core_epoch:'ep1',project_id:'proj-b',generation:2,frame_revision:fProjB.frame_revision})).ok,false);
  assert.equal((await handlers.get('folded:read')(ev,{action:'receipt',task_id:'contact-mira',core_epoch:'ep1',project_id:'proj-b',frame_revision:fProjB.frame_revision})).ok,false);
+});
+
+test('folded-overlay: recovers cleanly after render-process-gone, guards destroyed target/movePortrait, and fails fast on draft crash',async t=>{
+ const {createProgramDrafts}=require('../host/program-drafts.cjs');
+ const hostEvents=[];
+ let winDestroyed=false;
+ const win=Object.assign(new EventEmitter(),{
+  isDestroyed:()=>winDestroyed,isVisible:()=>true,isMinimized:()=>false,getContentSize:()=>[1000,700],
+  contentView:{children:[],addChildView(v){if(winDestroyed)throw Error('destroyed');this.children.push(v);},removeChildView(v){this.children=this.children.filter(x=>x!==v);}},
+  webContents:{getZoomFactor:()=>1,isDestroyed:()=>winDestroyed,send:(c,v)=>hostEvents.push([c,v])}
+ });
+ const handlers=new Map();
+ const ipcMain={handle:(k,fn)=>handlers.set(k,fn),removeHandler:k=>handlers.delete(k)};
+ const views=[];
+ const overlayUrl=pathToFileURL(path.join(DESKTOP,'ui/folded-overlay.html')).href;
+ class View{
+  constructor(){
+   this.frames=[];this.closed=false;
+   this.webContents=Object.assign(new EventEmitter(),{
+    id:850+views.length,isDestroyed:()=>this.closed,isCrashed:()=>false,
+    close:()=>{this.closed=true;},setWindowOpenHandler(){},setZoomMode(){},setZoomFactor(){},
+    loadURL:()=>Promise.resolve(),send:(c,v)=>this.frames.push([c,v]),mainFrame:{url:overlayUrl}
+   });
+   views.push(this);
+  }
+  setBackgroundColor(){} setBorderRadius(){} setVisible(){} setBounds(){} getBounds(){return {x:0,y:0,width:240,height:240};}
+ }
+ const overlay=createFoldedOverlay({electron:{ipcMain,WebContentsView:View},win,detachedComposer:true});
+ t.after(()=>overlay.close());
+
+ // 1) movePortrait with missing last/content returns moved:false instead of throwing TypeError.
+ assert.deepEqual(overlay.surface({visible:true,movePortrait:true,bounds:{x:10,y:10,width:120,height:120}}),{ok:true,moved:false});
+
+ // 2) First load succeeds, then render-process-gone disposes the crashed view & fails fast on pending draftInput.prepare().
+ overlay.surface({visible:true,bounds:{x:10,y:10,width:240,height:240},content:{program:'workspace',project_id:'p1',task_id:'t1',core_epoch:'e1',generation:1,layered:true,active:false}});
+ assert.equal(views.length,1);
+ views[0].webContents.emit('did-finish-load');
+ const f1=views[0].frames.filter(f=>f[0]==='folded:frame').at(-1)[1];
+ await handlers.get('folded:painted')({sender:views[0].webContents,senderFrame:views[0].webContents.mainFrame},{revision:f1.frame_revision});
+ assert.deepEqual(overlay.surface({visible:true,movePortrait:true,bounds:{x:20,y:20,width:240,height:240}}),{ok:true,moved:false},'movePortrait without p.content must not throw');
+
+ const pendingDraft=overlay.draftInput.prepare();
+ views[0].webContents.emit('render-process-gone');
+ await assert.rejects(pendingDraft,/已停止响应|已退出/);
+ assert.equal(views[0].closed,true,'crashed overlay WebContents must be disposed');
+ assert.equal(win.contentView.children.includes(views[0]),false,'crashed overlay view must be removed from contentView');
+
+ // 3) Subsequent surface({visible:true}) recreates a fresh healthy WebContentsView instead of staying permanently bricked!
+ overlay.surface({visible:true,bounds:{x:10,y:10,width:240,height:240},content:{program:'workspace',project_id:'p1',task_id:'t1',core_epoch:'e1',generation:2,layered:true,active:false}});
+ assert.equal(views.length,2,'overlay must recreate a new WebContentsView after render-process-gone');
+ views[1].webContents.emit('did-finish-load');
+ const f2=views[1].frames.filter(f=>f[0]==='folded:frame').at(-1)[1];
+ const painted=await handlers.get('folded:painted')({sender:views[1].webContents,senderFrame:views[1].webContents.mainFrame},{revision:f2.frame_revision});
+ assert.equal(painted.ok,true);
+
+ // 4) Standalone program-drafts fails immediately on wc destroyed without waiting timeoutMs (15s).
+ const fakeWc=Object.assign(new EventEmitter(),{isDestroyed:()=>false,isCrashed:()=>false,send(){}});
+ const drafts=createProgramDrafts({contents:()=>fakeWc,timeoutMs:15000});
+ const t0=Date.now();
+ const p=drafts.prepare();
+ fakeWc.emit('destroyed');
+ await assert.rejects(p,/已停止响应/);
+ assert.ok(Date.now()-t0<500,'destroyed renderer must abort prepare immediately instead of waiting 15s');
+
+ // 5) Switching target back to an already-destroyed host win during shutdown must not throw.
+ const detached=Object.assign(new EventEmitter(),{
+  isDestroyed:()=>false,isVisible:()=>true,isMinimized:()=>false,getContentSize:()=>[800,600],
+  contentView:{children:[],addChildView(v){this.children.push(v);},removeChildView(v){this.children=this.children.filter(x=>x!==v);}},
+  webContents:{getZoomFactor:()=>1,isDestroyed:()=>false,send(){}}
+ });
+ overlay.target(detached);
+ winDestroyed=true;
+ assert.doesNotThrow(()=>overlay.surface({visible:false,bounds:{x:0,y:0,width:100,height:100}}));
+});
+
+test('DockableView guards destroyed owner/host/webContents, avoids BrowserWindow leaks, and prevents re-entrant destroy()',()=>{
+ const {DockableView}=require('../host/dockable-view.cjs');
+ let ownerDead=false,createdShells=0;
+ const makeHost=()=>{
+  createdShells++;
+  let dead=false,wcDead=false;
+  const h=Object.assign(new EventEmitter(),{
+   isDestroyed:()=>dead,
+   destroy(){dead=true;wcDead=true;},
+   getContentSize:()=>{if(dead)throw Error('Object has been destroyed');return [900,600];},
+   getBounds:()=>{if(dead)throw Error('Object has been destroyed');return {x:50,y:60,width:900,height:600};},
+   setBounds(){if(dead)throw Error('Object has been destroyed');},
+   isMinimized:()=>{if(dead)throw Error('Object has been destroyed');return false;},
+   isMaximized:()=>{if(dead)throw Error('Object has been destroyed');return false;},
+   show(){if(dead)throw Error('Object has been destroyed');},
+   showInactive(){if(dead)throw Error('Object has been destroyed');},
+   hide(){if(dead)throw Error('Object has been destroyed');},
+   focus(){if(dead)throw Error('Object has been destroyed');},
+   minimize(){if(dead)throw Error('Object has been destroyed');},
+   maximize(){if(dead)throw Error('Object has been destroyed');},
+   unmaximize(){if(dead)throw Error('Object has been destroyed');},
+   restore(){if(dead)throw Error('Object has been destroyed');},
+   setIgnoreMouseEvents(){if(dead)throw Error('Object has been destroyed');},
+   loadURL:()=>Promise.resolve(),
+   contentView:{children:[],addChildView(v){if(dead)throw Error('Object has been destroyed');this.children.push(v);},removeChildView(v){if(dead)throw Error('Object has been destroyed');this.children=this.children.filter(x=>x!==v);}},
+   webContents:Object.assign(new EventEmitter(),{
+    isDestroyed:()=>wcDead,setWindowOpenHandler(){},setZoomMode(){},setZoomFactor(){},getZoomFactor:()=>1,send(){}
+   })
+  });
+  return h;
+ };
+ const owner=Object.assign(new EventEmitter(),{
+  isDestroyed:()=>ownerDead,
+  getContentSize:()=>{if(ownerDead)throw Error('Object has been destroyed');return [1000,700];},
+  getContentBounds:()=>{if(ownerDead)throw Error('Object has been destroyed');return {x:0,y:0,width:1000,height:700};},
+  isMinimized:()=>{if(ownerDead)throw Error('Object has been destroyed');return false;},
+  focus(){if(ownerDead)throw Error('Object has been destroyed');},
+  minimize(){if(ownerDead)throw Error('Object has been destroyed');},
+  contentView:{children:[],addChildView(v){if(ownerDead)throw Error('Object has been destroyed');this.children.push(v);},removeChildView(v){if(ownerDead)throw Error('Object has been destroyed');this.children=this.children.filter(x=>x!==v);}}
+ });
+ let viewWcDead=false;
+ class FakeView{
+  constructor(){
+   this.webContents=Object.assign(new EventEmitter(),{
+    isDestroyed:()=>viewWcDead,close(){viewWcDead=true;},getZoomFactor:()=>{if(viewWcDead)throw Error('Object has been destroyed');return 1;},
+    isFocused:()=>{if(viewWcDead)throw Error('Object has been destroyed');return false;},
+    focus(){if(viewWcDead)throw Error('Object has been destroyed');},loadURL:()=>Promise.resolve()
+   });
+  }
+  setBackgroundColor(){} setBounds(){} setVisible(){}
+ }
+ const electron={WebContentsView:FakeView,BrowserWindow:class{constructor(){return makeHost();}}};
+ const dv=new DockableView({electron,owner,options:{webPreferences:{}}});
+
+ // 1) Detach when owner is already destroyed must not create/leak a BrowserWindow or throw.
+ ownerDead=true;
+ assert.doesNotThrow(()=>dv.setPlacement('detached'));
+ assert.equal(createdShells,0,'must not leak BrowserWindow when owner is destroyed');
+ assert.equal(dv.placement,'attached');
+ assert.equal(dv.isMinimized(),false);
+ assert.doesNotThrow(()=>dv.getBounds());
+ assert.doesNotThrow(()=>dv.prepareSurface(true));
+
+ // 2) Detach while owner alive, then destroy owner and dock -> must clean up host without crashing.
+ ownerDead=false;
+ dv.setPlacement('detached');
+ assert.equal(createdShells,1);
+ const shell=dv.host;
+ // Reattaching to a destroyed owner already destroys the orphaned view.
+ // Install the reentrant listener before that first destruction.
+ let destroyingCount=0,closedCount=0;
+ dv.on('destroying',()=>{destroyingCount++;dv.destroy();});
+ dv.on('closed',()=>{closedCount++;});
+ ownerDead=true;
+ assert.doesNotThrow(()=>dv.setPlacement('attached'));
+ assert.equal(dv.host,null);
+ assert.equal(shell.isDestroyed(),true);
+
+ // 3) Both the re-entrant and subsequent explicit calls must be idempotent.
+ assert.equal(dv.isDestroyed(),true);
+ assert.equal(destroyingCount,1);
+ assert.equal(closedCount,1);
+ dv.destroy();
+ assert.equal(destroyingCount,1);
+ assert.equal(closedCount,1);
+ assert.equal(dv.isFocused(),false);
+ assert.doesNotThrow(()=>{dv.show();dv.hide();dv.focus();dv.layout();});
+});
+
+test('desk-park handles destroyed owner without leaving opacity 0 and captures normalBounds when host is minimized',()=>{
+ const {createDeskPark}=require('../host/desk-park.cjs');
+ let ownerDead=false;
+ const ownerWin={
+  isDestroyed:()=>ownerDead,
+  getContentBounds:()=>{if(ownerDead)throw Error('Object has been destroyed');return {x:100,y:80,width:1200,height:800};}
+ };
+ const park=createDeskPark({active:()=>true,owner:()=>ownerWin,motion:()=>true});
+ const makeWin=(normalBounds,minimized=false)=>{
+  const st={opacity:1,bounds:minimized?{x:-32000,y:-32000,width:160,height:28}:{...normalBounds},isMin:minimized,restored:false,hidden:false};
+  return Object.assign(new EventEmitter(),{
+   st,
+   isDestroyed:()=>false,isMaximized:()=>false,isMinimized:()=>st.isMin,
+   getNormalBounds:()=>({...normalBounds}),
+   getBounds:()=>({...st.bounds}),
+   setBounds(b){st.bounds={...b};},
+   getMinimumSize:()=>[400,300],setMinimumSize(){},
+   setOpacity(v){st.opacity=v;},
+   restore(){st.isMin=false;st.restored=true;},hide(){st.hidden=true;},maximize(){}
+  });
+ };
+ // 1) Parking a minimized window must record normalBounds (not -32000,-32000) and call restore() on unpark.
+ const w1=makeWin({x:200,y:150,width:800,height:600},true);
+ const w2=makeWin({x:240,y:190,width:700,height:500},false);
+ assert.equal(park.take('k1',w1,{instant:true}),true);
+ assert.equal(park.take('k2',w2,{instant:true}),true);
+ // 2) Destroy main owner before restoreAll(): both windows must restore cleanly at opacity 1 with valid bounds!
+ ownerDead=true;
+ assert.doesNotThrow(()=>park.restoreAll());
+ assert.equal(w1.st.opacity,1,'w1 must never be stranded at opacity 0 when owner is destroyed');
+ assert.equal(w2.st.opacity,1,'w2 must also restore without aborting mid-loop');
+ assert.equal(w1.st.restored,true,'minimized parked window must be restored from iconic state');
+ assert.equal(w1.st.bounds.x,200,'must restore normalBounds rather than -32000 iconic coordinate');
+ assert.equal(w2.st.bounds.x,240);
+ // 3) Non-instant take() when owner is destroyed must fall back cleanly without throwing or leaking parked state.
+ const w3=makeWin({x:300,y:200,width:640,height:480},false);
+ assert.doesNotThrow(()=>assert.equal(park.take('k3',w3,{instant:false}),true));
+ assert.equal(w3.st.hidden,true);
+ assert.equal(w3.st.opacity,1);
+ park.forget('k3');
 });

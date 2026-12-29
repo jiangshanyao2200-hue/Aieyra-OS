@@ -15,7 +15,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
-	"unicode/utf8"
 )
 
 // lookup 一次查三处：记录下来的事实与偏好（records）、封存的 PAC 包（packets）、
@@ -137,7 +136,7 @@ func memoryMatchExcerpt(row memoryRow, field, body, query string, limit int) {
 			}
 			pos := strings.Index(lower, term)
 			if pos >= 0 {
-				n := utf8.RuneCountInString(lower[:pos])
+				n := lowerByteOffsetToRuneIndex(body, pos)
 				if match < 0 || n < match {
 					match = n
 				}

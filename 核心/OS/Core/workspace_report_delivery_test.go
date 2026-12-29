@@ -153,6 +153,120 @@ func TestConversationReportDeliverySurvivesReadAndReopen(t *testing.T) {
 	}
 }
 
+func TestConversationReportResumesInterruptedDelivery(t *testing.T) {
+	_, m := receiptConversationFixture(t)
+	owner := strings.Repeat("a", 32)
+	receiptConversationSession(t, m, owner, "sample")
+	scope := func() *Workspace {
+		t.Helper()
+		w, err := m.conversationReportScope(owner)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return w
+	}
+	const key, body = "handoff", "# Original\n"
+	id := deliveryDigest(owner + "/" + key + "/v1")
+	dir := scope().reportDirectory()
+	file := filepath.Join(dir, "documents", id+".md")
+	// The body was installed, but the writer exited before committing the
+	// document record. No file should become visible just by listing it.
+	if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	publish := func(format, text string) (any, error) {
+		return scope().report(rawJSON(map[string]any{"title": "Result", "format": format, "content": text, "delivery_key": key}))
+	}
+	if _, err = publish("md", "# Modified\n"); err == nil {
+		t.Fatal("different bytes of the same size claimed an interrupted delivery")
+	}
+	if _, err = publish("html", body); err == nil {
+		t.Fatal("format change created a second body for one delivery")
+	}
+	if _, err = os.Stat(filepath.Join(dir, "documents", id+".html")); !os.IsNotExist(err) {
+		t.Fatal("conflicting format was written")
+	}
+	unlock, err := lockSession(filepath.Join(dir, id+".lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = publish("md", body)
+	unlock()
+	if err == nil {
+		t.Fatal("resumed during a competing document update")
+	}
+	if docs, err := m.conversationReports(owner); err != nil || len(docs) != 0 {
+		t.Fatal("failed retry exposed an unfinished delivery", err)
+	}
+	for _, replay := range []bool{false, true} {
+		got, err := publish("md", body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result := got.(map[string]any)
+		doc := result["document"].(WorkspaceDocument)
+		if doc.ID != id || doc.DeliveryVersion != 1 || doc.DeliveryKey != key || result["verified_readback"] != true || result["replayed"] != replay {
+			t.Fatal("unexpected delivery receipt", result)
+		}
+	}
+	docs, err := m.conversationReports(owner)
+	if err != nil || len(docs) != 1 || docs[0].ID != id {
+		t.Fatal("reopened session did not retain exactly one document", err)
+	}
+	read, err := m.conversationDocument(owner, rawJSON(map[string]any{"action": "document_read", "document_id": id}))
+	if err != nil || read.(map[string]any)["content"] != body {
+		t.Fatal("original body unavailable", err)
+	}
+	if after, err := os.Stat(file); err != nil || !os.SameFile(before, after) || !before.ModTime().Equal(after.ModTime()) {
+		t.Fatal("recovery replaced or rewrote the original file", err)
+	}
+}
+
+func TestInterruptedReportRespectsNewerDeliveryInSharedStore(t *testing.T) {
+	w := baseReportWorkspace(t, HostOS, false)
+	const key, body = "sample", "<p>original</p>"
+	id := deliveryDigest(w.state.ID + "/" + key + "/v1")
+	file := filepath.Join(w.reportDirectory(), "documents", id+".html")
+	if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	publish := func(owner string, version int) (WorkspaceDocument, error) {
+		other := &Workspace{host: w.host, manager: w.manager, config: w.config, dir: w.dir, state: workspaceState{ID: owner}}
+		value, err := other.report(rawJSON(map[string]any{"delivery_key": key, "delivery_version": version, "format": "html", "content": body}))
+		if err != nil {
+			return WorkspaceDocument{}, err
+		}
+		return value.(map[string]any)["document"].(WorkspaceDocument), nil
+	}
+	foreign, err := publish(workspaceID(), 1)
+	if err != nil || foreign.ID == id {
+		t.Fatal("another publisher adopted the unfinished report", err)
+	}
+	newer, err := publish(w.state.ID, 2)
+	if err != nil || newer.ID == id {
+		t.Fatal("independent revision could not publish", err)
+	}
+	if _, err := publish(w.state.ID, 1); err == nil {
+		t.Fatal("late retry promoted a superseded body")
+	}
+	if _, err := w.readDocument(id); err == nil {
+		t.Fatal("unfinished version became readable")
+	}
+	if data, err := os.ReadFile(file); err != nil || string(data) != body {
+		t.Fatal("old body altered by another publication", err)
+	}
+}
+
 // The main window and split tasks share a report directory. Their delivery
 // keys are local to each publisher, even if two agents choose the same name.
 func TestReportDeliveryKeysAreScopedInSharedOSStore(t *testing.T) {

@@ -172,4 +172,30 @@ func TestGoogleNativeFinishReasonsAndInlineErrors(t *testing.T) {
 			}
 		})
 	}
+
+	// 5) Trailing empty STOP frame with usage must NOT overwrite prior MAX_TOKENS or SAFETY terminal.
+	for _, tc := range []struct {
+		name       string
+		first      string
+		wantFinish string
+		wantIncomp int
+	}{
+		{"max_tokens_preserved", "MAX_TOKENS", "length", 1},
+		{"safety_preserved", "SAFETY", "content_filter", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stream := "data: " + `{"responseId":"g_sticky","candidates":[{"content":{"parts":[{"functionCall":{"name":"write_file","args":{"path":"a.go"}}}]},"finishReason":"` + tc.first + `"}]}` + "\n\n" +
+				"data: " + `{"responseId":"g_sticky","candidates":[{"content":{"parts":[{"text":""}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":20,"candidatesTokenCount":9}}` + "\n\n"
+			msg, usage, err := ReadGoogle(strings.NewReader(stream), nil)
+			if err != nil {
+				t.Fatalf("ReadGoogle %s failed: %v", tc.name, err)
+			}
+			if msg.FinishReason != tc.wantFinish || len(msg.ToolCalls) != 0 || len(msg.IncompleteTools) != tc.wantIncomp {
+				t.Fatalf("%s: trailing STOP overwrote terminal: msg=%+v", tc.name, msg)
+			}
+			if usage == nil || usage.PromptTokens != 20 || usage.CompletionTokens != 9 {
+				t.Fatalf("%s: trailing usage was lost: %+v", tc.name, usage)
+			}
+		})
+	}
 }

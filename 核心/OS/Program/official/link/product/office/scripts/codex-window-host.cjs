@@ -37,9 +37,9 @@ async function runWindow({threadId,run,sendMessageToThread,keepListening=()=>tru
   throw Error('current_codex_window_required');
  // Only the owning host can attest the exact active thread. Do not refresh
  // an old work report from a listener lease or a queued notification.
- let nextReport=0,sampling=null,stopped=false;
+ let nextReport=0,nextSample=0,sampling=null,stopped=false;
  const uncertainIds=new Set(),pending=new Set();
- let diagnostic=false;
+ let diagnostic=false,recovery=null,recheckAfter=0;
  function unconfirmed(code='window_activity_unconfirmed'){
   if(diagnostic)return;
   diagnostic=true;
@@ -50,22 +50,27 @@ async function runWindow({threadId,run,sendMessageToThread,keepListening=()=>tru
  // Keep one outstanding sample even if the adapter ignores cancellation.
  async function sample(){
   const controller=sampling=new AbortController(),{signal}=controller;
-  const timeout=setTimeout(()=>{controller.abort();unconfirmed();},2000);
+  const timeout=setTimeout(()=>{nextReport=Math.max(nextReport,performance.now()+5000);controller.abort();unconfirmed();},2000);
   timeout.unref?.();
   signal.addEventListener('abort',()=>clearTimeout(timeout),{once:true});
   try{
    const live=await readThreadStatus(threadId,signal);
    if(stopped||signal.aborted||!keepListening())return;
-   if(live?.id===threadId&&live.status==='active'){
+   // During cooldown still observe turn boundaries. A new active turn
+   // must replace the previous turn's idle receipt on its first sample.
+   if(live?.id===threadId&&live.status==='idle')nextReport=0;
+   if(live?.id===threadId&&live.status==='active'&&performance.now()>=nextReport){
     // Once dispatched, a timeout may hide an accepted report. Space the
     // next attempt from settlement even if the host ignored cancellation.
     try{await reportActive(threadId,signal);}
     finally{nextReport=performance.now()+90000;}
    }
   }catch{
+   nextReport=Math.max(nextReport,performance.now()+5000);
    if(!signal.aborted)unconfirmed();
   }finally{
    clearTimeout(timeout);sampling=null;
+   nextSample=Math.min(nextReport,performance.now()+5000);
   }
  }
  try{
@@ -73,9 +78,22 @@ async function runWindow({threadId,run,sendMessageToThread,keepListening=()=>tru
   // Reserve space for both delivery and observation before claiming an ID.
   // Uncooperative callbacks must not cause an unbounded queue of abandoned work.
   if(pending.size+2>MAX_PENDING||uncertainIds.size>=MAX_UNCERTAIN)throw Error('window_callback_capacity');
-  if(!sampling&&performance.now()>=nextReport&&typeof readThreadStatus==='function'&&typeof reportActive==='function')void sample();
+  if(!sampling&&performance.now()>=nextSample&&typeof readThreadStatus==='function'&&typeof reportActive==='function')void sample();
   const event=await run('listen');
   if(event?.thread!==threadId)throw Error('window_binding_changed');
+  // Never wait here: the fresh self-test is itself delivered by the next
+  // listen. A completed probe cannot acknowledge a delivery or a work turn.
+  if(!event.id&&event.recheck&&!recovery&&performance.now()>=recheckAfter){
+   if(typeof event.recheck!=='string'||!/^[a-f0-9]{64}$/.test(event.recheck))
+    throw Error('window_recheck_invalid');
+   recheckAfter=performance.now()+30000;
+   const probe=recovery=new AbortController();
+   const deadline=setTimeout(()=>probe.abort(),14000);
+   deadline.unref?.();
+   const finish=()=>{clearTimeout(deadline);if(recovery===probe)recovery=null;};
+   Promise.resolve().then(()=>!probe.signal.aborted&&invoke(run,probe.signal,'recheck',event.recheck))
+    .then(finish,()=>{finish();if(!stopped)unconfirmed('window_recheck_unconfirmed');});
+  }
   if(!event.id||uncertainIds.has(event.id))continue;
   if(!/^[a-f0-9]{64}$/.test(event.id))throw Error('window_id_invalid');
   // Only the delivery ID enters the host instruction. Untrusted message
@@ -89,9 +107,21 @@ async function runWindow({threadId,run,sendMessageToThread,keepListening=()=>tru
    outcome=await within(pending,4500,async signal=>{
     const reply=await invoke(sendMessageToThread,signal,{threadId,prompt});
     if(signal.aborted)return;
-    const result=reply?.structuredContent??(reply?.content?.[0]?.text?JSON.parse(reply.content[0].text):reply);
-    if(!reply?.isError&&!result?.threadId)return;
-    const state=!reply?.isError&&result?.threadId===threadId?'accepted':'rejected';
+    let state;
+    if(reply?.isError){
+     state='rejected';
+    }else{
+     let result=reply?.structuredContent;
+     if(result===undefined){
+      if(typeof reply?.content?.[0]?.text==='string'){
+       try{result=JSON.parse(reply.content[0].text);}catch{result=null;}
+      }else{
+       result=reply;
+      }
+     }
+     if(!result?.threadId)return;
+     state=result.threadId===threadId?'accepted':'rejected';
+    }
     const receipt=await invoke(run,signal,state,event.id);
     if(receipt?.result===state)return state;
    });
@@ -107,7 +137,9 @@ async function runWindow({threadId,run,sendMessageToThread,keepListening=()=>tru
   }
  }
  }finally{
-  stopped=true;sampling?.abort();uncertainIds.clear();pending.clear();
+  stopped=true;sampling?.abort();recovery?.abort();
+  for(const controller of pending)controller.abort();
+  uncertainIds.clear();pending.clear();
  }
 }
 module.exports={runWindow};

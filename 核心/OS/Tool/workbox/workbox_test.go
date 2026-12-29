@@ -107,6 +107,26 @@ func TestInterruptedEffectsNeverReturnToPending(t *testing.T) {
 	if !i.Interrupted("restart") || i.State != "paused" || i.Steps[0].State != "pending" {
 		t.Fatal("an undispatched step was incorrectly declared executed", i)
 	}
+	// pause_requested without in-flight steps settles cleanly to paused.
+	p := instance(t)
+	p.State = "pause_requested"
+	revBefore := p.Revision
+	if !p.Interrupted("restart") || p.State != "paused" || p.Revision != revBefore+1 {
+		t.Fatalf("pause_requested was not settled to paused on crash recovery: %+v", p)
+	}
+	// cancel_requested without in-flight steps settles cleanly to cancelled.
+	c := instance(t)
+	c.State = "cancel_requested"
+	revBefore = c.Revision
+	if !c.Interrupted("restart") || c.State != "cancelled" || c.Revision != revBefore+1 {
+		t.Fatalf("cancel_requested was not settled to cancelled on crash recovery: %+v", c)
+	}
+	// cancel_requested WITH an in-flight step must still become unknown so unverified effects are inspected first.
+	cu := instance(t)
+	cu.State, cu.Steps[0].State = "cancel_requested", "in_flight"
+	if !cu.Interrupted("restart") || cu.State != "unknown" || cu.Steps[0].State != "unknown" {
+		t.Fatalf("cancel_requested with in-flight step must require inspection: %+v", cu)
+	}
 }
 
 func TestConditionsUseActualResultsAndUnavailableBindingsFail(t *testing.T) {
@@ -156,8 +176,118 @@ func TestAcceptedInputAndDefinitionAreIndependentSnapshots(t *testing.T) {
 	input["values"].([]any)[0] = float64(999)
 	p.Steps[0].Arguments["values"] = "changed"
 	i.State = "running"
-	raw, _, err := i.Prepare(0)
-	if err != nil || string(raw) != `{"values":[2]}` {
+	if raw, _, err := i.Prepare(0); err != nil || string(raw) != `{"values":[2]}` {
 		t.Fatal("caller mutation changed accepted execution", string(raw), err)
+	}
+}
+
+func TestZeroArgCallStepSurvivesSnapshotRoundTripAndFinishRejectsCorruptSnapshots(t *testing.T) {
+	files := map[string][]byte{
+		"workflow.json": []byte(`{
+		 "schema":"aieyra.workbox/1","name":"pinger","description":"Run a zero-argument status tool",
+		 "input":{"type":"object","properties":{},"additionalProperties":false},
+		 "tools":{"ping":{"package":"example.ping"}},
+		 "steps":[{"id":"ping","title":"Ping","kind":"call","needs":[],"tool":"ping","arguments":{},"effect":"read"}],
+		 "outputs":{"ok":{"$step":"ping","path":"/ok"}}
+		}`),
+		"manual.md":    []byte("Run ping once and inspect the receipt."),
+		"desktop.json": []byte(`{"schema":"aieyra.workbox-view/1","result":"workflow","title":"Ping workflow"}`),
+		"cli.json":     []byte(`{"schema":"aieyra.workbox-text/1","result":"workflow","format":"json"}`),
+	}
+	p, err := Decode(files, "workflow.json", "manual.md", "desktop.json", "cli.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	i, err := New("ping-test", "owner", "mod:example.pinger@"+strings.Repeat("c", 64), p, map[string]any{}, "now")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := i.Definition.Validate(); err != nil {
+		t.Fatalf("snapshot round-trip invalidated zero-arg call step: %v", err)
+	}
+	i.State = "running"
+	raw, skip, err := i.Prepare(0)
+	if err != nil || skip || string(raw) != `{}` {
+		t.Fatalf("zero-arg call step degraded to %q (skip=%v err=%v)", string(raw), skip, err)
+	}
+	// Corrupt snapshot with empty Steps slice or mismatched step IDs must never Finish as completed.
+	corrupt := i
+	corrupt.Steps = nil
+	if err := corrupt.Finish("finished"); err == nil {
+		t.Fatal("Finish accepted snapshot with missing step records")
+	}
+	wrongID := i
+	wrongID.Steps = []StepState{{ID: "other", State: "completed", Result: json.RawMessage(`{"ok":true}`)}}
+	if err := wrongID.Finish("finished"); err == nil {
+		t.Fatal("Finish accepted snapshot with mismatched step ID")
+	}
+	badSchema := i
+	badSchema.Schema = "wrong"
+	badSchema.Steps = []StepState{{ID: "ping", State: "completed", Result: json.RawMessage(`{"ok":true}`)}}
+	if err := badSchema.Finish("finished"); err == nil {
+		t.Fatal("Finish accepted snapshot with invalid schema")
+	}
+	i.Steps[0].State, i.Steps[0].Result = "completed", json.RawMessage(`{"ok":true}`)
+	if err := i.Finish(""); err == nil {
+		t.Fatal("Finish accepted empty completion timestamp")
+	}
+	if err := i.Finish("finished"); err != nil || i.State != "completed" {
+		t.Fatalf("valid zero-arg workflow failed to finish: %v", err)
+	}
+}
+
+func TestStrictWorkboxJSONRejectsNullDuplicatesAndCaseMismatchedFields(t *testing.T) {
+	// DecodeRequest must reject null, arrays, duplicate keys, and case-folded field names.
+	for _, raw := range []string{
+		`null`,
+		`[]`,
+		`{"action":"status","action":"cancel"}`,
+		`{"Action":"approve","id":"wf-1"}`,
+		`{"action":"approve","id":"wf-1","Expected_Revision":1}`,
+		`{"action":"create","input":{"a":1,"a":2}}`,
+	} {
+		if _, err := DecodeRequest([]byte(raw)); err == nil {
+			t.Fatalf("DecodeRequest accepted invalid/ambiguous JSON: %s", raw)
+		}
+	}
+	// Counterexample: valid request with arbitrary mixed-case user input keys remains accepted.
+	req, err := DecodeRequest([]byte(`{"action":"create","id":"wf-1","expected_revision":2,"input":{"userName":"alice","Nested":{"ItemCount":3}}}`))
+	if err != nil || req.Action != "create" || req.ExpectedRevision == nil || *req.ExpectedRevision != 2 {
+		t.Fatalf("valid DecodeRequest rejected: %+v err=%v", req, err)
+	}
+
+	// Decode must reject case-folded struct keys (e.g. Effect / AgentTemplate / Builtin), duplicate keys, and null bindings.
+	baseFiles := map[string][]byte{
+		"workflow.json": []byte(`{
+		 "schema":"aieyra.workbox/1","name":"pinger","description":"Ping",
+		 "input":{"type":"object","properties":{},"additionalProperties":false},
+		 "tools":{"ping":{"package":"example.ping"}},
+		 "steps":[{"id":"ping","title":"Ping","kind":"call","needs":[],"tool":"ping","arguments":{},"effect":"read"}],
+		 "outputs":{"ok":{"$step":"ping","path":"/ok"}}
+		}`),
+		"manual.md":    []byte("Run ping once."),
+		"desktop.json": []byte(`{"schema":"aieyra.workbox-view/1","result":"workflow","title":"Ping"}`),
+		"cli.json":     []byte(`{"schema":"aieyra.workbox-text/1","result":"workflow","format":"json"}`),
+	}
+	badCases := []struct {
+		name  string
+		file  string
+		value string
+	}{
+		{"null-workflow", "workflow.json", `null`},
+		{"null-desktop", "desktop.json", `null`},
+		{"case-effect", "workflow.json", strings.Replace(string(baseFiles["workflow.json"]), `"effect":"read"`, `"Effect":"read"`, 1)},
+		{"case-tool-package", "workflow.json", strings.Replace(string(baseFiles["workflow.json"]), `"package":"example.ping"`, `"Package":"example.ping"`, 1)},
+		{"dup-title", "desktop.json", `{"schema":"aieyra.workbox-view/1","result":"workflow","title":"A","title":"B"}`},
+	}
+	for _, tc := range badCases {
+		files := map[string][]byte{}
+		for k, v := range baseFiles {
+			files[k] = v
+		}
+		files[tc.file] = []byte(tc.value)
+		if _, err := Decode(files, "workflow.json", "manual.md", "desktop.json", "cli.json"); err == nil {
+			t.Fatalf("Decode accepted invalid %s payload", tc.name)
+		}
 	}
 }

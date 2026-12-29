@@ -29,9 +29,9 @@ function workbenchOffers(data,user){
  return [...winners.values()].map(row=>({...row,ref:hash([user,row]),source:'Eyra Workbench'}));
 }
 
-function createIrisWorkbench({identity,connections,request,accountSession,controllers}){
- let cache,loading,generation=0;
- function reset(){generation++;cache=loading=undefined;}
+function createIrisWorkbench({identity,connections,request,accountSession,controllers,drawTimeoutMs=120000}){
+ let cache,loading,resetEpoch=0;
+ function reset(){resetEpoch++;cache=loading=undefined;}
  async function catalog(force){
   const auth=identity();
   if(!auth)return {ok:true,models:[]};
@@ -40,7 +40,7 @@ function createIrisWorkbench({identity,connections,request,accountSession,contro
   const key=hash([auth.id,auth.epoch,auth.version,keys.map(c=>[c.id,c.key_name,hash(c.api_key)])]);
   if(loading?.key===key)return loading.promise;
   if(!force&&cache?.key===key&&Date.now()<cache.until)return cache.value;
-  const stamp=++generation;
+  const capturedReset=resetEpoch;
   const promise=(async()=>{
    const models=[];
    let incomplete=false;
@@ -65,12 +65,12 @@ function createIrisWorkbench({identity,connections,request,accountSession,contro
    };
    const pending=[null,...keys];
    await Promise.all(Array.from({length:Math.min(pending.length,4)},async()=>{
-    while(pending.length&&generation===stamp)await pull(pending.shift());
+    while(pending.length&&resetEpoch===capturedReset)await pull(pending.shift());
    }));
    const live=identity();
-   if(stamp!==generation||!live||live.id!==auth.id||live.epoch!==auth.epoch||live.version!==auth.version)throw Error('账号已切换');
+   if(capturedReset!==resetEpoch||!live||live.id!==auth.id||live.epoch!==auth.epoch||live.version!==auth.version)throw Error('账号已切换');
    const value={ok:true,models:models.slice(0,512),incomplete};
-   cache={key,value,until:Date.now()+(incomplete?8000:60000)};
+   if(!loading||loading.key===key)cache={key,value,until:Date.now()+(incomplete?8000:60000)};
    return value;
   })();
   loading={key,promise};
@@ -99,6 +99,7 @@ function createIrisWorkbench({identity,connections,request,accountSession,contro
   if(Buffer.byteLength(wire)>2*1024*1024)return {rejected:true};
   const controller=new AbortController(),stop=()=>controller.abort();
   signal.addEventListener('abort',stop,{once:true});controllers.add(controller);
+  const timeout=Number.isFinite(drawTimeoutMs)&&drawTimeoutMs>0?setTimeout(()=>controller.abort(),drawTimeoutMs):null;
   try{
    const response=await accountSession.fetch(ACCOUNT+'/pg/workbench',{method:'POST',credentials:'include',
     cache:'no-store',redirect:'error',signal:controller.signal,body:wire,
@@ -120,7 +121,7 @@ function createIrisWorkbench({identity,connections,request,accountSession,contro
    // cannot be parsed. No account headers or cookies enter the Core result.
    return {paid:Buffer.concat(chunks).toString('base64')};
   }catch{return {unknown:true};}
-  finally{controllers.delete(controller);signal.removeEventListener('abort',stop);}
+  finally{if(timeout)clearTimeout(timeout);controllers.delete(controller);signal.removeEventListener('abort',stop);}
  }
  return {handle,reset};
 }

@@ -97,6 +97,7 @@ def main():
     limits["BasicLimitInformation"]["LimitFlags"] |= win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
     win32job.SetInformationJobObject(job, win32job.JobObjectExtendedLimitInformation, limits)
     env = dict(os.environ, TEMP=str(scratch), TMP=str(scratch), AIEYRA_DEMO_SCENE=args.scene,
+               AIEYRA_DEMO_SCRATCH=str(scratch.resolve()),
                AIEYRA_CONTROLS_PART=args.part, AIEYRA_CONTROLS_CAPTURE="window" if args.visible else "renderer")
     if probe:
         box = scratch / "ui-commands"
@@ -141,7 +142,10 @@ def main():
         published = {key for key, value in identity.items() if not value.get("owner")}
         report = {"passed": exit_code == 0 and {r["key"] for r in rows} == published and all(r.get("passed") for r in rows), "entries": rows}
     else:
-        file, = scratch.glob("aieyra-foreground-*/" + result)
+        receipts = list(scratch.glob("aieyra-foreground-*/" + result))
+        if len(receipts) != 1:
+            raise RuntimeError(f"{args.scene} exited {exit_code}, expected one {result} receipt, found {len(receipts)}")
+        file = receipts[0]
         report = json.loads(file.read_text(encoding="utf-8"))
     if probe and native_errors:
         report["passed"] = False

@@ -89,48 +89,108 @@ func noNull(v any) bool {
 	return true
 }
 
-func exactKeys(value any, allowed string) bool {
+var (
+	rootKeys   = map[string]bool{"schema": true, "preset": true, "layers": true}
+	layerKeys  = map[string]bool{"id": true, "shape": true, "cx": true, "cy": true, "rx": true, "ry": true, "points": true, "stroke": true, "fill": true, "width": true, "opacity": true, "states": true, "motion": true}
+	motionKeys = map[string]bool{"duration": true, "easing": true, "frames": true}
+	frameKeys  = map[string]bool{"offset": true, "rotate": true, "scale": true, "x": true, "y": true, "opacity": true}
+)
+
+func exactKeys(value any, allowed map[string]bool) bool {
 	object, ok := value.(map[string]any)
 	if !ok {
 		return false
 	}
 	for key := range object {
-		if !strings.Contains(" "+allowed+" ", " "+key+" ") {
+		if !allowed[key] {
 			return false
 		}
 	}
 	return true
 }
 func exactDefinition(value any) bool {
-	if !exactKeys(value, "schema preset layers") {
+	if !exactKeys(value, rootKeys) {
 		return false
 	}
 	root := value.(map[string]any)
 	layers, _ := root["layers"].([]any)
 	for _, layer := range layers {
-		if !exactKeys(layer, "id shape cx cy rx ry points stroke fill width opacity states motion") {
+		if !exactKeys(layer, layerKeys) {
 			return false
 		}
 		motion, has := layer.(map[string]any)["motion"]
 		if !has {
 			continue
 		}
-		if !exactKeys(motion, "duration easing frames") {
+		if !exactKeys(motion, motionKeys) {
 			return false
 		}
 		frames, _ := motion.(map[string]any)["frames"].([]any)
 		for _, frame := range frames {
-			if !exactKeys(frame, "offset rotate scale x y opacity") {
+			if !exactKeys(frame, frameKeys) {
 				return false
 			}
 		}
 	}
 	return true
 }
+func validateUniqueJSONKeys(dec *json.Decoder, depth int) error {
+	if depth > 16 {
+		return fmt.Errorf("halo json nesting too deep")
+	}
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok {
+		return nil
+	}
+	switch delim {
+	case '{':
+		seen := map[string]bool{}
+		for dec.More() {
+			kTok, err := dec.Token()
+			if err != nil {
+				return err
+			}
+			key, ok := kTok.(string)
+			if !ok {
+				return fmt.Errorf("invalid json object key")
+			}
+			lower := strings.ToLower(key)
+			if seen[lower] {
+				return fmt.Errorf("duplicate halo json key: %s", key)
+			}
+			seen[lower] = true
+			if err := validateUniqueJSONKeys(dec, depth+1); err != nil {
+				return err
+			}
+		}
+		_, err := dec.Token()
+		return err
+	case '[':
+		for dec.More() {
+			if err := validateUniqueJSONKeys(dec, depth+1); err != nil {
+				return err
+			}
+		}
+		_, err := dec.Token()
+		return err
+	}
+	return nil
+}
 func Decode(raw []byte) (Definition, error) {
 	var v Definition
 	if len(raw) > 65536 {
 		return v, fmt.Errorf("halo definition exceeds 64 KiB")
+	}
+	dupDec := json.NewDecoder(bytes.NewReader(raw))
+	if err := validateUniqueJSONKeys(dupDec, 0); err != nil {
+		return v, err
+	}
+	if _, err := dupDec.Token(); err != io.EOF {
+		return v, fmt.Errorf("trailing halo content")
 	}
 	var generic any
 	if err := json.Unmarshal(raw, &generic); err != nil {

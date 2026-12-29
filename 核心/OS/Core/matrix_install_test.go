@@ -2,8 +2,12 @@ package CORE
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -233,5 +237,47 @@ func TestMatrixImageOwnershipAndLegacyRead(t *testing.T) {
 	}
 	if _, err := matrixImageIdentity(ctx, e, "--help"); err == nil || e.calls != 5 {
 		t.Fatal("invalid id reached engine")
+	}
+}
+
+func TestMatrixImportVerifiesStreamedDigestAndCleansUpTamperedImage(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "base.wsl")
+	original := []byte("verified-matrix-base-image-bytes")
+	if err := os.WriteFile(file, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(original)
+	expectedSHA := hex.EncodeToString(sum[:])
+
+	e := &matrixWakeFixture{matrixCLI: matrixCLI{profile: strings.Repeat("a", 64)}}
+	importedID := "sha256:" + strings.Repeat("d", 64)
+
+	origCmd := matrixImportCommand
+	t.Cleanup(func() { matrixImportCommand = origCmd })
+
+	// 1. Positive case: streamed bytes match verified digest -> returns imported image ID without rm.
+	matrixImportCommand = func(_ context.Context, _ time.Duration, stdin io.Reader, _ ...string) (string, error) {
+		if _, err := io.ReadAll(stdin); err != nil {
+			return "", err
+		}
+		return importedID, nil
+	}
+	id, err := matrixImportVerified(context.Background(), e, file, int64(len(original)), expectedSHA)
+	if err != nil || id != importedID || len(e.actions) != 0 {
+		t.Fatalf("valid streamed import failed: id=%q err=%v actions=%v", id, err, e.actions)
+	}
+
+	// 2. Tampered / truncated stream mismatch -> must reject AND call `image rm -f <id>`.
+	matrixImportCommand = func(_ context.Context, _ time.Duration, stdin io.Reader, _ ...string) (string, error) {
+		buf := make([]byte, len(original)/2)
+		_, _ = io.ReadFull(stdin, buf)
+		return importedID, nil
+	}
+	if _, err := matrixImportVerified(context.Background(), e, file, int64(len(original)), expectedSHA); err == nil {
+		t.Fatal("expected digest mismatch error when streamed bytes did not match expected digest")
+	}
+	if len(e.actions) == 0 || e.actions[len(e.actions)-1] != "image" {
+		t.Fatalf("expected tampered image cleanup (`image rm -f`), got actions=%v", e.actions)
 	}
 }

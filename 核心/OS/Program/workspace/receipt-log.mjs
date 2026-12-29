@@ -1,6 +1,9 @@
 // AI-CHAIN: workspace.artist -> workspace.receipt | Keep the reading position and the original buttons across unrelated redraws.
 import {button,el} from './elements.mjs';
+import {underway} from './scene.mjs';
 import {setupChatColumn} from '../../Client/Desktop/ui/chat-column.mjs';
+import {createWorkDisclosure} from '../../Client/Desktop/ui/brief-projection.mjs';
+import {haloReceipt,toolHaloEffect} from '../../Client/Desktop/ui/model.mjs';
 
 const pageSize=24;
 const limit=3*pageSize;
@@ -15,8 +18,65 @@ export function receiptWindow(jobs,firstId,older=false,newer=false){
   return {start,visible,later:jobs.length-start-visible.length};
 }
 
-export function mountReceiptLog(renderItem,saved,getProfile,identity){
+export function irisToolHalo(operation){
+  if(!operation)return {};
+  const tool=operation.tool==='image_gen'&&!operation.presentation?
+    {...operation,presentation:{kind:'editor'}}:operation;
+  return {effect:toolHaloEffect(tool),recent:haloReceipt(tool)};
+}
+
+// Keep one speaker across thinking, tool admission and the final receipt.
+// A later review is its own reply, without a second copy of the request.
+const messageId=(job,record)=>job.notice?job.id:record.turnId||job.id;
+export function receiptEntries(jobs,records,identity){
+  const entries=[],requests=new Map();
+  for(const job of jobs){
+    const record=records.get(job.id),key=messageId(job,record);
+    if(!job.notice&&(!record.batch||requests.get(record.batch)!==record.prompt)){
+      entries.push({id:'user-'+key,from:'user',text:record.prompt});
+      if(record.batch)requests.set(record.batch,record.prompt);
+    }
+    const thinking=job.state==='thinking',drawing=job.state==='drawing';
+    const live=!job.recordUnavailable&&(thinking||drawing||underway(job));
+    const phase=!live?'idle':thinking?'thinking':job.state==='cancelling'?'waiting':'tool';
+    const text=record.answer||'';
+    const entry={id:'iris-'+key,from:'assistant',role:'conversation',identity,text,
+      response:true,live,streaming:live,haloState:phase};
+    if(live){
+      const status=thinking?'思考中':drawing&&!record.operation?'准备绘图中':'';
+      entry.phase=phase;
+      entry.work={key,phase,status,text};
+      if(!thinking)Object.assign(entry,irisToolHalo(record.operation));
+    }
+    entries.push(entry);
+  }
+  return entries;
+}
+
+export function mountReceiptLog(renderItem,saved,getProfile,identity,workReaders={}){
   const root=el('div','ws-thread'),log=el('div','ws-log'),cache=new Map();
+  const disclosures=new Map();
+  function discardBrief(id){
+    const item=disclosures.get(id);
+    if(item){item.view.close();item.host.remove();disclosures.delete(id);}
+  }
+  function showBrief(id,record,expanded){
+    const {operation,actions}=record;
+    const entry={text:operation.brief,operation};
+    let item=disclosures.get(id);
+    if(!item){
+      const host=el('div','ws-brief');
+      item={host,view:createWorkDisclosure(host,entry,{...workReaders,getProfile})};
+      disclosures.set(id,item);
+    }
+    if(item.host.nextElementSibling!==actions)actions.before(item.host);
+    if(item.operation!==operation){
+      item.view.update(entry);
+      item.operation=operation;
+    }
+    // Repaints and elapsed-time updates must respect a reader's own toggle.
+    if(item.expanded!==expanded){item.expanded=expanded;item.view.expand(expanded);}
+  }
   const messages=el('div','program-messages shared-chat-messages');
   const column=setupChatColumn(messages,{getProfile});
   log.append(messages);
@@ -40,7 +100,8 @@ export function mountReceiptLog(renderItem,saved,getProfile,identity){
     width=log.clientWidth;height=log.clientHeight;
     restore(pin);
   });
-  resize.observe(log);
+  resize.observe(log);resize.observe(messages);
+  messages.addEventListener('aieyra:brief-reading',()=>{pin=capture(true);});
   log.addEventListener('scroll',()=>{
     if(!latest.hidden&&atBottom())latest.hidden=true;
     if(width===log.clientWidth&&height===log.clientHeight)pin=capture();
@@ -73,34 +134,33 @@ export function mountReceiptLog(renderItem,saved,getProfile,identity){
     if(older||newer)first=visible[0]?.id;
     const current=s.jobs.at(-1)?.id;
     const cards=new Map(s.placements.map(p=>[p.placementId,p]));
-    const entries=[],kept=new Set(),requests=new Map(),who=identity();
+    const kept=new Set(),tools=new Set();
+    let newestTool;
     let changed=false;
     for(const job of visible){
-      const place=s.placed[job.id],p=cards.get(place?.placementId);
-      const key=[place?.versionId,place?.placementId,p?.serial,p?.activeVersionId,s.ignored?.[job.id],job.state,job.reply].join('/');
+      const place=s.placed?.[job.id],p=cards.get(place?.placementId);
+      const turn=job.dialogue?job:s.irisTurns?.find(t=>t.orderId===job.id);
+      const key=[place?.versionId,place?.placementId,p?.serial,p?.activeVersionId,s.ignored?.[job.id],
+        job.state,job.reply,job.brief,turn?.review?.at,turn?.automatic,!!turn?.character,
+        job.output?.file,job.error,job.model?.model_id,job.recordUnavailable].join('/');
       let record=cache.get(job.id);
-      if(!record||record.job!==job||record.p!==p||record.key!==key){
+      if(!record||record.job!==job||record.p!==p||record.key!==key||record.turn!==turn||record.userReference!==turn?.userReference){
         if(record?.job!==job)changed=true;
-        record={...renderItem(job,place,p),p,key,job};cache.set(job.id,record);
+        record={...renderItem(job,place,p),p,key,job,turn,userReference:turn?.userReference};cache.set(job.id,record);
       }
-      // Let the desktop column own identity, message bodies, Markdown,
-      // expansion, live effects, and theme updates just as for other agents.
-      const state=job.state,thinking=state==='thinking'||state==='drawing',drawing=state==='running'||state==='submitting';
-      // A batch is one request with independent receipts, even when chat
-      // arrives in between. Keep context on a page that starts mid-batch.
-      if(!job.notice&&(!record.batch||requests.get(record.batch)!==record.prompt)){
-        entries.push({id:'user-'+job.id,from:'user',text:record.prompt});
-        if(record.batch)requests.set(record.batch,record.prompt);
+      if(record.operation){
+        newestTool=messageId(job,record);
+        tools.add(newestTool);
       }
-      entries.push({id:'iris-'+job.id,from:'assistant',role:'conversation',identity:who,text:record.answer,
-          haloState:thinking?'thinking':drawing?'tool':'idle',live:thinking||drawing,streaming:thinking});
       kept.add(job.id);
     }
     for(const id of cache.keys())if(!kept.has(id))cache.delete(id);
-    column.paint(entries,{motion:!mounting&&!older&&!newer});
+    for(const id of disclosures.keys())if(!tools.has(id))discardBrief(id);
+    column.paint(receiptEntries(visible,cache,identity()),{motion:!mounting&&!older&&!newer});
     const nodes=new Map([...messages.children].map(n=>[n.dataset.id,n]));
     for(const job of visible){
-      const record=cache.get(job.id),user=nodes.get('user-'+job.id),reply=nodes.get('iris-'+job.id);
+      const record=cache.get(job.id),key=messageId(job,record);
+      const user=nodes.get('user-'+key),reply=nodes.get('iris-'+key);
       if(!reply)continue;
       record.node=reply;
       reply.classList.add('ws-receipt');reply.dataset.job=job.id;
@@ -108,15 +168,17 @@ export function mountReceiptLog(renderItem,saved,getProfile,identity){
       reply.querySelector('.chat-text').classList.add('ws-answer');
       const attach=(parent,node)=>{
         const main=parent.querySelector('.chat-main');
-        if(node.parentElement!==main){
-          main.querySelector('[data-iris-extra]')?.remove();
-          node.dataset.irisExtra='';main.append(node);
+        if(node?.parentElement!==main){
+          main.querySelector(':scope > [data-iris-extra]')?.remove();
+          if(node){node.dataset.irisExtra='';main.append(node);}
         }
       };
+      // A batch has one user row with its original selection. Later tools
+      // own their receipts and never acquire another set of @ links.
       if(user)attach(user,record.refs);
-      if(!job.notice){
-        if(!user&&record.refs.childElementCount&&record.refs.parentElement!==record.actions)record.actions.prepend(record.refs);
+      if(!job.notice||record.operation){
         attach(reply,record.actions);
+        if(record.operation)showBrief(key,record,key===newestTool&&underway(job));
       }
     }
     if(start){if(!earlier.isConnected)log.prepend(earlier);}else earlier.remove();
@@ -145,6 +207,7 @@ export function mountReceiptLog(renderItem,saved,getProfile,identity){
     suspend(){
       resize.disconnect();
       const saved={...capture(),first:first||log.querySelector('[data-job]')?.dataset.job,last,unread:!latest.hidden};
+      for(const id of disclosures.keys())discardBrief(id);
       column.close();cache.clear();return saved;
     }};
 }

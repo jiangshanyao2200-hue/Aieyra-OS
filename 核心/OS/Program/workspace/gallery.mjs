@@ -13,7 +13,7 @@ import {glyph} from './workspace-icons.mjs';
 import {gesture} from './gesture.mjs';
 import {containerSize} from './mosaic.mjs';
 import {cardAddress,jobNumber} from './address.mjs';
-import {underway,uncertain,visibleJob,resultPoint} from './scene.mjs';
+import {underway,uncertain,visibleJob,resultPoint,drawingFrame,moveDrawing} from './scene.mjs';
 import {orderLabel} from './studio-status.mjs';
 
 function markOrder(frame,job){
@@ -149,11 +149,15 @@ export function createGallery(ctx){
     const s=ctx.scene;if(!s)return;
     bin.classList.toggle('has-items',!!s.bin?.length);
     bin.title='画布回收站 · '+(s.bin?.length||0)+' 张';
+    links.selection();
     const ids=s.selected,activeIds=new Set(ids);
     for(const [key,{node}] of views){
       node.classList.toggle('is-selected',activeIds.has(key));
       node.classList.toggle('is-cut',ctx.transfer.pending(key));
     }
+    // The marquee owns this gesture. Keep selection and wire highlights
+    // live, but build and measure its toolbar only after release or cancel.
+    if(box)return;
     const first=getCard(s,ids[0]);
     if(ids.length<2||!first||!item(first.placementId)||first.containerId&&ids.every(id=>getCard(s,id)?.containerId===first.containerId)){bar.hidden=true;barKey='';return;}
     const image=getVersion(s,first);
@@ -474,8 +478,15 @@ export function createGallery(ctx){
   }
   function present(key,obj,identity,build){
     const old=views.get(key),prev=old?.geometry;
-    const node=old?.identity===identity&&(obj===old.obj||old.node.classList.contains('ws-queue'))?old.node:build();
+    const node=old?.identity===identity&&(obj===old.obj||old.node.classList.contains?.('ws-queue'))?old.node:build();
     if(node!==old?.node){
+      if(old?.node.classList.contains?.('ws-queue')&&obj.artifactId){
+        const img=node.querySelector('img');
+        img?.addEventListener('load',()=>{
+          if(!img.isConnected||ctx.doc.body.classList.contains('reduce-motion')||ctx.win.matchMedia('(prefers-reduced-motion: reduce)').matches)return;
+          img.animate([{opacity:0,filter:'blur(5px)'},{opacity:1,filter:'none'}],{duration:300,easing:'ease-out'});
+        },{once:true});
+      }
       if(old)release(old.node);
     }
     // The outline marks membership. Bound and free works share
@@ -523,20 +534,48 @@ export function createGallery(ctx){
       present(p.placementId,p,signature,()=>cardNode(p,j,address));
     }
     for(const j of live.values()){
-      if(j.reference)continue;
-      const point=resultPoint(s,j);
-      if(!point||outside(point,j.id,focusId))continue;
+      if(j.reference&&!j.independent)continue;
+      const point=resultPoint(s,j),size=drawingFrame(j.size);
+      if(!point||outside({...point,...size},j.id,focusId))continue;
       const code=jobNumber(s,j);
-      present(j.id,point,j.state+code,()=>{
-        const pending=el('div','ws-card ws-queue');markOrder(pending,j);
-        pending.dataset.number=code;pending.classList.toggle('is-live',underway(j)&&j.state!=='cancelling');
-        pending.append(el('b','ws-job-number',code),el('span','',orderLabel(j)));
-        pending.setAttribute('role','status');
-        pending.dataset.surface='canvas';return pending;
+      present(j.placementId||j.id,{...point,...size},j.state+code+j.size,()=>{
+        const tile=el('div','ws-card ws-queue');
+        markOrder(tile,j);
+        tile.dataset.canvasObject='drawing';tile.dataset.number=code;
+        tile.style.width=size.width+'px';tile.style.height=size.height+'px';
+        tile.classList.toggle('is-live',underway(j)&&j.state!=='cancelling');
+        const dimensions=j.size?.replace('x',' × ')||'自动尺寸';
+        tile.append(el('b','ws-job-number',code),el('span','ws-queue-label',orderLabel(j)),el('small','',dimensions));
+        tile.setAttribute('role','status');tile.dataset.surface='canvas';
+        tile.title='拖动调整作品落点';tile.tabIndex=0;
+        const commit=next=>{
+          if(s===ctx.scene&&moveDrawing(s,j.id,next)){
+            ctx.mark();ctx.run(ctx.flush)();ctx.redraw();
+          }else render();
+        };
+        tile.onpointerdown=e=>{
+          if(e.button!==0||ctx.busy)return;
+          e.stopPropagation();e.preventDefault();
+          const origin=resultPoint(s,j),scale=camera.state.scale;
+          gesture(e,{
+            start(){camera.cancel();dragging=j;bar.hidden=true;tile.classList.add('is-moving');},
+            move(d){position(tile,origin.x+d.x/scale,origin.y+d.y/scale);},
+            cancel(){stopDrag();render();},
+            end(d){stopDrag();commit({x:origin.x+d.x/scale,y:origin.y+d.y/scale});}
+          });
+        };
+        tile.onkeydown=e=>{
+          const d={ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]}[e.key];
+          if(!d||e.ctrlKey||e.altKey||e.metaKey||e.isComposing)return;
+          e.preventDefault();e.stopPropagation();
+          const origin=resultPoint(s,j),step=e.shiftKey?32:8;
+          commit({x:origin.x+d[0]*step,y:origin.y+d[1]*step});
+        };
+        return tile;
       });
     }
     for(const [id,view] of views)if(view.stamp!==stamp){release(view.node);views.delete(id);}
-    links.sync(220);refine();updateTools();map.refresh();selection();
+    links.rebuild();refine();updateTools();map.refresh();selection();
   }
   function paint(state){
     map.paint(state);
@@ -555,10 +594,10 @@ export function createGallery(ctx){
     const {obj,offset}=view,size=cardSize(ctx.scene,obj),k=ctx.lens.scale(obj),half=size.width*k*state.scale/2;
     const r=project({x:obj.x+offset.x+size.width*k/2,y:obj.y+offset.y},state);
     const w=ctx.bounds.width,bottom=r.y+(size.height*k+4)*state.scale;
-    const outside=r.x+half<0||r.x-half>w||r.y>ctx.bounds.height||bottom<0;
+    const outside=r.x+half<ctx.bounds.left||r.x-half>w||r.y>ctx.bounds.height||bottom<0;
     bar.style.visibility=outside?'hidden':'visible';
     if(outside)return;
-    const limit=Math.max(0,Math.floor(w)-14)+'px';
+    const limit=Math.max(0,Math.floor(w-ctx.bounds.left)-14)+'px';
     if(bar.style.maxWidth!==limit)bar.style.maxWidth=limit;
     // Keep the contextual actions inside the artboard whenever they fit.
     // The bar remains at screen size even when the room is zoomed out.
@@ -604,14 +643,14 @@ export function createGallery(ctx){
     };
     function over(ev){
       if(isFolder)return;
-      const p=hit(ev);
+      const p=s.folders.length?hit(ev):null;
       const folder=s.folders.find(f=>{
         const v=views.get(f.containerId);if(!v)return false;
         const k=ctx.lens.scale(f),x=(p.x-f.x-v.offset.x)/k,y=(p.y-f.y-v.offset.y)/k;
         return x>=0&&y>=0&&x<=(f.width)&&y<=(f.height);
       });
       const target=folder||s.placements.find(card=>{
-        if(card.containerId||ids.includes(card.placementId))return false;
+        if(card.containerId||origins.has(card.placementId))return false;
         const view=views.get(card.placementId);if(!view)return false;
         const r=view.node.getBoundingClientRect();
         return ev.clientX>=r.left&&ev.clientX<=r.right&&ev.clientY>=r.top&&ev.clientY<=r.bottom;
@@ -630,13 +669,16 @@ export function createGallery(ctx){
       tap(){if(!isFolder&&s===ctx.scene&&!e.shiftKey&&!e.ctrlKey&&!e.metaKey&&s.selected.length>1)pick(obj);},
       start(){camera.cancel();dragging=obj;bar.hidden=true;nodes.forEach(node=>node.classList.add('is-moving'));},
       move(d,ev){
+        // Only stationary cards are drop targets. Read their current bounds
+        // and the chat bounds before writing this frame's translations.
+        const single=chat&&!isFolder&&ids.length===1,referenceDrop=single&&overChat(ev);
+        over(ev);
+        if(single)chat.toggleAttribute('data-reference-drop',referenceDrop);
         for(const node of nodes){
           const k=scale*(Number(node.style.scale)||1);
           node.style.transform='translate('+d.x/k+'px,'+d.y/k+'px)';
         }
         links.sync();
-        if(chat&&!isFolder&&ids.length===1)chat.toggleAttribute('data-reference-drop',overChat(ev));
-        over(ev);
       },
       end(d,ev){
         over(ev);
@@ -674,18 +716,20 @@ export function createGallery(ctx){
     const start=ctx.eventPoint(e),s=ctx.scene,original=s.selected.slice();
     const done=()=>{box?.remove();box=null;selection();};
     gesture(e,{
-      start(){camera.cancel();box=el('div','ws-select-box');overlay.append(box);},
+      start(){camera.cancel();bar.hidden=true;box=el('div','ws-select-box');overlay.append(box);},
       move(d){
         const x=Math.min(start.x,start.x+d.x),y=Math.min(start.y,start.y+d.y);
         position(box,x,y);box.style.width=Math.abs(d.x)+'px';box.style.height=Math.abs(d.y)+'px';
         const a=unproject({x,y},camera.state),b=unproject({x:x+Math.abs(d.x),y:y+Math.abs(d.y)},camera.state);
-        s.selected=s.placements.filter(p=>{
+        const picked=s.placements.filter(p=>{
           const offset=views.get(p.placementId)?.offset;if(!offset)return false;
           const {width,pictureHeight}=cardSize(s,p);
           const k=ctx.lens.scale(p);
           return p.x+offset.x<b.x&&p.x+offset.x+width*k>a.x&&p.y+offset.y<b.y&&p.y+offset.y+pictureHeight*k>a.y;
         }).map(p=>p.placementId);
-        selection();bar.hidden=true;
+        if(picked.length===s.selected.length&&picked.every((id,i)=>id===s.selected[i]))return;
+        s.selected=picked;
+        selection();
       },
       cancel(){if(ctx.scene===s)s.selected=original;done();},end(){done();mark();}
     });

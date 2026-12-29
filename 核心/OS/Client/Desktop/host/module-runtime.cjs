@@ -14,7 +14,7 @@ function createModuleRuntime({adapters,showMain,hideMain,shutdown,notify=()=>{},
  let open=mainOpen,closed=false,pending=new Map(),settle=null;
  const state=()=>({ok:true,main_open:open,catalog:MODULES,modules:Object.fromEntries(MODULES.map(s=>[s.id,{...adapters[s.id].state(),...(adapters[s.id].restart?{can_restart:true}:{}),starting:pending.has(s.id)}]))});
  const independent=()=>[...MODULES.filter(s=>adapters[s.id].state().detached).map(s=>s.id),...auxiliary()];
- function changed(){if(closed)return;notify(state());clearTimeout(settle);if(!open&&!independent().length&&!pending.size)settle=setTimeout(()=>{if(!closed&&!open&&!independent().length&&!pending.size)void shutdown();},250);}
+ function changed(){if(closed)return;notify(state());clearTimeout(settle);if(!open&&!independent().length&&!pending.size){settle=setTimeout(()=>{if(!closed&&!open&&!independent().length&&!pending.size)void Promise.resolve(shutdown()).catch(()=>{});},250);settle.unref?.();}}
  async function action({module:id,action='open',...args}){
   // The hamburger owns quick access. The contacts program owns its own view.
   if(id==='contacts'&&action==='open'&&!adapters.contacts.state().detached)action='detach';
@@ -41,8 +41,8 @@ function createModuleRuntime({adapters,showMain,hideMain,shutdown,notify=()=>{},
   // already-published detached state with starting:true.
   return state();
  }
- async function closeMain(){open=false;await hideMain();changed();return state();}
- async function reopen(){open=true;await showMain();changed();return state();}
+ async function closeMain(){if(closed)return state();open=false;await hideMain();changed();return state();}
+ async function reopen(){if(closed)return state();open=true;await showMain();changed();return state();}
  return {state,action,changed,independent,closeMain,reopen,get mainOpen(){return open;},close(){closed=true;clearTimeout(settle);}};
 }
 module.exports={createModuleRuntime};

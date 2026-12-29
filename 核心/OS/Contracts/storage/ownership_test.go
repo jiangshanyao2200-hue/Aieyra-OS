@@ -108,3 +108,43 @@ func TestProfileOwnersIncludeNodeAndReleaseAfterExit(t *testing.T) {
 		t.Fatal("exited Node retained ownership", owners, err)
 	}
 }
+
+func TestOwnersIgnoresDotTempStagingFilesAndRejectsOversized(t *testing.T) {
+	config := profileFixture(t)
+	p, err := Bind(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(p.Root, OwnerDirectory)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	// A 0-byte dot-prefixed temp file from a crashed Enter() must not DoS Owners().
+	tmpFile := filepath.Join(dir, ".999999-deadbeef.json.tmp")
+	if err := os.WriteFile(tmpFile, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	owners, err := Owners(p.Root)
+	if err != nil || len(owners) != 0 {
+		t.Fatalf("dot-prefixed temp file broke Owners(): owners=%v err=%v", owners, err)
+	}
+	// Real Enter() publishes atomically with no leftover temp files.
+	release, err := Enter(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owners, err = Owners(p.Root)
+	if err != nil || len(owners) != 1 || owners[0].PID != os.Getpid() {
+		release()
+		t.Fatalf("Enter() owner missing: %v %v", owners, err)
+	}
+	release()
+	// Oversized owner record (>4096 bytes) must be rejected cleanly.
+	big := filepath.Join(dir, "1-big.json")
+	if err := os.WriteFile(big, make([]byte, 5000), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Owners(p.Root); err == nil {
+		t.Fatal("Owners accepted oversized >4096 record")
+	}
+}

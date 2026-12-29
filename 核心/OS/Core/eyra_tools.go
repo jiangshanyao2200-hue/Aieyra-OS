@@ -37,7 +37,8 @@ func eyraGrantNames(args map[string]json.RawMessage) {
 		}
 	}
 	normalize(args)
-	if string(args["action"]) == `"package"` {
+	var act string
+	if json.Unmarshal(args["action"], &act) == nil && act == "package" {
 		var command map[string]json.RawMessage
 		if json.Unmarshal(args["command"], &command) == nil && command["tools"] != nil {
 			normalize(command)
@@ -136,7 +137,8 @@ func eyraDelegatedWork(ctx context.Context, m agentManagerContext, args map[stri
 	if action == "group_post" || action == "group_stop" {
 		args["kind"] = rawJSON("conversation")
 	}
-	if action == "result" && string(args["kind"]) == `"conversation"` {
+	var kind string
+	if action == "result" && json.Unmarshal(args["kind"], &kind) == nil && kind == "conversation" {
 		args["action"] = rawJSON("status")
 	}
 	return m.manager.Call(ctx, m.owner, rawJSON(args))

@@ -2,7 +2,7 @@
 // Map: CODEMAP.md
 // Owner: Core/AGENTS.md | ring 0
 // Chains: module-local; query impact before editing
-// Regions: modeWorkspace; TestOSConversationEphemeralAndLiveContextRetained; TestOSReportsSharedRevisionAndCleanup; TestOSReportSnapshotCacheAndExplicitRefresh; TestUnifiedHostsHaveOnePrimaryAndRejectSavedSessions
+// Regions: modeWorkspace; TestOSConversationEphemeralAndLiveContextRetained; TestOSReportsSharedRevisionAndCleanup; TestOSReportSnapshotCacheAndExplicitRefresh; TestOSPrimarySurvivesCorruptReportIndex; TestUnifiedHostsHaveOnePrimaryAndRejectSavedSessions
 // Impact: python -B scripts/code-atlas.py show Core/workspace_mode_test.go
 // Rules: follow the linked map and nearest AGENTS; retain semantic/why comments.
 // </AI-CHAIN>
@@ -10,6 +10,7 @@
 package CORE
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -19,6 +20,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/aieyra/aieyra-os/CORE/internal/privatefile"
 )
 
 func modeWorkspace(t *testing.T, config, project string, mode HostMode) *Workspace {
@@ -197,6 +200,100 @@ func TestOSReportSnapshotCacheAndExplicitRefresh(t *testing.T) {
 	b.mu.Unlock()
 	if err != nil || count != 1 {
 		t.Fatal("expired snapshot cache failed to refresh", count, err)
+	}
+}
+
+func TestOSPrimarySurvivesCorruptReportIndex(t *testing.T) {
+	m, dir := matrixTestManager(t, func(http.ResponseWriter, *http.Request) { t.Error("unexpected model request") })
+	w := modeWorkspace(t, m.config, dir, HostOS)
+	var latest WorkspaceDocument
+	for version, content := range []string{"old", "current"} {
+		result, err := w.report(rawJSON(map[string]any{
+			"delivery_key": "sample", "delivery_version": version + 1, "format": "md", "content": content,
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		latest = result.(map[string]any)["document"].(WorkspaceDocument)
+	}
+	if _, err := w.notice(rawJSON(map[string]any{"id": workspaceID(), "text": "storage", "error": true})); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := func(w *Workspace, incomplete bool) {
+		t.Helper()
+		value, err := w.Call(context.Background(), "workspace.snapshot", rawJSON(map[string]any{}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var view struct {
+			ID        string                `json:"session_id"`
+			Documents []WorkspaceDocument   `json:"documents"`
+			Warning   string                `json:"documents_error"`
+			Errors    *struct{ Unread int } `json:"system_errors"`
+		}
+		if err := json.Unmarshal(rawJSON(value), &view); err != nil || view.ID != w.state.ID {
+			t.Fatal("wrong workspace snapshot", err)
+		}
+		if incomplete {
+			if view.Documents == nil || len(view.Documents) != 0 || view.Warning != errCorruptReportMetadata.Error() || view.Errors != nil {
+				t.Fatal("stale report list, missing warning or misleading error count")
+			}
+		} else if view.Warning != "" || len(view.Documents) != 3 || view.Errors == nil || view.Errors.Unread != 1 {
+			t.Fatal("complete report list or original unread notice was lost")
+		}
+	}
+	snapshot(w, false)
+	path := filepath.Join(w.reportDirectory(), latest.ID+".json")
+	original, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := func(b []byte) {
+		t.Helper()
+		if err := privatefile.WriteSnapshot(path, b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	broken := []byte(`{"title":"partial"`)
+	write(broken)
+	// An explicit read bypasses the hot snapshot cache and invalidates it.
+	if _, err := w.readDocument(latest.ID); err != errCorruptReportMetadata {
+		t.Fatal("explicit read did not reject the broken report", err)
+	}
+	snapshot(w, true)
+	w.Close()
+
+	host := NewWorkspaceHost(m.config, "", "")
+	defer host.Close()
+	if err := host.SetMode(HostOS); err != nil {
+		t.Fatal(err)
+	}
+	opened, err := host.Open("", dir)
+	if err != nil {
+		t.Fatal("report blocked desktop startup", err)
+	}
+	reopened := host.workspaces[opened["session_id"].(string)]
+	snapshot(reopened, true)
+	if data, err := os.ReadFile(path); err != nil || !bytes.Equal(data, broken) {
+		t.Fatal("opening rewrote damaged metadata", err)
+	}
+	write(original)
+	reopened.mu.Lock()
+	err = reopened.refreshSnapshotReportsLocked(reopened.reportsReadAt.Add(2 * time.Second))
+	reopened.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot(reopened, false)
+	if doc, err := reopened.readDocument(latest.ID); err != nil || doc.(map[string]any)["content"] != "current" {
+		t.Fatal("original report did not recover", err)
+	}
+
+	// Size and file checks are strict even at desktop startup.
+	host.Close()
+	write(make([]byte, (64<<10)+1))
+	if _, err := w.host.Open("", dir); err == nil || !strings.Contains(err.Error(), "报告元数据过大") {
+		t.Fatal("expected a strict metadata size check on open", err)
 	}
 }
 

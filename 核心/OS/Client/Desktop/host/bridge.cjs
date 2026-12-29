@@ -12,7 +12,12 @@ const http = require('node:http');
 
 function validateDescriptor(value) {
 	if(value?.mode==='os'&&!/^[a-f0-9]{32}$/.test(value.session_id||''))throw Error('无效的 OS 会话身份');
-  const url = new URL(value?.url);
+  let url;
+  try {
+    url = new URL(value?.url);
+  } catch {
+    throw Error('无效的核心连接');
+  }
   if (
     url.protocol !== 'http:' ||
     url.hostname !== '127.0.0.1' ||
@@ -48,9 +53,20 @@ function requestCore(descriptor, action, args = {}) {
     const body = Buffer.from(JSON.stringify({ action, arguments: args }));
     if (body.length > 1024 * 1024) return reject(Error('请求内容过大'));
     const conversationSend=action==='workspace.conversation'&&['send','group_post'].includes(args.action);
+    let settled = false;
+    const doneResolve = value => {
+      if (settled) return;
+      settled = true;
+      resolve(value);
+    };
+    const doneReject = error => {
+      if (settled) return;
+      settled = true;
+      reject(error);
+    };
     const failWithoutReceipt = error => {
       if(conversationSend)error.send_delivery='unknown';
-      reject(error);
+      doneReject(error);
     };
     const request = http.request(
       descriptor.url,
@@ -66,14 +82,23 @@ function requestCore(descriptor, action, args = {}) {
         let size = 0;
         const chunks = [];
         response.on('data', (chunk) => {
+          if (settled) return;
           size += chunk.length;
           if (size > 16 * 1024 * 1024) {
-            request.destroy(Error('核心响应过大'));
+            const err = Error('核心响应过大');
+            failWithoutReceipt(err);
+            request.destroy();
             return;
           }
           chunks.push(chunk);
         });
+        response.on('aborted', () => failWithoutReceipt(Error('核心响应连接提前中断')));
+        response.on('close', () => {
+          if (!response.complete) failWithoutReceipt(Error('核心响应连接提前中断'));
+        });
         response.on('end', () => {
+          if (settled) return;
+          if (!response.complete) return failWithoutReceipt(Error('核心响应连接提前中断'));
           try {
             const data = JSON.parse(Buffer.concat(chunks).toString('utf8'));
             if (response.statusCode !== 200 || !data.ok) {
@@ -82,12 +107,12 @@ function requestCore(descriptor, action, args = {}) {
               const error=data.error==='unknown workspace action'?unsupportedAction(action):Error(timeout?text+'\n详情：核心调用 '+action+' 超时':text),receipt=data.send_rejection;
               if(response.statusCode===400&&action==='workspace.task_send'&&['attachment_rejected','not_admitted'].includes(receipt?.code)&&receipt.task_id===args.task_id&&receipt.request_id===args.request_id)
                 error.send_rejection={code:receipt.code,task_id:receipt.task_id,request_id:receipt.request_id};
-              if(response.statusCode===400&&data.ok===false)return reject(error);
+              if(response.statusCode===400&&data.ok===false)return doneReject(error);
               return failWithoutReceipt(error);
             }
             if(conversationSend&&data.data?.id!==args.id)
               return failWithoutReceipt(Error('核心未返回此会话的接收确认'));
-            resolve(data.data);
+            doneResolve(data.data);
           } catch (error) {
             failWithoutReceipt(error);
           }
@@ -95,7 +120,7 @@ function requestCore(descriptor, action, args = {}) {
         response.on('error', failWithoutReceipt);
       },
     );
-    request.setTimeout(['workspace.updates','workspace.computer','workspace.program_images'].includes(action)?26*60*1000:65000, () =>
+    request.setTimeout(['workspace.updates','workspace.computer','workspace.program_images','workspace.program_videos'].includes(action)?26*60*1000:65000, () =>
       request.destroy(Error('核心响应超时，请检查状态后重试')),
     );
     request.on('error', failWithoutReceipt);

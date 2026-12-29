@@ -14,12 +14,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"regexp"
 	"time"
 
+	"github.com/aieyra/aieyra-os/CORE/internal/privatefile"
 	programagent "github.com/aieyra/aieyra-os/agent/program"
+	"github.com/aieyra/aieyra-os/contracts/storage"
 	thememedia "github.com/aieyra/aieyra-os/theme/official"
 )
 
@@ -40,11 +41,14 @@ func cleanContactAvatarRotation(raw json.RawMessage) (json.RawMessage, error) {
 		Digest          string `json:"digest"`
 	}
 	value.Mode, value.IntervalSeconds = "custom", 900
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
 	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
 		return nil, fmt.Errorf("图像模式无效")
 	}
+	if _, err := decodeStrictJSONObject(raw); err != nil {
+		return nil, fmt.Errorf("图像模式无效: %w", err)
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
 	if err := dec.Decode(&value); err != nil {
 		return nil, fmt.Errorf("图像模式无效: %w", err)
 	}
@@ -84,16 +88,18 @@ func (m *AgentManager) occupiedAvatarIDs(self string) []string {
 	var profile struct {
 		Rotation map[string]preference `json:"mediaRotation"`
 	}
-	path := filepath.Join(filepath.Dir(m.config), "companion-profile.json")
-	if f, err := os.Open(path); err == nil {
-		if json.NewDecoder(io.LimitReader(f, 4_000_000)).Decode(&profile) == nil {
-			for _, target := range []string{"avatar", "eyraAvatar"} {
-				if pick := profile.Rotation[target]; pick.ID != "" {
-					used = append(used, pick.ID)
+	profilePath := filepath.Join(filepath.Dir(m.config), "companion-profile.json")
+	if storage.CheckProfilePath(profilePath) == nil {
+		if f, err := privatefile.OpenSnapshot(profilePath); err == nil {
+			if raw, readErr := io.ReadAll(io.LimitReader(f, 4_000_000+1)); readErr == nil && len(raw) <= 4_000_000 && json.Unmarshal(raw, &profile) == nil {
+				for _, target := range []string{"avatar", "eyraAvatar"} {
+					if pick := profile.Rotation[target]; pick.ID != "" {
+						used = append(used, pick.ID)
+					}
 				}
 			}
+			_ = f.Close()
 		}
-		f.Close()
 	}
 	for _, def := range programagent.Catalog() {
 		id := programContactID(def.ID)

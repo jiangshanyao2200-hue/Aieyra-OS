@@ -10,6 +10,8 @@
 package codec
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -243,5 +245,238 @@ func TestSSEBoundedLineAndEventByteLimits(t *testing.T) {
 	}
 	if !warned {
 		t.Fatalf("expected ReadChat to record warning for oversized line")
+	}
+	// ReadSSE must accept a valid >4 MiB single line (up to 16 MiB) and reject >16 MiB single lines.
+	fiveMiB := strings.Repeat("b", 5<<20)
+	var gotFive int
+	if err := ReadSSE(strings.NewReader("data: "+fiveMiB+"\n\n"), func(b []byte) error {
+		gotFive = len(b)
+		return nil
+	}); err != nil || gotFive != len(fiveMiB) {
+		t.Fatalf("ReadSSE failed on valid 5 MiB line: got=%d err=%v", gotFive, err)
+	}
+	if err := ReadSSE(strings.NewReader(oversized+"\n\n"), func([]byte) error { return nil }); err == nil || !strings.Contains(err.Error(), "16 MiB") {
+		t.Fatalf("expected 16 MiB bound error on oversized ReadSSE line, got %v", err)
+	}
+}
+
+func TestResponsesSeqZeroConsecutiveIdenticalDeltasAndStrictDialect(t *testing.T) {
+	// Consecutive identical deltas under sequence_number=0 ("0"+"0" in "100", "}"+"}" in tool JSON)
+	// must NEVER be dropped as duplicates.
+	frames := []string{
+		`{"type":"response.created","sequence_number":0,"response":{"id":"resp_dup","status":"in_progress"}}`,
+		`{"type":"response.output_item.added","sequence_number":0,"output_index":0,"item":{"type":"message","id":"msg_1","role":"assistant","status":"in_progress","content":[]}}`,
+		`{"type":"response.output_text.delta","sequence_number":0,"output_index":0,"content_index":0,"item_id":"msg_1","delta":"1"}`,
+		`{"type":"response.output_text.delta","sequence_number":0,"output_index":0,"content_index":0,"item_id":"msg_1","delta":"0"}`,
+		`{"type":"response.output_text.delta","sequence_number":0,"output_index":0,"content_index":0,"item_id":"msg_1","delta":"0"}`,
+		`{"type":"response.output_item.done","sequence_number":0,"output_index":0,"item":{"type":"message","id":"msg_1","role":"assistant","status":"completed","content":[{"type":"output_text","text":"100"}]}}`,
+		`{"type":"response.output_item.added","sequence_number":0,"output_index":1,"item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"lookup","arguments":""}}`,
+		`{"type":"response.function_call_arguments.delta","sequence_number":0,"output_index":1,"item_id":"fc_1","delta":"{\"a\":{\"id\":9007199254740993"}`,
+		`{"type":"response.function_call_arguments.delta","sequence_number":0,"output_index":1,"item_id":"fc_1","delta":"}"}`,
+		`{"type":"response.function_call_arguments.delta","sequence_number":0,"output_index":1,"item_id":"fc_1","delta":"}"}`,
+		`{"type":"response.function_call_arguments.done","sequence_number":0,"output_index":1,"item_id":"fc_1","arguments":"{\"a\":{\"id\":9007199254740993}}"}`,
+		`{"type":"response.output_item.done","sequence_number":0,"output_index":1,"item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"lookup","arguments":"{\"a\":{\"id\":9007199254740993}}"}}`,
+		`{"type":"response.completed","sequence_number":0,"response":{"id":"resp_dup","status":"completed","output":[{"type":"message","id":"msg_1","role":"assistant","status":"completed","content":[{"type":"output_text","text":"100"}]},{"type":"function_call","id":"fc_1","call_id":"call_1","name":"lookup","arguments":"{\"a\":{\"id\":9007199254740993}}"}]}}`,
+	}
+	var streamed strings.Builder
+	var finalMsg *Message
+	err := ReadResponseStream(strings.NewReader("data: "+strings.Join(frames, "\n\ndata: ")+"\n\n"), func(ev Event) error {
+		if ev.Kind == EventDelta {
+			streamed.WriteString(ev.Text)
+		}
+		if ev.Kind == EventResponse && ev.Message != nil {
+			finalMsg = ev.Message
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("seq=0 identical deltas failed: %v", err)
+	}
+	if streamed.String() != "100" {
+		t.Fatalf("streamed text dropped duplicate '0': got %q want %q", streamed.String(), "100")
+	}
+	if finalMsg == nil || len(finalMsg.ToolCalls) != 1 || finalMsg.ToolCalls[0].Function.Arguments != `{"a":{"id":9007199254740993}}` {
+		t.Fatalf("tool call arguments corrupted: %+v", finalMsg)
+	}
+
+	// Counterexample: strict dialect (AllowZeroOrRepeatedSeq=false) must reject repeated seq=0 conflict.
+	strictDec := NewResponseDecoder(func(Event) error { return nil })
+	strictDec.dialect = DialectCompat{}
+	if _, err := strictDec.Feed(frames[0], ""); err != nil {
+		t.Fatalf("first seq=0 frame failed under strict dialect: %v", err)
+	}
+	if _, err := strictDec.Feed(frames[1], ""); err == nil || !strings.Contains(err.Error(), "重复序号内容冲突") {
+		t.Fatalf("expected strict dialect to reject conflicting seq=0, got %v", err)
+	}
+}
+
+func TestResponsesDrainWaitsForLeadingOutputIndexZero(t *testing.T) {
+	var deltas []string
+	dec := NewResponseDecoder(func(ev Event) error {
+		if ev.Kind == EventDelta {
+			deltas = append(deltas, ev.Text)
+		}
+		return nil
+	})
+	// output_index=1 arrives before output_index=0.
+	if _, err := dec.Feed(`{"type":"response.output_item.added","output_index":1,"item":{"type":"message","id":"msg_1","role":"assistant","status":"in_progress","content":[]}}`, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dec.Feed(`{"type":"response.output_text.delta","output_index":1,"content_index":0,"item_id":"msg_1","delta":"second"}`, ""); err != nil {
+		t.Fatal(err)
+	}
+	if len(deltas) != 0 {
+		t.Fatalf("output_index=1 leaked before output_index=0 arrived: %v", deltas)
+	}
+	if _, err := dec.Feed(`{"type":"response.output_item.added","output_index":0,"item":{"type":"message","id":"msg_0","role":"assistant","status":"in_progress","content":[]}}`, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dec.Feed(`{"type":"response.output_text.delta","output_index":0,"content_index":0,"item_id":"msg_0","delta":"first"}`, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dec.Feed(`{"type":"response.output_item.done","output_index":0,"item":{"type":"message","id":"msg_0","role":"assistant","status":"completed","content":[{"type":"output_text","text":"first"}]}}`, ""); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(deltas, "|") != "first|second" {
+		t.Fatalf("expected ordered emission first|second, got %v", deltas)
+	}
+}
+
+func TestNativeStreamingAndNonStreaming64BitPrecisionParityAndCancelStop(t *testing.T) {
+	const bigID = "9007199254740993"
+	// Anthropic: non-streaming ParseAnthropic == streaming ReadAnthropic (including nil send!).
+	anthroNonStream := `{"id":"msg_p64","content":[{"type":"tool_use","id":"toolu_1","name":"lookup","input":{"id":9007199254740993}}],"stop_reason":"tool_use","usage":{"input_tokens":10,"output_tokens":5}}`
+	anthroStream := strings.Join([]string{
+		`data: {"type":"message_start","message":{"id":"msg_p64","usage":{"input_tokens":10,"output_tokens":1}}}`,
+		`data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"lookup","input":{}}}`,
+		`data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"id\":9007199254740993}"}}`,
+		`data: {"type":"content_block_stop","index":0}`,
+		`data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":5}}`,
+		`data: {"type":"message_stop"}`,
+	}, "\n\n") + "\n\n"
+	mA1, _, err := ParseAnthropic([]byte(anthroNonStream), nil)
+	if err != nil {
+		t.Fatalf("ParseAnthropic failed: %v", err)
+	}
+	mA2, _, err := ReadAnthropic(strings.NewReader(anthroStream), nil)
+	if err != nil {
+		t.Fatalf("ReadAnthropic(nil send) failed: %v", err)
+	}
+	if len(mA1.ToolCalls) != 1 || len(mA2.ToolCalls) != 1 || mA1.ToolCalls[0].Function.Arguments != mA2.ToolCalls[0].Function.Arguments || !strings.Contains(mA1.ToolCalls[0].Function.Arguments, bigID) {
+		t.Fatalf("Anthropic >2^53 parity mismatch: non-stream=%+v stream=%+v", mA1.ToolCalls, mA2.ToolCalls)
+	}
+
+	// Google: non-streaming ParseGoogle == streaming ReadGoogle.
+	googleJSON := `{"responseId":"g_p64","candidates":[{"content":{"parts":[{"functionCall":{"id":"gc_1","name":"lookup","args":{"id":9007199254740993}}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":5}}`
+	mG1, _, err := ParseGoogle([]byte(googleJSON), nil)
+	if err != nil {
+		t.Fatalf("ParseGoogle failed: %v", err)
+	}
+	mG2, _, err := ReadGoogle(strings.NewReader("data: "+googleJSON+"\n\n"), nil)
+	if err != nil {
+		t.Fatalf("ReadGoogle failed: %v", err)
+	}
+	if len(mG1.ToolCalls) != 1 || len(mG2.ToolCalls) != 1 || mG1.ToolCalls[0].Function.Arguments != mG2.ToolCalls[0].Function.Arguments || !strings.Contains(mG1.ToolCalls[0].Function.Arguments, bigID) {
+		t.Fatalf("Google >2^53 parity mismatch: non-stream=%+v stream=%+v", mG1.ToolCalls, mG2.ToolCalls)
+	}
+
+	// Cancel stops delivery immediately across Responses (including item_id warn), Anthropic, and Google.
+	respFrames := []string{
+		`{"type":"response.output_item.added","output_index":0,"item":{"type":"message","id":"msg_old","role":"assistant","status":"in_progress","content":[]}}`,
+		`{"type":"response.output_text.delta","output_index":0,"content_index":0,"item_id":"msg_new","delta":"hello"}`,
+		`{"type":"response.output_text.delta","output_index":0,"content_index":0,"item_id":"msg_new","delta":"world"}`,
+		`{"type":"response.completed","response":{"id":"resp_c","status":"completed","output":[{"type":"message","id":"msg_new","role":"assistant","status":"completed","content":[{"type":"output_text","text":"helloworld"}]}]}}`,
+	}
+	respDelivered := 0
+	err = ReadResponseStream(strings.NewReader("data: "+strings.Join(respFrames, "\n\ndata: ")+"\n\n"), func(Event) error {
+		respDelivered++
+		return context.Canceled
+	})
+	if !errors.Is(err, context.Canceled) || respDelivered != 1 {
+		t.Fatalf("Responses did not stop immediately on cancel: delivered=%d err=%v", respDelivered, err)
+	}
+
+	anthroDelivered := 0
+	_, _, err = ReadAnthropic(strings.NewReader(anthroStream), func(Event) error {
+		anthroDelivered++
+		return context.Canceled
+	})
+	if !errors.Is(err, context.Canceled) || anthroDelivered != 1 {
+		t.Fatalf("ReadAnthropic did not stop immediately on cancel: delivered=%d err=%v", anthroDelivered, err)
+	}
+
+	googleMulti := "data: " + `{"responseId":"g_c","candidates":[{"content":{"parts":[{"text":"part1"}]}}]}` + "\n\ndata: " + `{"responseId":"g_c","candidates":[{"content":{"parts":[{"text":"part2"}]},"finishReason":"STOP"}]}` + "\n\n"
+	googleDelivered := 0
+	_, _, err = ReadGoogle(strings.NewReader(googleMulti), func(Event) error {
+		googleDelivered++
+		return context.Canceled
+	})
+	if !errors.Is(err, context.Canceled) || googleDelivered != 1 {
+		t.Fatalf("ReadGoogle did not stop immediately on cancel: delivered=%d err=%v", googleDelivered, err)
+	}
+}
+
+func TestResponsesSettleTextRepeatedCorrectionNeverPanics(t *testing.T) {
+	cases := []struct {
+		name   string
+		frames []string
+		want   string
+	}{
+		{
+			name: "cross_slot_reasoning_to_message_blocks_drain",
+			frames: []string{
+				`{"type":"response.created","response":{"id":"resp_corr_1","status":"in_progress"}}`,
+				`{"type":"response.output_item.added","output_index":0,"item":{"type":"reasoning","id":"rs_0","status":"in_progress","content":[],"summary":[]}}`,
+				`{"type":"response.output_item.added","output_index":1,"item":{"type":"message","id":"msg_1","role":"assistant","status":"in_progress","content":[]}}`,
+				`{"type":"response.output_text.delta","output_index":1,"content_index":0,"item_id":"msg_1","delta":"hello world"}`,
+				// Slot 0 transitions to message and stays open, holding drain before slot 1.
+				`{"type":"response.output_text.delta","output_index":0,"content_index":0,"item_id":"rs_0","delta":"a"}`,
+				// Slot 1 shrinks to 2 bytes (< p.sent=11), then expands to 12 bytes (>= p.sent=11) before drain reaches it.
+				`{"type":"response.output_text.done","output_index":1,"content_index":0,"item_id":"msg_1","text":"hi"}`,
+				`{"type":"response.output_item.done","output_index":1,"item":{"type":"message","id":"msg_1","role":"assistant","status":"completed","content":[{"type":"output_text","text":"hello world!"}]}}`,
+				`{"type":"response.output_item.done","output_index":0,"item":{"type":"message","id":"rs_0","role":"assistant","status":"completed","content":[{"type":"output_text","text":"a"}]}}`,
+				`{"type":"response.completed","response":{"id":"resp_corr_1","status":"completed","output":[{"type":"message","id":"rs_0","role":"assistant","status":"completed","content":[{"type":"output_text","text":"a"}]},{"type":"message","id":"msg_1","role":"assistant","status":"completed","content":[{"type":"output_text","text":"hello world!"}]}]}}`,
+			},
+			want: "ahello world!",
+		},
+		{
+			name: "same_slot_reasoning_part_to_output_text_blocks_drain",
+			frames: []string{
+				`{"type":"response.created","response":{"id":"resp_corr_2","status":"in_progress"}}`,
+				`{"type":"response.output_item.added","output_index":0,"item":{"type":"message","id":"msg_0","role":"assistant","status":"in_progress","content":[]}}`,
+				`{"type":"response.reasoning_text.delta","output_index":0,"content_index":0,"item_id":"msg_0","delta":"think"}`,
+				`{"type":"response.output_text.delta","output_index":0,"content_index":1,"item_id":"msg_0","delta":"hello world"}`,
+				`{"type":"response.output_text.delta","output_index":0,"content_index":0,"item_id":"msg_0","delta":"a"}`,
+				`{"type":"response.output_text.done","output_index":0,"content_index":1,"item_id":"msg_0","text":"hi"}`,
+				`{"type":"response.output_item.done","output_index":0,"item":{"type":"message","id":"msg_0","role":"assistant","status":"completed","content":[{"type":"output_text","text":"a"},{"type":"output_text","text":"hello world!"}]}}`,
+				`{"type":"response.completed","response":{"id":"resp_corr_2","status":"completed","output":[{"type":"message","id":"msg_0","role":"assistant","status":"completed","content":[{"type":"output_text","text":"a"},{"type":"output_text","text":"hello world!"}]}]}}`,
+			},
+			want: "ahello world!",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stream := "data: " + strings.Join(tc.frames, "\n\ndata: ") + "\n\n"
+			var corrections []string
+			var final *Message
+			err := ReadResponseStream(strings.NewReader(stream), func(ev Event) error {
+				if ev.Kind == EventTextCorrection {
+					corrections = append(corrections, ev.Text)
+				}
+				if ev.Kind == EventResponse {
+					final = ev.Message
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if final == nil || final.Content != tc.want {
+				t.Fatalf("unexpected final message: %+v, want %q", final, tc.want)
+			}
+			if len(corrections) == 0 || !strings.Contains(strings.Join(corrections, ""), "hello world!") {
+				t.Fatalf("expected EventTextCorrection containing corrected text, got %v", corrections)
+			}
+		})
 	}
 }

@@ -68,6 +68,10 @@ func composeImages(kind string, sources []composeSource) ([]byte, contract.Layou
 		if err != nil {
 			return nil, layout, fmt.Errorf("第 %d 张图片内容不完整或损坏", i+1)
 		}
+		b := decoded.Bounds()
+		if b.Dx() < 1 || b.Dy() < 1 {
+			return nil, layout, fmt.Errorf("第 %d 张图片内容不完整或损坏", i+1)
+		}
 		scale := min(1, float64(cell)/float64(s.Width), float64(cell)/float64(s.Height))
 		w, h := max(1, int(math.Round(float64(s.Width)*scale))), max(1, int(math.Round(float64(s.Height)*scale)))
 		col, row := i%cols, i/cols
@@ -90,14 +94,20 @@ func composeImages(kind string, sources []composeSource) ([]byte, contract.Layou
 
 // downscale 用面积平均缩小（预乘 alpha 下求平均，透明边缘不会发黑）；目标不大于原图。
 func Downscale(src image.Image, w, h int) *image.RGBA {
+	if src == nil || w <= 0 || h <= 0 {
+		return image.NewRGBA(image.Rectangle{})
+	}
 	b := src.Bounds()
+	sw, sh := b.Dx(), b.Dy()
+	dst := image.NewRGBA(image.Rect(0, 0, w, h))
+	if sw <= 0 || sh <= 0 {
+		return dst
+	}
 	rgba, ok := src.(*image.RGBA)
 	if !ok || rgba.Rect.Min != (image.Point{}) {
-		rgba = image.NewRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
+		rgba = image.NewRGBA(image.Rect(0, 0, sw, sh))
 		draw.Draw(rgba, rgba.Bounds(), src, b.Min, draw.Src)
 	}
-	sw, sh := rgba.Rect.Dx(), rgba.Rect.Dy()
-	dst := image.NewRGBA(image.Rect(0, 0, w, h))
 	if sw == w && sh == h {
 		copy(dst.Pix, rgba.Pix)
 		return dst

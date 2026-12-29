@@ -22,6 +22,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aieyra/aieyra-os/CORE/internal/privatefile"
 	apivideos "github.com/aieyra/aieyra-os/api/videos"
 )
 
@@ -358,5 +359,77 @@ func TestVideoDefaultSelectionAndExistingRequestBinding(t *testing.T) {
 	}
 	if _, _, err := videoChoice(config, ""); err == nil {
 		t.Fatal("missing default accepted")
+	}
+}
+
+func TestVideoTaskCleansPartialOnCorruptDownloadAndRejectsOversizedRecovery(t *testing.T) {
+	config, ctx := videoTestFixture(t, func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host == "media.example.test" {
+			return videoTestResponse(r, 200, []byte("not-a-valid-mp4-stream")), nil
+		}
+		if r.Method == "POST" {
+			return videoTestResponse(r, 200, []byte(`{"id":"task_partial","status":"completed","url":"https://media.example.test/bad.mp4"}`)), nil
+		}
+		return videoTestResponse(r, 200, []byte(`{"id":"task_partial","status":"completed","url":"https://media.example.test/bad.mp4"}`)), nil
+	})
+	if _, err := runVideoGen(ctx, config, rawJSON(map[string]any{"action": "create", "request_id": "partial-clean", "profile_id": "image-model", "prompt": "river", "duration": 6})); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runVideoGen(ctx, config, rawJSON(map[string]any{"action": "submit", "request_id": "partial-clean"})); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runVideoGen(ctx, config, rawJSON(map[string]any{"action": "download", "request_id": "partial-clean"})); err == nil {
+		t.Fatal("corrupt mp4 download succeeded")
+	}
+	scope, _ := videoScope(ctx)
+	dir := filepath.Join(PrivatePaths(config).VideoTasks, workflowHash(scope), "partial-clean")
+	if _, err := os.Stat(filepath.Join(dir, "video.partial")); !os.IsNotExist(err) {
+		t.Fatalf("failed download left video.partial behind: %v", err)
+	}
+	// Verify recover rejects >1 MiB create.response.json rather than silently truncating.
+	r, err := readVideoRecord(dir, scope, "partial-clean")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.State = "unknown"
+	if err := saveVideoRecord(dir, r); err != nil {
+		t.Fatal(err)
+	}
+	huge := append([]byte(`{"id":"task_partial","status":"queued","pad":"`), bytes.Repeat([]byte("a"), (1<<20)+16)...)
+	huge = append(huge, []byte(`"}`)...)
+	if err := os.WriteFile(filepath.Join(dir, "create.response.json"), huge, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runVideoGen(ctx, config, rawJSON(map[string]any{"action": "recover", "request_id": "partial-clean"})); err == nil || !strings.Contains(err.Error(), "原视频回执读取失败") {
+		t.Fatalf("oversized recover receipt not rejected: %v", err)
+	}
+}
+
+func TestVideoTaskWriteSnapshotUnderConcurrentOpenReader(t *testing.T) {
+	config, ctx := videoTestFixture(t, func(r *http.Request) (*http.Response, error) {
+		t.Fatal("unexpected network call")
+		return nil, nil
+	})
+	if _, err := runVideoGen(ctx, config, rawJSON(map[string]any{"action": "create", "request_id": "snap-video", "profile_id": "image-model", "prompt": "river", "duration": 6})); err != nil {
+		t.Fatal(err)
+	}
+	scope, _ := videoScope(ctx)
+	dir := filepath.Join(PrivatePaths(config).VideoTasks, workflowHash(scope), "snap-video")
+	f, err := privatefile.OpenSnapshot(filepath.Join(dir, "task.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	r, err := readVideoRecord(dir, scope, "snap-video")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.State = "queued"
+	if err := saveVideoRecord(dir, r); err != nil {
+		t.Fatalf("saveVideoRecord failed while concurrent OpenSnapshot reader held task.json: %v", err)
+	}
+	updated, err := readVideoRecord(dir, scope, "snap-video")
+	if err != nil || updated.State != "queued" {
+		t.Fatalf("expected updated queued state, got %+v err=%v", updated, err)
 	}
 }

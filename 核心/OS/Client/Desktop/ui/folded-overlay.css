@@ -44,3 +44,32 @@ body[data-caption=true][data-short-window=true] #screen #voice { -webkit-line-cl
 
 /* Native transparency uses alpha; backdrop blur cannot cross WebContents. */
 body .ui-feedback { background:var(--ui-glass); backdrop-filter:none; }
+
+/* Keep the surface transparent. The role ring is also the drag handle and
+   the origin of the shared flight into the conversation. */
+body[data-portrait-only=true] .chat-layer-mini > :is(.chat-layer-details,.chat-layer-feed) { display:none; }
+body[data-form=folded] .chat-layer-mini[data-active=true] > :is(.chat-layer-details,.chat-layer-feed) {
+ box-sizing:border-box;
+ text-shadow:0 1px 3px #050612cc,0 1px 9px #050612a6;
+}
+body[data-form=folded] .chat-layer-mini > .chat-layer-details {
+ height:auto;
+ max-height:calc(var(--eyra-avatar,110px) + 16px + var(--chat-compact-extra,0px));
+ padding-block:min(10px,calc(var(--eyra-avatar,110px) * .1));
+}
+body[data-form=folded] .chat-layer-mini .chat-layer-live { padding-block:1px; }
+.chat-layer-mini:not([data-flight]) .chat-layer-avatar { position:relative; }
+.chat-layer-mini:not([data-flight]) .chat-layer-avatar:focus-visible {
+ outline:2px solid var(--ui-text,white);outline-offset:1px;
+}
+.chat-layer-mini:not([data-flight]) .chat-layer-avatar[data-attention]::after {
+ content:'?';position:absolute;bottom:9%;right:9%;display:grid;place-items:center;
+ width:clamp(16px,calc(var(--eyra-avatar,110px) * .19),25px);aspect-ratio:1;
+ border-radius:50%;color:#14151a;background:var(--ui-warn,#ffda91);
+ box-shadow:0 0 0 2px #161923bd,0 2px 8px #070a195e;
+ font:700 clamp(12px,calc(var(--eyra-avatar,110px) * .13),16px)/1 system-ui;
+ pointer-events:none;
+}
+.chat-layer-mini:not([data-flight]) .chat-layer-avatar[data-attention=failure]::after {
+ content:'!';background:var(--ui-error,#ffa499);
+}

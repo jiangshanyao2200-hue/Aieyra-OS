@@ -7,11 +7,33 @@ import {gesture} from './gesture.mjs';
 import {motionAllowed} from '../../Client/Desktop/ui/motion.mjs';
 import {el} from './elements.mjs';
 import {artistId as domainId,artistAlias,artistIdentity,artistPhase} from './artist-identity.mjs';
-import {paintRoleRing} from '../../../../中枢/UI/role-identity.mjs';
+import {applyContactEffects,paintRoleRing} from '../../../../中枢/UI/role-identity.mjs';
 import {orderLabel} from './studio-status.mjs';
-import {reference,resolveReference,slot,underway,uncertain} from './scene.mjs';
+import {reference,resolveReference,underway,uncertain} from './scene.mjs';
 import {checkRefs} from './image-workflow.mjs';
 import {createStudio} from './studio.mjs';
+import {irisToolHalo} from './receipt-log.mjs';
+
+// The compact portrait reflects the conversation while all active receipts
+// continue to own their clocks. A new question can overlap several images.
+export function artistActivity(s,thinking){
+  const jobs=s.jobs.filter(j=>underway(j)&&!j.recordUnavailable);
+  const pending=s.irisTurns?.at(-1);
+  const admitting=pending?.state==='drawing'&&!s.jobs.some(j=>j.id===pending.orderId);
+  const running=jobs.findLast(j=>j.state==='running'||j.state==='submitting');
+  const current=running||jobs.findLast(j=>j.state!=='cancelling')||jobs.at(-1);
+  const count=jobs.length+Number(admitting);
+  const stopping=!admitting&&current?.state==='cancelling';
+  const state=thinking?'active':stopping?'stopping':count?'active':'idle';
+  const phase=thinking?'thinking':artistPhase(state);
+  const label=stopping?'停止中':current?.state==='queued'&&!admitting?'排队中':
+    !current&&admitting?'准备绘图中':'生成中';
+  const summary=count?label+(count>1?' ×'+count:''):'';
+  const status=[thinking?'思考中':'',summary].filter(Boolean).join(' · ');
+  const id=admitting?pending.orderId:current?.id;
+  const halo=id&&!thinking?irisToolHalo({id,member:'iris',tool:'image_gen'}):{};
+  return {jobs,state,phase,status,halo,running:!!running,timed:!!running&&!thinking&&count===1};
+}
 
 // The fixed layer owns just the conversation. Neither its visibility nor its
 // measurements are persisted into the world or used to decide image access.
@@ -20,7 +42,7 @@ export function createArtist(ctx){
   const host=el('div','iris-chat-layer');host.dataset.canvasInput='';
   const studio=createStudio(ctx);
   const layer=new ChatLayerState(false),preferences=chatLayerPreferences(ctx.api.chatLayerPreference);
-  let clock,work,blink,painted,scope,dragging=false,flight;
+  let clock,work,blink,painted,paintedCall,scope,dragging=false,flight;
 
   const portrait=createFoldedIdentity(ctx.doc,artistIdentity,{containerClass:'ws-mini chat-layer-mini',liveRing:true});
   const {mini,avatar,ring,details,name:title,status:sub,live}=portrait;
@@ -87,6 +109,11 @@ export function createArtist(ctx){
   });
   const resize=new ResizeObserver(position);
   ctx.signal.addEventListener('abort',()=>resize.disconnect(),{once:true});
+  // Profile updates can change the user's portrait without changing Iris.
+  // The main and detached canvas windows publish different notifications.
+  for(const event of ['chat-profile-changed','os-theme-change']){
+    ctx.doc.addEventListener(event,render,{signal:ctx.signal});
+  }
   ring.setAttribute('aria-hidden','true');
   // Rest the shared ring when idle or hidden.
   let idleTimer,visible=false;
@@ -107,25 +134,13 @@ export function createArtist(ctx){
   avatar.addEventListener('click',wake);
   avatar.dataset.canvasObject='artist';avatar.dataset.surface='artist';
 
-  // The full-size backdrop never occupies drawing space. Only the reading
-  // column can obscure art. Use the larger free side, or the whole world
-  // behind the conversation if neither side can show even one card.
   function canvasArea(){
-    const width=viewport.clientWidth,dock=studio.dock;
-    let left=0,right=width;
-    if(layer.open&&dock?.offsetWidth){
-      const before=dock.offsetLeft,after=width-before-dock.offsetWidth;
-      if(Math.max(before,after)>=244){
-        if(before>after)right=before-12;
-        else left=width-after+12;
-      }
-    }
-    return {left,right,width:right-left,shift:left+right-width};
+    const width=viewport.clientWidth;
+    const left=Math.min(width,ctx.bounds.left);
+    return {left,right:width,width:width-left};
   }
-  function firstSlot(){
-    const middle=ctx.middle(),scale=ctx.camera.state.scale;
-    const space=canvasArea().shift;
-    return slot(ctx.scene,{x:Math.round(middle.x+space/(2*scale)-93),y:Math.round(middle.y-96)});
+  function firstSlot(size){
+    return ctx.library.drawingSlot(size);
   }
   function status(label,time=''){
     if(sub.textContent!==label)sub.textContent=label;
@@ -134,10 +149,15 @@ export function createArtist(ctx){
   }
   function updateTime(){
     if(!work)return;
-    const seconds=Math.max(0,Math.floor((Date.now()-(work.started||work.changed||Date.now()))/1000));
-    const queued=work.state==='queued',stopping=work.state==='cancelling';
-    status(stopping?'停止中':queued?'排队中':'生成中',queued||stopping?'':seconds+'s');
-    studio.elapsed(work.id,seconds);
+    const now=Date.now();
+    let time='';
+    for(const job of work.jobs){
+      if(job.state!=='running'&&job.state!=='submitting')continue;
+      const seconds=Math.max(0,Math.floor((now-(job.started||job.changed||now))/1000));
+      if(work.timed)time=seconds+'s';
+      if(layer.open)studio.elapsed(job.id,seconds);
+    }
+    status(work.status,time);
   }
   function render(){
     const s=ctx.scene;
@@ -148,25 +168,29 @@ export function createArtist(ctx){
     const opened=layer.open;
     bindScope();layer.syncFlags(host.dataset,true);
     host.dataset.open=String(opened);
-    host.toggleAttribute('data-artwork',opened&&!!(s.placements.length||s.folders.length));
+    mini.hidden=opened;
     avatar.dataset.phase=opened?'expanded':'collapsed';
     avatar.setAttribute('aria-expanded',String(opened));
     if(ring.parentElement!==avatar)avatar.prepend(ring);
-    work=s.jobs.find(underway);
     const warning=s.jobs.find(j=>uncertain(j)&&!s.ignored?.[j.id]);
-    const inbox=s.jobs.filter(j=>j.output&&!s.placed[j.id]).length;
+    const inbox=s.jobs.filter(j=>j.output&&!s.placed?.[j.id]).length;
     const draft=Object.values(s.drafts).some(v=>!!v.trim())||!!s.reference&&!s.jobs.some(j=>j.reference?.versionId===s.reference.versionId&&j.reference?.artifactId===s.reference.artifactId);
     studio.render();
     const blocked=opened&&studio.blocked;
-    avatar.dataset.state=work?.state==='cancelling'?'stopping':work||studio.thinking?'active':warning||blocked?'warn':inbox||s.unseen?'ready':'idle';
+    work=artistActivity(s,studio.thinking);
+    const active=work.state!=='idle';
+    mini.dataset.active=String(active);
+    avatar.dataset.state=active?work.state:warning||blocked?'warn':inbox||s.unseen?'ready':'idle';
     avatar.dataset.issue=warning?.state||'';
     avatar.dataset.draft=String(draft);
     const identity=ctx.irisContact.identity;
     const alias=ctx.irisContact.id?identity.name:artistAlias(studio.name);
-    const phase=artistPhase(avatar.dataset.state);
-    if(painted!==identity||ring.dataset.state!==phase||title.textContent!==alias){
-      painted=identity;
-      paintRoleRing(ring,{...identity,name:alias},phase,ctx.doc,{live:true,toolEffect:'editor'});
+    const phase=active?work.phase:artistPhase(avatar.dataset.state);
+    const {effect,recent}=work.halo;
+    if(painted!==identity||ring.dataset.state!==phase||title.textContent!==alias||paintedCall!==recent?.key){
+      painted=identity;paintedCall=recent?.key;
+      applyContactEffects(mini,identity.effects);
+      paintRoleRing(ring,{...identity,name:alias},phase,ctx.doc,{live:true,toolEffect:effect,recent});
       wake();
     }
     if(title.textContent!==alias)title.textContent=alias;
@@ -175,11 +199,11 @@ export function createArtist(ctx){
     ctx.artistName=alias;
     badge.textContent=warning?(warning.state==='unknown'?'?':'!'):inbox?String(inbox):s.unseen||'';
     badge.hidden=!badge.textContent;
-    if(work){
+    if(work.running&&(opened||work.timed)){
       updateTime();clock??=setInterval(updateTime,1000);
     }else{
       clearInterval(clock);clock=undefined;
-      status(studio.thinking?'思考中':warning?orderLabel(warning):inbox?'待放置 '+inbox:s.unseen?'新版本 '+s.unseen:blocked?'暂不可发送':'就绪');
+      status(work.status||(warning?orderLabel(warning):inbox?'待放置 '+inbox:s.unseen?'新版本 '+s.unseen:blocked?'暂不可发送':'就绪'));
     }
     if(s.unseen&&blink!==s.unseen&&motionAllowed(ctx.doc)){
       blink=s.unseen;avatar.animate([{outlineColor:'#62e3bc',outlineWidth:'3px'},{outlineColor:'transparent',outlineWidth:'0'}],{duration:720});
@@ -193,7 +217,7 @@ export function createArtist(ctx){
     if(!ctx.scene||ctx.suspended)return;
     if(!layer.open){
       const settle=transition(true);
-      studio.mount(host,portrait);settle();
+      studio.mount(host);settle();
       if(ctx.scene.unseen){delete ctx.scene.unseen;mark();}
     }else if(refresh)studio.refresh();
     render();ctx.queueNotice();if(focus)studio.focus();wake();
@@ -218,7 +242,7 @@ export function createArtist(ctx){
     try{studio.bind(ref,focus,focus);}catch(e){ctx.tell(e);}
   }
   function rest(){
-    clearInterval(clock);clock=undefined;clearTimeout(idleTimer);visibility.disconnect();resize.disconnect();flight?.cancel();visible=false;
+    clearInterval(clock);clock=work=undefined;clearTimeout(idleTimer);visibility.disconnect();resize.disconnect();flight?.cancel();visible=false;
     avatar.setAttribute('data-rest','');
   }
   return {render,position,open,collapse,canvasArea,toggleChat(show){if(show)open();else collapse();},bind,firstSlot,

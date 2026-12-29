@@ -1,11 +1,17 @@
 // AI-CHAIN: code.canvas -> core.rpc | View only the granted index and committed operations. No file contents or user commands.
-const actions={edit_file:'编辑文件',patch:'应用补丁',read_file:'读取文件',glob_files:'浏览目录',grep_search:'搜索内容',survey:'扫描项目',find:'查找入口',impact:'影响分析',note:'记录依据',verify:'版本核对',probe:'检索项目',ledger:'研究记录',expand:'复读文件',stale:'需要复查'};
-const change={add:'新增',create:'创建',move:'移动',rename:'重命名',delete:'删除',update:'修改'};
+import {fibrePath,cornerRatio} from '../../../../中枢/AIDEBUG/neural-space.mjs';
+import {safeAvatarSource} from '../../../../中枢/UI/role-identity.mjs';
+import {programIconShapes} from '../../Client/Desktop/ui/program-icons.mjs';
+import {mountHaloInstrument,paintHaloState} from '../../Halo/official/instrument.mjs';
+
+const dict=o=>Object.assign(Object.create(null),o);
+const actions=dict({edit_file:'编辑文件',patch:'应用补丁',apply_patch:'应用补丁',proposal:'提请审阅',read_file:'读取文件',glob_files:'浏览目录',grep_search:'搜索内容',exec_command:'运行验证',survey:'扫描项目',find:'查找入口',impact:'影响分析',note:'记录依据',focus:'聚焦文件',verify:'版本核对',probe:'检索项目',ledger:'研究记录',expand:'复读文件',stale:'需要复查'});
+const change=dict({add:'新增',create:'创建',move:'移动',rename:'重命名',delete:'删除',update:'修改'});
 const who=id=>id==='workspace'?'Mira':'Aria';
 const base=p=>p?.split('/').at(-1)||'';
 const dir=p=>p?.includes('/')?p.slice(0,p.lastIndexOf('/')):'根目录';
 const isTest=p=>/(^|\/)(?:tests?|spec)\/|\.(?:test|spec)\.|_test\./i.test(p);
-const icons={
+const icons=dict({
  code:'M8 5 2 12l6 7m8-14 6 7-6 7M14 3l-4 18',
  test:'M8 3h8m-6 0v6l-6 10q-1 2 2 2h12q3 0 2-2L14 9V3M7 14h10',
  data:'M4 6c0-5 16-5 16 0S4 11 4 6zm0 0v12c0 5 16 5 16 0V6M4 12c0 5 16 5 16 0',
@@ -20,8 +26,9 @@ const icons={
  folder:'M3 5h7l2 3h9v12H3z',
  search:'M3 10a7 7 0 1 0 14 0 7 7 0 1 0-14 0m12 5 6 6',
  check:'M4 12l5 5L20 6'
-};
+});
 function kind(n){
+ if(/\.(?:mdx?|markdown|pdf|docx)$/i.test(n.path))return 'docs';
  if(isTest(n.path))return 'test';
  if(/^(cli|main|index|app)\./i.test(base(n.path)))return 'entry';
  if(/(^|\/)(data|fixtures)\//i.test(n.path))return 'data';
@@ -37,7 +44,7 @@ function structure(data){
  const nodes=(data.nodes||[]).slice(0,48);
  const rows=nodes.map(n=>JSON.stringify([n.path,n.kind,n.imports,n.users,n.links])).sort();
  const edges=(data.edges||[]).map(([a,b])=>JSON.stringify([nodes[a]?.path,nodes[b]?.path])).sort();
- return JSON.stringify([rows,edges]);
+ return JSON.stringify([rows,edges,data.activity,!!data.liveOnly,!!data.standby]);
 }
 function receiptTime(at){
  if(!at)return '';
@@ -48,6 +55,8 @@ function receiptTime(at){
  return when.getFullYear()===today.getFullYear()?part(when.getMonth()+1)+'/'+part(when.getDate()):when.getFullYear()+'/'+part(when.getMonth()+1);
 }
 export function indexState(data){
+ if(data.standby)return '等待关联';
+ if(data.liveOnly)return data.snapshot?.working?'协作中':'本轮记录';
  const pending=data.pending||0,gaps=data.gaps||0;
  return [pending?'待索引 '+pending:'',gaps?'待复核 '+gaps:'',data.limited?'部分索引':''].filter(Boolean).join(' · ')||
   (data.files?'已索引':'暂无源码');
@@ -55,177 +64,82 @@ export function indexState(data){
 const weight=n=>(n.type==='test'?-5:0)+(n.imports&&n.users?8:0)+(n.links||0);
 const compare=(a,b)=>weight(b)-weight(a)||a.path.localeCompare(b.path);
 const palette=['#acccff','#a3e1d5','#cebcfb','#f3cb9f','#90d5eb','#f0b9d1','#c2ddb1','#b4bcf8','#c8d7e7'];
-const written=s=>s.action==='patch'||s.action==='edit_file';
-function slots(n){
- const at=[[0,0]];
- if(n===2)return [[-.62,0],[.62,0]];
- if(n===3)return [...at,[-1,0],[1,0]];
- if(n===4)return [...at,[-1,-.42],[1,-.42],[0,1]];
- if(n===5)return [...at,[-1,-.57],[-1,.57],[1,-.57],[1,.57]];
- if(n===6)return [...at,[-1,-.55],[-1,.55],[1,-.55],[1,.55],[0,1]];
- if(n===7)return [...at,[-1,-.55],[-1,.55],[0,1],[1,.55],[1,-.55],[0,-1]];
- return [...at,[-1,-1],[-1,0],[-1,1],[0,1],[1,1],[1,0],[1,-1],[0,-1]];
-}
-// Keep the most connected node in the middle. Try short swaps of its
-// neighbours to direct imports left-to-right and avoid lines through a node.
-function arrange(items,edges,center){
- const order=[center,...items.filter(p=>p!==center)],places=slots(items.length);
- for(const [i,n] of order.entries())[n.x,n.y]=places[i];
- function cost(){
-  let sum=0;
-  for(const [a,b] of edges){
-   const dx=b.x-a.x,dy=b.y-a.y;
-   sum+=Math.hypot(dx,dy)+Math.max(0,-dx)*.46;
-   if(Math.abs(dx)>1.8||Math.abs(dy)>1.8)sum+=1.4;
-  }
-  return sum;
- }
- const swap=(a,b)=>{[a.x,b.x]=[b.x,a.x];[a.y,b.y]=[b.y,a.y];};
- let best=cost();
- for(let pass=0;pass<3;pass++){
-  const before=best;
-  for(let i=1;i<order.length;i++)for(let j=i+1;j<order.length;j++){
-   swap(order[i],order[j]);const next=cost();
-   if(next+.01<best)best=next;else swap(order[i],order[j]);
-  }
-  if(best===before)break;
- }
-}
-function districts(cards,links,focus,portrait){
+const written=s=>s.action==='patch'||s.action==='apply_patch'||s.action==='edit_file';
+// Group by the granted path alone. Neither edge weights nor the latest
+// receipt may move a file. Split large directories into balanced, named sets.
+function directories(cards){
+ const sorted=[...cards].sort((a,b)=>a.path.localeCompare(b.path,'zh-CN',{numeric:true}));
  const folders=new Map();
- for(const c of [...cards].sort((a,b)=>a.path.localeCompare(b.path))){
-  const key=dir(c.path);
-  if(!folders.has(key))folders.set(key,[]);
-  folders.get(key).push(c);
+ for(const file of sorted){
+  const name=dir(file.path);
+  if(!folders.has(name))folders.set(name,[]);
+  folders.get(name).push(file);
  }
- const bins=[];
- for(const [name,all] of folders){
-  // Prefer a connected neighbourhood over alphabetic cuts of a large directory.
-  const left=new Set([...all].sort(compare)),size=Math.ceil(all.length/Math.ceil(all.length/8));
-  const adjacent=new Map(all.map(c=>[c,new Set()]));
-  for(const {from,to} of links)if(left.has(from)&&left.has(to)){
-   adjacent.get(from).add(to);adjacent.get(to).add(from);
-  }
-  while(left.size){
-   const files=[];
-   while(files.length<size&&left.size){
-    let choice,best=-1;
-    for(const c of left){
-     const score=files.filter(peer=>adjacent.get(c).has(peer)).length;
-     if(score>best){best=score;choice=c;}
-    }
-    files.push(choice);left.delete(choice);
-   }
-   bins.push({name,files});
+ const groups=[];
+ function place(name,list){
+  const count=Math.ceil(list.length/8);
+  for(let part=0;part<count;part++){
+   const files=list.slice(Math.floor(part*list.length/count),Math.floor((part+1)*list.length/count));
+   groups.push({name,files,lead:files[0],part:part+1,split:count>1,color:palette[groups.length%palette.length]});
   }
  }
- while(bins.length>9){
-  bins.sort((a,b)=>a.files.length-b.files.length);
-  const a=bins.shift(),b=bins.shift();
-  bins.push({files:[...a.files,...b.files],name:'跨目录',mixed:true});
- }
- const groups=bins.sort((a,b)=>b.files.length-a.files.length);
- for(const [i,g] of groups.entries()){
-  g.color=palette[i];g.files.sort(compare);
-  g.lead=g.files.includes(focus)?focus:g.files[0];
-  const folder=dir(g.lead.path),names=folder.split('/');
-  let short=names.pop();
-  while(names.length&&[...folders.keys()].some(f=>f!==folder&&('/'+f).toLowerCase().endsWith('/'+short.toLowerCase())))short=names.pop()+'/'+short;
-  g.name=short;
-  g.split=!g.mixed&&folders.get(folder).length>g.files.length;
-  if(g.mixed)g.name+=' 等';
-  for(const f of g.files)f.group=g;
- }
- arrange(groups,links.filter(e=>e.from.group!==e.to.group).map(e=>[e.from.group,e.to.group]),focus.group);
- const columns=portrait?2:3;
- if(portrait)groups.sort((a,b)=>a.y-b.y||a.x-b.x);
- for(const [index,g] of groups.entries()){
-  if(portrait){
-   g.x=(index%columns-.5)*1210;g.y=Math.floor(index/columns)*765;
-   if(index===groups.length-1&&index%columns===0)g.x=0;
-  }else{g.x*=1320;g.y*=820;}
-  // One target per file. In overview the same targets form a compact
-  // directory index. In detail they separate to expose their dependency edges.
-  const stride=Math.min(106,Math.floor(566/g.files.length));
-  g.height=148+stride*g.files.length;g.stride=stride;
-  g.files.forEach((f,i)=>{f.row=g.y-g.height/2+125+(i+.5)*stride;});
-  const outer=g.files.filter(c=>c!==g.lead);
-  g.lead.x=g.x;g.lead.y=g.y;
-  for(const [i,c] of outer.entries()){
-   const r=(i+.5)*Math.PI*2/outer.length-Math.PI/2;
-   c.x=g.x+Math.round(412*Math.cos(r));c.y=g.y+Math.round(236*Math.sin(r));
-  }
- }
+ // Many one-file folders would waste almost the entire viewport. Partition
+ // the sorted paths at their shared root, preserving full paths in inspection.
+ if(folders.size>10)place('根目录',sorted);
+ else for(const [name,list] of folders)place(name,list);
  return groups;
 }
-export function mapLayout(nodes=[],edges=[],positions,preferred,portrait=false){
+export function mapLayout(nodes=[],edges=[],{portrait=false,activity=[]}={}){
  const cards=nodes.slice(0,48).map(n=>({...n,type:kind(n)}));
  const links=edges.flatMap(([a,b])=>Number.isInteger(a)&&Number.isInteger(b)&&cards[a]&&cards[b]&&a!==b?[{from:cards[a],to:cards[b]}]:[]);
- const sorted=[...cards].sort(compare);
- const center=cards.find(n=>n.path===preferred)||sorted[0];
- const reused=positions?.size===cards.length&&cards.every(c=>positions.has(c.path));
- let groups=[];
- if(reused){
-  for(const c of cards)[c.x,c.y]=positions.get(c.path);
-  groups=(positions.groups||[]).map(old=>{
-   const files=old.files.map(p=>cards.find(c=>c.path===p.path));
-   const g={...old,files,lead:files.find(c=>c.path===old.lead.path)};
-   for(const [i,f] of files.entries()){
-    f.group=g;f.row=old.files[i].row;
+ const groups=cards.length>9?directories(cards):[];
+ const clustered=groups.length>0;
+ const items=clustered?groups:[...cards].sort((a,b)=>a.path.localeCompare(b.path));
+ const cols=portrait?2:Math.min(4,Math.max(3,Math.ceil(items.length/2)));
+ const dx=clustered?1010:portrait?645:512,dy=clustered?554:230;
+ const upper=portrait&&items.length>=4?Math.floor(items.length/4)*2:Math.floor(items.length/2);
+ const above=Math.ceil(upper/cols),below=Math.ceil((items.length-upper)/cols);
+ const width=Math.max(clustered?2020:portrait?1450:1480,Math.min(cols,items.length-upper)*dx);
+ const gap=clustered?240:portrait?244:232;
+ function band(list,sign){
+  const rows=Math.ceil(list.length/cols);
+  for(let i=0;i<rows;i++){
+   const row=list.slice(Math.floor(i*list.length/rows),Math.floor((i+1)*list.length/rows));
+   for(const [j,g] of row.entries()){
+    g.x=(j-(row.length-1)/2)*dx;
+    g.y=sign*(gap+(i+.5)*dy)+(clustered?62:28);
+    if(!clustered)continue;
+    const count=g.files.length;
+    for(const [k,file] of g.files.entries()){
+     const theta=(count===2?0:-.5)*Math.PI+k*Math.PI*2/count;
+     file.group=g;
+     file.x=g.x+Math.round(Math.cos(theta)*278);
+     file.y=g.y+Math.round(Math.sin(theta)*178);
+    }
    }
-   return g;
-  });
- }else if(cards.length>9)groups=districts(cards,links,center,portrait);
- else if(cards.length){
-  arrange(sorted,links.map(e=>[e.from,e.to]),center);
-  for(const c of cards){c.x*=250;c.y*=158;}
+  }
  }
- const points=new Map(cards.map(n=>[n.path,[n.x,n.y]]));
- points.groups=groups;
- const pool=groups.length?groups:cards,w=groups.length?548:105,h=groups.length?360:67;
- const extent=(k,fn)=>pool.length?fn(...pool.map(c=>c[k])):0;
- const bounds={left:extent('x',Math.min)-w,right:extent('x',Math.max)+w,
-  top:extent('y',Math.min)-h,bottom:extent('y',Math.max)+h+(groups.length?36:24)};
- return {cards,links,groups,positions:points,bounds};
+ band(items.slice(0,upper),-1);band(items.slice(upper),1);
+ const bounds={left:-width/2,right:width/2,top:-above*dy-gap,bottom:below*dy+gap+(clustered?128:75)};
+ // New files have no index edges. Keep their strip outside the stable
+ // directory layout so an incoming edit cannot displace a source node.
+ const perRow=portrait?2:Math.min(5,Math.floor(width/370));
+ for(const [i,path] of activity.entries()){
+  const n=Math.min(perRow,activity.length-Math.floor(i/perRow)*perRow);
+  cards.push({path,activity:true,type:kind({path}),x:(i%perRow-(n-1)/2)*width/perRow,
+    y:bounds.bottom+90+Math.floor(i/perRow)*230});
+ }
+ bounds.bottom+=Math.ceil(activity.length/perRow)*230;
+ const positions=new Map(cards.map(n=>[n.path,[n.x,n.y]]));
+ return {cards,links,groups,positions,bounds};
 }
-function bundleWire(a,b){
- const dx=b.x-a.x,dy=b.y-a.y;
- // Route long spans through the gutters instead of disappearing behind
- // the middle folder. Opposite directions take opposite sides of the row.
- if(Math.abs(dx)>1500&&Math.abs(dy)<5){
-  const side=Math.sign(dx),lane=a.y-side*390,start=a.x+side*494,end=b.x-side*494;
-  const turn=side*110;
-  return 'M'+start+' '+a.y+' Q'+[start+turn,a.y,start+turn,a.y-turn].join(' ')+
-   ' V'+(lane+turn)+' Q'+[start+turn,lane,start+2*turn,lane].join(' ')+
-   ' H'+(end-2*turn)+' Q'+[end-turn,lane,end-turn,lane+turn].join(' ')+
-   ' V'+(b.y-turn)+' Q'+[end-turn,b.y,end,b.y].join(' ');
- }
- if(Math.abs(dy)>1000&&Math.abs(dx)<5){
-  const side=Math.sign(dy),x=a.x+side*494,lane=a.x+side*610;
-  return 'M'+x+' '+a.y+' Q'+[lane,a.y,lane,a.y+side*110].join(' ')+
-   ' V'+(b.y-side*110)+' Q'+[lane,b.y,x,b.y].join(' ');
- }
- if(Math.abs(dx)>Math.abs(dy)){
-  const sx=a.x+Math.sign(dx)*494,ex=b.x-Math.sign(dx)*494,mx=(sx+ex)/2;
-  return 'M'+sx+' '+a.y+' C'+[mx,a.y,mx,b.y,ex,b.y].join(' ');
- }
- const sy=a.y+Math.sign(dy)*a.height/2,ey=b.y-Math.sign(dy)*b.height/2,my=(sy+ey)/2;
- return 'M'+a.x+' '+sy+' C'+[a.x,my,b.x,my,b.x,ey].join(' ');
+function fibre(a,b,straight=false,append=false){
+ const [start,c,d,end]=fibrePath(a,b,straight);
+ return (append?'':'M'+[start.x,start.y].join(' '))+' C'+[c.x,c.y,d.x,d.y,end.x,end.y].join(' ');
 }
-function wire(a,b,bend,trim){
- const dx=b.x-a.x,dy=b.y-a.y,d=Math.hypot(dx,dy)||1;
- const x=dx/d,y=dy/d,t=Math.min(trim,d*.26);
- // A vertical chord would run through the filename below each symbol.
- if(!dx&&trim===36){
-  const side=a.x>0?-1:1,r=side*35,k=side*127;
-  return 'M'+(a.x+r)+' '+a.y+' C'+[a.x+k,a.y,b.x+k,b.y,b.x+r,b.y].join(' ');
- }
- const control=(z,h)=>[a.x+x*z-y*h,a.y+y*z+x*h].join(' ');
- return 'M'+control(t,0)+' Q'+control(d/2,bend)+' '+control(d-t,0);
-}
-
-const sections={request:'需求',decision:'约定',criteria:'验收',investigation:'调查',delivery:'交付',review:'复核'};
-const labels={entry:'入口',test:'测试',code:'源码',config:'配置',data:'数据'};
+const sections=dict({request:'需求',decision:'约定',criteria:'验收',investigation:'调查',delivery:'交付',review:'复核'});
+const labels=dict({entry:'入口',test:'测试',code:'源码',config:'配置',data:'数据',docs:'文档'});
+const fullReceiptTime=at=>{if(!at)return '';const d=new Date(at);return Number.isFinite(d.getTime())?d.toLocaleString('zh-CN',{hour12:false}):'';};
 const shorten=(s,n=32)=>[...String(s||'')].length>n?[...String(s)].slice(0,n-1).join('')+'…':String(s||'');
 export function inspectMap(model,key){
  const {data,cards,groups,links}=model;
@@ -238,15 +152,18 @@ export function inspectMap(model,key){
  const matches=(actor,path)=>role?actor===role:paths.size?paths.has(path):true;
  const ops=steps.filter(s=>matches(s.role,s.path));
  const memos=notes.filter(n=>matches(n.author,n.path));
- const name=file?base(file.path):folder?(folder.split?base(folder.lead.path)+' · '+folder.name:folder.name):role?who(role):data.name||'项目地图';
+ const person=data.snapshot?.actors.find(a=>a.role===role);
+ const name=file?base(file.path):folder?(folder.split?folder.name+' · '+folder.part:folder.name):role?person?.name||who(role):data.name||'项目地图';
  const accent=file?.group?.color||folder?.color||(role==='workspace'?'#9ce4cd':'#aacfff');
  const moments=[],blocks=[];
  const metric=(label,value,icon='task')=>moments.push({id:label,label,value:String(value),icon,tone:'quiet'});
  const block=(title,rows)=>{if(rows.length)blocks.push({title,rows});};
- const last=ops[0],digest=s=>[actions[s.action]||'项目操作',written(s)?'+'+(s.added||0)+' −'+(s.removed||0):
+ const last=ops[0],digest=s=>[actions[s.action]||'项目操作',written(s)?[change[s.change],
+  Number.isSafeInteger(s.added)&&'+'+s.added,Number.isSafeInteger(s.removed)&&'−'+s.removed,s.hunks&&s.hunks+' 处'].filter(Boolean).join(' '):
   s.action==='probe'?(s.count?'命中 '+s.count+' 个文件':'未命中'):''].filter(Boolean).join(' ');
  if(file){
-  metric('引用关系',(file.imports||0)+' 依赖 · '+(file.users||0)+' 引用','service');
+  if(file.activity)metric('来源','近期活动 · 未列入当前图谱');
+  else metric('引用关系',(file.imports||0)+' 依赖 · '+(file.users||0)+' 引用','service');
   if(last)metric(who(last.role),digest(last),'team');
   else metric('位置',shorten(dir(file.path)));
  }else if(folder){
@@ -254,9 +171,13 @@ export function inspectMap(model,key){
   metric('核心文件',base(folder.lead.path));
  }else if(role){
   metric('职责',role==='workspace'?'统筹项目 · 独立复核':'执行修改 · 运行验证','team');
-  metric('最近动作',last?digest(last):'暂无回执');
-  metric('操作记录',new Set(ops.map(step=>step.receipt||receiptKey(step))).size+' 次');
+  metric('最近动作',person?.active?person.current:last?digest(last):person?.detail||'暂无回执');
+  const receipts=new Set(ops.map(step=>step.receipt||receiptKey(step))).size;
+  metric('操作记录',[person?.total&&person.total+' 次调用',receipts+' 条项目回执'].filter(Boolean).join(' · '));
 
+ }else if(data.liveOnly){
+  metric('协作状态',data.snapshot.title);
+  metric('工具调用',data.snapshot.callCount+' 次');
  }else{
   metric('项目结构',(data.files||0)+' 文件 · '+(data.links||0)+' 依赖','service');
   metric('项目约定',(data.documents||0)+' 文档 · '+agreement.length+' 项记录');
@@ -266,17 +187,22 @@ export function inspectMap(model,key){
  if(!file&&!folder){
   block('项目共识',agreement.map(r=>[sections[r.section]||'记录',r.text,r.needs_recheck?'有新要求，待复核':'']));
   block('项目文档',(data.docs||[]).map(path=>['文档',path]));
-  if(!role){
-   const counts=[['图中显示',cards.length+' / '+(data.files||0)+' 个文件'],['索引状态',indexState(data)]];
+  if(!data.liveOnly&&role!=='executor'){
+   const counts=[['图中显示',cards.filter(n=>!n.activity).length+' / '+(data.files||0)+' 个文件'],['索引状态',indexState(data)]];
+   if(data.activity?.length)counts.push(['索引图外活动',data.activity.length+' 个文件']);
    for(const [k,label] of [['listed','已列条目'],['skipped','跳过'],['unread','不可读'],['stale','已失效']]){
     if(data[k]>0)counts.push([label,String(data[k])]);
    }
    block('覆盖范围',counts);
   }
  }
+ if(person?.changes)block('改动回执',[[person.name,person.changes]]);
+ const calls=data.snapshot?.entries.filter(e=>e.kind==='call'&&matches(e.role,e.path))||[];
+ block('本轮操作',calls.map(e=>[who(e.role),[e.action,e.status].join(' · '),
+  [e.meta,e.path,fullReceiptTime(e.at)].filter(Boolean).join('  ')]));
  block('观察依据',memos.map(n=>[who(n.author),n.text,file?'':n.path]));
- block('最近回执',ops.slice(0,8).map(s=>[who(s.role),digest(s)+(s.line?' · L'+s.line:''),
-  [!file&&s.path,s.at&&new Date(s.at).toLocaleString('zh-CN',{hour12:false}),s.receipt&&'#'+s.receipt.slice(0,8)].filter(Boolean).join('  ')]));
+ block('最近回执',ops.map(s=>[who(s.role),digest(s)+(s.line?' · L'+s.line:''),
+  [!file&&s.path,fullReceiptTime(s.at),s.receipt&&'#'+s.receipt.slice(0,8)].filter(Boolean).join('  ')]));
  if(folder)block('目录成员',members.map(c=>[labels[c.type]||'文件',c.path]));
  if(file||folder){
   const related=out=>[...new Set(links.flatMap(({from,to})=>{
@@ -285,21 +211,84 @@ export function inspectMap(model,key){
   }))].map(path=>[out?'依赖':'引用',path]);
   block('图中依赖',related(true));block('图中引用者',related(false));
  }
- return {id:key,name,accent,moments,blocks,type:folder?'bank':'',incoming:file?.users||0,outgoing:file?.imports||0,file:file||undefined};
+ return {id:key,name,accent,moments,blocks,type:folder?'bank':'',sites:folder?paths:undefined,
+  incoming:file?.users||0,outgoing:file?.imports||0,file:file||undefined};
 }
 
-export function portraitMap(world,count){
- return count>9&&world.clientWidth>0&&world.clientWidth<640&&world.clientHeight>world.clientWidth*1.2;
+export function portraitMap(world){
+ return world.clientWidth>0&&world.clientWidth<640&&world.clientHeight>world.clientWidth*1.2;
 }
 function shortFile(name,limit=21){
  const chars=Array.from(name);
  return chars.length<=limit?name:chars.slice(0,limit-10).join('')+'…'+chars.slice(-9).join('');
 }
-export function paintMap(world,data,prior={}){
- if(!data?.connected||!(data.files||data.pending||data.steps?.length||data.documents)){
+// Compose one world in fit-size pixels. Incoming work changes text and
+// highlights only. Project membership or viewport size can change positions.
+export function layoutWorkspace(layout,w,h){
+ const {cards,groups,links,positions,bounds}=layout;
+ const compact=w<765,short=h<550;
+ const width=Math.max(282,w),height=Math.max(410,h);
+ const lane=compact?(width-22)/2:Math.min(342,Math.max(188,Math.floor(width*.226)));
+ const x=compact?(width+10)/4:width/2-lane/2-7;
+ const middle=compact?width-8:width-2*lane-62;
+ const origin=compact?27:Math.min(110,Math.max(65,Math.round(height*.137)));
+ const items=groups.length?[...groups,...cards.filter(c=>c.activity)]:[...cards];
+ const dense=groups.length>0||items.length>9;
+ const columns=items.length<2?1:Math.min(compact?4:3,Math.max(2,Math.floor(middle/(compact?112:124))));
+ // Prefer actual importers above dependencies. A cycle has no forced order.
+ // Stable paths are also the tie-breaker for disconnected files.
+ const rank=new Map(),inbound=new Map(),outbound=new Map();
+ for(const {from,to} of links){
+  inbound.set(to,(inbound.get(to)||0)+1);
+  if(!outbound.has(from))outbound.set(from,[]);
+  outbound.get(from).push(to);
+ }
+ const queue=cards.filter(c=>!inbound.get(c));
+ for(const node of queue){
+  for(const next of outbound.get(node)||[]){
+   rank.set(next,Math.max(rank.get(next)||0,(rank.get(node)||0)+1));
+   inbound.set(next,inbound.get(next)-1);
+   if(!inbound.get(next))queue.push(next);
+  }
+ }
+ if(!groups.length)items.sort((a,b)=>Number(!!a.activity)-Number(!!b.activity)||
+  (rank.get(a)||0)-(rank.get(b)||0)||(outbound.get(b)?.length||0)-(outbound.get(a)?.length||0)||a.path.localeCompare(b.path));
+ const rows=Math.max(1,Math.ceil(items.length/columns));
+ const extent=compact?Math.min(212,Math.max(132,Math.floor(height*.275))):Math.max(125,height-origin-224);
+ const pitch=Math.min(extent/rows,compact?71:146);
+ const first=compact?41:Math.max(113,Math.round(height*.17));
+ const summary=compact?first+pitch*rows+6:height-origin-94;
+ const actorY=compact?summary+(short?87:114):0;
+ const feedY=actorY+(compact?42:short?110:139);
+ const perColumn=middle/columns;
+ for(let i=0;i<rows;i++){
+  const row=items.slice(i*columns,(i+1)*columns);
+  for(const [j,item] of row.entries()){
+   item.x=(j-(row.length-1)/2)*perColumn;
+   item.y=first+(i+.38)*pitch;
+   if(!item.files)continue;
+   // Each folder retains the member objects referenced by actual graph links.
+   for(const [k,file] of item.files.entries()){
+    const angle=(k+.5)*2*Math.PI/item.files.length;
+    file.group=item;
+    file.x=item.x+Math.cos(angle)*perColumn*.355;
+    file.y=item.y+Math.sin(angle)*pitch*.37;
+   }
+  }
+ }
+ for(const c of cards)positions.set(c.path,[c.x,c.y]);
+ Object.assign(bounds,{left:-width/2,right:width/2,top:-origin,bottom:height-origin});
+ return {width,height,lane,x,middle,origin,actorY,feedY,summary,columns,compact,short,dense,pitch,perColumn};
+}
+export function paintMap(world,data,prior={},holdLayout=false){
+ if(!data?.liveOnly&&(!data?.connected||!(data.snapshot||data.files||data.pending||data.steps?.length||data.documents))){
   world.replaceChildren();return null;
  }
- const portrait=portraitMap(world,data.nodes?.length),shape=structure(data)+portrait;
+ const portrait=portraitMap(world);
+ const sceneSize=data.snapshot&&!data.standby&&world.clientWidth&&world.clientHeight?
+  [Math.round(world.clientWidth-2*Math.max(12,Math.min(40,world.clientWidth*.022))),world.clientHeight-32]:null;
+ const size=holdLayout&&prior.scene&&sceneSize?[prior.scene.width,prior.scene.height]:sceneSize;
+ const shape=structure(data)+portrait+'|'+size;
  if(prior.shape===shape&&prior.update){
   prior.update(data);
   return prior;
@@ -319,34 +308,51 @@ export function paintMap(world,data,prior={}){
   for(const [k,v] of Object.entries(attrs))node.setAttribute(k,String(v));
   host.append(node);return node;
  }
- const latest=data.steps?.[0];
- const key=graphKey(data.nodes),same=key===prior.key&&prior.portrait===portrait;
- const layout=mapLayout(data.nodes,data.edges,same?prior.positions:null,data.focus||latest?.path,portrait);
+ const layout=mapLayout(data.nodes,data.edges,{portrait,activity:data.activity});
+ const scene=size?layoutWorkspace(layout,...size):null;
  const {cards,links,groups}=layout,clustered=groups.length>0;
+ const key=graphKey(cards),same=key===prior.key&&prior.portrait===portrait&&scene?.width===prior.scene?.width&&scene?.height===prior.scene?.height&&!!data.standby===!!prior.data?.standby;
  const byPath=new Map(cards.map(c=>[c.path,c]));
  const primary=[...cards].sort(compare)[0];
  const stage=el(frame,'div','map-stage'),graph=el(stage,'div','map-network');
  const targets=new Map();
  function inspect(node,key,name){
-  node.dataset.inspect=key;node.setAttribute('role','button');node.tabIndex=0;
-  node.setAttribute('aria-label',name);node.setAttribute('aria-expanded','false');
+  node.dataset.node=key;node.dataset.inspect=key;node.tabIndex=0;
+  node.setAttribute('role','group');node.setAttribute('aria-expanded','false');
+  node.setAttribute('aria-label',name);
   targets.set(key,node);
  }
  // Project, observer and worker live in the same coordinate system as files.
  // Neither a resize nor a new receipt creates a fixed header.
- const unit=portrait?4.9:clustered?3.7:1,b=layout.bounds,cy=b.top-(portrait?176:134)*unit,cx=(b.left+b.right)/2;
+ const cx=0,cy=0,xSpace=scene?.x??(layout.bounds.right-layout.bounds.left)*(portrait ? .32 : .265);
+ if(scene){
+  graph.dataset.band='true';graph.dataset.scene=scene.compact?'stack':'wide';
+  graph.toggleAttribute('data-short',scene.short);
+  graph.toggleAttribute('data-dense',scene.dense);
+  graph.toggleAttribute('data-packed',scene.pitch<(scene.compact?54:87));
+  graph.style.setProperty('--label-span',Math.max(42,scene.perColumn-14)+'px');
+  graph.style.setProperty('--stream-width',scene.lane+'px');
+ }
+ if(data.standby)graph.dataset.standby='true';
  if(portrait)graph.dataset.portrait='true';
- const xSpace=portrait?604:(clustered?310:272)*unit;
- b.top=cy-64*unit;
- const half=portrait?1208:(clustered?455:404)*unit;
- b.left=Math.min(b.left,cx-half);b.right=Math.max(b.right,cx+half);
+ if(clustered)graph.dataset.clustered='true';
+ graph.style.setProperty?.('--corner',(cornerRatio({region:true})*50)+'%');
+ graph.style.setProperty?.('--heart',(cornerRatio({heart:true})*50)+'%');
  const info=at('div','map-project',{x:cx,y:cy});
  inspect(info,'project',data.name||'项目地图');
- const top=el(info,'div','map-name');icon(top,'map');
- const title=el(top,'h2','');
+ const top=el(info,'div','map-name');
+ if(data.standby){
+  const mark=el(top,'span','map-link-mark');
+  mark.setAttribute('aria-hidden','true');
+  const glyph=svg(mark,'svg',{viewBox:'0 0 24 24',fill:'none',stroke:'currentColor',
+   'stroke-width':1.65,'stroke-linecap':'round','stroke-linejoin':'round',focusable:'false'});
+  glyph.innerHTML=programIconShapes.link;
+ }else icon(top,'map');
+ const title=el(top,'h2','flow-project');
  const live=el(top,'span','map-live');el(live,'i','map-led');
  const status=el(live,'span','');
  const meta=el(info,'div','map-meta');
+ meta.hidden=!!data.liveOnly;
  const totals=['文件','依赖','文档'].map(label=>{
   const item=el(meta,'span',''),value=el(item,'b','');el(item,'small','',label);return value;
  });
@@ -354,60 +360,114 @@ export function paintMap(world,data,prior={}){
  scroll.setAttribute('aria-label','最近协作');
  const roles=[];
  for(const role of ['workspace','executor']){
-  const sign=role==='workspace'?-1:1,x=cx+sign*xSpace,y=cy+(portrait?104:31)*unit;
+  const sign=role==='workspace'?-1:1,x=cx+sign*xSpace,y=scene?.actorY??cy;
   const row=el(scroll,'section','map-step');
   row.style.left=x+'px';row.style.top=y+'px';
   const label=who(role)+(sign<0?' · 观察与复核':' · 执行与验证');
   inspect(row,'role:'+role,label);row.dataset.author=role;
+  const ring=el(row,'div','map-halo');
+  if(ring.insertAdjacentHTML){
+   ring.dataset.haloLive='false';
+   mountHaloInstrument(ring);
+  }
   const face=el(row,'div','map-agent');icon(face,sign<0?'target':'code');
   const line=el(row,'div','map-action'),what=el(line,'div','map-who');
-  el(what,'b','',who(role));
-  el(what,'small','',sign<0?'观察':'执行');
+  const whoName=el(what,'b','',who(role));
+  el(what,'small','map-duty',sign<0?'观察与复核':'执行与验证');
   const state=el(what,'span','map-phase');
-  const name=el(line,'strong','');
+  const name=el(line,'strong','map-stage-label');
   const detail=el(line,'div','map-op'),action=el(detail,'span',''),delta=el(detail,'span','map-diff');
-  roles.push({x,y,sign,role,row,name,state,action,delta,label});
+  const progress=el(line,'div','map-progress');
+  roles.push({x,y,role,row,ring,face,whoName,name,state,action,delta,label,progress,avatarSrc:''});
  }
- if(clustered)graph.dataset.clustered='true';
  const plane=svg(graph,'svg',{'aria-hidden':'true',width:1,height:1});
- const branch=(path,kind)=>svg(plane,'path',{d:path,class:'map-branch '+kind,'vector-effect':'non-scaling-stroke'});
- for(const actor of roles){
-  const {x,y,sign,role}=actor;
-  const sx=cx+sign*108*unit,ex=x-sign*112*unit;
-  if(portrait)branch('M'+cx+' '+cy+' Q'+[cx,y,x,y].join(' '),role);
-  else branch('M'+sx+' '+cy+' C'+[sx+sign*38*unit,cy,ex-sign*38*unit,y,ex,y].join(' '),role);
-  actor.route=branch('','activity '+role);
-  actor.route.dataset.author=role;
+ function branch(a,b,kind,color){
+  return svg(plane,'path',{d:fibre(a,b,true),class:'map-branch '+kind,stroke:color,'vector-effect':'non-scaling-stroke'});
  }
- if(!cards.length)branch('M'+cx+' '+(cy+38*unit)+' V-45','root');
+ const hub={x:cx,y:cy};
+ // Follow a new receipt once, in world coordinates. Never replay history
+ // on initial load, idle polling, focus changes or camera movement.
+ const flow=svg(plane,'path',{class:'map-receipt',pathLength:100,'vector-effect':'non-scaling-stroke'});
+ let visibleReceipt='';
+ function showReceipt(step){
+  const id=receiptKey(step);
+  if(visibleReceipt===id)return;
+  visibleReceipt=id;
+  const actor=step&&roles.find(r=>r.role===step.role);
+  const file=step&&byPath.get(step.path);
+  // Receipt paths join only the actor and the file named by this receipt.
+  flow.setAttribute('d',actor&&file?activityRoute(actor,file):'');
+  flow.setAttribute('stroke',actor?.role==='workspace'?'#92ebcd':'#99ceff');
+  if(typeof flow.animate!=='function')return;
+  for(const animation of flow.getAnimations())animation.cancel();
+  if(!actor||!file)return;
+  flow.animate([{strokeDashoffset:13,opacity:0},{opacity:.95,offset:.17},
+    {opacity:.9,offset:.69},{strokeDashoffset:-100,opacity:0}],{duration:640,easing:'ease-out'});
+ }
+
+ function activityRoute(actor,file){
+  const side=actor.x<0?-1:1;
+  const start=actor.x-side*(scene?.short?30:46);
+  const x=file.x+side*(scene?.dense?8:scene?.compact?12:19);
+  // On a phone the summary sits between people and files. End the
+  // arrival in the file's own row, clear of both the summary and labels.
+  if(scene?.compact)return 'M'+(x+side*34)+' '+file.y+' H'+x;
+  if(!scene)return 'M'+start+' '+actor.y+' C'+(start*.65)+' '+actor.y+' '+(x+side*50)+' '+file.y+' '+x+' '+file.y;
+  // Route through the margin and then the gap above the destination.
+  // A diagonal here can run through a different file and imply a handoff.
+  const gutter=side*(scene.middle/2+8),radius=scene.dense?7:scene.short?12:21;
+  const across=file.y-radius-16;
+  return 'M'+start+' '+actor.y+' Q'+gutter+' '+actor.y+' '+gutter+' '+(actor.y+38)+
+   ' V'+(across-18)+' Q'+gutter+' '+across+' '+(gutter-side*18)+' '+across+
+   ' H'+(file.x+side*14)+' Q'+file.x+' '+across+' '+file.x+' '+(file.y-radius);
+ }
+ for(const actor of roles){
+  const color=actor.role==='workspace'?'#8ae6c3':'#9ecbff';
+  actor.branch=branch(hub,actor,actor.role,color);
+  actor.transit=svg(plane,'path',{class:'map-transit '+actor.role,'vector-effect':'non-scaling-stroke',pathLength:100});
+ }
+ // A structural line denotes indexed membership. Imports below are separate
+ // directed edges. Do not assign a dependency to a newly observed file.
+ const children=new Set(links.map(l=>l.to));
+ const heads=clustered?groups:cards.filter(c=>!c.activity&&!children.has(c));
+ for(const item of heads){
+  const start={x:0,y:scene?.compact?24:100};
+  const end={x:item.x,y:item.y-(scene?.dense?12:scene?.compact?11:21)};
+  const bend=(end.y-start.y)*.48+start.y;
+  let d='M0 '+start.y+' C0 '+bend+' '+end.x+' '+bend+' '+end.x+' '+end.y;
+  if(scene&&!scene.dense&&item.y>Math.min(...heads.map(n=>n.y))){
+   const side=Math.sign(item.x)||1;
+   const channel=side*(Math.floor(Math.abs(item.x)/scene.perColumn)+(scene.columns%2 ? .5 : 1))*scene.perColumn;
+   const shoulder=Math.min(start.y+26,end.y-18);
+   d='M0 '+start.y+' C0 '+shoulder+' '+channel+' '+start.y+' '+channel+' '+(shoulder+14)+
+    ' V'+(end.y-16)+' Q'+channel+' '+end.y+' '+(channel-12*side)+' '+end.y+' L'+(end.x+side*14)+' '+(item.y-12);
+  }
+  svg(plane,'path',{d,
+   class:'map-branch structure',stroke:item.color||'#aacfff','vector-effect':'non-scaling-stroke'});
+ }
  const defs=svg(plane,'defs');
  for(const type of ['regular','near','lit']){
   const marker=svg(defs,'marker',{id:'code-arrow-'+type,viewBox:'0 0 8 8',refX:6,refY:4,markerWidth:6,markerHeight:6,orient:'auto'});
   svg(marker,'path',{d:'M1 1 7 4 1 7 3 4Z',class:'map-arrow-'+type});
  }
+ // Keep arrows distinct from membership. Run cross-row imports through
+ // the gap between columns, away from the file caption.
  const wires=[];
- function connect(from,to,mode,events){
-
-  const spread=mode==='bundle'?4:1;
-  const wide=Math.abs(from.x-to.x)>410*spread||Math.abs(from.y-to.y)>258*spread;
-  const bend=(wide?152:Math.abs(from.y-to.y)<8?22:30)*spread;
-  const d=mode==='bundle'?bundleWire(from,to):wire(from,to,bend,clustered?55:36),type='regular';
-  const local=mode==='direct'&&clustered&&from.group===to.group;
-  const layer=svg(plane,'g',{class:'map-'+mode+(local?' local':''),style:'--weight:'+Math.min(2.35,1+Math.log2(events.length)*.32)});
-  const path=svg(layer,'path',{d,class:'map-edge '+type,'marker-end':'url(#code-arrow-'+type+')','vector-effect':'non-scaling-stroke'});
-  const pulse=svg(layer,'path',{d,class:'map-pulse',pathLength:100,'vector-effect':'non-scaling-stroke'});
-  wires.push({layer,path,pulse,ends:new Set(events.flatMap(e=>[e.from.path,e.to.path])),type});
+ for(const {from,to} of links){
+  const side=from.x>to.x?-1:1;
+  const radius=scene?.dense?6:scene?.compact?12:22;
+  const line=from.y===to.y;
+  const above=from.y<to.y;
+  const edgeX=from.x+side*radius,edgeY=to.y+(above?-radius:radius);
+  const elbow=from.x+side*(scene?.perColumn||0)*.43;
+  const d=!scene?fibre(from,to):line?
+   'M'+edgeX+' '+from.y+' Q'+((from.x+to.x)/2)+' '+(from.y-Math.min(48,Math.abs(from.x-to.x)*.19))+' '+(to.x-side*radius)+' '+to.y:
+   'M'+edgeX+' '+from.y+' Q'+elbow+' '+from.y+' '+elbow+' '+(from.y+(above?17:-17))+
+   ' C'+elbow+' '+(from.y*.3+edgeY*.7)+' '+to.x+' '+(edgeY+(above?-30:30))+' '+to.x+' '+edgeY;
+  const layer=svg(plane,'g',{class:'map-direct'});
+  const path=svg(layer,'path',{d,class:'map-edge regular','marker-end':'url(#code-arrow-regular)','vector-effect':'non-scaling-stroke'});
+  wires.push({layer,path,ends:new Set([from.path,to.path]),type:'regular'});
  }
- const bundles=new Map();
- for(const e of links){
-  connect(e.from,e.to,'direct',[e]);
-  const a=e.from.group,b=e.to.group;
-  if(!clustered||a===b)continue;
-  const pair=groups.indexOf(a)+'/'+groups.indexOf(b);
-  if(!bundles.has(pair))bundles.set(pair,[]);
-  bundles.get(pair).push(e);
- }
- for(const list of bundles.values())connect(list[0].from.group,list[0].to.group,'bundle',list);
  function at(tag,cls,n){
   const eln=el(graph,tag,cls);eln.style.left=n.x+'px';eln.style.top=n.y+'px';
   return eln;
@@ -417,15 +477,13 @@ export function paintMap(world,data,prior={}){
   const region=at('section','map-region',g);
   regions.set(g,region);
   region.style.setProperty?.('--tint',g.color);
-  region.style.setProperty?.('--group-height',g.height+'px');
+  for(const file of g.files)branch(g,file,'member',g.color);
   const label=el(region,'div','map-folder');
   icon(label,'folder');
-  const section=base(g.lead.path).replace(/\.[^.]+$/,'');
-  const rootPart=g.split&&g.name==='根目录';
-  el(label,'strong','',rootPart?section:g.name);
-  if(g.split&&!rootPart)el(label,'span','map-part',section);
-  el(label,'small','',g.files.length);
-   inspect(label,'folder:'+g.lead.path,g.name+' · '+g.files.length+' 个文件');
+  const folderName=g.name+(g.split?' · '+g.part:'');
+  el(label,'strong','',folderName);
+  el(label,'small','',g.files.length+' 个文件');
+  inspect(label,'folder:'+g.lead.path,folderName+' · '+g.files.length+' 个文件');
  }
  const elements=new Map(),rows=new Map();
  const names=new Map();
@@ -433,22 +491,26 @@ export function paintMap(world,data,prior={}){
  for(const n of cards){
   const node=at('div','map-file',n);
   node.dataset.file=n.path;node.dataset.kind=n.type;
+  if(!n.group&&n.y<0)node.dataset.upper='true';
   if(n.group){
    const g=n.group;
    node.style.setProperty?.('--tint',g.color);
-   node.style.setProperty?.('--row-x',g.x+'px');
-   if(g.lead===n)node.dataset.lead='true';
+   if(n.y<g.y)node.dataset.above='true';
   }
   const badge=el(node,'div','map-kind');icon(badge,n.type);
   const label=el(node,'div','map-label');
   el(label,'strong','',base(n.path));
   if(names.get(base(n.path))>1)el(label,'small','map-dir',dir(n.path));
   const delta=el(label,'div','map-delta'),people=el(node,'div','map-people');
-  inspect(node,'file:'+n.path,n.path+'，依赖 '+(n.imports||0)+'，被引用 '+(n.users||0));
-  rows.set(n,{node,delta,people});elements.set(n.path,node);
+  if(n.activity)node.dataset.activity='true';
+  const observation=el(label,'small','map-evidence');
+  inspect(node,'file:'+n.path,n.path+(n.activity?'，近期活动':'，依赖 '+(n.imports||0)+'，被引用 '+(n.users||0)));
+  const verified=el(badge,'span','map-checks');
+  verified.setAttribute('aria-hidden','true');
+  rows.set(n,{node,delta,people,observation,verified,description:node.getAttribute?.('aria-label')||n.path});elements.set(n.path,node);
  }
  let empty;
- if(!cards.length){
+ if(!cards.length&&!data.liveOnly){
   const quiet=el(graph,'div','map-quiet');
   icon(quiet,'docs');empty=el(quiet,'span','');
  }
@@ -458,7 +520,6 @@ export function paintMap(world,data,prior={}){
   if(target===tracked)return;
   tracked=target;
   const connected=new Set([target]);
-  // Bundles group many dependencies. Trace only actual neighbours of this file.
   for(const {from,to} of links){
    if(from.path===target)connected.add(to.path);
    if(to.path===target)connected.add(from.path);
@@ -475,35 +536,100 @@ export function paintMap(world,data,prior={}){
   }
  }
  function detail(scale){
-  const level=clustered?(scale<.49?'overview':'detail'):scale<.68?'compact':'normal';
-  if(graph.dataset.level!==level){
-   graph.dataset.level=level;routes();
+  if(scene){
+   graph.dataset.level=scene.dense&&scale<1.52?'overview':'detail';
+   graph.dataset.density=scene.compact?'tight':'roomy';
+   graph.style.setProperty('--actor-size',1);
+   graph.style.setProperty('--file-size',1);
+   graph.style.setProperty('--dot-size',1);
+   graph.style.setProperty('--folder-size',1);
+   return;
   }
-  const density=level==='overview'&&scale<.218?'small':'full';
-  if(graph.dataset.density!==density){graph.dataset.density=density;condense();}
-
-  graph.style.setProperty?.('--row-font',Math.max(36,Math.min(76,13/scale)).toFixed(2)+'px');
-  graph.style.setProperty?.('--node-scale',Math.min(portrait?4.86:clustered?4.47:1.08,Math.max(clustered?1:.8,1/scale)).toFixed(3));
-  const z=clustered&&level==='overview'?Math.max(3.45,Math.min(6.3,1/scale)):Math.max(.86,Math.min(1.5,1/scale));
-  graph.style.setProperty?.('--legend',z.toFixed(2));
-
+  const level=clustered?(scale<.55?'overview':'detail'):scale<.56?'compact':'normal';
+  if(graph.dataset.level!==level)graph.dataset.level=level;
+  const zoom=1/Math.max(.045,scale);
+  // Both glyphs and captions keep their screen size until the available
+  // space runs out. A small overview retains every real file as a target.
+  const size=(key,limit)=>graph.style.setProperty?.(key,Math.max(.72,Math.min(limit,zoom)).toFixed(3));
+  const lane=xSpace*scale;
+  const tight=!data.standby&&(lane<195||scale<(clustered ? .27 : .355));
+  graph.toggleAttribute?.('data-small',tight&&(lane<136||scale<.265));
+  graph.dataset.density=tight?'tight':'roomy';
+  // Fit is often below 30% when a document or a new edit joins the board.
+  // Preserve the face, name and state in screen pixels before other details.
+  const width=data.standby?120:tight?110:176;
+  size('--actor-size',xSpace/width);
+  size('--file-size',1);
+  size('--dot-size',3.35);
+  size('--folder-size',clustered?4.1:2.85);
  }
- // Updating a receipt must not replace the canvas, the selected file,
- // the keyboard target or a layout that the reader has already positioned.
- const model={...layout,key,shape,same,stage,graph,wires,elements,scroll,status,detail,trace,targets,update,portrait};
- function routes(){
-  const overview=graph.dataset.level==='overview';
-  for(const {x,y,role,route,file} of roles){
-   const n=byPath.get(file);
-   if(!n){route.setAttribute('d','');delete route.dataset.file;continue;}
-   const end=overview?n.group:n;
-   const ey=end.y-(overview?end.height/2:Math.max(36,n===model.focus?48:36));
-   const ex=end.x+(overview?(role==='workspace'?-1:1)*112:0);
-   const sy=y+38*unit;
-   route.setAttribute('d','M'+x+' '+sy+' C'+[x,sy+90*unit,ex,ey-90*unit,ex,ey].join(' '));
-   route.dataset.file=file;
+ function setLive(live,snapshot){
+  const targets=new Set();
+  const busy=Boolean(live?.working);
+  const phaseLabel={thinking:'思考构思中',reasoning:'思考构思中',body:'整理交付中',tool:'执行工具中',waiting:'准备开工',queued:'准备开工',running:'正在执行'}[String(live?.executorPhase||'').toLowerCase()]||'执行中';
+  for(const actor of roles){
+   const isExec=actor.role==='executor';
+   const active=Boolean(busy&&(isExec?live.executor:live.observer));
+   if(typeof actor.row.toggleAttribute==='function')actor.row.toggleAttribute('data-busy',active);
+   const person=snapshot?.actors.find(a=>a.role===actor.role);
+   const displayName=person?.name||who(actor.role);
+   text(actor.whoName,displayName);
+   const safeSrc=safeAvatarSource(person?.avatar||(isExec?live?.executorAvatar:live?.observerAvatar));
+   if(safeSrc!==actor.avatarSrc){
+    actor.avatarSrc=safeSrc;
+    actor.face.replaceChildren();
+    if(safeSrc){
+     const img=doc.createElement('img');
+     img.className='map-agent-avatar';img.src=safeSrc;img.alt='';
+     img.onerror=()=>{if(actor.avatarSrc===safeSrc){actor.avatarSrc='';delete actor.face.dataset.hasAvatar;actor.face.replaceChildren();icon(actor.face,isExec?'code':'target');}};
+     actor.face.append(img);
+     actor.face.dataset.hasAvatar='true';
+    }else{
+     delete actor.face.dataset.hasAvatar;
+     icon(actor.face,isExec?'code':'target');
+    }
+   }
+   const nextPhase=active?(person?.phase||(isExec?phaseLabel:'观察复核中')):(actor.state.dataset.at||'');
+   actor.row.toggleAttribute?.('data-waiting',!!person?.waiting);
+   actor.row.toggleAttribute?.('data-ready',!!person?.ready);
+   if(actor.ring.querySelector){
+    const phase=isExec?live?.executorPhase:live?.observerPhase;
+    actor.ring.dataset.haloLive=String(active&&!person?.waiting);
+    const animation=!active?'idle':phase==='waiting_user'?'waiting_user':person?.waiting?'waiting':
+     ['tool','body','error','waiting','queued'].includes(phase)?phase:'thinking';
+    paintHaloState(actor.ring,animation,'generic',{reduced:doc.hidden||doc.body?.dataset?.visible==='false'||
+     doc.body?.classList?.contains('reduce-motion')||doc.defaultView?.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches});
+   }
+   text(actor.state,nextPhase);
+   text(actor.action,actor.operation);
+   actor.branch.classList?.toggle('live-active',active&&!person?.waiting);
+
+   // A call with no target must never light a previous turn's file.
+   const path=active&&!person?.waiting&&(person?.target||(!person&&isExec&&live.executorFile));
+   const file=typeof path==='string'&&byPath.get(path.replace(/^\.\//,''));
+   if(file)targets.add(file.path);
+   if(active){
+    const task=person?.current||nextPhase;
+    text(actor.name,task);
+    actor.name.title=file?.path||task;
+    if(file)actor.row.dataset.file=file.path;else delete actor.row.dataset.file;
+    text(actor.action,file?shortFile(base(file.path)):person?.detail||'');
+    if(actor.state.textContent===actor.name.textContent||actor.state.textContent===task)text(actor.state,'');
+    if(actor.action.textContent===actor.name.textContent)text(actor.action,'');
+    actor.row.setAttribute('aria-label',[displayName,isExec?'执行与验证':'观察与复核',task,file?.path].filter(Boolean).join('，'));
+    actor.delta.hidden=true;
+   }else actor.delta.hidden=false;
+   const route=file?activityRoute(actor,file):'';
+   if(actor.route!==route){
+    actor.route=route;
+    actor.transit.setAttribute('d',route);
+   }
+   actor.transit.classList?.toggle('live-active',!!route);
   }
+  for(const [p,node] of elements)node.toggleAttribute?.('data-live-target',targets.has(p));
  }
+ const feedTop=scene?.feedY??layout.bounds.bottom;
+ const model={...layout,key,shape,same,scene,stage,graph,wires,elements,scroll,status,detail,trace,targets,update,portrait,showReceipt,setLive,feedTop};
  function text(node,value){if(node.textContent!==String(value))node.textContent=value;}
  function mark(node,name,on){
   if(on&&node.dataset[name]!=='true')node.dataset[name]='true';
@@ -511,8 +637,9 @@ export function paintMap(world,data,prior={}){
  }
  function changes(node,step,full){
   node.replaceChildren();
-  if(!step||!written(step))return;
-  if(full)el(node,'span','',change[step.change]||'已修改');
+  if(!step)return;
+  if(full)el(node,'span','',[written(step)?change[step.change]||'修改':actions[step.action],step.line&&'L'+step.line].filter(Boolean).join(' '));
+  if(!written(step))return;
   if(step.added)el(node,'b','map-add','+'+step.added);
   if(step.removed)el(node,'b','map-remove','−'+step.removed);
  }
@@ -521,9 +648,14 @@ export function paintMap(world,data,prior={}){
   const steps=next.steps||[],notes=next.notes||[],actors=new Map();
   const focus=byPath.get(next.focus)||byPath.get(steps[0]?.path)||primary;
   model.data=next;model.latest=steps[0];model.focus=focus;
-  text(title,next.name||'项目地图');text(status,indexState(next));
-  info.setAttribute('aria-label',[title.textContent,status.textContent].join('，'));
-  [next.files,next.links,next.documents].forEach((n,i)=>text(totals[i],n||0));
+  text(title,next.name||'项目地图');title.title=title.textContent;text(status,next.standby?'':indexState(next));
+  info.setAttribute('aria-label',next.standby?title.textContent:[title.textContent,status.textContent].join('，'));
+  [next.files??cards.filter(c=>!c.activity).length,next.links??links.length,next.documents].forEach((n,i)=>{
+   text(totals[i],n||0);
+   if(totals[i].parentNode)totals[i].parentNode.hidden=i!==0&&!n;
+  });
+  // A proposal receipt records submission, not approval or a successful write.
+  mark(info,'proposal',steps[0]?.action==='proposal');
   mark(info,'review',next.gaps>0);mark(info,'pending',next.pending>0);
   if(empty)text(empty,next.pending?'正在梳理 '+next.pending+' 个文件':next.documents?next.documents+' 份项目文档':'尚无可索引的源码');
   for(const actor of roles){
@@ -531,23 +663,40 @@ export function paintMap(world,data,prior={}){
    const step=steps.find(s=>s.role===role),note=notes.find(n=>n.author===role);
    // A project-wide action must never borrow the path of an unrelated note.
    const file=step?step.path:note?.path;
-   actor.file=file;row.dataset.receipt=receiptKey(step);
+   row.dataset.receipt=receiptKey(step);
+   mark(row,'proposal',step?.action==='proposal');
    const at=receiptTime(step?.at);state.dataset.at=at;
-   const operation=step?actions[step.action]||'项目操作':note?'记录依据':'暂无回执';
-   const path=file&&file!=='.'?base(file.replace(/\/$/,''))+(step?.directory?'/':''):step?(step.action==='probe'?'未命中':'项目结构'):role==='workspace'?'项目共识':'等待派工';
-   text(name,shortFile(path,step?.line?15:20)+(step?.line?'  L'+step.line:''));text(action,operation);
+   const person=next.snapshot?.actors.find(a=>a.role===role);
+   const call=!step&&!note&&person?.latestCall;
+   const operation=step?actions[step.action]||'项目操作':note?'记录依据':call?call.status:'';
+   const path=file&&file!=='.'?base(file.replace(/\/$/,''))+(step?.directory?'/':''):step?(step.action==='probe'?'未命中':'项目结构'):call?call.action:role==='workspace'?'等待任务':'等待派工';
+   actor.operation=operation;
+   const recorded=notes.filter(n=>n.author===role).length;
+   const coverage=next.liveOnly?'':[next.files&&next.files+' 已索引',next.pending&&next.pending+' 待索引',
+    recorded&&recorded+' 依据',next.agreement?.length&&next.agreement.length+' 共识'].filter(Boolean).join(' · ');
+   const failedCount=person?.failures||0;
+   text(actor.progress,role==='workspace'?coverage:[person?.changes,failedCount?failedCount+' 步未通过':''].filter(Boolean).join(' · '));
+   text(name,shortFile(path,20)+(step?.line?'  L'+step.line:''));name.title=file||path;text(action,operation);
    if(!row.hasAttribute?.('data-busy'))text(state,at);
    if(actor.edit!==row.dataset.receipt){
     actor.edit=row.dataset.receipt;changes(delta,step,false);
    }
-   row.setAttribute('aria-label',[label,operation,file,step?.line&&'第 '+step.line+' 行',at].filter(Boolean).join('，'));
+   row.setAttribute('aria-label',[label,operation,file||path,step?.line&&'第 '+step.line+' 行',at].filter(Boolean).join('，'));
    if(!file){delete row.dataset.file;continue;}
    row.dataset.file=file;
    if(!actors.has(file))actors.set(file,[]);
    actors.get(file).push(role);
   }
   for(const [n,row] of rows){
-   const {node,people,delta}=row;
+   const {node,people,delta,observation,verified}=row;
+   const proof=next.snapshot?.proofs?.find(p=>p.path===n.path);
+   const checks=proof?next.snapshot.actors.filter(person=>person.checked.includes(n.path)):[];
+   const caption=proof?proof.names.join('、')+' 已核验版本'+(proof.version?' #'+proof.version:''):'';
+   if(row.caption!==caption){
+    row.caption=caption;verified.replaceChildren();
+    for(const person of checks)el(verified,'i','').dataset.role=person.role;
+    node.setAttribute('aria-label',[row.description,caption].filter(Boolean).join('，'));
+   }
    mark(node,'focus',n===focus);
    const names=actors.get(n.path)||[],id=names.join(' ');
    if((node.dataset.actors||'')!==id){
@@ -556,7 +705,16 @@ export function paintMap(world,data,prior={}){
     for(const role of names)el(people,'span','',who(role)).dataset.author=role;
     mark(node,'engaged',!!id);
    }
-   const edit=steps.find(s=>s.path===n.path&&written(s)),version=receiptKey(edit);
+   const related=steps.filter(s=>s.path===n.path);
+   const edit=related.find(s=>written(s));
+   const memo=notes.filter(s=>s.path===n.path&&s.author==='workspace').length;
+   const watched=memo||related.some(s=>s.role==='workspace'&&!written(s)&&s.action!=='proposal');
+   const shared=!!watched&&related.some(s=>s.role==='executor'&&written(s));
+   const review=related.find(s=>written(s)||['proposal','stale'].includes(s.action));
+   mark(node,'shared',shared);mark(node,'evidence',!!memo);
+   text(observation,[n.activity&&!memo&&'近期活动',shared&&!memo&&'观察 · 修改',memo&&memo+' 条复核依据',
+     review&&review!==edit&&actions[review.action]].filter(Boolean).join('  '));
+   const version=JSON.stringify([receiptKey(edit),edit?.added,edit?.removed,edit?.line,edit?.change]);
    if(row.edit!==version){
     row.edit=version;changes(delta,edit,true);mark(node,'edit',!!edit);
    }
@@ -568,35 +726,8 @@ export function paintMap(world,data,prior={}){
    w.type=type;w.path.setAttribute('class','map-edge '+type);
    w.path.setAttribute('marker-end','url(#code-arrow-'+type+')');
   }
-  condense();routes();
  }
- // Keep four real rows at lower zoom. The folder detail always lists every
- // member and zoom restores all targets. Prefer the current work and selection.
- function condense(){
-  const small=graph.dataset.density==='small';
-  for(const [g,region] of regions){
-   const files=g.files,rank=f=>{
-    const node=elements.get(f.path);
-    return node.getAttribute?.('aria-expanded')==='true'||node===doc.activeElement?5:
-     node.dataset.actors?4:f===model.focus?3:node.dataset.edit?2:0;
-   };
-   const fold=small&&files.length>4;
-   if(!fold&&region.dataset.condensed===undefined&&region.dataset.expanded)continue;
-   const keep=fold?new Set(files.slice().sort((a,b)=>rank(b)-rank(a)).slice(0,4)):null;
-   mark(region,'expanded',!fold);
-   let i=0;
-   for(const file of files){
-    const node=elements.get(file.path);
-    mark(node,'condensed',fold&&!keep.has(file));
-    const stride=fold?Math.floor((g.height-148)/4):g.stride;
-    if(fold&&!keep.has(file))continue;
-    node.style.setProperty?.('--row-height',(stride-4)+'px');
-    const y=fold?g.y-g.height/2+125+(i+.5)*stride:file.row;
-    node.style.setProperty?.('--row-y',y+'px');i++;
-   }
-   mark(region,'condensed',fold);
-  }
- }
+
  update(data);detail(clustered ? .2 : 1);
  world.toggleAttribute?.('data-first',!prior.graph);
  world.replaceChildren(frame);

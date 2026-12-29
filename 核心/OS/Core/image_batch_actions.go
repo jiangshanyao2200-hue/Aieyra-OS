@@ -12,7 +12,6 @@ package CORE
 import (
 	"context"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -88,17 +87,12 @@ func recoverImageBatch(ctx context.Context, config, dir, file string, b *imageBa
 			continue
 		}
 		p := filepath.Join(dir, b.ID, item.RequestID+".response.json")
-		f, err := os.Open(p)
+		data, err := readBoundedGCFile(p, apiimages.PaidResponseByteLimit)
 		if os.IsNotExist(err) {
 			continue
 		}
 		if err != nil {
-			return summarizeImageBatch(b, offset, limit), err
-		}
-		data, err := io.ReadAll(io.LimitReader(f, apiimages.PaidResponseByteLimit+1))
-		f.Close()
-		if err != nil {
-			return summarizeImageBatch(b, offset, limit), err
+			return summarizeImageBatch(b, offset, limit), fmt.Errorf("付费响应证据不可读或超限，原件保留：%w", err)
 		}
 		in := item.Input
 		origin := imageRecoveryOrigin(config, b, in)
@@ -108,6 +102,7 @@ func recoverImageBatch(ctx context.Context, config, dir, file string, b *imageBa
 			usage = *item.Usage
 		}
 		usage.Kind, usage.Request, usage.SourceID = "image_gen", 1, "batch:"+b.ID+":"+item.RequestID+":image:1"
+		usage.Model = in.Model
 		observe := func(u protocol.ImageUsage) {
 			usage.Reported, usage.Input, usage.Output = true, u.Input, u.Output
 		}

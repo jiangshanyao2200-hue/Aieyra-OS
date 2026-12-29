@@ -202,3 +202,100 @@ func TestSoftwareAPIUpdatesUsesExistingServiceWithoutCloudCapability(t *testing.
 		t.Fatal("trusted host operations reached service", received)
 	}
 }
+
+func TestSoftwareAPIProgramPermissionCannotBeBypassedByJSONEscapes(t *testing.T) {
+	calls := 0
+	var lastPayload map[string]json.RawMessage
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		var p struct {
+			Arguments map[string]json.RawMessage `json:"arguments"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&p)
+		lastPayload = p.Arguments
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer server.Close()
+	service := NewSettingsService("")
+	if err := service.SetCommunityBridge(server.URL + "/" + strings.Repeat("c", 64)); err != nil {
+		t.Fatal(err)
+	}
+	m, _ := matrixTestManager(t, func(http.ResponseWriter, *http.Request) { t.Error("unexpected model call") })
+	h := NewWorkspaceHost(m.config, "", "")
+	t.Cleanup(h.Close)
+	cm, err := h.conversationManager()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cm.service = service
+	cm.ensureProgramContacts()
+	cid := programContactID("center")
+	rec := AgentRecord{
+		ID:                cid,
+		Parent:            cm.owner,
+		State:             "running",
+		Generation:        1,
+		ConversationModel: "local-model",
+		Spec:              AgentSpec{Kind: "conversation", ProfileID: cid, Prompt: cid, ModelID: "local-model", RequestID: "program/center"},
+	}
+	cm.mu.Lock()
+	cm.jobs[cid] = &agentJob{record: rec}
+	cm.mu.Unlock()
+
+	bound := programAgentContext{manager: cm, record: rec, program: "center"}
+	baseCtx := context.WithValue(context.Background(), programAgentContextKey{}, bound)
+	restrictedCtx := WithToolPermissions(baseCtx, []string{"software_api"})
+
+	cases := []struct {
+		name     string
+		raw      string
+		required string
+	}{
+		{
+			name:     "escaped invoke on servers",
+			raw:      `{"action":"program","operation":"\u0069nvoke","arguments":{"id":"aieyra.servers","operation":"run"}}`,
+			required: "server",
+		},
+		{
+			name:     "escaped snapshot on browser",
+			raw:      `{"action":"program","operation":"\u0073napshot","arguments":{"id":"aieyra.browser"}}`,
+			required: "browser",
+		},
+		{
+			name:     "escaped invoke on center project_knowledge",
+			raw:      `{"action":"program","operation":"\u0069nvoke","arguments":{"id":"aieyra.center","operation":"project_knowledge"}}`,
+			required: "link",
+		},
+	}
+	for _, tc := range cases {
+		_, handled, _, err := softwareAPICall(restrictedCtx, json.RawMessage(tc.raw), "call-esc")
+		if !handled || err == nil || !strings.Contains(err.Error(), "tool_not_assigned: "+tc.required) {
+			t.Fatalf("%s: expected tool_not_assigned: %s, got handled=%v err=%v", tc.name, tc.required, handled, err)
+		}
+	}
+	if calls != 0 {
+		t.Fatalf("escaped operations bypassed permission gate and invoked host %d times", calls)
+	}
+
+	// Authorized call with escaped operation succeeds and normalizes operation token sent downstream.
+	allowedCtx := WithToolPermissions(baseCtx, []string{"software_api", "server"})
+	data, handled, _, err := softwareAPICall(allowedCtx, json.RawMessage(cases[0].raw), "call-ok")
+	if !handled || err != nil || !strings.Contains(string(data), `"ok":true`) {
+		t.Fatalf("authorized escaped invoke failed: handled=%v err=%v data=%s", handled, err, string(data))
+	}
+	if calls != 1 || string(lastPayload["operation"]) != `"invoke"` {
+		t.Fatalf("expected normalized downstream operation \"invoke\", got calls=%d op=%s", calls, string(lastPayload["operation"]))
+	}
+
+	// Verify eyraGrantNames normalizes nested package command tools even when action uses JSON escapes.
+	args := map[string]json.RawMessage{
+		"action":  json.RawMessage(`"\u0070ackage"`),
+		"command": json.RawMessage(`{"tools":["delegate_task"]}`),
+	}
+	eyraGrantNames(args)
+	var cmd map[string][]string
+	if err := json.Unmarshal(args["command"], &cmd); err != nil || len(cmd["tools"]) != 1 || cmd["tools"][0] != "core_link" {
+		t.Fatalf("escaped package action failed to normalize nested tool names: %s", string(args["command"]))
+	}
+}

@@ -104,6 +104,7 @@ func (m *AgentManager) conversationChatPage(raw json.RawMessage) (any, error) {
 			if e != nil {
 				return nil, e
 			}
+			reachedLimit := false
 			for i := len(chunk) - 1; i >= 0; i-- {
 				msg := chunk[i]
 				if msg.Kind == "system" {
@@ -112,6 +113,7 @@ func (m *AgentManager) conversationChatPage(raw json.RawMessage) (any, error) {
 				}
 				round := ix.rounds[msg.Seq-1]
 				if !rounds[round] && len(rounds) >= p.LimitRounds {
+					reachedLimit = true
 					break
 				}
 				start = msg.Seq - 1
@@ -121,7 +123,7 @@ func (m *AgentManager) conversationChatPage(raw json.RawMessage) (any, error) {
 					break
 				}
 			}
-			if len(rounds) >= p.LimitRounds || len(chunk) == 0 {
+			if reachedLimit || len(chunk) == 0 {
 				break
 			}
 		}

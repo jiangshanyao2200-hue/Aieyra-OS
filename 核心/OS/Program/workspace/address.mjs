@@ -51,7 +51,7 @@ export function ensureNumbers(s){
   }
   assign(cards,'placementId','serial',p=>s.artifacts[p.artifactId]?.serial);
   assign(folders,'containerId','containerSerial');
-  for(const j of s.jobs||[])if(!j.reference&&!s.placed?.[j.id]&&!s.reservedNumbers?.[j.id]&&
+  for(const j of s.jobs||[])if((!j.reference||j.independent)&&!s.placed?.[j.id]&&!s.reservedNumbers?.[j.id]&&
     ['queued','prepared','submitting','running','cancelling','unknown','persistence_failed','accounting_failed'].includes(j.state)){
     reserveNumber(s,j.id);changed=true;
   }

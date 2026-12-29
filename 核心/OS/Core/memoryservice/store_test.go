@@ -237,6 +237,50 @@ func TestMemoryStoreConcurrentWALReadDuringWrite(t *testing.T) {
 	_ = reader
 }
 
+func TestTranscriptPendingPreservesContiguousTailOnBudgetOverflow(t *testing.T) {
+	now := int64(1700000000000)
+	s := nativeMemory(t, filepath.Join(t.TempDir(), "pending-contiguous.sqlite"), &now, now)
+	rows := []any{
+		map[string]any{"key": "old-launch/eyra", "pos": 0, "at": now + 1, "role": "user", "content": "msg-0-tiny"},
+		map[string]any{"key": "old-launch/eyra", "pos": 1, "at": now + 2, "role": "assistant", "content": "msg-1-tiny"},
+		map[string]any{"key": "old-launch/eyra", "pos": 2, "at": now + 3, "role": "user", "content": strings.Repeat("大", 1900)},
+		map[string]any{"key": "old-launch/eyra", "pos": 3, "at": now + 4, "role": "assistant", "content": strings.Repeat("尾", 200)},
+	}
+	memoryCall(t, s, memoryRow{"action": "transcript_append", "rows": rows}, "project:p", "s1")
+
+	pending := memoryCall(t, s, memoryRow{
+		"action":         "transcript_pending",
+		"exclude_prefix": "current-launch/",
+		"limit_chars":    2000,
+	}, "project:p", "s2")
+	got, _ := pending["rows"].([]memoryRow)
+	if len(got) != 1 || memInt(got[0]["pos"]) != 3 {
+		t.Fatalf("expected strictly contiguous tail [pos=3] without skipping pos=2, got %d rows: %#v", len(got), got)
+	}
+	if memInt(pending["omitted"]) != 3 {
+		t.Fatalf("expected omitted=3 for remaining older rows, got %v", pending["omitted"])
+	}
+}
+
+func TestDreamWriteRedactsExpandedMemorySecrets(t *testing.T) {
+	now := int64(1700000000000)
+	s := nativeMemory(t, filepath.Join(t.TempDir(), "dream-secrets.sqlite"), &now, now)
+	raw := "keep-note sk-live1234567890abcdef ghp_1234567890abcdefghij1234 github_pat_1234567890abcdefghij1234 AIzaSyAbCdEfGhIjKlMnOpQrStUvWxYz123 AKIAIOSFODNN7EXAMPLE Bearer abcdefghijklmnopqrstuvwxyz123 Basic dXNlcjpwYXNzd29yZDEyMzQ1Ng== end"
+	memoryCall(t, s, memoryRow{"action": "dream_write", "content": raw}, "project:p", "os")
+	var stored string
+	if err := s.db.QueryRow("SELECT content FROM dreams ORDER BY id DESC LIMIT 1").Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	for _, leak := range []string{"sk-live", "ghp_", "github_pat_", "AIzaSy", "AKIAIOSFODNN7EXAMPLE", "Bearer ", "Basic "} {
+		if strings.Contains(stored, leak) {
+			t.Fatalf("secret %q leaked into dreams table: %q", leak, stored)
+		}
+	}
+	if !strings.Contains(stored, "keep-note") || !strings.Contains(stored, "end") {
+		t.Fatalf("benign dream text unexpectedly stripped: %q", stored)
+	}
+}
+
 func BenchmarkMemoryStoreStatus(b *testing.B) {
 	file := filepath.Join(b.TempDir(), "bench.sqlite")
 	now := int64(1700000000000)

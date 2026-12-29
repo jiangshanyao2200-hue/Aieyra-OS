@@ -24,11 +24,13 @@ function createThemeAssets({resolve,readPackage,current}){
    const item=await resolve(id);
    if(closed||epoch!==generation||!same(current(),id,digest)||item?.digest!==digest||item.manifest?.kind!=='theme'||!item.enabled)return new Response('',{status:410});
    if(cache?.digest!==digest||cache.id!==id){
-    const files=readPackage(item),definition=validateTheme(JSON.parse(files[item.manifest.entrypoints.theme]));
+    const files=readPackage(item),entryPath=item.manifest?.entrypoints?.theme;
+    if(!files||typeof files!=='object'||typeof entryPath!=='string'||!Object.hasOwn(files,entryPath))throw Error('Theme entry missing');
+    const definition=validateTheme(JSON.parse(files[entryPath]));
     const assets=new Map();let total=0;
     for(const [key,a]of Object.entries(definition.assets||{})){
-     const bytes=files[a.path];total+=bytes?.length||0;
-     if(!bytes?.length||bytes.length>8*1024*1024||total>24*1024*1024)throw Error('Theme asset missing or exceeds byte budget');
+     const bytes=typeof a?.path==='string'&&Object.hasOwn(files,a.path)?files[a.path]:null;
+     if(!(Buffer.isBuffer(bytes)||bytes instanceof Uint8Array)||!bytes.length||bytes.length>8*1024*1024||(total+=bytes.length)>24*1024*1024)throw Error('Theme asset missing or exceeds byte budget');
      assets.set(key,{mime:a.mime,bytes});
     }
     cache={id,digest,assets};

@@ -74,22 +74,31 @@ function createThemeImageDecoder({nativeImage,BrowserWindow,session}){
    partition.on('will-download',event=>event.preventDefault());
   }
   const win=new BrowserWindow({show:false,focusable:false,skipTaskbar:true,width:32,height:32,webPreferences:{session:partition,sandbox:true,contextIsolation:true,nodeIntegration:false,webSecurity:true,devTools:false,offscreen:true,backgroundThrottling:false,spellcheck:false}});
-  worker=win;win.aieyraThemeRaster=true;win.webContents.setWindowOpenHandler(()=>({action:'deny'}));win.webContents.on('will-navigate',event=>event.preventDefault());
+  worker=win;win.aieyraThemeRaster=true;win.webContents.setWindowOpenHandler(()=>({action:'deny'}));
+  const blockNav=event=>event.preventDefault();
+  win.webContents.on('will-navigate',blockNav);
+  win.webContents.on('will-redirect',blockNav);
+  win.webContents.on('will-frame-navigate',blockNav);
+  win.webContents.on('render-process-gone',()=>{if(worker===win)dispose();});
   win.on('closed',()=>{if(worker===win){worker=null;ready=null;}});
-  ready=win.loadURL('data:text/html,'+encodeURIComponent('<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data:; base-uri \'none\'; form-action \'none\'">')).then(()=>win);
+  const loading=win.loadURL('data:text/html,'+encodeURIComponent('<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data:; base-uri \'none\'; form-action \'none\'">')).then(()=>win,error=>{if(ready===loading){ready=null;dispose();}throw error;});
+  ready=loading;
   return ready;
  }
  async function raster(bytes,options){
   let timeout;
+  const work=(async()=>{const win=await surface();if(closed)throw Error('主题服务已关闭');const src='data:image/webp;base64,'+bytes.toString('base64');
+   const png=await win.webContents.executeJavaScript('('+render.toString()+')('+JSON.stringify({src,category:options.category,preview:options.preview===true})+')');
+   if(closed)throw Error('主题服务已关闭');
+   if(typeof png!=='string'||!png.startsWith('data:image/png;base64,')||png.length>16*1024*1024)throw Error('主题图片转换无效');
+   return encode(Buffer.from(png.slice(22),'base64'),options);
+  })();
+  // Avoid unhandledrejection if the timeout wins and dispose() tears down the window mid-call.
+  work.catch(()=>{});
   try{
    return await Promise.race([
-    (async()=>{const win=await surface();if(closed)throw Error('主题服务已关闭');const src='data:image/webp;base64,'+bytes.toString('base64');
-     const png=await win.webContents.executeJavaScript('('+render.toString()+')('+JSON.stringify({src,category:options.category,preview:options.preview===true})+')');
-     if(closed)throw Error('主题服务已关闭');
-     if(typeof png!=='string'||!png.startsWith('data:image/png;base64,')||png.length>16*1024*1024)throw Error('主题图片转换无效');
-     return encode(Buffer.from(png.slice(22),'base64'),options);
-    })(),
-    new Promise((_,reject)=>{timeout=setTimeout(()=>{dispose();reject(Error('主题图片处理超时，请重试'));},10000);})
+    work,
+    new Promise((_,reject)=>{timeout=setTimeout(()=>{dispose();reject(Error('主题图片处理超时，请重试'));},10000);timeout.unref?.();})
    ]);
   }catch(error){dispose();throw error;}
   finally{clearTimeout(timeout);}
@@ -106,6 +115,14 @@ function createThemeImageDecoder({nativeImage,BrowserWindow,session}){
   try{return await next;}
   finally{queued--;queuedBytes-=bytes.length;if(!closed&&!queued){idle=setTimeout(dispose,1000);idle.unref?.();}}
  };
- decode.close=()=>{closed=true;dispose();};return decode;
+ decode.close=()=>{
+  closed=true;dispose();
+  const oldPartition=partition;partition=null;
+  if(oldPartition){
+   try{oldPartition.webRequest?.onBeforeRequest?.(null);}catch{}
+   try{Promise.resolve(oldPartition.clearCache?.()).catch(()=>{});}catch{}
+   try{Promise.resolve(oldPartition.clearStorageData?.()).catch(()=>{});}catch{}
+  }
+ };return decode;
 }
 module.exports={createThemeImageDecoder,webpSize};

@@ -38,5 +38,61 @@
     "path": "CONFIG/ui/vendor/xterm-fit.LICENSE",
     "sha256": "e256f01188af527e4d06d21d06fbf785ae9c50d4b328bf03cbe0ba7f0aa4228f",
     "integrity": "sha512-jYcgT6xtVYhnhgxh3QgYDnnNMYTcf8ElbxxFzX0IZo+vabQqSPAjC3c1wJrKB5E19VwQei89QCiZZP86DCPF7g=="
+  },
+  {
+    "package": "@xterm/addon-unicode11",
+    "version": "0.9.0",
+    "source": "lib/addon-unicode11.mjs",
+    "path": "CONFIG/ui/vendor/xterm-unicode11.mjs",
+    "sha256": "37bb2d573c615661c875398be2a3497e02bd21d7202a5d1159f6ab70a8cfc2f2"
+  },
+  {
+    "package": "@xterm/addon-unicode11",
+    "version": "0.9.0",
+    "source": "LICENSE",
+    "path": "CONFIG/ui/vendor/xterm-unicode11.LICENSE",
+    "sha256": "e256f01188af527e4d06d21d06fbf785ae9c50d4b328bf03cbe0ba7f0aa4228f"
+  },
+  {
+    "package": "@xterm/addon-search",
+    "version": "0.16.0",
+    "source": "lib/addon-search.mjs",
+    "path": "CONFIG/ui/vendor/xterm-search.mjs",
+    "sha256": "3ea90162233f867b938cd29b8ad98f589643436bbb5445bd11b825dc99ff0c04"
+  },
+  {
+    "package": "@xterm/addon-search",
+    "version": "0.16.0",
+    "source": "LICENSE",
+    "path": "CONFIG/ui/vendor/xterm-search.LICENSE",
+    "sha256": "689ceb10716bd7a87a804c14951d7c2b818cbd60aab83d540902470ce3b13444"
+  },
+  {
+    "package": "@xterm/addon-web-links",
+    "version": "0.12.0",
+    "source": "lib/addon-web-links.mjs",
+    "path": "CONFIG/ui/vendor/xterm-web-links.mjs",
+    "sha256": "cce9cc1905c4d369dfa70ef0ed1eea12700754818a6c480d1fd94895dddd1a25"
+  },
+  {
+    "package": "@xterm/addon-web-links",
+    "version": "0.12.0",
+    "source": "LICENSE",
+    "path": "CONFIG/ui/vendor/xterm-web-links.LICENSE",
+    "sha256": "689ceb10716bd7a87a804c14951d7c2b818cbd60aab83d540902470ce3b13444"
+  },
+  {
+    "package": "@xterm/addon-webgl",
+    "version": "0.19.0",
+    "source": "lib/addon-webgl.mjs",
+    "path": "CONFIG/ui/vendor/xterm-webgl.mjs",
+    "sha256": "5ac2cbbb8a861ba99176eda0ee91f10c08de32d091e3488edf699ad111131ebb"
+  },
+  {
+    "package": "@xterm/addon-webgl",
+    "version": "0.19.0",
+    "source": "LICENSE",
+    "path": "CONFIG/ui/vendor/xterm-webgl.LICENSE",
+    "sha256": "21b975c39532001d431dc3b2c29fbff691d83f370833a66b54698bda290fde0e"
   }
 ]

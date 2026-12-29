@@ -22,10 +22,24 @@ export function matchingAuthors(profile,query){
  return needle?roles.filter(role=>(role==='user'?(profile.name||'你'):roleIdentity(profile,role).name).toLowerCase().includes(needle)):[];
 }
 
-export function highlight(node,text,query){
- node.replaceChildren();const lower=text.toLowerCase(),needle=query.toLowerCase();let at=0;
- if(needle)for(let i=lower.indexOf(needle);i>=0;i=lower.indexOf(needle,at)){if(i>at)node.append(text.slice(at,i));node.append(el('mark',text.slice(i,i+needle.length)));at=i+needle.length;}
- if(at<text.length)node.append(text.slice(at));
+export function highlight(node,text,query,{maxLength=400,maxMarks=32}={}){
+ node.replaceChildren();
+ const raw=String(text||''),needle=String(query||'').toLowerCase();
+ let source=raw;
+ if(maxLength>0&&source.length>maxLength){
+  const lowerRaw=source.toLowerCase();
+  const first=needle?lowerRaw.indexOf(needle):-1;
+  const start=first>Math.floor(maxLength/3)?Math.max(0,first-Math.floor(maxLength/3)):0;
+  const end=Math.min(source.length,start+maxLength);
+  source=(start>0?'…':'')+source.slice(start,end)+(end<raw.length?'…':'');
+ }
+ const lower=source.toLowerCase();let at=0,marks=0;
+ if(needle)for(let i=lower.indexOf(needle);i>=0&&marks<maxMarks;i=lower.indexOf(needle,at)){
+  if(i>at)node.append(source.slice(at,i));
+  node.append(el('mark',source.slice(i,i+needle.length)));
+  at=i+needle.length;marks++;
+ }
+ if(at<source.length)node.append(source.slice(at));
 }
 
 // AI-NODE: eyra.search | 历史搜索 | export function createHistorySearch | eyra.history

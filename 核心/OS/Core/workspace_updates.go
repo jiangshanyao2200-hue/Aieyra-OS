@@ -35,6 +35,9 @@ func (h *WorkspaceHost) freezeForUpdate(freeze bool) (any, error) {
 	// Snapshot chat/statistics before retaining manager locks: the shared
 	// context catalog reads role status through those same manager locks.
 	if freeze {
+		if len(h.programImageRuns) > 0 {
+			return map[string]any{"ok": true, "idle": false, "reason": "media_active"}, nil
+		}
 		for _, w := range locked {
 			if w.manualCompactID != "" || w.contextClean != nil && w.contextClean.State == "running" {
 				return map[string]any{"ok": true, "idle": false, "reason": "context_maintenance"}, nil
@@ -90,9 +93,20 @@ func (h *WorkspaceHost) freezeForUpdate(freeze bool) (any, error) {
 					return map[string]any{"ok": true, "idle": false, "reason": "agent_active"}, nil
 				}
 			}
+			wfActive := false
+			m.workflowRuns.Range(func(_, _ any) bool {
+				wfActive = true
+				return false
+			})
+			if wfActive {
+				return map[string]any{"ok": true, "idle": false, "reason": "workflow_active"}, nil
+			}
 		}
 	}
 	if freeze {
+		if len(h.programImageRuns) > 0 {
+			return map[string]any{"ok": true, "idle": false, "reason": "media_active"}, nil
+		}
 		for _, w := range locked {
 			if w.split != nil {
 				w.split.mu.Lock()

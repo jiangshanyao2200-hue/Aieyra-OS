@@ -20,13 +20,27 @@ const capabilities = require('./model-capabilities.cjs');
 const catalog = require('./model-catalog.cjs');
 const sessionModels = require('./session-model.cjs');
 
+const {replaceConfigFile} = require('../../../Core/platform/config-file.cjs');
 const version = cfg.version;
 const parameters = pool.parameters;
 
+const SENSITIVE_KEY_RE = /^(?:.*(?:api[_-]?key|secret|password|passphrase|private[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|bearer[_-]?token|session[_-]?cookie|x-api-key|x-goog-api-key).*|cookies?|token|authorization)$/i;
+function scrubUrlCreds(str) {
+  if (typeof str !== 'string' || !str.includes('://') || !str.includes('@')) return str;
+  return str.replace(/([a-z][a-z0-9+.-]*:\/\/)([^\s/@]+)@/gi, '$1***@');
+}
 function redact(value) {
+  if (typeof value === 'string') return scrubUrlCreds(value);
   if (Array.isArray(value)) return value.map(redact);
   if (!value || typeof value !== 'object') return value;
-  return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, k==='official_account'?{user:v?.user||null,selected_token_id:v?.selected_token_id||'',has_session:!!v?.session_cookies?.length}:/api_key/.test(k) ? (Array.isArray(v) ? v.map(spec.maskKey) : spec.maskKey(v)) : redact(v)]));
+  return Object.fromEntries(Object.entries(value).map(([k, v]) => [
+    k,
+    k === 'official_account'
+      ? { user: redact(v?.user || null), selected_token_id: v?.selected_token_id || '', has_session: !!v?.session_cookies?.length }
+      : SENSITIVE_KEY_RE.test(k)
+        ? (Array.isArray(v) ? v.map(x => typeof x === 'string' ? spec.maskKey(x) : redact(x)) : (typeof v === 'string' ? spec.maskKey(v) : (v && typeof v === 'object' ? redact(v) : v)))
+        : redact(v),
+  ]));
 }
 function profiles(s) {
   return pool.migrate(s).api_profiles.map(p=>({...p,...catalog.describe(p)}));
@@ -59,10 +73,16 @@ async function request(url, key, body, signal, session) {
   const response = await fetch(url, {method: body ? 'POST' : 'GET', redirect: 'error', signal,
     headers: {Authorization: `Bearer ${key}`, ...require('./api.cjs').providerSessionHeaders(url,session), ...(body ? {'Content-Type': 'application/json'} : {})},
     ...(body ? {body: JSON.stringify(body)} : {})});
-  if (!response.ok) { const e = Error(`HTTP ${response.status}`); e.status = response.status; throw e; }
+  if (!response.ok) { await response.body?.cancel?.().catch?.(() => {}); const e = Error(`HTTP ${response.status}`); e.status = response.status; throw e; }
+  if (!response.body || typeof response.body.getReader !== 'function') throw Error('接口没有返回有效 JSON');
   const reader = response.body.getReader(); let size = 0; const chunks = [];
-  for (;;) { const {done, value} = await reader.read(); if (done) break; size += value.length; if (size > 2 * 1024 * 1024) { await reader.cancel(); throw Error('响应超过 2 MiB'); } chunks.push(value); }
-  try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { throw Error('接口没有返回有效 JSON'); }
+  try {
+    for (;;) { const {done, value} = await reader.read(); if (done) break; const buf = Buffer.isBuffer(value) ? value : Buffer.from(value); size += buf.length; if (size > 2 * 1024 * 1024) { await reader.cancel().catch?.(() => {}); throw Error('响应超过 2 MiB'); } chunks.push(buf); }
+  } catch (err) {
+    await reader.cancel?.().catch?.(() => {});
+    throw err;
+  }
+  try { return JSON.parse(Buffer.concat(chunks, size).toString('utf8')); } catch { throw Error('接口没有返回有效 JSON'); }
 }
 async function probe(payload, session='') {
   const providerSession=session||'aieyra-probe-'+crypto.randomUUID();
@@ -70,7 +90,14 @@ async function probe(payload, session='') {
   const choice=payload.api_protocol||addressProtocol(payload.base_url);
   const connection={base_url:base,provider:require('./provider-settings.cjs').identity({base_url:base})};
   const preferred=require('./known-models.cjs').protocolFor(connection,payload.model,{},choice);
-  const key = String(payload.api_key || '').trim();
+  const parsedBase = new URL(base);
+  const baseHost = parsedBase.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (parsedBase.username || parsedBase.password || (parsedBase.protocol !== 'https:' && !(parsedBase.protocol === 'http:' && ['localhost', '127.0.0.1', '::1'].includes(baseHost)))) {
+    throw Error('仅允许 HTTPS 或本机回环 HTTP 接口地址');
+  }
+  const rawKey = payload.api_key === undefined || payload.api_key === null ? '' : String(payload.api_key);
+  if (/[\x00-\x1f\x7f]/.test(rawKey)) throw Error('需要有效接口密钥');
+  const key = rawKey.trim();
   if (!key || key.length > 4096) throw Error('需要有效接口密钥');
   if(['anthropic_messages','google_generate'].includes(preferred))return require('../host/onboarding.cjs').probeNative({...payload,api_protocol:preferred,base_url:base,api_key:key},providerSession);
   const discoverChat=!choice&&connection.provider==='custom'&&!catalog.provider(connection)&&preferred==='responses';
@@ -133,13 +160,56 @@ function createSystemSettings(file, onWrite = () => {}, providers=require('./pro
   const host = crypto.randomUUID(); const choiceFile = file + '.choices.json';
   function choiceStore(change) {
     return cfg.withWriteLock(choiceFile, undefined, () => {
-      const items = fs.existsSync(choiceFile) ? JSON.parse(fs.readFileSync(choiceFile, 'utf8')) : [];
+      const liveVersion = version(choiceFile);
+      let items = [];
+      let lst = null;
+      try { lst = fs.lstatSync(choiceFile, { bigint: true }); }
+      catch (e) { if (e?.code !== 'ENOENT') throw e; }
+      if (lst) {
+        if (lst.isSymbolicLink() || !lst.isFile() || lst.nlink > 1n || lst.size > 4n * 1024n * 1024n) {
+          throw Error('模型选择记录文件无效');
+        }
+        const fd = fs.openSync(choiceFile, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0));
+        try {
+          const fst = fs.fstatSync(fd, { bigint: true });
+          if (!fst.isFile() || fst.nlink > 1n || fst.dev !== lst.dev || fst.ino !== lst.ino || fst.size > 4n * 1024n * 1024n) {
+            throw Error('模型选择记录文件无效');
+          }
+          const maxChoiceBytes = 4 * 1024 * 1024;
+          const chunks = [];
+          const chunkBuf = Buffer.allocUnsafe(65536);
+          let total = 0;
+          for (;;) {
+            const n = fs.readSync(fd, chunkBuf, 0, Math.min(chunkBuf.length, maxChoiceBytes + 1 - total), null);
+            if (n <= 0) break;
+            total += n;
+            if (total > maxChoiceBytes) throw Error('模型选择记录文件无效');
+            chunks.push(Buffer.from(chunkBuf.subarray(0, n)));
+          }
+          const raw = Buffer.concat(chunks, total);
+          if (raw.length <= maxChoiceBytes) {
+            const parsed = JSON.parse(raw.toString('utf8'));
+            if (Array.isArray(parsed)) items = parsed.filter(item => item && typeof item === 'object' && !Array.isArray(item));
+          }
+        } catch (err) {
+          if (err?.message === '模型选择记录文件无效') throw err;
+          items = [];
+        } finally {
+          fs.closeSync(fd);
+        }
+      }
       for (const item of items) if (item.state === 'pending' && Date.now() - item.created >= 600000) item.state = 'expired';
       const kept = items.filter(item => Date.now() - item.created < 86400000);
       const result = change(kept);
       const tmp = choiceFile + '.' + crypto.randomUUID() + '.tmp';
-      try { fs.writeFileSync(tmp, JSON.stringify(kept), {mode:0o600}); fs.renameSync(tmp,choiceFile); }
-      finally { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); }
+      try {
+        const fd = fs.openSync(tmp, 'wx', 0o600);
+        try { fs.writeFileSync(fd, JSON.stringify(kept)); fs.fsyncSync(fd); }
+        finally { fs.closeSync(fd); }
+        replaceConfigFile(tmp, choiceFile, liveVersion);
+      } finally {
+        try { fs.unlinkSync(tmp); } catch (e) { if (e?.code !== 'ENOENT') throw e; }
+      }
       return result;
     });
   }
@@ -226,7 +296,7 @@ function createSystemSettings(file, onWrite = () => {}, providers=require('./pro
     if (action === 'appearance_update') return require('./appearance-settings.cjs').update(p.patch,p.expected_version);
     if (action === 'models') {const current=read(session);return {ok:true,models:current.models,active_profile:current.effective_profile,matrix_profile:s.matrix_profile,default_profile:current.default_profile,selection_scope:current.selection_scope,session_version:current.session_version,session_error:current.session_error};}
     if (action === 'pool' && p.op) return setup(p, session, s);
-    if (action === 'pool') {const setupView=require('./model-setup.cjs').view(s);return {ok:true,version:version(file),models:redact(profiles(s)).map(m=>({...m,source:setupView.models.find(x=>x.id===m.id)?.source,kind:pool.kindOf(m)})),matrix_profile:s.matrix_profile,subconscious_profile:s.subconscious_profile,active_profile:s.active_profile,roles:setupView.roles,connections:setupView.connections};}
+    if (action === 'pool') {const setupView=require('./model-setup.cjs').view(s,file);return {ok:true,version:version(file),models:redact(profiles(s)).map(m=>({...m,source:setupView.models.find(x=>x.id===m.id)?.source,kind:pool.kindOf(m)})),matrix_profile:s.matrix_profile,subconscious_profile:s.subconscious_profile,active_profile:s.active_profile,roles:setupView.roles,connections:setupView.connections};}
     if (action === 'model_update' || action === 'matrix_update') {
       const i=s.api_profiles.findIndex(x=>x.id===p.id);if(i<0)throw Error('模型池中没有此模型');
       s.api_profiles[i]=capabilities.edit(s.api_profiles[i],{...p.parameters,...Object.fromEntries(['context_window','compact_at_tokens'].filter(k=>Object.hasOwn(p,k)).map(k=>[k,p[k]]))});
@@ -238,7 +308,7 @@ function createSystemSettings(file, onWrite = () => {}, providers=require('./pro
     }
     if (action === 'probe') {
       const input = {...p};
-      if(p.connection_id){const c=s.provider_connections.find(c=>c.id===p.connection_id);if(!c)throw Error('连接不存在');input.base_url||=c.base_url;if(!input.api_key){if(baseURL(input.base_url)!==c.base_url)throw Error('新地址需要对应密钥');input.api_key=c.api_key;}}
+      if(p.connection_id){const c=s.provider_connections.find(c=>c.id===p.connection_id);if(!c)throw Error('连接不存在');input.base_url||=c.base_url;if(baseURL(input.base_url)!==c.base_url)throw Error('指定已有连接时不能修改接口地址，请新建连接');if(!input.api_key){input.api_key=c.api_key;}}
       if (p.profile_id) {
         const profile = profiles(s).find(x => x.id === p.profile_id); if (!profile) throw Error('模型配置不存在');
         input.base_url ||= profile.base_url; input.model ||= profile.model;
@@ -266,6 +336,7 @@ function createSystemSettings(file, onWrite = () => {}, providers=require('./pro
       profile.connection_id=proof.connection_id||pool.connectionID(profile);profile.provider=require('./provider-settings.cjs').identity(profile);profile.enabled=true;
       profile.parameter_specs=capabilities.specs(profile.provider,{id:profile.model,api_protocol:profile.api_protocol,output_limit:capabilities.bundled.providers[profile.provider]?.[profile.model]?.limit?.output||8192});
       const previousConnection=s.provider_connections.find(c=>c.id===profile.connection_id);
+      if(previousConnection&&(previousConnection.base_url!==profile.base_url||previousConnection.provider!==profile.provider))throw Error('已有连接的地址或服务商与探测结果不一致，请新建连接');
       const keyHistory=[...new Set([profile.api_key,...previousConnection?.api_key_history||[],previousConnection?.api_key].filter(Boolean))];
       if(keyHistory.length>8)throw Error('此连接已保存 8 把密钥，请先整理历史；未覆盖任何已有密钥');
       const connections=s.provider_connections.filter(c=>c.id!==profile.connection_id).concat({...previousConnection,id:profile.connection_id,provider:profile.provider,base_url:profile.base_url,api_key:profile.api_key,api_key_history:keyHistory,request_timeout_seconds:s.request_timeout_seconds});
@@ -276,7 +347,9 @@ function createSystemSettings(file, onWrite = () => {}, providers=require('./pro
       if (all.length > 64) throw Error('最多保存 64 个模型配置');
       if(p.context_source)profile.context_window_source=p.context_source;
       const next = {...s, api_profiles: all,provider_connections:connections,...(p.matrix===true?{matrix_profile:id}:{})};
-      return save(p.activate || s.active_profile === id ? activate(next, profile) : next, p.expected_version);
+      const saved = save(p.activate || s.active_profile === id ? activate(next, profile) : next, p.expected_version);
+      if (saved?.ok) verified.delete(p.probe_id);
+      return saved;
     }
     if (action === 'switch') {
       if(p.scope!==undefined&&!['session','global'].includes(p.scope))throw Error('scope 仅支持 session 或 global');
@@ -294,8 +367,9 @@ function createSystemSettings(file, onWrite = () => {}, providers=require('./pro
       return save({...s,matrix_profile:s.matrix_profile===p.id?'':s.matrix_profile, api_profiles: profiles(s).filter(x => x.id !== p.id)}, p.expected_version);
     }
     if (action === 'update') {
+      if (!p.patch || typeof p.patch !== 'object' || Array.isArray(p.patch)) throw Error('patch 必须为对象');
       const allowed = new Set(['language', 'request_timeout_seconds', 'show_reasoning', 'compact_percent', 'compact_keep_turns', 'context_working_tokens','memory_enabled','dreams_enabled','memory_surface_tokens']);
-      for (const k of Object.keys(p.patch || {})) if (!allowed.has(k)) throw Error('不可修改的设置字段：' + k);
+      for (const k of Object.keys(p.patch)) if (!allowed.has(k)) throw Error('不可修改的设置字段：' + k);
       if(p.patch?.request_timeout_seconds!==undefined){const c=s.provider_connections.find(c=>c.id===s.api_profiles.find(x=>x.id===s.active_profile)?.connection_id);if(c)c.request_timeout_seconds=p.patch.request_timeout_seconds;}
       return save(pool.synchronize(snapshotActive({...s, ...p.patch})), p.expected_version);
     }

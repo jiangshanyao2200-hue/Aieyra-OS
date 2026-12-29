@@ -53,6 +53,22 @@ test('install facts distinguish archive, registration, free space, resumed stage
   const bad=installSummary('',info);assert(!bad.available);assert.doesNotMatch(bad.note,/NaN|Infinity/);
  }
 });
+test('bundle notices identify the affected archive without exposing paths or native errors',async()=>{
+ const {installSummary}=await import('../../../Program/os/install-summary.mjs');
+ const raw='open C:/Users/test-only/Matrix/file: The system cannot find the path specified.';
+ for(const name of ['Debian 13','Docker']){
+  const prefix=name+' 离线包不可用。';
+  const missing=installSummary('',{message:prefix+'内置 Debian 资源不可用，请修复安装包：'+raw});
+  assert.equal(missing.note,name+' 离线包不可用，请修复安装包');
+  assert(!missing.available&&!missing.verified&&!missing.ready);
+  assert.equal(installSummary('',{message:prefix+'Debian 安装包校验失败，已保留原文件'}).note,name+' 校验失败，请修复安装包');
+ }
+ assert.match(installSummary('',{message:'Debian 13 离线包不可用。此离线环境仅支持 x64，Windows 终端仍可用'}).note,/x64.*Windows/);
+ for(const message of [raw,{},null])assert.equal(installSummary('',{message}).note,'离线包未通过校验，请重新检查');
+ const checked=installSummary('',{verified:true,size:156392961,message:raw,installation:{wsl:true}});
+ assert(checked.available&&checked.verified);assert.match(checked.note,/校验正常$/);
+ assert.match(installSummary('',{message:raw,installation:{wsl:false}}).note,/WSL 2/);
+});
 test('random terminal ids never determine recency or redirect a historical selection',async()=>{
  const {terminalHistory}=await import('../../../Program/os/terminal-roster.mjs');
  const history=terminalHistory();

@@ -42,6 +42,14 @@ class Store:
     workorders.migrate(d)
     task_policy.migrate(d)
     message_policy.migrate(d)
+    d.execute('''CREATE TABLE IF NOT EXISTS heartbeat_requests(
+     actor TEXT PRIMARY KEY,request_id TEXT NOT NULL,digest TEXT NOT NULL,response TEXT NOT NULL)''')
+    if d.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='events'").fetchone():
+     if d.execute("SELECT 1 FROM events WHERE action='heartbeat' LIMIT 1").fetchone():
+      d.execute("DELETE FROM events WHERE action='heartbeat'")
+    if d.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='requests'").fetchone():
+     if d.execute("SELECT 1 FROM requests WHERE json_valid(response) AND json_extract(response,'$.seen_at') IS NOT NULL AND json_extract(response,'$.id') IS NULL LIMIT 1").fetchone():
+      d.execute("DELETE FROM requests WHERE json_valid(response) AND json_extract(response,'$.seen_at') IS NOT NULL AND json_extract(response,'$.id') IS NULL")
     d.commit();self.schema_ready=True
   return d
  def init(self,owner_token):
@@ -129,7 +137,11 @@ class Store:
    current=d.execute('SELECT id,name,role,project FROM actors WHERE id=? AND revoked=0',(a['id'],)).fetchone()
    if not current:raise Fault('unauthorized',401)
    a=dict(current)
-   previous=d.execute('SELECT digest,response FROM requests WHERE actor=? AND request_id=?',(a['id'],rid)).fetchone()
+   if action=='heartbeat':
+    previous=(d.execute('SELECT digest,response FROM heartbeat_requests WHERE actor=? AND request_id=?',(a['id'],rid)).fetchone()
+              or d.execute('SELECT digest,response FROM requests WHERE actor=? AND request_id=?',(a['id'],rid)).fetchone())
+   else:
+    previous=d.execute('SELECT digest,response FROM requests WHERE actor=? AND request_id=?',(a['id'],rid)).fetchone()
    if previous:
     if not hmac.compare_digest(previous['digest'],digest):raise Fault('idempotency_conflict',409)
     # Registration replay never returns a persisted raw token.
@@ -259,11 +271,15 @@ class Store:
     oid=uuid.uuid4().hex;d.execute('INSERT INTO memories(id,project,kind,body,source,supersedes,actor,created) VALUES(?,?,?,?,?,?,?,?)',(oid,p,kind,body,source,prev,a['id'],now));out={'id':oid}
    else:raise Fault('not_found',404)
    d.execute('UPDATE actors SET last_seen=? WHERE id=?',(now,a['id']))
-   collaboration.record_event(d,a,action,b,out,now)
-   persisted={k:v for k,v in out.items() if k not in ('token','code')}
-   if action=='register':persisted['token_replay_unavailable']=True
-   if action=='device-invite':persisted['code_replay_unavailable']=True
-   d.execute('INSERT INTO requests VALUES(?,?,?,?)',(a['id'],rid,digest,json.dumps(persisted,ensure_ascii=False)))
+   if action=='heartbeat':
+    # Keep only the latest heartbeat replay slot per actor so keepalives never bloat events or requests.
+    d.execute('INSERT OR REPLACE INTO heartbeat_requests VALUES(?,?,?,?)',(a['id'],rid,digest,json.dumps(out,ensure_ascii=False)))
+   else:
+    collaboration.record_event(d,a,action,b,out,now)
+    persisted={k:v for k,v in out.items() if k not in ('token','code')}
+    if action=='register':persisted['token_replay_unavailable']=True
+    if action=='device-invite':persisted['code_replay_unavailable']=True
+    d.execute('INSERT INTO requests VALUES(?,?,?,?)',(a['id'],rid,digest,json.dumps(persisted,ensure_ascii=False)))
    d.commit();return out
   except sqlite3.IntegrityError:
    d.rollback();raise Fault('duplicate_or_invalid_reference',409)

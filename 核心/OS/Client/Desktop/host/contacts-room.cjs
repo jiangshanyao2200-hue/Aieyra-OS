@@ -62,7 +62,10 @@ function createContactsRoom(client){
   claimed.sending=true;
   try{
    const reply=await growthSurface(client,'contacts',{action:'discuss',seat:p.seat,content,request:claimed.request});
-   if(stamp!==epoch||current!==claimed)return changed();
+   if(stamp!==epoch||current!==claimed){
+    if(reply?.ok&&current===claimed)current={...empty(claimed.seat),suspended:current.suspended};
+    return changed();
+   }
    if(reply?.ok)current=empty(p.seat);
    return reply?.ok?{...reply,draft:snapshot()}:reply;
   }finally{claimed.sending=false;}

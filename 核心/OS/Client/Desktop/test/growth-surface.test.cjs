@@ -3,6 +3,17 @@ const test=require('node:test');
 const assert=require('node:assert/strict');
 const {growthAgenda,growthSurface}=require('../host/growth-surface.cjs');
 
+test('Link 共创只画真实交流，忽略同议题并合并反向重复，不改联系人共享目录',async()=>{
+ const edge={from:8,to:4,kind:'peer',at:71};
+ const snapshot={ok:true,seat:8,edges:[{...edge,kind:'issue',at:99},{...edge,kind:'issue',to:12},
+  {...edge,from:4,to:8,at:2},edge,{...edge,to:8},{...edge,at:0,to:1},null]};
+ const client={growth:()=>snapshot};
+ const request={action:'directory'};
+ assert.deepEqual((await growthSurface(client,'link',request)).edges,[edge]);
+ assert.equal(await growthSurface(client,'contacts',request),snapshot);
+ assert.equal(snapshot.edges.length,7);
+});
+
 function fixture(total){
  const count={agenda:0,directory:0,status:0};
  const client={seat:8,seq:5,async growth(p){
@@ -68,6 +79,8 @@ test('尾页可以为空，翻页时拒绝空游标、回退和重复，换号�
 test('头像、成员议程与其他界面的操作权限保持独立',async()=>{
  const {read,client,count}=fixture(0);
  assert.equal((await read({avatarSeat:9})).id,9);
+ const opaque='os-'+'a'.repeat(28);
+ assert.equal((await read({avatarSeat:opaque})).id,opaque);
  assert.equal(count.status,0);
  await read({member:2});assert.equal(count.directory,0);
  for(const action of ['directory','vote','claim'])assert.throws(()=>growthSurface(client,'hub',{action}),/无权/);
@@ -88,4 +101,38 @@ test('新版到达后议程只带出前次安装的最小身份，不携带原�
  state.lastResult={...prior,phase:'rolled_back'};state.release=null;
  assert.deepEqual(await read(),{previous:state.lastResult});
  state.lastResult={phase:'committed',version:'1.0.1'};assert.equal(await read(),null);
+});
+
+test('中枢只观察，已登录超管也不能从该入口读稿或写入',async()=>{
+ let calls=0;
+ const client={async growth(){calls++;return {ok:true,admin:true,seat:6};}};
+ for(const action of ['queue','inspect','review','merge','batch','source','submit','link_agenda','plan','record','grant'])
+  await assert.rejects(growthAgenda(client,null,{action:'growth',review:{action,seat:6}}),/只读/);
+ assert.equal(calls,0);
+ assert.equal((await growthSurface(client,'link',{action:'queue'})).admin,true);
+});
+
+test('代转工位显示归属只进中枢快照，完整读取校验对应的目录席位',async()=>{
+ const {client,count}=fixture(1),viewers=[];
+ const development={read:()=>[{title:'核对'}],readForMap(seat){viewers.push(seat);return [{title:'核对',displayMember:8}];}};
+ assert.deepEqual(growthSurface(client,'link',{action:'localDevelopment'},null,development).localDevelopment,[{title:'核对'}]);
+ const local=await growthAgenda(client,null,{localOnly:true},development);
+ const first=await growthAgenda(client,null,{peopleAfter:0},development);
+ assert.equal(local.localDevelopment[0].displayMember,8);
+ assert.deepEqual(first.localDevelopment,local.localDevelopment);
+ assert.deepEqual(viewers,[undefined,8]);
+ assert.deepEqual(count,{agenda:1,directory:1,status:0});
+});
+
+test('Link 与中枢读取本机快照不等待账号连接，联系人没有工位简报权限',async()=>{
+ let requests=0;
+ const client={growth(){requests++;throw Error('offline');}};
+ const development={read:()=>[{title:'核对',brief:'仅本机'}],localStatus:()=>({leaderConnected:true,worker:'12345678abcd',member:7,phase:'binding'})};
+ const p={action:'localDevelopment'};
+ const local=growthSurface(client,'link',p,null,development);
+ assert.equal(local.member,7);assert.equal(local.localDevelopment[0].brief,'仅本机');
+ assert.throws(()=>growthSurface(client,'contacts',p,null,development),/无权/);
+ assert.throws(()=>growthSurface(client,'hub',p,null,development),/无权/);
+ assert.deepEqual((await growthAgenda(client,null,{localOnly:true},development)).localDevelopment,local.localDevelopment);
+ assert.equal(requests,0);
 });

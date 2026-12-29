@@ -122,3 +122,35 @@ for(const [label,exitCode,signalCode,receipt] of [
    :['workspace:updatePrepare','workspace:notice','workspace:updateResume']);
  });
 }
+
+test('quiesce returns false cleanly without triggering onUpdateError when main window is destroyed',async t=>{
+ const events=[],calls=[];
+ let errors=0,frozen=false;
+ const box={exports:{}};
+ vm.runInNewContext(source,{module:box,process:{env:{}},require:name=>{
+  if(name==='node:fs')return {existsSync:()=>true};
+  if(name==='node:path'||name==='node:crypto')return require(name);
+  if(name==='node:child_process')return {spawn(){throw Error('unexpected spawn');}};
+  if(name==='../src/managed-update-bootstrap.cjs')return {promoteBootstrap:async()=>({phase:'complete'})};
+  throw Error('unexpected '+name);
+ },setTimeout:(fn,ms)=>{const x={fn,ms,unref(){}};return x;},clearTimeout(){},setInterval:()=>({unref(){}}),clearInterval(){}});
+ const deadWin={isDestroyed:()=>true,webContents:{isDestroyed:()=>true,send(){throw Error('Object has been destroyed');}}};
+ const app=box.exports.createCloudUpdates({
+  root:'fixture',window:()=>deadWin,canHandoff:()=>true,
+  onUpdateError:()=>{errors++;},
+  core:async(action,p)=>{
+   calls.push(p.action||action);
+   if(action==='workspace.updates')return {ok:true,phase:'waiting_idle',release:{id:'R1',sequence:1,sourceCommit:'abc'},candidateDigest:'d1'};
+   if(action==='workspace.update_freeze'){frozen=true;return {ok:true,idle:true,frozen:true,agent_admission_paused:true};}
+   if(action==='workspace.update_unfreeze'){frozen=false;return {ok:true,idle:true,frozen:false,agent_admission_paused:false};}
+   throw Error('unexpected '+action);
+  },
+  initial:{parent_pid:82},descriptor:()=>({session_id:'test'}),requestExit:async()=>({ok:true})
+ });
+ t.after(()=>app.close());app.start();app.ready({bootstrapEnabled:false});
+ app.kick();await turn();
+ assert.equal(errors,0,'destroyed window during quiesce must defer cleanly without update_error');
+ assert.equal(frozen,false,'core freeze must be cleanly unfrozen');
+ assert.equal(calls.filter(c=>c==='workspace.update_unfreeze').length,1);
+ assert.deepEqual(events,[]);
+});

@@ -47,9 +47,18 @@ def run_git(repository, *arguments, timeout=120):
         raise WorkspaceError("git_not_available")
     env = {key: value for key, value in os.environ.items() if key.upper() not in GIT_REDIRECT}
     env["GIT_TERMINAL_PROMPT"] = "0"
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
     try:
         return subprocess.run(
-            [executable, "-C", str(repository), *map(str, arguments)],
+            [
+                executable,
+                "-c", "core.fsmonitor=false",
+                "-c", "core.hooksPath=" + os.devnull,
+                "-c", "diff.external=",
+                "-c", "credential.helper=",
+                "-C", str(repository),
+                *map(str, arguments),
+            ],
             env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             encoding="utf-8", errors="replace", timeout=timeout,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
@@ -96,6 +105,8 @@ def workspace_key(office, project, task):
 
 # @chain-region task_worktree | calls: (path / '.git').is_file, COMMIT.fullmatch, Path, Path(git(path, 'rev-parse', '--show-toplevel')).resolve, Path(git(project_root, 'rev-parse', '--show-toplevel')).resolve, Path(spec['path']).is_absolute, WorkspaceError, arguments.extend …
 def task_worktree(project_root, station_root, office, task, operation, base, workspace_root, *, lock, atomic, read):
+    if operation not in ("status", "prepare"):
+        raise WorkspaceError("invalid_task_worktree_operation")
     repository = Path(git(project_root, "rev-parse", "--show-toplevel")).resolve()
     common = common_directory(repository)
     if station_root != repository and common_directory(station_root) != common:
@@ -103,7 +114,7 @@ def task_worktree(project_root, station_root, office, task, operation, base, wor
     key = workspace_key(office, task["project"], task["id"])
     branch = "aieyra/tasks/" + key
     records = common / "aieyra-task-workspaces"
-    if records.resolve().parent != common:
+    if records.is_symlink() or records.resolve().parent != common:
         raise WorkspaceError("invalid_task_worktree_records_directory")
     record = records / (key + ".json")
     if operation == "status" and not record.exists():

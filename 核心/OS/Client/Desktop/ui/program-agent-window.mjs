@@ -54,7 +54,6 @@ export async function setupProgramAgentWindow(api,state,notice,profile){
   }
   if(state.kind==='workspace'){
    bridge.workspaceCanvas=args=>api.program({method:'workspaceCanvas',args}).then(checked);
-   bridge.openIrisModels=()=>api.program({method:'openIrisModels'}).then(checked);
   }else{
    bridge.codeMap=args=>api.program({method:'codeMap',args}).then(checked);
    for(const type of ['code-activity','code-map-refresh','code-overlay-bounds']){
@@ -66,9 +65,9 @@ export async function setupProgramAgentWindow(api,state,notice,profile){
  const usageButton=document.getElementById('usage-anchor');
  let usageRows=[];
  const indicators=setupStatusIndicators(),status=setupSessionStatus(bridge,navigation,{notice,changed:value=>{
-  const usage=usageSummary(value.roles||[]);
+  const usage=value.usageSummary||usageSummary(value.roles||[]);
   usageRows=usageReadouts(usage,value.context).rows;
-  indicators.update({usage,context:value.context,unconfigured:value.configured===false,model:value.model_name||'',title:value.title,scope:value.id,active:(value.roles||[]).some(r=>['running','queued','cancelling'].includes(r.state))});
+  indicators.update({usage,context:value.context,unconfigured:value.configured===false,model:value.model_name||'',title:value.title,scope:value.usage_scope||value.id,active:(value.roles||[]).some(r=>['running','queued','cancelling'].includes(r.state))});
  }});
  usageButton.setAttribute('aria-expanded','false');
  let usageRequest='';

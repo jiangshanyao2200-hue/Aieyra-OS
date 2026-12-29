@@ -65,3 +65,15 @@ test('tiny pools keep moving and a stale selection refreshes at most once',async
  await assert.rejects(empty.pick(),/withdrawn/);assert.equal(empty.pages(),2);
 });
 
+test('official-library rejects symlinked/junctioned cache directory before mkdir creates subdirectories',async t=>{
+ const outer=fs.mkdtempSync(path.join(os.tmpdir(),'os-lib-outer-'));
+ const target=fs.mkdtempSync(path.join(os.tmpdir(),'os-lib-target-'));
+ t.after(()=>{fs.rmSync(outer,{recursive:true,force:true});fs.rmSync(target,{recursive:true,force:true});});
+ const linked=path.join(outer,'cache-link');
+ fs.symlinkSync(target,linked,process.platform==='win32'?'junction':'dir');
+ const rows=catalog(2);
+ const f=fixture(t,rows,{directory:path.join(linked,'nested')});
+ await assert.rejects(f.pick(),/不能经过链接/);
+ assert.deepEqual(fs.readdirSync(target),[],'must not mkdir public-* or nested directories inside symlink/junction target');
+});
+

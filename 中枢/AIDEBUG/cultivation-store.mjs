@@ -1,4 +1,4 @@
-// AI-NODE: hub.cultivation | 栽培体系 · 供给者、计量、复核与撤销 | 中枢/AIDEBUG/cultivation-store.mjs | center.module-evidence
+// AI-NODE: hub.cultivation | 栽培体系 · 供给者、计量、复核与撤销 | 中枢/AIDEBUG/cultivation-store.mjs | center.cultivation
 // AI-CHAIN: hub.cultivation -> desktop.records | 按需对齐本地请求计量，只保留汇总与不可逆标识 | center | center.module-evidence
 // AI-CHAIN: hub.map -> hub.cultivation | 在节点内复核供给及贡献 | center | center.module-evidence
 import {createHash,timingSafeEqual} from 'node:crypto';
@@ -33,28 +33,83 @@ const schema='PRAGMA user_version=1;'+
  'CREATE TABLE IF NOT EXISTS proposal(id TEXT PRIMARY KEY,sid TEXT,receipt TEXT UNIQUE,domain TEXT,node TEXT,kind TEXT,proof TEXT,state TEXT,at INTEGER,verified INTEGER,review TEXT,UNIQUE(sid,proof));'+
  'CREATE INDEX IF NOT EXISTS proposal_s ON proposal(sid,state);'+
  'CREATE UNIQUE INDEX IF NOT EXISTS unique_verification ON proposal(sid,domain,review) WHERE review IS NOT NULL;'+
+ 'CREATE UNIQUE INDEX IF NOT EXISTS unique_global_review ON proposal(review) WHERE review IS NOT NULL;'+
  'CREATE INDEX IF NOT EXISTS proof_lookup ON proposal(proof);'+
  'CREATE INDEX IF NOT EXISTS review_lookup ON proposal(review) WHERE review IS NOT NULL;'+
  'CREATE TABLE IF NOT EXISTS benchmark(sid TEXT,source TEXT,suite TEXT,place INTEGER,at INTEGER,PRIMARY KEY(sid,source));'+
  'CREATE TABLE IF NOT EXISTS trail(seq INTEGER PRIMARY KEY,stamp INTEGER,sid TEXT,subject TEXT,op TEXT,detail TEXT);';
-export function openCultivation(profile,{now=Date.now,network,readOnly=false,ledger=()=>require('../../核心/OS/Client/Desktop/host/request-records.cjs').allRows(profile)}={}){
+// An absent ledger is a first visit. An inaccessible or redirected ledger
+// must never be mistaken for one, including by read-only desktop windows.
+export function cultivationFile(profile){
+ const error='账本目录需要人工核查';
+ need(typeof profile==='string'&&path.isAbsolute(profile)&&!/[\x00-\x1f\x7f]/.test(profile)&&!/^[\\/]{2}/.test(profile)&&!/^[\\/]\?\?[\\/]/.test(profile),error);
+ const resolved=path.resolve(profile);
+ const {root}=path.parse(resolved);
+ let cur=root;
+ for(const seg of resolved.slice(root.length).split(/[\\/]+/).filter(Boolean)){
+  cur=path.join(cur,seg);
+  let st;
+  try{st=fs.lstatSync(cur,{bigint:true,throwIfNoEntry:false});}catch{throw Error(error);}
+  if(!st)break;
+  need(!st.isSymbolicLink()&&st.isDirectory(),error);
+ }
+ const storage=path.join(resolved,'Cultivation'),file=path.join(storage,'os.sqlite3');
+ for(const entry of [resolved,storage,file]){
+  let stat;
+  try{stat=fs.lstatSync(entry,{bigint:true,throwIfNoEntry:false});}catch{throw Error(error);}
+  if(!stat)break;
+  need(!stat.isSymbolicLink()&&(entry===file?(stat.isFile()&&stat.nlink<=1n):stat.isDirectory()),error);
+ }
+ for(const suffix of ['-wal','-shm','-journal']){
+  let stat;
+  try{stat=fs.lstatSync(file+suffix,{bigint:true,throwIfNoEntry:false});}catch{throw Error(error);}
+  if(!stat)continue;
+  need(!stat.isSymbolicLink()&&stat.isFile()&&stat.nlink<=1n,error);
+ }
+ if(fs.lstatSync(file,{bigint:true,throwIfNoEntry:false})){
+  let realFile;
+  try{realFile=fs.realpathSync.native(file);}catch{throw Error(error);}
+  const norm=p=>process.platform==='win32'?path.resolve(p).toLowerCase():path.resolve(p);
+  need(norm(realFile)===norm(file),error);
+ }
+ return file;
+}
+function bindStorageProfile(profile){
+ try{
+  const sp=require('../../核心/OS/Contracts/storage/profile.cjs');
+  if(!sp.rootBound(profile)){
+   const marker=sp.readMarker(profile);
+   if(marker?.state==='ready'&&marker?.config)sp.bind(path.join(profile,marker.config));
+  }
+ }catch{}
+}
+export function openCultivation(profile,{now=Date.now,network,readOnly=false,ledger=()=>{bindStorageProfile(profile);return require('../../核心/OS/Client/Desktop/host/request-records.cjs').allRows(profile);}}={}){
  const sqlite=process.getBuiltinModule('node:sqlite');
  need(sqlite,'当前运行时缺少本地账本组件');
- const storage=path.join(profile,'Cultivation');
- if(!readOnly)fs.mkdirSync(storage,{recursive:true});
- const file=path.join(storage,'os.sqlite3');
- need((!fs.existsSync(storage)||!fs.lstatSync(storage).isSymbolicLink())&&(!fs.existsSync(file)||fs.lstatSync(file).isFile()),'账本目录需要人工核查');
+ const mapped=Array.isArray(network?.nodes)&&network.nodes.length>0&&network.nodes.every(n=>typeof n?.id==='string'&&n.id.trim());
+ need(readOnly||mapped,'节点图暂不可用，账本未写入');
+ const entries=mapped?network.nodes:[];
+ const file=cultivationFile(profile);
+ if(!readOnly)fs.mkdirSync(path.dirname(file),{recursive:true});
  // A first visit with no suppliers must not create a database in the user's profile.
- const ephemeral=readOnly&&!fs.existsSync(file);
+ const ephemeral=readOnly&&!fs.lstatSync(file,{throwIfNoEntry:false});
  const db=new sqlite.DatabaseSync(ephemeral?':memory:':file,{readOnly:readOnly&&!ephemeral,enableDoubleQuotedStringLiterals:false});
- db.exec('PRAGMA busy_timeout=1800;');
- if(!readOnly)db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;');
  const sql=new Map(),stmt=s=>{if(!sql.has(s))sql.set(s,db.prepare(s));return sql.get(s);};
  const run=(s,...v)=>stmt(s).run(...v),get=(s,...v)=>stmt(s).get(...v),all=(s,...v)=>stmt(s).all(...v);
- if(get('PRAGMA user_version').user_version>1){db.close();throw Error('账本版本过新，请先更新客户端');}
- if(!readOnly||ephemeral)db.exec(schema);
- if(readOnly)db.exec('PRAGMA query_only=ON;');
- const nodes=new Set((network?.nodes||[]).map(v=>v.id));
+ try{
+  db.exec('PRAGMA busy_timeout=1800;');
+  // Changing journal mode writes the file header, even without a transaction.
+  need(get('PRAGMA user_version').user_version<=1,'账本版本过新，请先更新客户端');
+  if(!readOnly)db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;');
+  if(!readOnly||ephemeral)db.exec(schema);
+  if(readOnly)db.exec('PRAGMA query_only=ON;');
+ }catch(error){db.close();throw error;}
+ const nodes=new Set(entries.map(v=>v.id));
+ const nodeChecks=new Map();
+ for(const entry of entries){
+  if(Array.isArray(entry.checkIds))nodeChecks.set(entry.id,new Set(entry.checkIds.filter(c=>typeof c==='string'&&c)));
+  else if(Array.isArray(entry.checks))nodeChecks.set(entry.id,new Set(entry.checks.map(c=>typeof c==='string'?c:c?.id).filter(c=>typeof c==='string'&&c)));
+ }
  const nodeId=v=>{need(nodes.has(v),'目标节点不存在');return v;};
  const note=(sid,subject,op,detail='')=>run('INSERT INTO trail(stamp,sid,subject,op,detail) VALUES(?,?,?,?,?)',now(),sid,subject,op,detail);
  function supplier(sid){
@@ -67,7 +122,12 @@ export function openCultivation(profile,{now=Date.now,network,readOnly=false,led
  }
  function ability(s,domain){
   const cap=get('SELECT cap FROM allowance WHERE sid=? AND domain=?',s.id,domain)?.cap||0;
-  const cases=all("SELECT state,kind,verified AS at FROM proposal WHERE sid=? AND domain=? AND verified>=? AND state IN ('accepted','rejected','reverted') ORDER BY verified DESC LIMIT 200",s.id,domain,now()-90*86400000);
+  const since=now()-90*86400000;
+  const cases=all("SELECT state,kind,verified AS at FROM proposal WHERE sid=? AND domain=? AND verified>=? AND state IN ('accepted','rejected','reverted') ORDER BY verified DESC LIMIT 200",s.id,domain,since);
+  if(!cases.some(c=>c.state==='reverted')){
+   const reverted=get("SELECT state,kind,verified AS at FROM proposal WHERE sid=? AND domain=? AND verified>=? AND state='reverted' ORDER BY verified DESC LIMIT 1",s.id,domain,since);
+   if(reverted)cases.push(reverted);
+  }
   return rank(cases,cap,s.status==='active',now());
  }
  function register(r){
@@ -85,6 +145,7 @@ export function openCultivation(profile,{now=Date.now,network,readOnly=false,led
  // A repeated line at a different occurrence is billable. A file rotation,
  // rescanning a retained generation or re-opening the map is not.
  function refresh(){
+  bindStorageProfile(profile);
   const stamp=require('../../核心/OS/Client/Desktop/host/request-records.cjs').ledgerVersion(profile);
   if(get("SELECT stamp FROM cursor WHERE name='meter'")?.stamp===stamp)return null;
   const result=sync();
@@ -128,7 +189,7 @@ export function openCultivation(profile,{now=Date.now,network,readOnly=false,led
    "SUM(CASE WHEN p.state='accepted' THEN r.inp+r.outp ELSE 0 END) AS verified,"+
    "SUM(CASE WHEN r.cached IS NOT NULL THEN r.inp ELSE 0 END) AS cacheInput,"+
    "COALESCE(SUM(r.cached),0) AS cachedTokens,"+
-   "SUM(r.inp+r.outp) AS total FROM receipt r LEFT JOIN proposal p ON p.receipt=r.id "+clause+' GROUP BY '+groups,...args).map(v=>{
+   "SUM(r.inp+r.outp) AS total FROM receipt r LEFT JOIN proposal p ON p.receipt=r.id "+clause+' GROUP BY '+groups+' ORDER BY '+groups,...args).map(v=>{
     const accepted=v.accepted||0,rejected=v.rejected||0,reverted=v.reverted||0;
     const rate=(a,b)=>b?Math.round(1000*a/b)/10:null;
     return {...v,accepted,rejected,reverted,attribution:rate(v.attributed,v.receipts),acceptance:rate(accepted,accepted+rejected+reverted),
@@ -137,7 +198,19 @@ export function openCultivation(profile,{now=Date.now,network,readOnly=false,led
      verifiedShare:v.source!=='unknown'&&v.total>0?rate(v.verified||0,v.total):null};
    });
  }
- function details(sid,context){
+ // An authenticated supplier can rediscover a lost work-order ID. The list
+ // is not a handoff: it carries no permission, path, proof or next-step text.
+ function openWork(s,context){
+  if(!['active','pending'].includes(s.status)||(context?.project??'os')!=='os')return {};
+  const offset=Number.isSafeInteger(context?.openOffset)&&context.openOffset>=0?context.openOffset:0;
+  const where=" FROM checkpoint WHERE sid=? AND phase IN ('interrupted','blocked','doing','paused','ready')";
+  const items=all('SELECT task,node,phase,version,updated'+where+
+   " ORDER BY CASE phase WHEN 'interrupted' THEN 0 WHEN 'blocked' THEN 1 ELSE 2 END,updated DESC,task LIMIT 13 OFFSET ?",s.id,offset);
+  // Reservation must include records outside the visible batch.
+  const openNodes=all('SELECT DISTINCT node'+where,s.id).map(r=>r.node);
+  return {openNodes,openCheckpoints:{items:items.slice(0,12).map(r=>({...r})),more:items.length>12}};
+ }
+ function details(sid,context,privateList=false){
   const s=supplier(sid);
   const ranks=Object.fromEntries(Object.keys(domains).map(domain=>[domain,ability(s,domain)]));
   if(['paused','revoked'].includes(s.status))for(const rank of Object.values(ranks))rank.allowed=[];
@@ -147,11 +220,93 @@ export function openCultivation(profile,{now=Date.now,network,readOnly=false,led
   // A pending proposal can be outside the current page or the last 20 events.
   // Expose only this supplier's outstanding node IDs to the planner.
   const underReview=all("SELECT DISTINCT node FROM proposal WHERE sid=? AND state IN ('pending','held')",sid).map(r=>r.node);
-  const checkpoints=Array.isArray(context?.tasks)&&['active','pending'].includes(s.status)
+  const checkpoints=(context?.project??'os')==='os'&&Array.isArray(context?.tasks)&&['active','pending'].includes(s.status)
    ?context.tasks.filter(t=>String(t?.owner||'').trim()===sid&&String(t.project||'os')==='os')
     .map(t=>readCheckpoint(sid,String(t.task||t.id||''))).filter(Boolean):[];
-  return {...s,ranks,reports,records,yields,underReview,efficiency:efficiency(sid),benchmarks:catalog,checkpoints};
+  return {...s,ranks,reports,records,yields,underReview,efficiency:efficiency(sid),benchmarks:catalog,checkpoints,...(privateList?openWork(s,context):{})};
  }
+ // Project only. No supplier identity, task text, path, proof or request is
+ // needed to find a stalled review. Count each ledger independently: a task
+ // may have no receipt, and several tasks may share a delivery.
+ function growthFlow(){
+  const labels=new Map(entries.map(n=>[n.id,n.label||n.id]));
+  const fleet={total:0,active:0,pending:0,paused:0,revoked:0};
+  for(const {status,n} of all('SELECT status,COUNT(*) AS n FROM supply GROUP BY status')){
+   fleet.total+=n;
+   if(status!=='total'&&Object.hasOwn(fleet,status))fleet[status]=n;
+  }
+  // Some older ledgers predate checkpoints. Never migrate a read-only profile.
+  const hasTasks=!!get("SELECT 1 AS present FROM sqlite_master WHERE type='table' AND name='checkpoint'");
+  const tasks={total:0,completed:0,linked:0,blocked:0,interrupted:0,ready:0,doing:0,paused:0};
+  if(!hasTasks)for(const key of Object.keys(tasks))tasks[key]=null;
+  const queue={pending:0,awaitingActivation:0,unmappedPending:0,held:0,accepted:0,rejected:0,reverted:0};
+  const empty=()=>({receipts:0,input:null,output:null,cached:null,cacheKnown:0});
+  const sources={metered:empty(),estimated:empty(),claimed:empty(),unknown:empty()};
+  const touched=new Map();
+  let unassigned=0;
+  function row(node){
+   if(!labels.has(node))return null;
+   if(!touched.has(node))touched.set(node,{node,label:labels.get(node),receipts:0,metered:null,estimated:null,claimed:null,unknown:0,completed:hasTasks?0:null,linked:hasTasks?0:null,interrupted:hasTasks?0:null,blocked:hasTasks?0:null,pending:0,awaitingActivation:0,held:0,accepted:0,rejected:0,reverted:0});
+   return touched.get(node);
+  }
+  for(const r of all('SELECT node,source,'+totals+' FROM receipt GROUP BY node,source')){
+   const target=row(r.node);
+   if(target)target.receipts+=r.requests;
+   else if(mapped||r.node==='unassigned')unassigned+=r.requests;
+   const m=Object.hasOwn(sources,r.source)?sources[r.source]:sources.unknown;
+   m.receipts+=r.requests;
+   if(m===sources.unknown){
+    if(target)target.unknown+=r.requests;
+    continue;
+   }
+   if(target)target[r.source]=r.input+r.output;
+   m.input=(m.input??0)+r.input;m.output=(m.output??0)+r.output;
+   if(r.cacheKnown){m.cacheKnown+=r.cacheKnown;m.cached=(m.cached??0)+r.cached;}
+  }
+  if(hasTasks)for(const r of all("SELECT c.node,c.phase,COUNT(*) AS n,COUNT(p.id) AS linked FROM checkpoint c "+
+    "LEFT JOIN proposal p ON p.sid=c.sid AND p.node=c.node AND p.proof=c.proof GROUP BY c.node,c.phase")){
+   tasks.total+=r.n;
+   if(!['ready','doing','paused','interrupted','blocked','completed'].includes(r.phase))continue;
+   tasks[r.phase]+=r.n;
+   const target=row(r.node);
+   if(target&&(r.phase==='interrupted'||r.phase==='blocked'))target[r.phase]+=r.n;
+   if(r.phase==='completed'){
+    tasks.linked+=r.linked;
+    if(target){target.completed+=r.n;target.linked+=r.linked;}
+   }
+  }
+  for(const r of all("SELECT p.node,p.state,COUNT(*) AS n,SUM(CASE WHEN s.status='active' THEN 0 ELSE 1 END) AS inactive "+
+    "FROM proposal p LEFT JOIN supply s ON p.sid=s.id GROUP BY p.node,p.state")){
+   if(!['pending','held','accepted','rejected','reverted'].includes(r.state))continue;
+   queue[r.state]+=r.n;
+   if(r.state==='pending')queue.awaitingActivation+=r.inactive;
+   const target=row(r.node);
+   if(!target&&r.state==='pending')queue.unmappedPending+=r.n;
+   if(target){
+    target[r.state]+=r.n;
+    if(r.state==='pending')target.awaitingActivation+=r.inactive;
+   }
+  }
+  const list=[...touched.values()].sort((a,b)=>b.pending-a.pending||b.held-a.held||b.completed-a.completed||b.receipts-a.receipts||a.node.localeCompare(b.node));
+  // Next is an evidence request. It neither grants a capability nor claims a task.
+  const stalled=list.find(r=>r.interrupted)||list.find(r=>r.blocked);
+  const review=list.find(r=>r.pending>r.awaitingActivation);
+  const blocked=list.find(r=>r.awaitingActivation);
+  const unmatched=list.find(r=>r.completed>r.linked);
+  if(!mapped)queue.unmappedPending=null;
+  const next=!mapped?{kind:'mapping',reason:'节点图暂不可用，请恢复后核对归属'}:
+   review?{kind:'review',node:review.node,reason:'核对提交后的同版复验记录'}:
+   queue.unmappedPending?{kind:'mapping',reason:'先核对旧节点与当前入口的对应关系，保留原候选归属'}:
+   blocked?{kind:'supplier',node:blocked.node,reason:'供给者资格尚未确认，先核对身份和授权范围'}:
+   queue.held?{kind:'held',reason:'检查隔离原因与回退记录'}:
+   unassigned?{kind:'attribution',reason:'核对未归属记录的实际来源'}:
+   stalled?{kind:'resume',node:stalled.node,reason:'核对原工位的检查点和已交成果，确认能否续接'}:
+   unmatched?{kind:'proof',node:unmatched.node,reason:'按供给者、节点与成果摘要对照候选记录'}:
+   !hasTasks?{kind:'history',reason:'旧版账本没有任务明细'}:
+   {kind:'observe',reason:'等待新的交付证据'};
+  return {schema:'aieyra.growth.flow/1',fleet,sources,unassigned,tasks,queue,nodes:list,next};
+ }
+
  function dashboard(sid,node,cursor={}){
   const pageSize=20;
   const page=value=>Number.isSafeInteger(value)&&value>=0&&value<1e7?value:0;
@@ -182,7 +337,13 @@ export function openCultivation(profile,{now=Date.now,network,readOnly=false,led
  }
  function claim(s,r){
   need(!['paused','revoked'].includes(s.status),'已停止接收');
-  const rid=hash(s.id,'claimed',key(r.request,150));
+  // Common work/request prefixes end in the letters "sk-" (ask-, task-, risk-,
+  // desk-, disk-, mask-, flask-). Allow only these explicit whole-word prefixes
+  // while still rejecting arbitrary *sk- tokens (such as xsk- or ask-sk-).
+  // Always hash the original, unmodified request ID.
+  const request=r.request;
+  key(typeof request==='string'?request.replace(/(^|[.:_/@+-])(ask|task|risk|desk|disk|mask|flask)-(?=[\p{L}\p{N}])/giu,'$1$2_'):request,150);
+  const rid=hash(s.id,'claimed',request);
   const unknown=r.usage==='unknown',source=unknown?'unknown':'claimed';
   need(unknown?r.input==null&&r.output==null&&r.cached==null:
    r.usage==null&&units(r.input)&&units(r.output)&&(r.cached==null||units(r.cached)&&r.cached<=r.input),'用量格式无效');
@@ -256,10 +417,10 @@ export function openCultivation(profile,{now=Date.now,network,readOnly=false,led
   need((context.project??'os')==='os'&&(!context.tasks||Array.isArray(context.tasks))&&
    (!context.occupiedScopes||Array.isArray(context.occupiedScopes)),'请核对项目、工单与占用范围');
   const nodePaths={...context.nodePaths};
-  for(const {id,entry} of network.nodes){
+  for(const {id,entry} of entries){
    if(entry?.file)nodePaths[id]=[entry.file,...(Array.isArray(nodePaths[id])?nodePaths[id]:[])];
   }
-  const result=planParallelWork([...ids].map(sid=>details(sid,context)),quality,{...context,nodePaths});
+  const result=planParallelWork([...ids].map(sid=>details(sid,context,true)),quality,{...context,nodePaths});
   const serialized=JSON.stringify(result);
   need(!r.seats.some(s=>serialized.includes(s.secret)),'公开工单内容包含注册凭据');
   return result;
@@ -321,8 +482,13 @@ export function openCultivation(profile,{now=Date.now,network,readOnly=false,led
     const matched=evidence?.checks?.find(o=>o.id===r.check&&o.state==='pass');
     need(evidence?.node===item.node&&evidence.build&&matched&&!evidence.stale&&
      !evidence.checks.some(o=>o.state==='fail'||o.state==='blocked'),'当前构建没有该节点的通过证据');
-    need(matched.finished&&Date.parse(matched.finished)>item.at&&Date.parse(matched.finished)<=now()+1000,'需要在提交之后重新验证目标节点');
-    review=hash(evidence.build,matched.id,matched.finished);
+    if(nodeChecks.has(item.node)){
+     need(nodeChecks.get(item.node).has(matched.id),'该检查项未绑定到目标节点');
+    }
+    const finishedMs=typeof matched.finished==='string'?Date.parse(matched.finished):NaN;
+    need(Number.isFinite(finishedMs)&&finishedMs>item.at&&finishedMs<=now()+1000,'需要在提交之后重新验证目标节点');
+    const finishedIso=new Date(finishedMs).toISOString();
+    review=hash(evidence.build,matched.id,finishedIso);
     need(!get('SELECT id FROM proposal WHERE review=?',review),'同一份验证不能重复计分');
     description=key(matched.id)+'/'+key(evidence.build);
    }
@@ -339,6 +505,11 @@ export function openCultivation(profile,{now=Date.now,network,readOnly=false,led
  function dispatch(params,owner,evidence){
   const r=params||{},op=r.op||'snapshot';
   need(r.project==='os','仅接受当前 OS 项目');
+  if(owner&&op==='snapshot')need(r.view===undefined||r.view==='growth','未知的供养快照');
+  if(owner&&op==='snapshot'&&r.view==='growth'){
+   need(!r.refresh,'生长总览只读取本地账本');
+   return growthFlow();
+  }
   if(owner&&op==='snapshot')return {sync:r.refresh===true?refresh():null,...dashboard(r.sid,r.focus,r.pages)};
   if(owner&&op==='sync')return {sync:sync(),...dashboard(r.sid,r.focus,r.pages)};
   if(owner&&op==='meter_changed')return refresh();
@@ -348,10 +519,10 @@ export function openCultivation(profile,{now=Date.now,network,readOnly=false,led
   if(!owner)access(s.id,r.secret);
   if(op==='self'){
    const recent=all('SELECT id,state,kind,node,domain,at FROM proposal WHERE sid=? ORDER BY at DESC LIMIT 20',s.id);
-   return {...details(s.id,r.context),recent};
+   return {...details(s.id,r.context,!owner),recent};
   }
   if(op==='next'){
-   const identity=details(s.id,r.context);
+   const identity=details(s.id,r.context,!owner);
    const quality=r.quality&&typeof r.quality==='object'?r.quality:{buildId:'',queue:[],nodes:{}};
    const context=r.context&&typeof r.context==='object'?r.context:{};
    const selfActor=typeof context.self?.actor_id==='string'?context.self.actor_id.trim():'';
@@ -364,13 +535,22 @@ export function openCultivation(profile,{now=Date.now,network,readOnly=false,led
    return owner?{...dashboard(s.id,r.focus,r.pages),proposal}:proposal;
   }
   need(owner&&r.confirmed===true,'仅允许经授权的本机服务确认');
+  // Check inside BEGIN IMMEDIATE, after authorization and before any change.
+  if(Object.hasOwn(r,'reviewRevision')){
+   need(Number.isSafeInteger(r.reviewRevision)&&r.reviewRevision>=0&&
+    r.reviewRevision===get('SELECT COALESCE(MAX(seq),0) AS n FROM trail').n,'复核记录已变化，请刷新后重新确认');
+  }
   manage(s,r,evidence);return dashboard(s.id,r.focus,r.pages);
  }
  function transact(params,owner,evidence){
   if(readOnly)need(owner&&params?.op==='snapshot'&&!params.refresh,'观察窗口只可读取协作快照');
   db.exec(readOnly?'BEGIN':'BEGIN IMMEDIATE');
-  try{const value=dispatch(params,owner,evidence);db.exec('COMMIT');return value;}
-  catch(err){db.exec('ROLLBACK');throw err;}
+  try{
+   const value=dispatch(params,owner,evidence);
+   if(!mapped)value.networkAvailable=false;
+   db.exec('COMMIT');return value;
+  }
+  catch(err){try{db.exec('ROLLBACK');}catch{}throw err;}
  }
  return {agent:(r,quality)=>transact(r,false,quality),owner:(r,evidence)=>transact(r,true,evidence),close:()=>db.close()};
 }

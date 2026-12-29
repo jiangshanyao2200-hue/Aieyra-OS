@@ -35,7 +35,7 @@ export function createSpatialDomain({nodes, mount, release, state, revealRight=f
     }));
     Promise.allSettled(motions.map(m=>m.finished)).then(()=>{if(ticket===stamp)finish();});
   }
-  return {set,finish,get open(){return expanded;},get phase(){return phase;},destroy(){ticket++;cancel();release();}};
+  return {set,finish,get open(){return expanded;},get phase(){return phase;},destroy(){ticket++;cancel();expanded=false;release();mark('collapsed');}};
 }
 
 // Avoidance changes the projection only. Persistent coordinates and history
@@ -179,7 +179,8 @@ export function attachPanelResize(node,{scale=()=>1,apply,limits=()=>({}),label=
   grip.onpointerdown=e=>{
     e.stopPropagation();if(g||e.button!==0||e.isPrimary===false)return;
     e.preventDefault();try{grip.setPointerCapture?.(e.pointerId);}catch{}
-    g={id:e.pointerId,x:e.clientX,y:e.clientY,k:scale()||1,start:read(),events:new win.AbortController()};
+    const rawScale=Number(scale());
+    g={id:e.pointerId,x:e.clientX,y:e.clientY,k:Number.isFinite(rawScale)&&rawScale>0?rawScale:1,start:read(),events:new win.AbortController()};
     node.dataset.resizing='';
     const signal=g.events.signal,cancel=()=>finish(false);
     win.addEventListener('blur',cancel,{signal});

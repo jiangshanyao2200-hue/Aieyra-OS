@@ -1,5 +1,6 @@
 // AI-CHAIN: workspace.canvas -> core.rpc | Drafts follow the expert and target. A request owns an immutable model and reference.
-import {applyChatLayout,normalizeChatLayout} from '../../Client/Desktop/ui/chat-layout.mjs';
+import {modelMenuLabel} from '../../Client/Desktop/ui/model-ui.mjs';
+import {applySidebarChatLayout} from '../../Client/Desktop/ui/chat-layout.mjs';
 import {composerLayout} from '../../Client/Desktop/ui/composer-surface.mjs';
 import {createEmptyChatIdentity} from '../../../../中枢/UI/role-identity.mjs';
 import {artistAlias,artistName} from './artist-identity.mjs';
@@ -9,16 +10,46 @@ import {acceptResult,domainId,artworkMentions,getGroup,gridAt,getVersion,resolve
 import {mentionToken,cardAddress,codeOf,referenceCode,jobNumber} from './address.mjs';
 import {canvasModelGroups,canvasModelInfo,duplicateOrder,imageCapability,retrySource,usageNote} from './studio-status.mjs';
 import {irisScene,bundle,refsOf,refKey,checkRefs,referenceImage,feedbackText,modes} from './image-workflow.mjs';
-import {templates,editTemplate} from './image-library.mjs';
-import {createIrisTurns,irisTimeline,irisModelName} from './iris-turn.mjs';
+import {svg} from '../../Client/Desktop/ui/model-ui.mjs';
+import {createIrisTurns,irisTimeline} from './iris-turn.mjs';
 import {mountReceiptLog} from './receipt-log.mjs';
-import {createAgentConversation} from '../../../../中枢/UI/agent-conversation.mjs';
+import {modelChoice,openModelPicker,openIrisModelPicker} from './model-picker.mjs';
+import {createAgentSidebar} from '../../../../中枢/UI/agent-sidebar.mjs';
+
+// The tool may inspect or draw from more images than the user attached.
+// Old single turns marked implicit sources, while old batch orders did not.
+export function userMessageReference(turn){
+  if(!turn||turn.notice)return null;
+  if(Object.hasOwn(turn,'userReference'))return turn.userReference||null;
+  if(turn.automatic||turn.character||turn.batch)return null;
+  return turn.reference||null;
+}
+
+// A pasted card number on its own is the canvas's copy-number shortcut.
+// An ordinary sentence ending in a number must stay intact when sent.
+export function composerMention(input){
+  const token=mentionToken(input);
+  return token&&(token.explicit||input.value.trim()===token.query)?token:null;
+}
+
+// Assigning textarea.value does not fire input. Clear only the acknowledged
+// draft and remeasure immediately, even when the textarea keeps focus.
+export function settleDraft(drafts,slot,value,current,input,layout){
+  if(drafts[slot]!==value)return false;
+  delete drafts[slot];
+  if(input&&current===slot&&input.value===value){
+    input.value='';
+    input.scrollTop=0;
+    layout?.();
+  }
+  return true;
+}
 
 export function createStudio(ctx){
   const {mark,request,run,redraw,flush,tell,receive}=ctx;
   let dock,text,send,log,link,hint,lookup,modelsButton,agentButton,modelLabel,composing=false,loading=false,options=[],fault='',epoch=0;
   let reading,blocked=false,model,access,pending,matched=[],picked=0,tokenAt=0;
-  let heading,profile,inbox,inboxId,welcome,composerResize,layoutInput,stopBatch,veil,fold;
+  let heading,profile,inbox,inboxId,welcome,composerResize,layoutInput,layoutMessages,stopBatch,sidebar;
   const chatIdentity=()=>({...ctx.irisContact?.identity,name:displayName(),role:'conversation'});
   const userProfile=()=>{
     const profile=ctx.irisContact?.profile||{};
@@ -58,6 +89,7 @@ export function createStudio(ctx){
     sync();s.reference=ref;
     text.value=s.drafts[key(s)]||'';
     if(sentence.trim()&&!text.value){text.value=sentence;sync();}
+    else layoutInput?.();
     lookup.hidden=true;mark();redraw();
     if(shouldFocus)focus();
   }
@@ -83,56 +115,60 @@ export function createStudio(ctx){
     });
   }
   // The drawing conversation owns a project-local chat choice. Never rebind Mira.
-  const iris=createIrisTurns(ctx);
-  let chats=[],templatesButton,smartAvailable=false;
+  const iris=createIrisTurns(ctx,binding=>{
+    const next=options.find(m=>m.ready&&m.profile_id===binding.profile_id&&m.model_id===binding.model_id&&m.config_revision===binding.config_revision);
+    if(!next)throw Error('模型列表已更新，未切换');
+    select(next);
+  });
+  let chats=[],inherited='',agentLabel,mentionButton,smartAvailable=false;
   function agentMenu(){
-    const s=ctx.scene;
-    const rows=[el('small','ws-request',displayName()+' · 对话模型')];
-    for(const m of [{id:'',name:'跟随联系人模型'},...chats]){
-      const selected=m.id===(s.irisModel||'');
-      const choice=button('',()=>{
-        ctx.dismiss(true);
-        if(ctx.scene!==s||iris.busy||pending)return;
-        s.irisModel=m.id;
+    const s=ctx.scene,menuEpoch=epoch;
+    return openIrisModelPicker(ctx,sidebar,agentButton,{
+      title:displayName()+' · 对话模型',chats,inherited,
+      canApply:()=>ctx.scene===s&&!iris.busy&&!pending&&epoch===menuEpoch,
+      onApply:(id,params)=>{
+        s.irisModel=id;
+        if(params)s.irisParams=params;else delete s.irisParams;
         mark();controls();focus();
-      },'ws-model-option ws-agent-option');
-      choice.setAttribute('role','menuitemradio');choice.setAttribute('aria-checked',String(selected));
-      choice.append(el('span','ws-model-check',selected?'✓':''),el('span','ws-model-name',m.name||m.model||m.id));
-      rows.push(choice);
-    }
-    ctx.popup(agentButton,rows,'ws-model-list ws-agent-list');
+      }
+    });
   }
   function modelMenu(){
-    const rows=[],s=ctx.scene;
+    const rows=[],s=ctx.scene,menuEpoch=epoch;
     if(fault)rows.push(el('small','ws-request',fault));
     for(const group of canvasModelGroups(options)){
       const header=el('div','ws-model-group');
       header.append(el('span','',group.title),el('small','',String(group.models.length)));
       rows.push(header);
       for(const m of group.models){
-        const info=imageCapability(m,ctx.scene);
-        const choice=button('',()=>{ctx.dismiss(true);if(s===ctx.scene&&!iris.busy&&!pending)select(m);},'ws-model-option');
+        const capability=imageCapability(m,ctx.scene);
+        const info=capability.kind==='unverified'&&!m.image_model&&!m.managed&&!m.default?
+          {...capability,label:'能力未确认',detail:'该连接未声明生图能力。仅在服务商明确支持时选择。'}:capability;
         const line=canvasModelInfo(m);
-        choice.dataset.capability=info.kind;
-        choice.setAttribute('role','menuitemradio');choice.setAttribute('aria-checked',String(model===m));
-        choice.dataset.tip=[m.source,m.name!==m.model_id&&m.name,m.model_id,line,info.detail].filter(Boolean).join('\n');
-        const name=el('span','ws-model-name',m.name||m.model_id);
         const secondary=[m.name&&m.name!==m.model_id&&m.model_id,line].filter(Boolean).join(' · ');
-        if(secondary)name.append(el('small','',secondary));
-        choice.append(el('span','ws-model-check',model===m?'✓':''),name,el('small','ws-model-state',info.label));
+        const choice=modelChoice(m.name||m.model_id,secondary,model===m,()=>{
+          ctx.dismiss(true);
+          if(s===ctx.scene&&!iris.busy&&!pending&&epoch===menuEpoch&&m.ready){select(m);focus();}
+        });
+        choice.dataset.capability=info.kind;choice.dataset.profileId=m.profile_id;
+        choice.disabled=!m.ready;
+        choice.dataset.search=group.title+' '+m.model_id;
+        choice.dataset.tip=[m.source,m.name!==m.model_id&&m.name,m.model_id,line,info.detail].filter(Boolean).join('\n');
+        choice.append(el('small','ws-model-state surface-model-meta',info.label));
         rows.push(choice);
       }
     }
-    ctx.popup(modelsButton,[
-      ['刷新模型列表',()=>load(true)],...rows,
+    openModelPicker(ctx,sidebar,modelsButton,{title:displayName()+' · 生图模型',rows,actions:[
+      ['刷新模型列表',()=>load(true)],
       ...(access?[[access.enabled?'暂停本项目绘图':'允许本项目绘图',async()=>{
         const s=ctx.scene;
         await request('setImageAccess',{enabled:!access.enabled,revision:access.revision});
         if(s===ctx.scene&&dock)await load();
-      }]]:[])],'ws-model-list');
+      }]]:[])]});
   }
   async function load(refresh=false){
     const stamp=++epoch,s=ctx.scene;
+    if(ctx.viewport.querySelector('.ws-model-list'))ctx.dismiss(true);
     loading=true;fault='';render();
     try{
       const result=await request('models',refresh===true?{refresh:true}:{});
@@ -140,18 +176,19 @@ export function createStudio(ctx){
       // An updated renderer may be talking to the previous Go process.
       // A project with no configured chat models still has the Iris protocol.
       smartAvailable=Array.isArray(result.iris_models);
+      inherited=result.iris_default||'';
       access=result.access;options=result.models||[];chats=smartAvailable?result.iris_models:[];
       profile=result.expert;heading?.update(profile,result.expert_note);
       model=options.find(m=>m.profile_id===s.model?.profile_id&&m.model_id===s.model?.model_id);
       if(!model&&!s.model){
         const suggested=canvasModelGroups(options).flatMap(g=>g.models);
-        model=options.find(m=>m.default&&m.ready)||suggested.find(m=>m.image_model&&m.ready&&!/(?:-upscale|-超分)$/i.test(m.model_id))||options.find(m=>m.ready);
+        model=options.find(m=>m.default&&m.ready)||suggested.find(m=>m.image_model&&m.ready&&!/(?:-upscale|-超分)$/i.test(m.model_id));
       }
       // Persist the first real binding too. A replaced credential/config is a new choice.
       if(model?.ready&&!s.model?.config_revision){
         s.model={profile_id:model.profile_id,model_id:model.model_id,config_revision:model.config_revision};
         mark();
-      }else if(model&&s.model.config_revision!==model.config_revision)model=null;
+      }else if(model&&s.model?.config_revision!==model.config_revision)model=null;
       fault=!model&&s.model?'原连接或报价已更改，请重新选模型':result.catalog_incomplete?'部分账号模型暂未同步，可刷新重试':model?'':result.reason||'';
     }catch(e){if(stamp===epoch){smartAvailable=false;model=null;options=[];chats=[];fault=e.message;}}
     finally{if(stamp===epoch){loading=false;redraw();}}
@@ -162,9 +199,9 @@ export function createStudio(ctx){
   function controls(){
     if(!dock)return;
     const s=ctx.scene,r=s.reference;
-    const caption=loading?'读取模型…':(model?.name||model?.model_id||'选择生图模型')+'  ⌄';
+    const caption=loading?'读取中':model?.ready?modelMenuLabel(model.name||model.model_id):s.model?'重新选择':'选择模型';
     if(modelLabel.textContent!==caption)modelLabel.textContent=caption;
-    modelsButton.setAttribute('aria-label','生图模型 · '+caption.replace('⌄','').trim());
+    modelsButton.setAttribute('aria-label','生图模型 · '+caption);
     if(s.reference)link.title='引用此版本。支持看图的对话模型可读取预览';
     const tip=model?[model.source,model.model_id,canvasModelInfo(model),imageCapability(model,s).detail].filter(Boolean).join('\n'):fault||'查看模型';
     if(modelsButton.dataset.tip!=='生图模型 · '+tip)modelsButton.dataset.tip='生图模型 · '+tip;
@@ -177,11 +214,14 @@ export function createStudio(ctx){
     }
     agentButton.disabled=loading||waiting||!smartAvailable;
     modelsButton.disabled=loading||waiting;
-    agentButton.dataset.tip=displayName()+' · '+irisModelName(s,chats);
+    const current=chats.find(m=>m.id===(s.irisModel||inherited));
+    const chatName=loading?'读取中':current?modelMenuLabel(current.name||current.model||current.id):s.irisModel||inherited?'重新选择':'角色默认';
+    if(agentLabel.textContent!==chatName)agentLabel.textContent=chatName;
+    agentButton.dataset.tip=displayName()+' · 对话模型 · '+(s.irisModel?'':'跟随角色 · ')+chatName;
     agentButton.setAttribute('aria-label',agentButton.dataset.tip);
-    templatesButton.disabled=waiting||composing;
+    mentionButton.disabled=waiting||composing;
     text.setAttribute('aria-label','发消息给 Iris');
-    text.placeholder='告诉 Iris 你的想法，或 @ 指定图片';
+    text.placeholder='告诉 '+displayName()+' 你的想法';
     let warning='';
     if(!loading){
       if(refsOf(r).some(ref=>!referenceImage(s,ref)))warning='参考图已不在画布，请恢复或重新选择。';
@@ -189,7 +229,7 @@ export function createStudio(ctx){
       else if(activeDuplicate(s))warning='原任务尚未确认结束，请先查询原任务。';
       else if(!smartAvailable)warning=access?'重启 Aieyra OS 后可与 Iris 聊天。草稿会保留。':'暂时读不到模型，请重试。';
       else if(!chats.length)warning='请先在设置中连接对话模型。';
-      else if(s.irisModel&&!chats.some(m=>m.id===s.irisModel))warning='请给 Iris 重新选择对话模型';
+      else if((s.irisModel||inherited)&&!current)warning='请给 Iris 重新选择对话模型';
     }
     blocked=!!warning;
     if(!blocked&&!loading&&access?.enabled===false)warning='本项目已暂停绘图，仍可与 Iris 对话。';
@@ -208,7 +248,7 @@ export function createStudio(ctx){
   function choose(index){
     const row=matched[index];
     if(!row||!text||lookup.hidden)return;
-    const current=mentionToken(text);
+    const current=composerMention(text);
     if(!current||current.start!==tokenAt||current.end!==tokenEnd||current.query!==searchTerm){
       lookup.hidden=true;focus();return;
     }
@@ -234,7 +274,7 @@ export function createStudio(ctx){
   }
   function search(){
     if(!text||composing)return;
-    const token=mentionToken(text);
+    const token=composerMention(text);
     if(!token){lookup.hidden=true;matched=[];return;}
     tokenAt=token.start;tokenEnd=token.end;searchTerm=token.query;
     const space=irisScene(ctx.scene),folder=getGroup(space,scope);
@@ -266,11 +306,7 @@ export function createStudio(ctx){
     iris.notify(job);
     if(!pending||pending.id!==job.id)return;
     const s=ctx.scene,d=pending;
-    if(!d.retry&&d.scene===s&&s.drafts[d.key]===d.value&&job.state!=='failed'){
-      delete s.drafts[d.key];
-      if(key(s)===d.key&&text)text.value='';
-      mark();
-    }
+    if(!d.retry&&d.scene===s&&job.state!=='failed'&&settleDraft(s.drafts,d.key,d.value,key(s),text,layoutInput))mark();
     pending=null;
   }
   async function submit(reissueOf){
@@ -289,9 +325,9 @@ export function createStudio(ctx){
       if(!value.trim()||s.reference&&!resolveReference(s,s.reference))return;
       sync();
       return iris.send(value,()=>{
-        if(s!==ctx.scene||s.drafts[slot]!==value)return;
-        delete s.drafts[slot];mark();
-        if(text&&key(s)===slot&&text.value===value){text.value='';lookup.hidden=true;controls();}
+        if(s!==ctx.scene||!settleDraft(s.drafts,slot,value,key(s),text,layoutInput))return;
+        mark();
+        if(text&&key(s)===slot&&!text.value){lookup.hidden=true;controls();}
       });
     }
     if(access?.enabled===false||!model?.ready)throw Error('请先启用绘图并选择可用的图像模型');
@@ -355,11 +391,18 @@ export function createStudio(ctx){
     tell(ref?'已恢复原文和参考图，未发送':'已恢复原文，未附图，未发送');
   }
   function receipt(j,location,p){
-    const s=ctx.scene,id=j.id,refs=el('div','chat-canvas-links'),response=el('div','ws-job-actions');
+    const s=ctx.scene,id=j.id,response=el('div','ws-job-actions');
     const dialogue=j.dialogue?j:s.irisTurns?.find(t=>t.orderId===id);
+    const attached=userMessageReference(dialogue);
+    const refs=attached?el('div','chat-canvas-links'):null;
     const visible=dialogue?.prompt??j.prompt??'绘图记录';
-    const record={prompt:visible,batch:dialogue?.batch?.id,answer:'',refs,actions:response};
-    for(const r of refsOf(j.reference))refs.append(button(label(r),()=>ctx.locate(r,{reveal:true}),'quiet ws-old-ref'));
+    const record={prompt:visible,turnId:dialogue?.id,batch:dialogue?.batch?.id,answer:dialogue?.brief||'',refs,actions:response};
+    for(const r of refsOf(attached)){
+      const code=referenceCode(s,r);
+      const caption=['@'+(code||r.name||'图片'),r.versionId].filter(Boolean).join(' · ');
+      const jump=button(caption,()=>ctx.locate(r,{reveal:true}),'quiet ws-old-ref');
+      jump.title=label(r);jump.setAttribute('aria-label',jump.title);refs.append(jump);
+    }
     if(j.recordUnavailable){
       record.answer='这条记录暂时不可用';
       response.append(el('small','ws-request',id),button('重新读取',run(()=>control(j,'status'))));
@@ -368,9 +411,13 @@ export function createStudio(ctx){
     if(j.dialogue){
       const legacy=j.state==='failed'&&j.reply?.includes('画布批次需要稳定的 canvas- 请求编号');
       record.answer=legacy?(smartAvailable?'上次消息未送达。恢复到输入框后可以重新发送。':'上次消息未送达，请先重启 Aieyra OS。'):
-        j.reply||(j.state==='drawing'?'正在准备绘图…':'正在思考…');
+        j.brief||j.reply||'';
+      if(j.status||j.state==='failed'&&!legacy){
+        response.append(el('small','ws-request',j.status||j.reply));
+        if(!j.status)record.answer='';
+      }
       if(['failed','stopped','interrupted'].includes(j.state))
-        response.append(button('恢复到输入框',()=>restoreMessage(s,j.reference,j.prompt),'ws-restore-draft'));
+        response.append(button('恢复到输入框',()=>restoreMessage(s,attached,j.prompt),'ws-restore-draft'));
       return record;
     }
     const state=el('strong','ws-status'),actions=el('div','ws-ops');
@@ -379,6 +426,16 @@ export function createStudio(ctx){
     source.title='本次使用 '+source.textContent;
     const code=jobNumber(s,j);
     const batch=dialogue?.batch;
+    const count=refsOf(j.reference).length;
+    const summary=[count?'用 '+count+' 张参考图生成':'生成图片',j.size?.replace('x',' × ')].filter(Boolean).join(' · ');
+    const phase=underway(j)?'running':j.output?'completed':j.state==='cancelled'?'cancelled':j.state==='unknown'?'unknown':'failed';
+    record.operation={id,call_id:id,member:'iris',tool:'image_gen',action:count?'edit':'generate',
+      brief:summary,state:phase,started_at:j.started,preview:{
+        state:phase,model:j.model?.model_id,requested:1,completed:j.output?1:0,error:j.error,
+        images:j.output?[{name:code,width:j.output.width,height:j.output.height}]:[]
+      }};
+    if(dialogue?.review?.state==='unavailable')
+      response.append(el('small','ws-request','本次未完成画面核对'));
     if(batch)source.textContent+=' · '+(batch.index+1)+(batch.total?'/'+batch.total:' · 持续生成');
     if(Number.isFinite(j.started)){
       const time=el('time','',new Date(j.started).toTimeString().slice(0,5));
@@ -401,7 +458,7 @@ export function createStudio(ctx){
         if(replacement)rows.push(el('small','ws-request','已重新发起  '+replacement.id));
         else rows.push(['重新发起（可能再次计费）',()=>submit(j.id),'ws-danger',model?.model_id]);
       }
-      rows.push(['恢复为草稿',()=>restoreMessage(s,j.reference,visible)]);
+      rows.push(['恢复为草稿',()=>restoreMessage(s,attached,visible)]);
       ctx.popup(more,rows);
     },'ws-job-more');
     more.title='任务详情与更多操作';more.setAttribute('aria-label',more.title);
@@ -476,7 +533,7 @@ export function createStudio(ctx){
         row.append(jump,clear);link.append(row);
       }
     }
-    const awaiting=s.jobs.filter(j=>j.output&&!s.placed[j.id]);
+    const awaiting=s.jobs.filter(j=>j.output&&!s.placed?.[j.id]);
     inbox.hidden=!awaiting.length;
     if(awaiting.length){
       inbox.textContent='待放置 '+awaiting.length;
@@ -490,31 +547,33 @@ export function createStudio(ctx){
     const item=log?.item(id);
     if(item&&['running','submitting'].includes(item.dataset.state))item.querySelector('.ws-status').textContent=[jobNumber(ctx.scene,{id}),'正在生成 '+seconds+'s'].filter(Boolean).join(' · ');
   }
-  function mount(region,portrait){
+  function mount(region){
     iris.recover(ctx.scene);
-    templatesButton=button('',()=>ctx.popup(templatesButton,[
-      ['提示词模板',()=>templates(ctx)],['当前草稿存为模板',()=>editTemplate(ctx,null,null,text.value)]
-    ]),'ws-template-button');
-    templatesButton.dataset.tip='提示词模板';templatesButton.setAttribute('aria-label','提示词模板');
-    templatesButton.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M6 4h12v16l-6-4-6 4zM9 8h6m-6 4h4"/></svg>';
+    const toolsButton=button('',null,'ws-tools-toggle');
+    toolsButton.setAttribute('aria-label','对话工具');
+    toolsButton.dataset.tip='引用画布图片、选择模型或收起侧栏';
+    toolsButton.append(svg('add'));
     agentButton=button('',run(agentMenu),'ws-agent-model');
     agentButton.setAttribute('aria-label','选择 Iris 对话模型');
     agentButton.setAttribute('aria-haspopup','menu');agentButton.dataset.tip='Iris 对话模型';
-    agentButton.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v3M8 6h8a5 5 0 0 1 5 5v4a5 5 0 0 1-5 5H8a5 5 0 0 1-5-5v-4a5 5 0 0 1 5-5ZM9 11v3m6-3v3"/></svg>';
     modelsButton=button('',modelMenu,'ws-model');
-    modelsButton.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="4"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m4 17 5-4 3 2 5-5 4 4"/></svg>';
-    modelLabel=el('span');modelLabel.hidden=true;modelsButton.append(modelLabel);
+    const selectors=el('div','ws-model-row');
+    agentLabel=el('span');modelLabel=el('span');
+    for(const [control,kind,name] of [[agentButton,'对话',agentLabel],[modelsButton,'生图',modelLabel]]){
+      control.setAttribute('aria-expanded','false');
+      control.append(el('small','',kind),name);
+      selectors.append(control);
+    }
     modelsButton.setAttribute('aria-haspopup','menu');
     heading=expertHeading(ctx,addStyle);heading.update(profile);
     inbox=button('',()=>log.reveal(inboxId),'ws-inbox');
     inbox.hidden=true;
-    portrait.summary.prepend(heading.title,heading.control);
     log=mountReceiptLog(receipt,reading,userProfile,chatIdentity);
     // Recompute the shared avatar column from this reader's local sizes.
     log.root.querySelector('.ws-log').classList.add('chat-viewport');
     hint=el('div','ws-hint');link=el('div','ws-ref');lookup=el('div','ws-search ws-glass');lookup.hidden=true;
     hint.setAttribute('role','status');
-    const add=button('@',()=>{focus();text.setRangeText('@',text.selectionStart,text.selectionEnd,'end');sync();search();});
+    const add=mentionButton=button('@',()=>{focus();text.setRangeText('@',text.selectionStart,text.selectionEnd,'end');sync();search();});
     let submitted=0;
     send=button('',()=>{
       if(iris.thinking){if(performance.now()-submitted>320)iris.stop();return;}
@@ -525,19 +584,27 @@ export function createStudio(ctx){
     send.title='Enter 发送，Shift + Enter 换行';
     stopBatch=button('',()=>iris.stopRun(),'ws-batch-stop');stopBatch.hidden=true;
     stopBatch.title='停止本批后续出图，并请求取消本批正在生成的订单';
-    const shell=createAgentConversation(ctx.doc,{
+    // Layout follows Workspace across projects and detached windows. Keep it
+    // out of project files, model settings and the movable portrait position.
+    const widthKey='program:iris:sidebar';
+    const shell=sidebar=createAgentSidebar(ctx.doc,{
+      host:region,onLayout:ctx.fitControls,
+      readWidth:async()=>(await ctx.api.chatLayerPreference?.({key:widthKey}))?.sidebarWidth,
+      saveWidth:run(sidebarWidth=>ctx.api.chatLayerPreference?.({key:widthKey,sidebarWidth})),
       label:'与 '+displayName()+' 对话',greeting:'',inputLabel:'绘图要求',maxLength:24000,
-      identity:portrait.mini,transcript:log.root,headerActions:[inbox],onCollapse:()=>ctx.artist.toggleChat(false),
-      composeExtras:[stopBatch,lookup,hint,link],actions:[add,agentButton,modelsButton,templatesButton,send]
+      transcript:log.root,onCollapse:()=>ctx.artist.toggleChat(false),
+      composeExtras:[stopBatch,inbox,lookup,hint,link],selectors,toolsButton,toolsBefore:[add],submit:send
     });
     dock=shell.root;dock.classList.add('ws-studio','iris-conversation');
     dock.dataset.canvasInput='';dock.dataset.surface='artist-chat';
-    shell.head.classList.add('ws-studio-head');
-    // Keep the fold control at the window edge even when the reader moves.
-    veil=el('div','chat-layer-veil');veil.setAttribute('aria-hidden','true');
-    fold=shell.collapse;fold.classList.add('ws-fold','chat-layer-fold');
-    fold.dataset.canvasInput='';
-    fold.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="6"/></svg>';
+    dock.addEventListener('contextmenu',event=>{
+      const target=event.target.closest('.chat-name,.program-empty-identity');
+      if(!target||!heading.label||target.closest('.user-text,[data-author="user"]'))return;
+      event.preventDefault();event.stopPropagation();
+      heading.show(target);
+    });
+    shell.collapse.classList.add('ws-fold');
+    shell.collapse.dataset.canvasInput='';
     shell.composer.classList.add('ws-write');shell.row.classList.add('ws-send-row');
     welcome=createEmptyChatIdentity(ctx.doc);
     shell.welcome.replaceChildren(welcome.node);
@@ -572,28 +639,17 @@ export function createStudio(ctx){
       }
       if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();run(submit)();}
     };
-    region.prepend(veil,dock,fold);
     // Scope the existing desktop composer to this panel without duplicate OS IDs.
     const surface={documentElement:dock,defaultView:ctx.win,get activeElement(){return ctx.doc.activeElement;},
       getElementById:id=>id==='message'?shell.input:shell.composer};
     layoutInput=()=>composerLayout(surface,{viewportHeight:shell.root.clientHeight,folded:true});
-    // The header shares the top corners with the library and the fold control.
-    // Reserve the navigation row only where it meets the composer.
-    const nav=ctx.overlay.querySelector('.ws-nav');
-    const layoutMessages=()=>{
-      const width=shell.root.clientWidth,user=normalizeChatLayout(userProfile().chatLayout);
-      const left=shell.root.offsetLeft,right=region.clientWidth-left-width;
-      const foot=nav&&right<nav.offsetWidth+24?region.clientHeight-nav.offsetTop+6:26;
-      shell.head.style.paddingInline=Math.max(0,64-left)+'px '+Math.max(0,64-right)+'px';
-      shell.composer.style.marginBottom=Math.max(0,foot-26)+'px';
-      const face=Math.max(48,Math.round((width-128)*.35)),name=Math.max(14,Math.round(width*.06));
-      applyChatLayout(log.root.style,{...user,eyraAvatar:Math.min(face,user.eyraAvatar),
-        userAvatar:Math.min(face,user.userAvatar),eyraName:Math.min(name,user.eyraName),
-        userName:Math.min(name,user.userName)},1,width);
+    layoutMessages=()=>{
+      applySidebarChatLayout(dock.style,userProfile().sidebarChatLayout,dock.clientWidth);
       layoutInput();
     };
+    for(const event of ['chat-profile-changed','os-theme-change'])ctx.doc.addEventListener(event,layoutMessages);
     composerResize=new ResizeObserver(layoutMessages);composerResize.observe(dock);
-    composerResize.observe(region);if(nav)composerResize.observe(nav);
+    composerResize.observe(region);
     text.addEventListener('focus',layoutInput);text.addEventListener('blur',layoutInput);
     layoutMessages();
     render();
@@ -601,15 +657,21 @@ export function createStudio(ctx){
   }
   function release(){
     if(!dock)return;
-    composerResize.disconnect();composerResize=layoutInput=null;
-    veil.remove();fold.remove();veil=fold=null;
-    heading.title.remove();heading.control.remove();welcome=null;
-    ++epoch;reading=log.suspend();dock.remove();dock=text=log=lookup=null;composing=false;
+    for(const event of ['chat-profile-changed','os-theme-change'])ctx.doc.removeEventListener(event,layoutMessages);
+    composerResize.disconnect();composerResize=layoutMessages=layoutInput=null;
+    if(ctx.viewport.querySelector('.ws-model-list'))ctx.dismiss();
+    reading=log.suspend();sidebar.release();sidebar=null;
+    welcome=null;
+    ++epoch;dock=text=log=lookup=null;composing=false;
     stopBatch=null;
-    link=send=hint=modelsButton=modelLabel=agentButton=templatesButton=heading=inbox=inboxId=null;matched=[];
+    link=send=hint=modelsButton=modelLabel=agentLabel=agentButton=mentionButton=heading=inbox=inboxId=null;matched=[];
   }
   return {mount,render,focus,bind,applyTemplate,acknowledge,elapsed,release,refresh(){if(dock)run(load)();},get name(){return profile?.name;},get dock(){return dock;},get blocked(){return blocked;},get thinking(){return iris.thinking;},
-    escape(){if(lookup&&!lookup.hidden){lookup.hidden=true;return true;}return false;},
-    reset(){scope=null;iris.reset();smartAvailable=false;chats=[];++epoch;release();reading=null;pending=null;profile=null;options=[];model=null;access=null;blocked=false;loading=false;}
+    escape(){
+      if(lookup&&!lookup.hidden){lookup.hidden=true;return true;}
+      if(sidebar?.toolsOpen){sidebar.showTools(false);return true;}
+      return false;
+    },
+    reset(){scope=null;iris.reset();smartAvailable=false;chats=[];inherited='';++epoch;release();reading=null;pending=null;profile=null;options=[];model=null;access=null;blocked=false;loading=false;}
   };
 }

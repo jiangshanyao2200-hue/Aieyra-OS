@@ -18,6 +18,12 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+func openRegistryLockFile(name string) (*os.File, error) {
+	return os.OpenFile(name, os.O_CREATE|os.O_RDWR|unix.O_NOFOLLOW, 0600)
+}
+
 func lockFile(file *os.File) error { return unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB) }
 
-func lockContended(err error) bool { return errors.Is(err, unix.EWOULDBLOCK) }
+func lockContended(err error) bool {
+	return errors.Is(err, unix.EWOULDBLOCK) || errors.Is(err, unix.EAGAIN)
+}

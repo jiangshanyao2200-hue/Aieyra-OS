@@ -49,3 +49,30 @@ func TestContentRendererAdmission(t *testing.T) {
 		})
 	}
 }
+
+func TestThemeContractExactKeysNullCoercionAndCSSBreakoutGuards(t *testing.T) {
+	badRaw := map[string]string{
+		"uppercase keys":       `{"SCHEMA":"aieyra.theme/1","ELEMENTS":"1.0.0","Tokens":{"--ui-a":"#fff"}}`,
+		"null tokens":          `{"schema":"aieyra.theme/1","elements":"1.0.0","tokens":null}`,
+		"null styles":          `{"schema":"aieyra.theme/1","elements":"1.0.0","styles":null}`,
+		"null style props":     `{"schema":"aieyra.theme/1","elements":"1.0.0","styles":[{"element":"body","properties":null}]}`,
+		"empty slot container": `{"schema":"aieyra.theme/1","elements":"1.0.0","renderers":{"aieyra.content.quote/1":{"slot":"","tag":"div","children":[{"slot":"content"}]}}}`,
+		"css open comment":     `{"schema":"aieyra.theme/1","elements":"1.0.0","tokens":{"--ui-a":"red /*"}}`,
+		"css close comment":    `{"schema":"aieyra.theme/1","elements":"1.0.0","tokens":{"--ui-a":"*/ blue"}}`,
+		"unclosed dquote":      `{"schema":"aieyra.theme/1","elements":"1.0.0","tokens":{"--ui-a":"red \""}}`,
+		"unclosed squote":      `{"schema":"aieyra.theme/1","elements":"1.0.0","tokens":{"--ui-a":"'Inter"}}`,
+		"css image() call":     `{"schema":"aieyra.theme/1","elements":"1.0.0","tokens":{"--ui-a":"image(\"x\")"}}`,
+	}
+	for name, raw := range badRaw {
+		t.Run(name, func(t *testing.T) {
+			if _, err := Decode([]byte(raw)); err == nil {
+				t.Fatalf("Decode accepted invalid %s payload: %s", name, raw)
+			}
+		})
+	}
+	// Counterexample: balanced quoted font stack + preset null deletion sentinel remain valid.
+	good := `{"schema":"aieyra.theme/1","elements":"1.0.0","tokens":{"--ui-font":"\"Inter\", 'Noto Sans', sans-serif"},"presets":{"clean":{"name":"Clean","values":{"styles":null,"tokens":{"--ui-font":null}}}}}`
+	if _, err := Decode([]byte(good)); err != nil {
+		t.Fatalf("Decode rejected valid balanced-quote theme with preset deletion sentinel: %v", err)
+	}
+}

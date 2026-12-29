@@ -234,3 +234,28 @@ func TestViewImageContactSheetMappingAndAlpha(t *testing.T) {
 		t.Fatal("ambiguous inputs accepted")
 	}
 }
+
+func TestImageIndexLockCaseInsensitiveAndMetaRejectsDirectory(t *testing.T) {
+	dir := t.TempDir()
+	// Windows case-folded path must share the same mutex instance.
+	a := imageIndexLock(dir)
+	b := imageIndexLock(strings.ToUpper(dir))
+	c := imageIndexLock(strings.ToLower(dir))
+	if a == nil || (filepath.Separator == '\\' && (a != b || a != c)) {
+		t.Fatalf("Windows imageIndexLock did not fold case for same directory")
+	}
+	// Directory planted at entries/<id>.json must fail closed instead of returning nil.
+	picture := imageGenTestPNG(t)
+	saved, err := saveGeneratedImage(dir, picture, generatedImage{CreatedAt: "2026-12-26T00:00:00Z"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta := filepath.Join(dir, "entries", saved.ID+".json")
+	_ = os.Remove(meta)
+	if err := os.MkdirAll(meta, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := saveGeneratedImage(dir, picture, generatedImage{CreatedAt: "2026-12-26T00:00:00Z"}); err == nil {
+		t.Fatal("directory planted at image metadata path was accepted")
+	}
+}

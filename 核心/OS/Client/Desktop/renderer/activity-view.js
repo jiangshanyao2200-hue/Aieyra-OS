@@ -19,7 +19,7 @@
   ingest(page){
    if(page.retained_from)for(const [id,item]of this.items)if(item.sequence<page.retained_from){this.items.delete(id);this.read.delete(id);}
    for(const item of page.items||[]){const old=this.items.get(item.id);if(old&&old.revision>item.revision)continue;if(item.hidden){this.items.delete(item.id);this.read.delete(item.id);continue;}this.items.set(item.id,item);
-    if(!old||old.state!==item.state||old.title!==item.title||old.detail!==item.detail||old.command!==item.command||JSON.stringify(old.patch)!==JSON.stringify(item.patch)||JSON.stringify(old.targets)!==JSON.stringify(item.targets))this.read.delete(item.id);
+    if(!old||old.state!==item.state||old.title!==item.title||old.detail!==item.detail||old.detail_code!==item.detail_code||old.command!==item.command||JSON.stringify(old.patch)!==JSON.stringify(item.patch)||JSON.stringify(old.targets)!==JSON.stringify(item.targets))this.read.delete(item.id);
    }
    if(Number.isFinite(page.cursor))this.cursor=Math.max(this.cursor,page.cursor);
    this.total=page.total??this.items.size;if(page.page!=='delta')this.hasOlder=!!page.has_older;
@@ -60,7 +60,7 @@
    const body=element('span',undefined,'operation-content');body.append(element('span',this.title(item),'operation-title'));
    if(item.command){const lines=item.command.trim().split(/\r?\n/),first=lines[0];body.append(element('code',first.slice(0,240)+(lines.length>1||first.length>240?' …':''),'operation-command'));}
    if(item.targets?.length)body.append(element('span',item.targets.join(' · '),'operation-target'));
-   if(item.detail)body.append(element('span',this.detail(item),faults.has(item.state)?'operation-error':'operation-target'));
+   const detailText=this.detail(item);if(detailText)body.append(element('span',detailText,faults.has(item.state)?'operation-error':'operation-target'));
    summary.append(mark,body);row.append(summary);
    row.dataset.tool=item.tool;
    if(item.patch?.files?.length)body.append(this.patchView(item.patch,8));

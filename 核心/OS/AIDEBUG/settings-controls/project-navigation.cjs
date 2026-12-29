@@ -38,7 +38,7 @@ module.exports=async function({home,extensions,moduleRuntime,core,config,folder,
    await capture(home,'drawer-failure');save();throw error;
   }
   await capture(home,'drawer-'+tab);await pointClick(home,groupRow);
-  opened.push(await until(home,'打开原群',()=>document.body.dataset.view==='group-view'&&document.querySelector('.gv-title h2')?.textContent==='设计评审'&&document.body.dataset.groupId));
+  opened.push(await until(home,'打开原群',()=>document.body.dataset.view==='group-view'&&document.querySelector('#group-view')?.getAttribute('aria-label')==='设计评审'&&document.body.dataset.groupId));
  }
  assert.deepEqual(opened,[group.id,group.id]);await drawer();await pointClick(home,'#sd-tab-people');
  await until(home,'联系人',id=>document.querySelector('[data-key="person:'+id+'"] .sd-name')?.textContent==='林溪',contact.id);

@@ -26,6 +26,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/aieyra/aieyra-os/contracts/privacy"
 )
 
 type historySource struct {
@@ -180,13 +182,12 @@ func historyScan(s historySource, offset int64, budget *int, visit func([]byte, 
 		}
 		end := min(size, offset+int64(*budget))
 		if end < size {
-			if n := bytes.IndexByte(a.memory[end:], '\n'); n >= 0 {
+			limit := min(size, end+(8<<20)+1)
+			if n := bytes.IndexByte(a.memory[end:limit], '\n'); n >= 0 {
 				end += int64(n) + 1
+			} else if limit < size {
+				end = limit
 			}
-		}
-		if end-offset > 8<<20 {
-			a.mu.Unlock()
-			return offset, false, fmt.Errorf("history event exceeds 8 MiB")
 		}
 		data := append([]byte(nil), a.memory[offset:end]...)
 		a.mu.Unlock()
@@ -627,27 +628,7 @@ func newHistoryReadSession(m *AgentManager) *historyReadSession {
 		return rs
 	}
 	keys, _ := m.redactionSecrets()
-	if len(keys) == 0 {
-		return rs
-	}
-	seen := map[string]bool{}
-	for _, key := range keys {
-		if key == "" {
-			continue
-		}
-		seen[key] = true
-		for i := 0; i < 4; i++ {
-			b, _ := json.Marshal(key)
-			key = string(b[1 : len(b)-1])
-			seen[key] = true
-		}
-	}
-	variants := make([]string, 0, len(seen))
-	for key := range seen {
-		variants = append(variants, key)
-	}
-	sort.Slice(variants, func(i, j int) bool { return len(variants[i]) > len(variants[j]) })
-	rs.redactVariants = variants
+	rs.redactVariants = privacy.SecretVariants(keys)
 	return rs
 }
 
@@ -659,13 +640,7 @@ func (rs *historyReadSession) close() {
 }
 
 func (rs *historyReadSession) redact(text string) string {
-	if text == "" || len(rs.redactVariants) == 0 {
-		return text
-	}
-	for _, key := range rs.redactVariants {
-		text = strings.ReplaceAll(text, key, "[redacted]")
-	}
-	return text
+	return privacy.RedactWithVariants(text, rs.redactVariants)
 }
 
 func (rs *historyReadSession) readRef(ref historyRef) ([]byte, error) {
@@ -1340,7 +1315,7 @@ func (w *Workspace) historyReceipt(raw json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if v.Text != "" {
+	if v.Text != "" && (v.input.size == 0 || v.EditVersion > 0) {
 		in = w.manager.redact(v.Text)
 	}
 	input, ni, err := historyChunk(in, p.InputOffset)

@@ -2,7 +2,7 @@
 // Map: CODEMAP.md
 // Owner: Core/AGENTS.md | ring 0
 // Chains: module-local; query impact before editing
-// Regions: turnSettings; programTurnTools; historyAfterCheckpoint; run; publishTaskPlan; agentRequest; agentRequestClock; mark; snapshot; reset; appendUsageLedger; appendBackgroundUsage; usageHost; agentUsage; estimateUsage; completeAgent; completeAgentObserved
+// Regions: turnSettings; programTurnTools; historyAfterCheckpoint; run; publishTaskPlan; classifyRequestOutcome; retryHTTPStatus; agentRequest; agentRequestClock; mark; snapshot; reset; modelRequestTrace; startModelRequestTrace; finalizeModelUsage; appendUsageLedger; appendBackgroundUsage; usageHost; agentUsage; estimateUsage; completeAgent; completeAgentObserved
 // Impact: python -B scripts/code-atlas.py show Core/matrix_agent_runtime.go
 // Rules: follow the linked map and nearest AGENTS; retain semantic/why comments.
 // </AI-CHAIN>
@@ -21,13 +21,16 @@ import (
 	"github.com/aieyra/aieyra-os/api/transport"
 	contextport "github.com/aieyra/aieyra-os/contracts/context"
 	centertool "github.com/aieyra/aieyra-os/tool/base/official/center"
+	"io"
 	"net/http/httptrace"
 	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -141,6 +144,7 @@ func (m *AgentManager) run(ctx context.Context, job *agentJob, message string, r
 	frozenSettings := job.conversationSettings
 	m.mu.Unlock()
 	spec, id := record.Spec, record.ID
+	centerBudget, toolTurns := record.activeCenterBudget(), record.ToolTurns
 	stage := CurrentReleaseStage()
 	chatOnly := stage.ChatOnly
 	shellOnly := stage.ShellOnly
@@ -177,13 +181,16 @@ func (m *AgentManager) run(ctx context.Context, job *agentJob, message string, r
 		if e != nil {
 			return "", e
 		}
-		attachmentSettings := m.conversationImageSettings(settings)
+		attachmentSettings := settings
+		if !settings.astraModel() {
+			attachmentSettings = m.conversationImageSettings(settings)
+		}
 		inputImages, e = prepareComposerAttachments(m.config, attachments, attachmentSettings)
 		if e != nil {
 			return "", e
 		}
 		message = attachmentContent(message, attachments)
-		if !SupportsToolImages(settings) {
+		if !SupportsToolImages(settings) && settings.probeVisionRoute() == (visionRouteKey{}) {
 			inputImages = nil
 		}
 	}
@@ -488,6 +495,9 @@ func (m *AgentManager) run(ctx context.Context, job *agentJob, message string, r
 		}
 		history = append(history, added...)
 	}
+	var visionTurn agentVisionTurn
+	visionStart := len(history)
+	var retryImages []ImageAttachment
 	input := Message{Role: RoleUser, Content: message, Images: inputImages}
 	for key := range record.TurnOrigins {
 		if record.TurnGenerations[key] == record.Generation && record.Turns[key] == message {
@@ -500,6 +510,16 @@ func (m *AgentManager) run(ctx context.Context, job *agentJob, message string, r
 			return "", err
 		}
 		history = append(history, input)
+	} else if !maintenanceOnly && len(inputImages) > 0 {
+		// The retry revalidated the original attachments but did not append
+		// a second user message. Never infer permission from history alone.
+		for i := len(history) - 1; i >= 0; i-- {
+			msg := history[i]
+			if msg.Role == RoleUser && msg.Name == input.Name && msg.Content == input.Content && slices.Equal(msg.Images, inputImages) {
+				retryImages = inputImages
+				break
+			}
+		}
 	}
 	turnReceiptStart := len(history)
 	observedProgramWaits := map[programResultTarget]bool{}
@@ -556,6 +576,8 @@ func (m *AgentManager) run(ctx context.Context, job *agentJob, message string, r
 	}
 	notice := ""
 	workingFloor := 0
+	microCompactCutoff := 0
+	var doom toolDoomTracker
 	deliveryRetries := 0
 	pendingDeliveryRetries := 0
 	discoveryTurns := 0
@@ -610,6 +632,7 @@ func (m *AgentManager) run(ctx context.Context, job *agentJob, message string, r
 			if len(added) > 0 {
 				// A new inbox message can change the outcome after the model last spoke.
 				lastSaid = ""
+				doom = toolDoomTracker{}
 			}
 			// A status prompt inserted between preparation and the write would
 			// invalidate the checkpoint as new input. Keep draining real messages.
@@ -650,6 +673,7 @@ func (m *AgentManager) run(ctx context.Context, job *agentJob, message string, r
 			if selected != "" && selected != spec.ModelID {
 				meter = TokenMeter{}
 				workingFloor = 0
+				microCompactCutoff = 0
 				compactRetryAfter = 0
 				// A thinking choice belongs to the model it was made for.
 				spec.ModelID, spec.ModelParameters = selected, nil
@@ -664,6 +688,26 @@ func (m *AgentManager) run(ctx context.Context, job *agentJob, message string, r
 		}
 		settings, e := requestSettings()
 		if e != nil {
+			return "", e
+		}
+		// Only new user attachments and locally admitted view_image calls can
+		// authorize pixels. History cannot trigger an extra model request.
+		if !maintenanceOnly && settings.astraModel() && !SupportsToolImages(settings) {
+			pending := slices.Clone(retryImages)
+			for _, msg := range history[visionStart:] {
+				if msg.Role == RoleUser {
+					pending = append(pending, msg.Images...)
+				}
+			}
+			if len(pending) != 0 {
+				if _, e := visionTurn.admit(ctx, m, job, settings, pending, false); e != nil {
+					return "", e
+				}
+			}
+		}
+		retryImages = nil
+		visionStart = len(history)
+		if e := visionTurn.bind(ctx, m, settings); e != nil {
 			return "", e
 		}
 		program, _ := ctx.Value(programAgentContextKey{}).(programAgentContext)
@@ -820,7 +864,7 @@ func (m *AgentManager) run(ctx context.Context, job *agentJob, message string, r
 		}
 		request := []Message{{Role: RoleSystem, Name: "matrix_assignment", Content: spec.Prompt}}
 		observations := []Message{{Role: RoleSystem, Name: "aieyra_shell_runtime", Content: shell.Environment()}}
-		if !SupportsToolImages(settings) {
+		if !SupportsToolImages(settings) && !settings.visionAuthorized() {
 			for _, attachment := range attachments {
 				if attachment.Kind == "image" {
 					observations = append(observations, Message{Role: RoleSystem, Name: "attachment_observation", Content: runtimePrompt("子代/模板/附件未观察.txt")})
@@ -876,16 +920,16 @@ func (m *AgentManager) run(ctx context.Context, job *agentJob, message string, r
 					}
 				case "executor":
 					if stage.PortableToolbox {
-						scope = "当前职责为 Code 编程执行者。仅与观察者 Mira 配合，不创建 Agent。负责项目的编程、编辑和验证。先明确验收目标和写入范围，核对当前入口与已有改动。可合并独立查询，依赖前一步的修改和测试按回执依次执行。写完回读目标，再按验收目标核对本次修改后的工具回执。命令看退出状态，界面看实际交付入口、报错和缺失图片。再次改动后，重验受影响的部分。没有相应工具或证据时明确标出未验证项。绘图交给画布专家。"
+						scope = "当前职责为 Code 编程执行者 Aria。仅与观察者 Mira 配合，不创建 Agent。负责项目的编程、编辑和验证。先明确验收目标和写入范围，核对当前入口与已有改动。每次调用工具尽量附带简短清晰的中文 brief（告知用户当前在做什么），开工或关键节点可简洁自然地同步一句（不必冗长客套）。可合并独立查询，依赖前一步的修改和测试按回执依次执行。写完回读目标，再按验收目标核对本次修改后的工具回执。命令看退出状态，界面看实际交付入口、报错和缺失图片。再次改动后，重验受影响的部分。没有相应工具或证据时明确标出未验证项。绘图交给画布专家。"
 					}
 				case "workspace":
-					scope = "你是 Code 唯一面向用户的观察者 Mira。自己调查、维护项目共识并独立复核。需要编辑或运行验证时，先用 toolbox 打开 link，调用 dispatch 派给项目执行者 Aria，task_result 按原编号和代次取回。只在用户指定的项目间调度，不转发私聊。派工不等于完成。界面任务对照实际截图、窄窗和动效，开发任务对照项目约定、AIDEBUG 内外双向调用和实际回执，未验证处明确指出。定位入口与依赖，找出受影响的调用方、测试和未读范围。给 Aria 的简报写明相对路径、证据、风险和最小验证步骤。复核时逐项比对验收目标、产物版本和实际回执。发现旧版本的结果、命令失败或预览中缺图时，指出具体证据和最小复验步骤。区分实测与推断。绘图交给画布专家。"
+					scope = "你是 Code 唯一面向用户的观察者 Mira。自己调查、维护项目共识并独立复核。需要编辑或运行验证时，先用 toolbox 打开 link，调用 dispatch 派给项目执行者 Aria（可在 say 中带一句简短自然的开工协作口令，让用户感受到顺畅协作），随后单次调用 task_result 并传 wait=true 直接等待执行完成（系统后台静默等待不消耗 token，切勿反复短间隔循环轮询）。只在用户指定的项目间调度，不转发私聊。派工不等于完成。界面任务对照实际截图、窄窗和动效，开发任务对照项目约定、AIDEBUG 内外双向调用和实际回执，未验证处明确指出。定位入口与依赖，找出受影响的调用方、测试和未读范围。给 Aria 的简报写明相对路径、证据、风险和最小验证步骤。复核时逐项比对验收目标、产物版本和实际回执。发现旧版本的结果、命令失败或预览中缺图时，指出具体证据和最小复验步骤。区分实测与推断。绘图交给画布专家。"
 				}
 				if stage.PortableToolbox && (pairedNavigator || executor && pairedProgram(record) == "executor") {
 					scope += " 本项目由 Aria 统一改代码和运行验证，Mira 维护地图与复核。简单任务直接完成。中断接续时从最后一次确认成功的步骤继续，结果未知的写入先查现场，不重复提交。长任务或恢复时按需用 Link 的 action=plan 读取共享计划，按章节记录增量，不替用户确认。区分缺少必要证据和可选核对，不能仅凭搭档疑问阻断执行。若有相关待办，核对原单并以 finish 交回结果。投递不会启动搭档，无需互相等待或循环派单。"
 				}
-				if _, _, bound := activeNavigation(ctx); bound {
-					definitions = append(definitions, navigationDefinition())
+				if navigator, grant, bound := activeNavigation(ctx); bound {
+					definitions = append(definitions, pairedNavigationDefinition(navigator.program, grant.ReadContent))
 					scope += " 已关联当前 Code 项目目录，调用 project_map 定位模块。带原 SHA-256 复核入口再改动，保留冲突与空白，note 供搭档复查，不能把静态判断当作运行结果。"
 				}
 				if scope != "" {
@@ -1104,17 +1148,42 @@ func (m *AgentManager) run(ctx context.Context, job *agentJob, message string, r
 		dialogue := eyraDialogueHistory(wireHistory, identity != nil, meterProvider, cacheTape)
 		appendManuals := appendOnly && !textOnly && !retryReplyOnly
 		request = strategy.Assemble(request, portable(ctx).projectManuals(dialogue.messages, appendManuals))
-		// L2 zero-cost micro-compaction (Claude Code style): ONLY when the
-		// dialogue crosses 65% of the working budget (never per-turn, so cloud
-		// prompt caches stay untouched on normal turns), fold bulky old read-only
-		// tool receipts older than the recent tail into compact stubs without an LLM call.
-		if !chatOnly && !cacheTape && len(dialogue.messages) > 14 {
-			if l2Budget := settings.ContextBudget(); l2Budget.WorkingLimit() > 0 && EstimateMessages(request) >= l2Budget.WorkingLimit()*65/100 {
-				if compacted, stats := codingagent.MicroCompact(request[convStart:], codingagent.MicroCompactOptions{
-					KeepRecentMessages: 12,
-					MinFoldBytes:       3072,
+		// L2 zero-cost micro-compaction (Claude Code style): latch a step-aligned
+		// cutoff once context crosses 65% of working budget so consecutive tool
+		// turns keep the folded prefix byte-identical (preserving cloud KV prompt
+		// caches) instead of sliding cutoff every turn. Preserve the unfolded
+		// slice so L3 PAC compaction still summarizes complete tool outputs.
+		var unfoldedConv []Message
+		if !chatOnly && !cacheTape {
+			convSlice := request[convStart:]
+			if microCompactCutoff > len(convSlice) {
+				microCompactCutoff = 0
+			}
+			l2Budget := settings.ContextBudget()
+			l2Threshold := l2Budget.WorkingLimit() * 65 / 100
+			if microCompactCutoff > 0 {
+				if compacted, stats := codingagent.MicroCompact(convSlice, codingagent.MicroCompactOptions{
+					Cutoff:       microCompactCutoff,
+					MinFoldBytes: 3072,
 				}); stats.FoldedCount > 0 {
+					unfoldedConv = append([]Message(nil), convSlice...)
 					request = append(request[:convStart], compacted...)
+					convSlice = request[convStart:]
+				}
+			}
+			if len(dialogue.messages) > 14 && l2Threshold > 0 && EstimateMessages(request) >= l2Threshold {
+				nextCutoff := codingagent.NextMicroCompactCutoff(microCompactCutoff, len(convSlice), 12, 8)
+				if nextCutoff > microCompactCutoff {
+					microCompactCutoff = nextCutoff
+					if compacted, stats := codingagent.MicroCompact(convSlice, codingagent.MicroCompactOptions{
+						Cutoff:       microCompactCutoff,
+						MinFoldBytes: 3072,
+					}); stats.FoldedCount > 0 {
+						if unfoldedConv == nil {
+							unfoldedConv = append([]Message(nil), convSlice...)
+						}
+						request = append(request[:convStart], compacted...)
+					}
 				}
 			}
 		}
@@ -1139,9 +1208,7 @@ func (m *AgentManager) run(ctx context.Context, job *agentJob, message string, r
 		if identity != nil && !identity.active() && identity.snapshot() != nil {
 			observations = append(observations, Message{Role: RoleSystem, Name: "mother_identity_result", Content: string(rawJSON(identityHandoff(identity.snapshot())))})
 		}
-		if !SupportsToolImages(settings) {
-			request = conversationTextProjection(request)
-		}
+		request = visionTurn.project(settings, request)
 		// 任务边界只在"新一轮、旧计划还在"时出现。放在对话之后，不打断前面固定提示词与历史的缓存前缀（AIDEBUG 实测放在前面时跨轮缓存掉一半）。
 		if plan.PriorTaskID != "" {
 			observations = append(observations, Message{Role: RoleSystem, Name: "plan_task_boundary", Content: runtimePrompt("Matrix/辅助指令/旧计划边界.txt")})
@@ -1285,13 +1352,22 @@ func (m *AgentManager) run(ctx context.Context, job *agentJob, message string, r
 			}
 			{
 				if canCompact && fastOn {
-					// 保留主请求的公共前缀，追加封存指令；不承诺厂商缓存始终命中。
+					// 保留主请求的公共前缀，追加封存指令；若 L2 已折叠旧工具输出，则向 PAC 喂回未折叠原文。
 					floor := len(history) - len(conv)
 					segmentText := ""
 					var segment string
+					pacConv := request[convStart : convStart+cut]
+					if unfoldedConv != nil && cut <= len(unfoldedConv) {
+						pacConv = unfoldedConv[:cut]
+					}
 					prefix, tools, schemas := request[:convStart+cut], definitions, string(definitionJSON)
+					if unfoldedConv != nil && cut <= len(unfoldedConv) {
+						prefix = make([]Message, 0, convStart+cut)
+						prefix = append(prefix, request[:convStart]...)
+						prefix = append(prefix, pacConv...)
+					}
 					if soloPAC {
-						prefix, tools, schemas = pacSummaryPrefix(request[convStart:convStart+cut]), nil, ""
+						prefix, tools, schemas = pacSummaryPrefix(pacConv), nil, ""
 					}
 					candidate, compactErr := strategy.Compact(ctx, contextprovider.Input{Prefix: prefix, Instruction: fastCompactInstruction()}, func(c context.Context, req []Message) (Message, string, error) {
 						if identity != nil && checkpoint == nil && pending != nil && pending.Purpose == "memory_edit" && journalPreparationOnly(conv[:archiveCut]) {
@@ -1352,6 +1428,7 @@ func (m *AgentManager) run(ctx context.Context, job *agentJob, message string, r
 							return "", e
 						}
 						checkpoint, conv = cp, conv[archiveCut:]
+						microCompactCutoff = 0
 						compactRetryAfter = budget.CompactionRetryAfter(after)
 						meter.Prefix, meter.PromptTokens = nil, 0
 						notice = "较早的完整对话已保存为PAC，可按ID取回原文；最近原文和未完成计划保留。"
@@ -1412,6 +1489,7 @@ func (m *AgentManager) run(ctx context.Context, job *agentJob, message string, r
 							}
 							maintenance.allowMemoryEdit()
 							checkpoint, conv = cp, conv[archiveCut:]
+							microCompactCutoff = 0
 							// Do not immediately summarize the checkpoint just produced.
 							// Wait for meaningful new history even if fixed input stays large.
 							compactRetryAfter = budget.CompactionRetryAfter(after)
@@ -1453,9 +1531,7 @@ func (m *AgentManager) run(ctx context.Context, job *agentJob, message string, r
 			// as the ordinary request. This never commits a lossy checkpoint.
 			retry, cost, tier := fitHandover(dialogue.messages, budget.InputLimit(), func(short []Message) []Message {
 				rebuilt := strategy.Assemble(slices.Clone(request[:convStart]), portable(ctx).projectManuals(short, appendManuals))
-				if !SupportsToolImages(settings) {
-					rebuilt = conversationTextProjection(rebuilt)
-				}
+				rebuilt = visionTurn.project(settings, rebuilt)
 				rebuilt = append(rebuilt, restorePortableScope(short, observations, contextUpdate.Messages)...)
 				return append(rebuilt, contextUpdate.Messages...)
 			}, func(msgs []Message) int { return meter.Estimate(append([]Message{definitionMessage}, msgs...)) })
@@ -1501,6 +1577,12 @@ func (m *AgentManager) run(ctx context.Context, job *agentJob, message string, r
 			homeCatalogue.place(request)
 		} else {
 			homeCatalogue = homeToolboxPosition{}
+		}
+		if settings.visionAuthorized() {
+			if e := visionTurn.bind(ctx, m, settings); e != nil {
+				return "", e
+			}
+			request = visionTurn.project(settings, request)
 		}
 		declared, discoveryEnabled := settings.declaredTools(request, definitions)
 		portable(ctx).publish(declared)
@@ -1679,6 +1761,10 @@ func (m *AgentManager) run(ctx context.Context, job *agentJob, message string, r
 			}
 			return finalText, nil
 		}
+		// A final text-only response is still allowed after the last tool round.
+		if centerBudget != nil && toolTurns >= centerBudget.ToolLimit {
+			return "", fmt.Errorf("Vex 已达到本次委派的 %d 轮工具上限", centerToolRoundLimit)
+		}
 		outputRecovery.partialText = ""
 		invocation := answer.ResponseID
 		if strings.TrimSpace(answer.Content) != "" {
@@ -1699,12 +1785,18 @@ func (m *AgentManager) run(ctx context.Context, job *agentJob, message string, r
 		ctxWithImageUsage = context.WithValue(ctxWithImageUsage, imageUsageRecoveryKey{}, m.recoverImageUsage)
 		ctxWithImageUsage = context.WithValue(ctxWithImageUsage, webSearchUsageWriterKey{}, func(u AgentUsage) {
 			m.mu.Lock()
+			defer m.mu.Unlock()
+			if job.record.Generation != record.Generation {
+				return
+			}
+			u.Input = max(0, u.Input)
+			u.Output = max(0, u.Output)
+			job.record.AccountedTokens += u.Input + u.Output
 			job.record.Usage = append(job.record.Usage, u)
 			m.appendUsageLedger(job, u)
 			_ = m.saveLocked(job)
-			m.mu.Unlock()
 		})
-		toolCtx := WithWebSearch(m.imageTools(ctxWithImageUsage, job, settings), settings)
+		toolCtx := WithWebSearch(m.imageTools(ctxWithImageUsage, job, settings, &visionTurn), settings)
 		if spec.Kind == "conversation" {
 			toolCtx = m.conversationTools(toolCtx, job, settings)
 		}
@@ -1733,8 +1825,16 @@ func (m *AgentManager) run(ctx context.Context, job *agentJob, message string, r
 		if executeErr != nil {
 			return "", executeErr
 		}
+		if SupportsToolImages(settings) {
+			visionTurn.recordNativeToolImages(turn.Messages)
+		}
 		history = append(history, turn.Messages...)
 		conv = append(conv, turn.Messages...)
+		if streak, failTool := doom.observe(answer.ToolCalls, turn.Messages); streak >= toolDoomCircuitLimit {
+			return "", fmt.Errorf("检测到连续 %d 次重复相同失败工具调用（%s），已自动熔断以防止无限消耗", streak, failTool)
+		} else if streak == toolDoomWarnThreshold {
+			notice = fmt.Sprintf("检测到连续 %d 次重复调用同一失败工具（%s），请停止重复原参数，立即改换排查方法或直接汇报阻塞原因。", streak, failTool)
+		}
 		if lastSaid != "" && spec.WorkspaceRole == WorkspaceMatrix {
 			for _, call := range answer.ToolCalls {
 				if programDelegationAction("core_link", activityText(programResultArguments(call), "action")) {
@@ -1760,6 +1860,7 @@ func (m *AgentManager) run(ctx context.Context, job *agentJob, message string, r
 					return "", err
 				}
 				checkpoint, conv = cp, history[cp.Covered:]
+				microCompactCutoff = 0
 				// These receipts already belong to the archive. Send their bounded
 				// projection only with this checkpoint in this execution, without
 				// adding another copy to the dialogue or the PAC.
@@ -1797,6 +1898,7 @@ func (m *AgentManager) run(ctx context.Context, job *agentJob, message string, r
 		}
 		m.mu.Lock()
 		job.record.ToolTurns++
+		toolTurns = job.record.ToolTurns
 		err = m.saveLocked(job)
 		m.mu.Unlock()
 		if err != nil {
@@ -1806,6 +1908,97 @@ func (m *AgentManager) run(ctx context.Context, job *agentJob, message string, r
 			return "", errHumanWaiting
 		}
 	}
+}
+
+const (
+	toolDoomWarnThreshold = 3
+	toolDoomCircuitLimit  = 5
+)
+
+// toolDoomTracker detects pathological loops where a model invokes the exact
+// same failing tool call(s) on consecutive turns with no intervening progress.
+// Any successful call, different tool, or modified arguments resets the streak.
+type toolDoomTracker struct {
+	lastSig  string
+	lastTool string
+	streak   int
+}
+
+func isDoomToolError(content string) bool {
+	trimmed := strings.TrimSpace(content)
+	if !strings.HasPrefix(trimmed, "{") {
+		return false
+	}
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &obj); err != nil {
+		return false
+	}
+	if okVal, exists := obj["ok"]; exists {
+		if b, isBool := okVal.(bool); isBool && !b {
+			return true
+		}
+	}
+	if cmdOK, exists := obj["command_ok"]; exists {
+		if b, isBool := cmdOK.(bool); isBool && !b {
+			return true
+		}
+	}
+	if errVal, exists := obj["error"]; exists && errVal != nil {
+		switch v := errVal.(type) {
+		case bool:
+			if v {
+				return true
+			}
+		case string:
+			if strings.TrimSpace(v) != "" {
+				return true
+			}
+		default:
+			return true
+		}
+	}
+	return false
+}
+
+func (t *toolDoomTracker) observe(calls []ToolCall, turnMessages []Message) (int, string) {
+	if len(calls) == 0 {
+		t.lastSig, t.lastTool, t.streak = "", "", 0
+		return 0, ""
+	}
+	toolCount := 0
+	allFailed := true
+	for _, msg := range turnMessages {
+		if msg.Role != RoleTool {
+			continue
+		}
+		toolCount++
+		if !isDoomToolError(msg.Content) {
+			allFailed = false
+			break
+		}
+	}
+	if toolCount == 0 || !allFailed {
+		t.lastSig, t.lastTool, t.streak = "", "", 0
+		return 0, ""
+	}
+	var b strings.Builder
+	for i, c := range calls {
+		if i > 0 {
+			b.WriteByte('\x1f')
+		}
+		b.WriteString(c.Function.Name)
+		b.WriteByte('\x00')
+		b.WriteString(strings.TrimSpace(c.Function.Arguments))
+	}
+	sig := b.String()
+	if sig == t.lastSig {
+		t.streak++
+	} else {
+		t.lastSig = sig
+		t.lastTool = calls[0].Function.Name
+		t.streak = 1
+	}
+	return t.streak, t.lastTool
 }
 
 // Publish only the durable child plan and keep the primary workflow independent.
@@ -1898,6 +2091,8 @@ func (m *AgentManager) agentRequest(ctx context.Context, job *agentJob, settings
 	timing := &agentRequestClock{started: started, value: AgentRequestTiming{QueueMS: acquiredAt.Sub(queuedAt).Milliseconds(), PrepareMS: started.Sub(acquiredAt).Milliseconds()}}
 	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { timing.mark("connection") }, GotFirstResponseByte: func() { timing.mark("first_byte") }})
 	attemptAccounted := false
+	attemptNum := 1
+	var sawPartial atomic.Bool
 	ctx = withResponseRetryCallbacks(ctx, func(info RetryInfo) error {
 		m.mu.Lock()
 		defer m.mu.Unlock()
@@ -1907,23 +2102,32 @@ func (m *AgentManager) agentRequest(ctx context.Context, job *agentJob, settings
 		u := agentUsage(number, kind+":retry:"+info.Category, time.Since(started), info.Usage)
 		u.Adapter = settings.adapterStamp()
 		u.Timing, u.Model, u.Host = timing.snapshot(), settings.Model, usageHost(settings.BaseURL)
+		u.Outcome = "retried"
+		u.ErrorCategory = info.Category
+		u.HTTPStatus = retryHTTPStatus(info.Category)
+		u.Attempt = max(1, info.Attempt-1)
+		u.PartialOutput = info.Partial || info.OutputBytes > 0
 		if info.Usage != nil {
+			u.UsageStatus = "reported"
 			u.Input, u.Output = info.Usage.PromptTokens, info.Usage.CompletionTokens
 			job.record.AccountedTokens += u.Input + u.Output
 		} else if !info.Partial && info.OutputBytes == 0 {
 			// 上游网关直接拒绝（如 HTTP 429/5xx 或未返回任何模型输出）时，
-			// 不再注入虚高的本地输入估算污染用量账本或误杀任务重试预算。
-			u.Estimated = true
+			// 保持用量未知（usage_status="unknown"），不再注入虚高估算或伪装成已估算 0 耗用。
+			u.Reported = false
+			u.Estimated = false
+			u.UsageStatus = "unknown"
 			u.Input, u.Output = 0, 0
 		} else {
 			b, _ := json.Marshal(definitions)
 			// 断流已产生部分输出但用量未知，按收到的字节保守折算 token，不能靠重试绕过任务预算。
 			u.Estimated = true
+			u.UsageStatus = "estimated"
 			outTokens := 0
 			if info.OutputBytes > 0 {
 				outTokens = (info.OutputBytes + 2) / 3
 			}
-			u.Input, u.Output = EstimateMessages(messages)+len(b)/3+1, outTokens
+			u.Input, u.Output = max(0, EstimateMessages(messages)+len(b)/3+1), max(0, outTokens)
 			job.record.AccountedTokens += u.Input + u.Output
 		}
 		job.record.Usage = append(job.record.Usage, u)
@@ -1953,11 +2157,13 @@ func (m *AgentManager) agentRequest(ctx context.Context, job *agentJob, settings
 			return err
 		}
 		attemptAccounted = false
+		attemptNum++
+		sawPartial.Store(false)
 		started = time.Now()
 		timing.reset(started)
 		return nil
 	})
-	if kind == "continuity" || kind == "project_review" {
+	if kind == "continuity" || kind == "project_review" || kind == "vision_probe" {
 		ctx = withoutRequestRetry(ctx)
 	}
 	view := admitted.Spec.WorkspaceRole
@@ -1980,12 +2186,22 @@ func (m *AgentManager) agentRequest(ctx context.Context, job *agentJob, settings
 		}
 	}
 	observe := func(event Event) {
-		timing.mark("first_event")
+		if event.Kind == EventRetry {
+			sawPartial.Store(false)
+		}
+		if modelResponseEvent(event) {
+			timing.mark("first_event")
+		}
 		if event.Kind == EventReasoning && event.Text != "" {
+			sawPartial.Store(true)
 			timing.mark("reasoning")
 		}
 		if event.Kind == EventDelta && event.Text != "" {
+			sawPartial.Store(true)
 			timing.mark("text")
+		}
+		if event.Kind == EventToolPreparing {
+			sawPartial.Store(true)
 		}
 		if kind == "model" && projection != nil {
 			projection.taskStream(view, generation, event, admitted.ID)
@@ -2033,7 +2249,7 @@ func (m *AgentManager) agentRequest(ctx context.Context, job *agentJob, settings
 	// Close the live span at the actual request boundary for every task, including
 	// split tasks that never pass through the primary role's recordOutput.
 	if requestErr != nil && kind == "model" && projection != nil {
-		projection.taskStream(view, generation, Event{Kind: EventError}, job.record.ID)
+		projection.taskStream(view, generation, Event{Kind: EventError}, admitted.ID)
 	}
 	m.mu.Lock()
 	if !attemptAccounted {
@@ -2044,16 +2260,26 @@ func (m *AgentManager) agentRequest(ctx context.Context, job *agentJob, settings
 			u.CachePrefix = trackCachePrefix(job, settings, messages, definitions)
 		}
 		u.Model, u.OutputLimit, u.FinishReason, u.Host = settings.Model, settings.MaxTokens, answer.FinishReason, usageHost(settings.BaseURL)
+		partial := sawPartial.Load() || answer.Content != "" || answer.ReasoningContent != "" || len(answer.ToolCalls) > 0
+		outcome, category, httpStatus := classifyRequestOutcome(ctx, requestErr, partial)
+		u.Outcome, u.ErrorCategory, u.HTTPStatus = outcome, category, httpStatus
+		u.Attempt = attemptNum
+		u.PartialOutput = requestErr != nil && partial
 		if usage != nil {
-			u.Input, u.Output = usage.PromptTokens, usage.CompletionTokens
+			u.UsageStatus = "reported"
+			u.Input, u.Output = max(0, usage.PromptTokens), max(0, usage.CompletionTokens)
 			job.record.AccountedTokens += u.Input + u.Output
-		} else if requestErr != nil && answer.Content == "" && answer.ReasoningContent == "" && len(answer.ToolCalls) == 0 {
-			// 上游网关直接拒绝（如 HTTP 4xx/5xx/512）且未返回任何正文或用量时，不再注入虚高的本地估算输入 token 污染用量总计。
-			u.Estimated = true
+		} else if requestErr != nil && !partial {
+			// 上游网关拒绝、取消或首字超时且未返回任何正文/用量时，保持用量未知，
+			// 不注入虚高估算，也不伪装成已估算 0 耗用。
+			u.Reported = false
+			u.Estimated = false
+			u.UsageStatus = "unknown"
 			u.Input, u.Output = 0, 0
 		} else {
 			b, _ := json.Marshal(definitions)
 			u.Estimated = true
+			u.UsageStatus = "estimated"
 			u.Input, u.Output = EstimateMessages(messages)+len(b)/3+1, EstimateMessages([]Message{answer})
 			job.record.AccountedTokens += u.Input + u.Output
 		}
@@ -2184,11 +2410,83 @@ func usageHost(base string) string {
 	return strings.ToLower(u.Hostname())
 }
 
+func retryHTTPStatus(category string) int {
+	if !strings.HasPrefix(category, "http_") {
+		return 0
+	}
+	code, err := strconv.Atoi(strings.TrimPrefix(category, "http_"))
+	if err != nil || code < 100 || code > 599 {
+		return 0
+	}
+	return code
+}
+
+// 将模型请求终态归类为固定枚举（不含原文、路径或凭据），供本机账本与中枢准确分离成功/取消/断流/失败。
+func classifyRequestOutcome(ctx context.Context, err error, partial bool) (outcome, category string, httpStatus int) {
+	if err == nil {
+		return "succeeded", "", 0
+	}
+	if errors.Is(err, context.Canceled) || (ctx != nil && errors.Is(ctx.Err(), context.Canceled)) {
+		return "cancelled", "canceled", 0
+	}
+	var timeoutErr *modelResponseTimeout
+	if errors.As(err, &timeoutErr) {
+		if timeoutErr.stage == modelStreamIdleTimeout {
+			return "stream_error", modelStreamIdleTimeout, 0
+		}
+		return "failed", modelFirstResponseTimeout, 0
+	}
+	var longErr *LongThinkingError
+	if errors.As(err, &longErr) {
+		return "stream_error", "long_thinking_interrupted", 0
+	}
+	var api *APIError
+	if errors.As(err, &api) {
+		cat := transientRequestError(err)
+		if cat == "" {
+			switch {
+			case api.StatusCode == 401 || api.StatusCode == 403:
+				cat = "auth_error"
+			case api.StatusCode >= 400 && api.StatusCode < 500:
+				cat = "client_error"
+			case api.StatusCode >= 500:
+				cat = "server_error"
+			default:
+				cat = "api_error"
+			}
+		}
+		if partial {
+			return "stream_error", cat, api.StatusCode
+		}
+		return "failed", cat, api.StatusCode
+	}
+	if cat := transientRequestError(err); cat != "" {
+		if cat == "unexpected_eof" || partial {
+			return "stream_error", cat, 0
+		}
+		return "failed", cat, 0
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return "stream_error", "unexpected_eof", 0
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		if partial {
+			return "stream_error", "stream_timeout", 0
+		}
+		return "failed", "timeout", 0
+	}
+	if partial {
+		return "stream_error", "stream_interrupted", 0
+	}
+	return "failed", "request_error", 0
+}
+
 func agentUsage(request int, kind string, duration time.Duration, usage *Usage) AgentUsage {
 	u := AgentUsage{Request: request, Kind: kind, At: time.Now().UTC().Format(time.RFC3339Nano), DurationMS: duration.Milliseconds(), Reported: usage != nil}
 	if usage == nil {
 		return u
 	}
+	u.UsageStatus = "reported"
 	u.Input, u.Output = usage.PromptTokens, usage.CompletionTokens
 	if usage.ServerTools != nil {
 		copy := *usage.ServerTools
@@ -2211,8 +2509,139 @@ func agentUsage(request int, kind string, duration time.Duration, usage *Usage) 
 func estimateUsage(u AgentUsage, input []Message, output Message) AgentUsage {
 	if !u.Reported {
 		u.Estimated = true
+		u.UsageStatus = "estimated"
 		u.Input = EstimateMessages(input)
 		u.Output = EstimateMessages([]Message{output})
+	}
+	return u
+}
+
+// 供后台/问候/Iris/清洗/压缩等模型调用复用与主请求一致的 TTFT 里程碑、重传次数和部分输出追踪。
+type modelRequestTrace struct {
+	mu       sync.Mutex
+	clock    *agentRequestClock
+	partial  bool
+	attempts int
+}
+
+func startModelRequestTrace(ctx context.Context, started time.Time) (context.Context, *modelRequestTrace) {
+	trace := &modelRequestTrace{
+		clock:    &agentRequestClock{started: started},
+		attempts: 1,
+	}
+	tracedCtx := httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GotConn:              func(httptrace.GotConnInfo) { trace.clock.mark("connection") },
+		GotFirstResponseByte: func() { trace.clock.mark("first_byte") },
+	})
+	return tracedCtx, trace
+}
+
+func (t *modelRequestTrace) observe(event Event) {
+	if t == nil {
+		return
+	}
+	if modelResponseEvent(event) {
+		t.clock.mark("first_event")
+	}
+	switch event.Kind {
+	case EventRetry:
+		t.mu.Lock()
+		t.attempts++
+		t.partial = false
+		t.mu.Unlock()
+		t.clock.reset(time.Now())
+	case EventReasoning:
+		if event.Text != "" {
+			t.mu.Lock()
+			t.partial = true
+			t.mu.Unlock()
+			t.clock.mark("reasoning")
+		}
+	case EventDelta:
+		if event.Text != "" {
+			t.mu.Lock()
+			t.partial = true
+			t.mu.Unlock()
+			t.clock.mark("text")
+		}
+	case EventToolPreparing:
+		t.mu.Lock()
+		t.partial = true
+		t.mu.Unlock()
+	}
+}
+
+func (t *modelRequestTrace) snapshot() *AgentRequestTiming {
+	if t == nil || t.clock == nil {
+		return nil
+	}
+	return t.clock.snapshot()
+}
+
+func (t *modelRequestTrace) attempt() int {
+	if t == nil {
+		return 1
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.attempts < 1 {
+		return 1
+	}
+	return t.attempts
+}
+
+func (t *modelRequestTrace) sawPartial() bool {
+	if t == nil {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.partial
+}
+
+// 统一归类模型请求结果与用量状态：实报保留真实值，零输出失败/取消保持 unknown（不注入虚高估算），
+// 仅在确实产出内容或无报错无实报时才保守估算，确保主请求与后台请求在中枢感知口径完全一致。
+func finalizeModelUsage(ctx context.Context, u AgentUsage, settings *Settings, timing *AgentRequestTiming, attempt int, requestErr error, sawPartial bool, input []Message, definitions []ToolDefinition, answer Message, usage *Usage) AgentUsage {
+	if settings != nil {
+		u.Adapter = settings.adapterStamp()
+		u.Model = settings.Model
+		u.OutputLimit = settings.MaxTokens
+		u.Host = usageHost(settings.BaseURL)
+	}
+	u.FinishReason = answer.FinishReason
+	if timing != nil {
+		u.Timing = timing
+	}
+	partial := sawPartial || answer.Content != "" || answer.ReasoningContent != "" || len(answer.ToolCalls) > 0
+	outcome, category, httpStatus := classifyRequestOutcome(ctx, requestErr, partial)
+	u.Outcome, u.ErrorCategory, u.HTTPStatus = outcome, category, httpStatus
+	if attempt > 0 {
+		u.Attempt = attempt
+	} else {
+		u.Attempt = 1
+	}
+	u.PartialOutput = requestErr != nil && partial
+	if usage != nil {
+		u.Reported = true
+		u.Estimated = false
+		u.UsageStatus = "reported"
+		u.Input, u.Output = usage.PromptTokens, usage.CompletionTokens
+	} else if requestErr != nil && !partial {
+		u.Reported = false
+		u.Estimated = false
+		u.UsageStatus = "unknown"
+		u.Input, u.Output = 0, 0
+	} else {
+		u.Reported = false
+		u.Estimated = true
+		u.UsageStatus = "estimated"
+		defTokens := 0
+		if len(definitions) > 0 {
+			b, _ := json.Marshal(definitions)
+			defTokens = len(b)/3 + 1
+		}
+		u.Input = EstimateMessages(input) + defTokens
+		u.Output = EstimateMessages([]Message{answer})
 	}
 	return u
 }

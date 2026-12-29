@@ -66,7 +66,7 @@ func requestProfile(s *Settings, stream bool) request.Profile {
 		Model:    s.Model, Protocol: s.Protocol(), Provider: s.ProviderIdentity(), ReasoningField: s.ChatReasoningField(),
 		Generic: s.GenericAdapter(), OpenCode: s.OpenCode(), OpenRouter: s.OpenRouter(),
 		MaxTokens: s.MaxTokens, OutputLimit: s.NativeOutputLimit(), ThinkingType: thinkingType, ReasoningEffort: s.NormalizedEffort(),
-		ThinkingEnabled: s.ThinkingEnabled(), IncludeUsage: s.IncludeUsage, SupportsImages: route.Vision, ImageDetail: route.ImageDetail, ToolSearchStatus: route.ToolSearchStatus,
+		ThinkingEnabled: s.ThinkingEnabled(), IncludeUsage: s.IncludeUsage, SupportsImages: route.Vision || s.visionAuthorized(), ImageDetail: route.ImageDetail, ToolSearchStatus: route.ToolSearchStatus,
 		ResponseFormat: s.ResponseFormat, UserID: s.UserID, UnsupportedImageText: runtimePrompt("Matrix/辅助指令/历史图片不可用.txt"), Extra: extra,
 	}
 }

@@ -37,6 +37,7 @@ import os
 from pathlib import Path
 import re
 import tempfile
+import threading
 import uuid
 
 from device_link import LinkError
@@ -111,12 +112,27 @@ def validate_extensions(row):
             raise ValueError()
 
 
+def reserve_atomic(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            os.chmod(path, 0o600)
+            json.dump(value, handle, ensure_ascii=False, allow_nan=False)
+            handle.flush()
+            os.fsync(handle.fileno())
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
+
+
 # @chain-region LinkSessions | calls: (actor + '\n' + action + '\n' + rid).encode, (actor + '\n' + operation + '\n' + rid).encode, (row['device_id'] + '\n' + upstream).encode, (self.manager.connection(key)['device_id'] + '\ncontrol-' + request_key).encode, ID.fullmatch, LinkError, MESSAGE_ID.fullmatch, Path …
 class LinkSessions:
     # @chain-region LinkSessions.__init__
     def __init__(self, manager):
         self.manager = manager
         self.catalogs = {}
+        self._submit_lock = threading.Lock()
 
     # @chain-region LinkSessions.refresh | calls: LinkError, SESSION_ID.fullmatch, ThreadPoolExecutor, any, catalog.clear, catalog.update, deepcopy, failures.values …
     def refresh(self, key, include_offices=True):
@@ -337,15 +353,30 @@ class LinkSessions:
         path = self.manager.root / key / "requests" / (request_key + ".json")
         query_action = "answer-status" if action == "answer" else "message"
         handle = {"request_id": rid, "id": mid, "query_action": query_action, "replay_allowed": False}
-        try:
-            prior = json.loads(path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            prior = None
-            record_exists = False
-        except (OSError, ValueError):
-            raise LinkError("link_request_record_invalid_original_retained") from None
-        else:
-            record_exists = True
+        record = {**handle, "fingerprint": fingerprint, "actor_id": actor, "target_session": target, "action": action, "state": "dispatching", "created_at": stamp()}
+        prior = None
+        record_exists = False
+        with self._submit_lock:
+            try:
+                prior = json.loads(path.read_text(encoding="utf-8"))
+                record_exists = True
+            except FileNotFoundError:
+                # Validate the local program before recording a request that might execute.
+                self.manager.binary()
+                if text:
+                    self.manager.require_private_prompt()
+                try:
+                    reserve_atomic(path, record)
+                except FileExistsError:
+                    try:
+                        prior = json.loads(path.read_text(encoding="utf-8"))
+                    except (OSError, ValueError):
+                        raise LinkError("link_request_record_invalid_original_retained") from None
+                    record_exists = True
+                else:
+                    atomic(self.index(key, mid), record)
+            except (OSError, ValueError):
+                raise LinkError("link_request_record_invalid_original_retained") from None
         if record_exists:
             if not isinstance(prior, dict):
                 raise LinkError("link_request_record_invalid_original_retained")
@@ -355,13 +386,6 @@ class LinkSessions:
                 return {**handle, "result": self.query(key, query_action, mid), "recovered": True}
             except LinkError as error:
                 return {**handle, "state": "unconfirmed", "error": error.code}
-        # Validate the local program before recording a request that might execute.
-        self.manager.binary()
-        if text:
-            self.manager.require_private_prompt()
-        record = {**handle, "fingerprint": fingerprint, "actor_id": actor, "target_session": target, "action": action, "state": "dispatching", "created_at": stamp()}
-        atomic(path, record)
-        atomic(self.index(key, mid), record)
         args = ["--request-id", upstream]
         if action == "send":
             args += ["--session", target]

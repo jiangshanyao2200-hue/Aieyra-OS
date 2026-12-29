@@ -120,3 +120,26 @@ func TestSchemaPreservesLiteralListsAndOmittedRequired(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildNativeAnthropicSanitizesInputSchemaAndDetachesCaller(t *testing.T) {
+	callerSchema := map[string]any{
+		"properties": map[string]any{"x": map[string]any{"type": "string", "required": nil}},
+		"required":   []string(nil),
+	}
+	tools := []ToolDefinition{
+		{Name: "zero_arg", Description: "no params", Parameters: nil},
+		{Name: "with_nil_req", Description: "clean me", Parameters: callerSchema},
+	}
+	body := BuildNative(Profile{Protocol: ProtocolMessages, Model: "claude-fixture", OutputLimit: 64}, []Message{{Role: RoleUser, Content: "hi"}}, false, tools)
+	callerSchema["properties"].(map[string]any)["x"].(map[string]any)["type"] = "mutated"
+	raw, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(raw, []byte(`"input_schema":null`)) || bytes.Contains(raw, []byte(`"required":null`)) {
+		t.Fatalf("Anthropic tool input_schema emitted null: %s", raw)
+	}
+	if bytes.Contains(raw, []byte(`"mutated"`)) {
+		t.Fatalf("Anthropic tool input_schema aliased caller map: %s", raw)
+	}
+}

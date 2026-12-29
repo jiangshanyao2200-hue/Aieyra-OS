@@ -14,14 +14,47 @@ const cache=new Map();
 const crypto=require('node:crypto'),promptContract=require('../../../Contracts/resources/prompts.cjs');
 const promptIndexes=new WeakMap();
 const root=()=>process.env.AIEYRA_RESOURCE_ROOT||path.resolve(__dirname,'../../..');
+const MAX_CONFIG_BYTES=16*1024*1024,MAX_PROMPT_BYTES=256*1024;
+function assertRelativeName(name,label){
+ if(typeof name!=='string'||!name||/[\x00-\x1f\x7f:]/.test(name)||path.isAbsolute(name)||/^[\\/]/.test(name))throw Error(label);
+ const parts=name.split(/[\\/]/);
+ if(parts.some(p=>!p||p==='.'||p==='..'))throw Error(label);
+}
+function readRegularFile(file,maxBytes,label){
+ const st=fs.lstatSync(file,{bigint:true});
+ if(st.isSymbolicLink()||!st.isFile()||st.size>BigInt(maxBytes))throw Error(label);
+ const fd=fs.openSync(file,fs.constants.O_RDONLY|(fs.constants.O_NOFOLLOW||0));
+ try{
+  const fst=fs.fstatSync(fd,{bigint:true});
+  if(!fst.isFile()||fst.dev!==st.dev||fst.ino!==st.ino||fst.size>BigInt(maxBytes))throw Error(label);
+  const bytes=fs.readFileSync(fd);
+  if(bytes.length>maxBytes)throw Error(label);
+  return {stat:fst,bytes};
+ }finally{fs.closeSync(fd);}
+}
+function hasRegularOverride(file,name){
+ try{
+  const st=fs.lstatSync(file);
+  if(st.isSymbolicLink()||!st.isFile())throw Error('提示词覆盖必须是普通文件：'+name);
+  return true;
+ }catch(e){
+  if(e.code==='ENOENT')return false;
+  throw e;
+ }
+}
 function read(name,sourceRoot=root()){
- if(typeof name!=='string'||path.isAbsolute(name)||name.split(/[\\/]/).includes('..'))throw Error('配置资源路径无效');
- const file=path.join(sourceRoot,'Config',name),stat=fs.statSync(file,{bigint:true});
- if(!stat.isFile()||stat.size>16n*1024n*1024n)throw Error('配置资源必须是最多 16 MiB 的普通文件：'+name);
+ assertRelativeName(name,'配置资源路径无效');
+ const configRoot=path.resolve(sourceRoot,'Config'),file=path.resolve(configRoot,name);
+ const rel=path.relative(configRoot,file);
+ if(!rel||rel.startsWith('..')||path.isAbsolute(rel))throw Error('配置资源路径无效');
+ const label='配置资源必须是最多 16 MiB 的普通文件：'+name;
+ const stat=fs.lstatSync(file,{bigint:true});
+ if(stat.isSymbolicLink()||!stat.isFile()||stat.size>BigInt(MAX_CONFIG_BYTES))throw Error(label);
  const stamp=[stat.mtimeNs,stat.ctimeNs,stat.size,stat.ino].join(':'),old=cache.get(file);
  if(old?.stamp===stamp)return old.value;
- const value=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(fs.readFileSync(file)));
- cache.set(file,{stamp,value});return value;
+ const {stat:fst,bytes}=readRegularFile(file,MAX_CONFIG_BYTES,label);
+ const value=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
+ cache.set(file,{stamp:[fst.mtimeNs,fst.ctimeNs,fst.size,fst.ino].join(':'),value});return value;
 }
 function defaults(){return structuredClone(read('默认设置.json'));}
 function promptIndex(sourceRoot=root()){
@@ -31,19 +64,17 @@ function promptIndex(sourceRoot=root()){
 function promptPath(name,sourceRoot=root()){
  const loc=promptIndex(sourceRoot).lookup(name),profile=require('../../../Contracts/storage/profile.cjs').active();
  const privateRoot=runtimeOverrideRoot(sourceRoot);
- if(!loc.readOnly){const file=path.join(privateRoot,loc.path);try{fs.statSync(file);return file;}catch(e){if(e.code!=='ENOENT')throw e;}}
+ if(!loc.readOnly){const file=path.join(privateRoot,loc.path);if(hasRegularOverride(file,name))return file;}
  if(profile?.unified){
-  if(!loc.readOnly)for(const name of [loc.path,loc.legacy]){const override=path.join(profile.overrides,name);try{fs.statSync(override);return override;}catch(e){if(e.code!=='ENOENT')throw e;}}
+  if(!loc.readOnly)for(const rel of [loc.path,loc.legacy]){const override=path.join(profile.overrides,rel);if(hasRegularOverride(override,name))return override;}
   return path.join(sourceRoot,loc.path);
  }
  if(loc.legacySHA256){
-  const legacy=path.join(sourceRoot,loc.legacy);let st;
-  try{st=fs.statSync(legacy);}catch(e){if(e.code!=='ENOENT')throw e;}
-  if(st){
-   if(!st.isFile()||st.size>256*1024)throw Error('旧提示词覆盖必须是最多 256 KiB 的普通文件');
-   const bytes=fs.readFileSync(legacy);if(bytes.length>256*1024)throw Error('旧提示词覆盖过大');
+  const legacy=path.join(sourceRoot,loc.legacy);
+  try{
+   const {bytes}=readRegularFile(legacy,MAX_PROMPT_BYTES,'旧提示词覆盖必须是最多 256 KiB 的普通文件');
    if(crypto.createHash('sha256').update(bytes).digest('hex')!==loc.legacySHA256)return legacy;
-  }
+  }catch(e){if(e.code!=='ENOENT')throw e;}
  }
  return path.join(sourceRoot,loc.path);
 }
@@ -51,11 +82,11 @@ function runtimeOverrideRoot(sourceRoot=root()){
  const profile=require('../../../Contracts/storage/profile.cjs').active();
  return profile?.unified?profile.overrides:path.join(profile?.root||path.join(sourceRoot,'Data'),'Overrides');
 }
-function prompt(name){
- if(typeof name!=='string'||path.isAbsolute(name)||name.split(/[\\/]/).includes('..'))throw Error('提示词资源路径无效');
- const file=promptPath(name),stat=fs.statSync(file);
- if(!stat.isFile()||stat.size>256*1024)throw Error('提示词必须是最多 256 KiB 的普通文件：'+name);
- return new TextDecoder('utf-8',{fatal:true}).decode(fs.readFileSync(file)).replace(/\r\n/g,'\n');
+function prompt(name,sourceRoot=root()){
+ assertRelativeName(name,'提示词资源路径无效');
+ const file=promptPath(name,sourceRoot);
+ const {bytes}=readRegularFile(file,MAX_PROMPT_BYTES,'提示词必须是最多 256 KiB 的普通文件：'+name);
+ return new TextDecoder('utf-8',{fatal:true}).decode(bytes).replace(/\r\n/g,'\n');
 }
 function releaseStage(){
  let raw;try{raw=read('运行参数.json').release_stage;}catch{}

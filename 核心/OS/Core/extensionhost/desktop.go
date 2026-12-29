@@ -68,8 +68,8 @@ func New(root string, host modules.Host) *modules.Manager {
 			_, err := halo.Decode(p.Files[p.Manifest.Entrypoints["halo"]])
 			return err
 		case "theme":
-			if p.Manifest.Contracts["theme"] == "" || len(p.Manifest.Permissions) != 0 {
-				return fmt.Errorf("theme contract must be explicit and must not request execution permissions")
+			if p.Manifest.Contracts["theme"] == "" || len(p.Manifest.Permissions) != 0 || len(p.Manifest.Capabilities) != 0 {
+				return fmt.Errorf("theme contract must be explicit and must not request execution permissions or capabilities")
 			}
 			definition, err := theme.Decode(p.Files[p.Manifest.Entrypoints["theme"]])
 			if err != nil {

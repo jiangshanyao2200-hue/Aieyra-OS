@@ -192,8 +192,13 @@ func permittedCall(ctx context.Context, call ToolCall) error {
 		return fmt.Errorf("tool_not_assigned: %s", call.Function.Name)
 	}
 	if call.Function.Name == "core_link" && CurrentReleaseStage().ShellOnly {
-		var args struct{ Action, Program string }
-		if json.Unmarshal([]byte(call.Function.Arguments), &args) != nil || !dispatchAllowed(ctx, args.Program, args.Action) {
+		obj, err := decodeStrictJSONObject(json.RawMessage(call.Function.Arguments))
+		if err != nil {
+			return fmt.Errorf("此阶段只允许 Eyra 派发、查询或停止已启用的专业角色任务")
+		}
+		action, _, actErr := strictCanonicalString(obj, "action")
+		program, _, progErr := strictCanonicalString(obj, "program")
+		if actErr != nil || progErr != nil || !dispatchAllowed(ctx, program, action) {
 			return fmt.Errorf("此阶段只允许 Eyra 派发、查询或停止已启用的专业角色任务")
 		}
 	}

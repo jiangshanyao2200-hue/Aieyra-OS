@@ -41,18 +41,22 @@ export function wantsCornerTools(target,dx,dy,width,height,inside){
  return !target?.closest?.('.os-float,form,button,a[href],input,select,textarea,[contenteditable="true"],[role="button"],[role="slider"],[data-edge]');
 }
 
+let paperRangeSerial=0;
 // The corner is sensed on the document, never by a transparent hit rectangle.
 // An inactive program has no animation frame, polling loop or persistent timer.
-export function mountWallpaper({doc=document,api,kind='',project=null,native=false,hostOnly=false,obstacle=null,corner=null}){
- if(!api?.programWallpaper)return;
+export function mountWallpaper({doc=document,api={},kind='',project=null,native=false,hostOnly=false,obstacle=null,corner=null,chat=null}){
+ if(!chat&&!api?.programWallpaper)return;
+ const channelLabel=chat?'聊天':'背景';
+ const title=id=>chat?.title||titles[id]||'';
  const win=doc.defaultView,body=doc.body,abort=new win.AbortController(),signal=abort.signal;
  // History owns the bottom corner for search and paging while it covers the desktop.
  const historyPanel=doc.getElementById('panel');
+ const rangeId='paper-range-'+(++paperRangeSerial);
  const root=doc.createElement('div');
- root.className='paper-quick';root.hidden=true;root.role='group';root.dataset.orbitControl='';root.dataset.localZoom='';
+ root.className=chat?'paper-quick chat-material-tools':'paper-quick';root.hidden=true;root.role='group';root.dataset.orbitControl='';root.dataset.localZoom='';
  root.innerHTML='<div class="paper-keys">'+['veil','blur'].map(k=>[k,fields[k]]).map(([k,f])=>
-  '<button type="button" data-wall="'+k+'" aria-label="背景'+f.label+'" title="背景'+f.label+'" aria-controls="paper-range" aria-expanded="false">'+svg(f.icon)+'</button>').join('')+
-  '</div><div id="paper-range" hidden><output></output><input type="range" step="0.01" min="0" orient="vertical">'+
+  '<button type="button" data-wall="'+k+'" aria-label="'+channelLabel+f.label+'" title="'+channelLabel+f.label+'" aria-controls="'+rangeId+'" aria-expanded="false">'+svg(f.icon)+'</button>').join('')+
+  '</div><div id="'+rangeId+'" class="paper-range" hidden><output></output><input type="range" step="0.01" min="0" orient="vertical">'+
   '</div><span class="paper-notice" role="status"></span>';
  const [keys,fly,notice]=root.children,[value,range]=fly.children;
  const buttons=[...keys.children];
@@ -66,14 +70,14 @@ export function mountWallpaper({doc=document,api,kind='',project=null,native=fal
   const current=profile.programBackgrounds?.[program]||{},effective=resolveWallpaper(profile,program);
   const patch=edit||remote;
   if(patch&&patch.program===program)effective[patch.key]=patch.value??(patch.key==='blur'?profile.backgroundBlur:profile.backgroundOpacity)??0;
-  if(ready&&program)project?.(effective);
+  if(ready&&program)project?.(effective,patch&&patch.program===program?{...current,[patch.key]:patch.value}:current);
   for(const b of buttons){
    const k=b.dataset.wall,own=Object.hasOwn(current,k);
    // The two channels are independent. Describe the source in the tooltip
    // and to assistive technologies, leaving the icons visually equivalent.
-   const source=own?'本程序独立设置，双击滑条或按 Delete 恢复跟随':'跟随全局外观';
+   const source=own?(chat?'仅此角色':'本程序独立设置')+'，双击滑条或按 Delete 恢复跟随':chat?'跟随个人聊天设置':'跟随全局外观';
    b.toggleAttribute('data-independent',own);b.setAttribute('aria-expanded',String(k===field));
-   const detail=titles[program]+' · '+fields[k].label+' '+format(effective[k]*fields[k].factor)+fields[k].unit+' · '+source;
+   const detail=title(program)+' · '+(chat?'聊天':'')+fields[k].label+' '+format(effective[k]*fields[k].factor)+fields[k].unit+' · '+source;
    if(b.getAttribute('aria-description')!==detail){
     b.setAttribute('aria-description',detail);
     b.title=detail;
@@ -101,10 +105,16 @@ export function mountWallpaper({doc=document,api,kind='',project=null,native=fal
   if(active)root.dataset.shown='true';else delete root.dataset.shown;
   if(bar)bar.dataset.corner=active?'shown':'idle';
  }
+ function clearCorner(el){
+  if(!el)return;
+  delete el.dataset.corner;
+  el.style.removeProperty('--corner-bottom');
+  el.style.removeProperty('--corner-right');
+ }
  function dock(){
-  const next=bars[program]&&doc.querySelector(bars[program]+':not([hidden])')||null;
+  const next=!chat&&bars[program]&&doc.querySelector(bars[program]+':not([hidden])')||null;
   if(next===bar&&root.isConnected)return;
-  if(bar){delete bar.dataset.corner;bar.style.removeProperty('--corner-bottom');bar.style.removeProperty('--corner-right');}
+  clearCorner(bar);
   bar=next;lastCornerRight='';lastCornerBottom='';
   if(bar){
    bar.dataset.corner=root.dataset.shown?'shown':'idle';bar.prepend(root);
@@ -136,7 +146,7 @@ export function mountWallpaper({doc=document,api,kind='',project=null,native=fal
   if(root.hidden||!program)return;
   const ticket=++placement;
   try{
-   const r=await invoke({program,action:'bounds'});
+   const r=chat?{}:await invoke({program,action:'bounds'});
    if(signal.aborted||root.hidden||placement!==ticket)return;
    anchor=r;layout();
   }catch{/* Older shells can still use the default corner. */}
@@ -167,11 +177,11 @@ export function mountWallpaper({doc=document,api,kind='',project=null,native=fal
  }
  function showError(e){
   if(signal.aborted)return;
-  notice.textContent=e.message||'背景未能保存';reveal();conceal(3000);
+  notice.textContent=e.message||channelLabel+'外观未能保存';reveal();conceal(3000);
  }
  async function invoke(q){
-  const r=await api.programWallpaper(q);
-  if(!r?.ok)throw Error(r?.error||'背景未能保存');
+  const r=await (chat?chat.request(q):api.programWallpaper(q));
+  if(!r?.ok)throw Error(r?.error||channelLabel+'外观未能保存');
   return r;
  }
  async function read(){
@@ -202,6 +212,7 @@ export function mountWallpaper({doc=document,api,kind='',project=null,native=fal
  async function commit(v){
   if(!field)return;
   const key=field,id=program,ticket=++serial;
+  request++; // An initial read must not overwrite a slider already committed.
   endPreview();remote=null;notice.textContent='';
   const owned={...profile.programBackgrounds?.[id]};
   if(v===null)delete owned[key];else owned[key]=v;
@@ -228,8 +239,8 @@ export function mountWallpaper({doc=document,api,kind='',project=null,native=fal
   if(field===k){close();return;}
   cancel();field=k;notice.textContent='';reveal();fly.hidden=false;
   fly.dataset.channel=k;
-  range.setAttribute('aria-label',titles[program]+' · 背景'+fields[k].label);
-  range.title='双击或按 Delete 恢复跟随全局设置';
+  range.setAttribute('aria-label',title(program)+' · '+channelLabel+fields[k].label);
+  range.title=chat?'双击或按 Delete 恢复跟随个人聊天设置':'双击或按 Delete 恢复跟随全局设置';
   render();if(!e.detail)range.focus({preventScroll:true});
  });
  on(range,'input',preview);on(range,'change',()=>{if(edit)void commit(edit.value);});
@@ -267,25 +278,28 @@ export function mountWallpaper({doc=document,api,kind='',project=null,native=fal
  on(win,'blur',()=>{inside=false;close();});
  on(doc,'workspace-view-before-change',()=>{inside=false;close();});
  function switchTo(force=false){
-  const next=programFor(body.dataset,kind);
-  const inHost=hostOnly||next==='browser'||!native&&!body.classList.contains('settings-extension')&&
-   ['link','settings','contacts','servers','coding','market','together','development'].includes(next);
-  const visible=!!next&&!inHost&&active&&!doc.hidden&&body.dataset.visible!=='false'&&(!historyPanel||historyPanel.hidden);
+  const next=chat?kind:programFor(body.dataset,kind);
+  const inHost=!chat&&(hostOnly||next==='browser'||!native&&!body.classList.contains('settings-extension')&&
+   ['link','settings','contacts','servers','coding','market','together','development'].includes(next));
+  const chatOpen=body.dataset.chatMaterial==='true'&&body.dataset.chatLayer==='true'&&
+   body.dataset.chatExpanded==='true'&&body.dataset.homeNativeChat!=='true';
+  const visible=!!next&&!inHost&&active&&!doc.hidden&&body.dataset.visible!=='false'&&
+   (!historyPanel||historyPanel.hidden)&&!body.dataset.agentHistory&&chatOpen===!!chat;
   if(!force&&next===program&&root.hidden===!visible){
-   if(visible&&program==='home')win.queueMicrotask(()=>{if(!signal.aborted){layout();present();}});
+   if(visible&&!chat&&program==='home')win.queueMicrotask(()=>{if(!signal.aborted){layout();present();}});
    return;
   }
   keyboard=inside=false;close();win.clearTimeout(timer);shown(false);
   anchor={};avoided=null;observerSize?.disconnect();
   program=next;remote=null;request++;serial++;notice.textContent='';root.hidden=!visible;
-  root.dataset.program=program;root.setAttribute('aria-label',(titles[program]||'')+'背景');
-  if(!visible&&bar){delete bar.dataset.corner;bar=null;body.append(root);}
-  if(program==='browser'){root.remove();return;}
+  root.dataset.program=program;root.setAttribute('aria-label',title(program)+(chat?'聊天外观':'背景'));
+  if(!visible&&bar){clearCorner(bar);bar=null;body.append(root);}
+  if(!chat&&program==='browser'){root.remove();return;}
   if(program)render();
   if(visible){
    dock();
-   if(!project)void read();
-   if(program==='home'){
+   if(!project||chat)void read();
+   if(!chat&&program==='home'){
     const ticket=serial;
     win.requestAnimationFrame(()=>{if(!signal.aborted&&!root.hidden&&ticket===serial){layout();void place();present();}});
    }else{layout();void place();present();}
@@ -293,8 +307,9 @@ export function mountWallpaper({doc=document,api,kind='',project=null,native=fal
  }
  const observer=new win.MutationObserver(()=>switchTo());
  if(historyPanel)observer.observe(historyPanel,{attributes:true,attributeFilter:['hidden']});
- observer.observe(body,{attributes:true,attributeFilter:['data-view','data-module','data-visible','data-desktop-page','data-chat-expanded']});
+ observer.observe(body,{attributes:true,attributeFilter:['data-view','data-module','data-visible','data-desktop-page','data-chat-expanded','data-chat-layer','data-chat-material','data-home-native-chat','data-agent-history']});
  on(doc,'visibilitychange',()=>switchTo());
+ if(chat)on(win,'focus',()=>{if(!root.hidden&&!edit)void read();});
  if(api.onVisibility)off.push(api.onVisibility(v=>{active=typeof v==='boolean'?v:v?.visible!==false;switchTo();}));
  if(api.onWallpaper)off.push(api.onWallpaper(msg=>{
   if(msg?.action==='corner'){
@@ -315,10 +330,10 @@ export function mountWallpaper({doc=document,api,kind='',project=null,native=fal
   if(signal.aborted)return;
   request++;serial++;
   cancel();abort.abort();win.clearTimeout(timer);win.cancelAnimationFrame(layoutFrame);layoutFrame=0;observer.disconnect();observerSize?.disconnect();
-  if(bar)delete bar.dataset.corner;
+  clearCorner(bar);bar=null;
   for(const stop of off)stop?.();root.remove();
  }
  on(win,'pagehide',destroy,{once:true});
  switchTo(true);
- return {update(p){profile=p;ready=true;remote=null;render();},destroy};
+ return {update(p){profile=chat?{...profile,backgroundBlur:p.blur,backgroundOpacity:p.veil}:p;ready=true;remote=null;render();},destroy};
 }

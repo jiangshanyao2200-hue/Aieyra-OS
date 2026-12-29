@@ -12,6 +12,8 @@ package protocol
 import (
 	"fmt"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // VideoRequest contains only the verified text-to-video input. Duration and
@@ -24,7 +26,8 @@ type VideoRequest struct {
 }
 
 func (r VideoRequest) Validate() error {
-	if r.Model == "" || len(r.Model) > 160 || strings.TrimSpace(r.Prompt) == "" || len(r.Prompt) > 16000 || r.Duration < 1 || r.Duration > 30 {
+	if strings.TrimSpace(r.Model) == "" || len(r.Model) > 160 || !utf8.ValidString(r.Model) || strings.IndexFunc(r.Model, unicode.IsControl) >= 0 ||
+		strings.TrimSpace(r.Prompt) == "" || !utf8.ValidString(r.Prompt) || utf8.RuneCountInString(r.Prompt) > 16000 || r.Duration < 1 || r.Duration > 30 {
 		return fmt.Errorf("视频需要模型、非空描述及1–30秒时长提示")
 	}
 	if r.Size != "" && r.Size != "1280x720" && r.Size != "720x1280" && r.Size != "1024x1024" {

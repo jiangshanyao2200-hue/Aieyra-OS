@@ -21,6 +21,7 @@ import (
 	"sort"
 
 	"github.com/aieyra/aieyra-os/CORE/sessionservice"
+	"github.com/aieyra/aieyra-os/contracts/storage"
 	"github.com/aieyra/aieyra-os/internal-link"
 )
 
@@ -100,7 +101,14 @@ func (m *AgentManager) linkRoom(r AgentRecord) (*conversationGroup, error) {
 		return nil, err
 	}
 	id := linkLogID(scope)
-	if _, err := os.Stat(filepath.Join(m.groupDir(), id+".json")); err == nil {
+	roomPath := filepath.Join(m.groupDir(), id+".json")
+	if err := storage.CheckProfilePath(roomPath); err != nil {
+		return nil, fmt.Errorf("协作记录路径异常: %w", err)
+	}
+	if linfo, err := os.Lstat(roomPath); err == nil {
+		if !linfo.Mode().IsRegular() || storage.IsRedirectedEntry(roomPath, linfo) {
+			return nil, fmt.Errorf("协作记录路径异常")
+		}
 		g, e := m.readGroup(id)
 		if e != nil {
 			return nil, e
@@ -261,10 +269,16 @@ func (m *AgentManager) conversationLinkDisplay(r AgentRecord, includeActivity bo
 		return nil, e
 	}
 	id := linkLogID(scope)
-	if _, e = os.Stat(filepath.Join(m.groupDir(), id+".json")); os.IsNotExist(e) {
+	roomPath := filepath.Join(m.groupDir(), id+".json")
+	if e = storage.CheckProfilePath(roomPath); e != nil {
+		return nil, fmt.Errorf("协作记录路径异常: %w", e)
+	}
+	if linfo, statErr := os.Lstat(roomPath); os.IsNotExist(statErr) {
 		return nil, nil
-	} else if e != nil {
-		return nil, e
+	} else if statErr != nil {
+		return nil, statErr
+	} else if !linfo.Mode().IsRegular() || storage.IsRedirectedEntry(roomPath, linfo) {
+		return nil, fmt.Errorf("协作记录路径异常")
 	}
 	g, e := m.readGroup(id)
 	if e != nil {
@@ -276,6 +290,10 @@ func (m *AgentManager) conversationLinkDisplay(r AgentRecord, includeActivity bo
 	messages, e := m.groupRange(g, max(0, g.Seq-100), g.Seq)
 	if e != nil {
 		return nil, e
+	}
+	for i := range messages {
+		messages[i].Text = m.redact(messages[i].Text)
+		messages[i].Brief = m.redact(messages[i].Brief)
 	}
 	rows := []map[string]any{}
 	authors := []map[string]any{}
@@ -438,7 +456,10 @@ func (m *AgentManager) coreLinkCall(ctx context.Context, caller string, raw json
 		for _, member := range m.linkMembers(g, true) {
 			if member.Spec.RequestID == request {
 				if member.Spec.ProfileID != p.Contact {
-					return nil, fmt.Errorf("request_id conflict")
+					c, _, e := m.liveContact(p.Contact)
+					if e != nil || member.Spec.ProfileID != c.ID {
+						return nil, fmt.Errorf("request_id conflict")
+					}
 				}
 				row := agentSummary(member)
 				_, released := g.LinkReleased[member.ID]
@@ -506,7 +527,7 @@ func (m *AgentManager) coreLinkCall(ctx context.Context, caller string, raw json
 			if msg.From != caller && msg.To != caller && caller != g.Host.Session {
 				continue
 			}
-			row := map[string]any{"seq": msg.Seq, "from": msg.From, "to": msg.To, "text": msg.Text, "kind": msg.Kind, "request_id": msg.Request, "state": "committed"}
+			row := map[string]any{"seq": msg.Seq, "from": msg.From, "to": msg.To, "text": m.redact(msg.Text), "kind": msg.Kind, "request_id": msg.Request, "state": "committed"}
 			rows = append(rows, row)
 			if g.WorkspaceLink != nil && msg.To == g.Host.Session {
 				if external != nil && msg.To == caller {
@@ -653,6 +674,10 @@ func (m *AgentManager) linkPost(ctx context.Context, g *conversationGroup, from,
 }
 
 func (m *AgentManager) deliverLinkMessage(ctx context.Context, g *conversationGroup, msg groupMessage) (any, error) {
+	return m.deliverLinkMessageAt(ctx, g, msg, 0)
+}
+
+func (m *AgentManager) deliverLinkMessageAt(ctx context.Context, g *conversationGroup, msg groupMessage, genOverride int) (any, error) {
 	if _, e := m.linkMember(g, msg.From, true); e != nil {
 		return nil, e
 	}
@@ -661,6 +686,9 @@ func (m *AgentManager) deliverLinkMessage(ctx context.Context, g *conversationGr
 		return nil, err
 	}
 	generation := msg.TargetGeneration
+	if genOverride > 0 {
+		generation = genOverride
+	}
 	if msg.Kind == "result" {
 		if msg.ReplyGeneration > 0 && target.LinkStoppedThrough >= msg.ReplyGeneration {
 			return nil, fmt.Errorf("原任务已停止；结果仅供回查")
@@ -780,7 +808,7 @@ func (m *AgentManager) settleLinkWithDelivery(r AgentRecord, deliver bool) {
 		if err != nil || target.Generation < o.Generation || target.LinkStoppedThrough >= o.Generation || target.LinkCancelled {
 			continue
 		}
-		text := r.Result
+		text := m.redact(r.Result)
 		if r.State != "completed" {
 			text = "工作状态：" + r.State + "；" + m.redact(r.Error)
 		}
@@ -792,6 +820,7 @@ func (m *AgentManager) settleLinkWithDelivery(r AgentRecord, deliver bool) {
 		if coding || codingRelay {
 			brief = codingResultBrief(r)
 		}
+		brief = m.redact(brief)
 		_, _ = m.linkPost(ctx, g, r, target, target.Generation, "result:"+request, text, brief, "result", o.Hops, o.Generation)
 	}
 	if !deliver {
@@ -813,13 +842,19 @@ func (m *AgentManager) settleLinkWithDelivery(r AgentRecord, deliver bool) {
 func (m *AgentManager) cleanupLinkRoom(ctx context.Context, scope string) error {
 	conversationGroupsMu.Lock()
 	defer conversationGroupsMu.Unlock()
-	if _, e := os.Stat(m.groupDir()); os.IsNotExist(e) {
+	groupDir := m.groupDir()
+	if e := storage.CheckProfilePath(groupDir); e != nil {
+		return fmt.Errorf("群聊目录路径异常: %w", e)
+	}
+	if linfo, e := os.Lstat(groupDir); os.IsNotExist(e) {
 		return nil
 	} else if e != nil {
 		return e
+	} else if !linfo.IsDir() || storage.IsRedirectedEntry(groupDir, linfo) {
+		return fmt.Errorf("群聊目录路径异常")
 	}
 	id := linkLogID(scope)
-	_, e := sessionservice.Cleanup(ctx, m.groupDir(), id, []sessionservice.Target{
+	_, e := sessionservice.Cleanup(ctx, groupDir, id, []sessionservice.Target{
 		{ID: "log", Path: id + ".jsonl"},
 		{ID: "room", Path: id + ".json"},
 	}, nil)
@@ -860,6 +895,10 @@ func (m *AgentManager) flushLinkInbox(g *conversationGroup, id string) {
 	if e != nil || target.LinkCancelled {
 		return
 	}
+	baseGen, flushedGen := 0, 0
+	if !activeAgent(target.State) {
+		baseGen = target.Generation
+	}
 	for m.ctx.Err() == nil {
 		messages, e := m.groupRange(g, target.LinkReceiptCursor, target.LinkReceiptCursor+100)
 		if e != nil || len(messages) == 0 {
@@ -873,10 +912,24 @@ func (m *AgentManager) flushLinkInbox(g *conversationGroup, id string) {
 					return
 				}
 				if _, ok := target.TurnGenerations[msg.Request]; !ok {
-					stale := msg.Kind == "result" && msg.ReplyGeneration > 0 && target.LinkStoppedThrough >= msg.ReplyGeneration || msg.Kind != "result" && target.Generation != msg.TargetGeneration
+					stale := msg.Kind == "result" && msg.ReplyGeneration > 0 && target.LinkStoppedThrough >= msg.ReplyGeneration
+					genOverride := 0
+					if msg.Kind != "result" && target.Generation != msg.TargetGeneration {
+						if flushedGen > 0 && msg.TargetGeneration == baseGen && target.Generation == flushedGen {
+							// Sibling message from the same finishing window: queue into the turn started by this flush.
+							genOverride = flushedGen
+						} else {
+							stale = true
+						}
+					}
 					if !stale {
-						if _, e = m.deliverLinkMessage(m.ctx, g, msg); e != nil {
+						if _, e = m.deliverLinkMessageAt(m.ctx, g, msg, genOverride); e != nil {
 							break
+						}
+						if baseGen > 0 && flushedGen == 0 {
+							if updated, stErr := m.Status(m.owner, id); stErr == nil && updated.Generation > baseGen {
+								flushedGen = updated.Generation
+							}
 						}
 					}
 				}

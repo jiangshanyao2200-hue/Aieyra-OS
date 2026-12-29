@@ -393,3 +393,40 @@ body :where(button,dialog[open],.ui-dialog,.ui-menu){background-clip:padding-box
 body button:focus-visible{outline-offset:2px}
 .ui-tip.program-preview[data-topbar-tip]{padding:5px}
 
+/* Transient status is a caption. Persistent messages, recovery and dialogs
+   keep their own surfaces. Hosts supply only placement and safe clearance. */
+body :is(.ui-transient,#board #activity,#toast.ui-feedback,#notice[role=status],.app-notice,.ops-toast) {
+ position:var(--caption-position,fixed); inset:auto auto max(env(safe-area-inset-bottom,0px) + 18px,var(--caption-bottom,clamp(26px,5.5vh,68px))) var(--caption-center,50%);
+ transform:translateX(-50%); margin:0; box-sizing:border-box; width:max-content;
+ max-width:var(--caption-width,min(42em,calc(100% - 40px))); padding:4px 3px;
+ border:0; border-radius:0; background:none; box-shadow:none; backdrop-filter:none;
+ color:var(--ui-text,#f7f9ff); font-family:var(--os-interface-font,inherit);
+ font-size:clamp(13px,.82rem,16px); font-weight:500; line-height:1.58; letter-spacing:.018em;
+ text-align:center; text-wrap:pretty; white-space:normal; overflow-wrap:anywhere;
+ text-shadow:var(--caption-shadow,0 1px 2px #050a13,0 0 5px #060a12cd,0 1px 14px #020713ac);
+ pointer-events:var(--caption-events,none); transition:opacity var(--ui-fast,160ms) ease,transform var(--ui-enter,240ms) var(--ui-ease,ease-out);
+}
+body :is(.ui-transient,#board #activity,#toast.ui-feedback,#notice[role=status],.app-notice,.ops-toast):empty { display:none }
+body :is(.ui-transient,#board #activity,#toast.ui-feedback,#notice[role=status],.app-notice,.ops-toast).away {
+ opacity:0; transform:translate(-50%,4px); pointer-events:none;
+}
+body :is(.ui-transient,#board #activity,#toast.ui-feedback,#notice[role=status],.app-notice,.ops-toast):not(:empty):not([hidden]):not(.away) {
+ animation:ui-caption-in var(--ui-enter,240ms) var(--ui-ease,ease-out);
+}
+@keyframes ui-caption-in {
+ from { opacity:0; transform:translate(-50%,6px) }
+ to { opacity:1; transform:translateX(-50%) }
+}
+body:is(.reduce-motion,[data-visible=false]) :is(.ui-transient,#board #activity,#toast.ui-feedback,#notice[role=status],.app-notice,.ops-toast) {
+ animation:none!important; transition:none!important;
+}
+@media (prefers-reduced-motion:reduce) {
+ body :is(.ui-transient,#board #activity,#toast.ui-feedback,#notice[role=status],.app-notice,.ops-toast) {
+  animation:none!important; transition:none!important;
+ }
+}
+@media (forced-colors:active) {
+ body :is(.ui-transient,#board #activity,#toast.ui-feedback,#notice[role=status],.app-notice,.ops-toast) {
+  text-shadow:none; background:Canvas; color:CanvasText;
+ }
+}

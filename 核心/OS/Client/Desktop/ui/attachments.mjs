@@ -173,7 +173,7 @@ export function setupAttachments(list,button,{choose,album,compact,role,stagePat
   return add(current=>stageParts(parts,current));
  }
  const chooseKind=kind=>add(()=>choose(kind));
- bindComposerMenu(button.ownerDocument,{file:()=>chooseKind('file'),media:()=>chooseKind('media'),album,compact,role});
+ const composerMenu=bindComposerMenu(button.ownerDocument,{file:()=>chooseKind('file'),media:()=>chooseKind('media'),album,compact,role});
  return {
   choose:chooseKind,
   remove:sha=>remove(entries.find(a=>a.sha256===sha)),
@@ -202,6 +202,7 @@ export function setupAttachments(list,button,{choose,album,compact,role,stagePat
   get pending(){return pending.size>0;},get length(){return entries.length;},values:()=>entries.map(a=>({...a})),save:()=>JSON.stringify(entries),
   restore(metadata){reset();try{entries=validateAttachments(JSON.parse(metadata||'[]'));}catch(error){onError(error.message);}render();},
   clear(){reset();render();onChange();},
+  dispose(){reset();composerMenu?.dispose?.();},
  };
 }
 
@@ -239,10 +240,11 @@ export function setupAttachmentIntake(input,{api,attachments,paste,open,onError}
   }
   const text=transfer?.getData('text/plain');if(text){open();paste.insert(text);}
  };
- input.addEventListener('paste',event=>{
+ const onPaste=event=>{
   if(!event.clipboardData?.files?.length)return;
   event.preventDefault();receive(event.clipboardData).catch(error=>onError(error.message));
- });
+ };
+ input.addEventListener('paste',onPaste);
  // Pictures dragged inside the album and internal drawer/contact drags are routed by their own controllers.
  const relevant=e=>{
   if(e.target?.closest?.('#workspace-module-view'))return false;
@@ -253,15 +255,45 @@ export function setupAttachmentIntake(input,{api,attachments,paste,open,onError}
  };
  // While a dialog holds the screen the message box is out of reach: nothing dropped lands there.
  const modal=()=>!!document.querySelector('dialog:modal');
- window.addEventListener('dragenter',e=>{if(!relevant(e))return;e.preventDefault();if(modal())return;depth++;hint.hidden=false;});
- window.addEventListener('dragover',e=>{if(!relevant(e))return;e.preventDefault();if(modal()){e.dataTransfer.dropEffect='none';hint.hidden=true;return;}e.dataTransfer.dropEffect='copy';hint.hidden=false;});
- window.addEventListener('dragleave',()=>{if(--depth<=0){depth=0;hint.hidden=true;}});
- window.addEventListener('drop',e=>{depth=0;hint.hidden=true;if(!relevant(e))return;e.preventDefault();if(modal())return;receive(e.dataTransfer).catch(error=>onError(error.message));});
+ const onDragEnter=e=>{if(!relevant(e))return;e.preventDefault();if(modal())return;depth++;hint.hidden=false;};
+ const onDragOver=e=>{if(!relevant(e))return;e.preventDefault();if(modal()){e.dataTransfer.dropEffect='none';hint.hidden=true;return;}e.dataTransfer.dropEffect='copy';hint.hidden=false;};
+ const onDragLeave=()=>{if(--depth<=0){depth=0;hint.hidden=true;}};
+ const onDrop=e=>{depth=0;hint.hidden=true;if(!relevant(e))return;e.preventDefault();if(modal())return;receive(e.dataTransfer).catch(error=>onError(error.message));};
+ const onBlur=()=>{depth=0;hint.hidden=true;};
+ window.addEventListener('dragenter',onDragEnter);
+ window.addEventListener('dragover',onDragOver);
+ window.addEventListener('dragleave',onDragLeave);
+ window.addEventListener('drop',onDrop);
  const reportFrame=document.getElementById('document-html');
- const bindReportDrop=()=>{try{const doc=reportFrame?.contentDocument;if(!doc)return;
-  doc.addEventListener('dragover',e=>{if(Array.from(e.dataTransfer?.types||[]).includes('Files')){e.preventDefault();e.dataTransfer.dropEffect='copy';}});
-  doc.addEventListener('drop',e=>{if(!e.dataTransfer?.files?.length)return;e.preventDefault();depth=0;hint.hidden=true;receive(e.dataTransfer).catch(error=>onError(error.message));});
- }catch{}};
+ let reportDoc=null;
+ const onReportDragOver=e=>{if(!relevant(e))return;e.preventDefault();if(modal()){e.dataTransfer.dropEffect='none';return;}e.dataTransfer.dropEffect='copy';};
+ const onReportDrop=e=>{if(!relevant(e)||!e.dataTransfer?.files?.length)return;e.preventDefault();depth=0;hint.hidden=true;if(modal())return;receive(e.dataTransfer).catch(error=>onError(error.message));};
+ const unbindReportDrop=()=>{
+  try{reportDoc?.removeEventListener('dragover',onReportDragOver);reportDoc?.removeEventListener('drop',onReportDrop);}catch{}
+  reportDoc=null;
+ };
+ const bindReportDrop=()=>{
+  unbindReportDrop();
+  try{
+   const doc=reportFrame?.contentDocument;if(!doc)return;
+   reportDoc=doc;
+   doc.addEventListener('dragover',onReportDragOver);
+   doc.addEventListener('drop',onReportDrop);
+  }catch{}
+ };
  reportFrame?.addEventListener('load',bindReportDrop);
- window.addEventListener('blur',()=>{depth=0;hint.hidden=true;});
+ window.addEventListener('blur',onBlur);
+ return {
+  dispose(){
+   input.removeEventListener('paste',onPaste);
+   window.removeEventListener('dragenter',onDragEnter);
+   window.removeEventListener('dragover',onDragOver);
+   window.removeEventListener('dragleave',onDragLeave);
+   window.removeEventListener('drop',onDrop);
+   window.removeEventListener('blur',onBlur);
+   reportFrame?.removeEventListener('load',bindReportDrop);
+   unbindReportDrop();
+   hint.remove();
+  },
+ };
 }

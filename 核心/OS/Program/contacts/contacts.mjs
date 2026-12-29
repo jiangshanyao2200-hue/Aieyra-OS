@@ -7,11 +7,13 @@
 // Rules: follow the linked map and nearest AGENTS; retain semantic/why comments.
 // </AI-CHAIN>
 
+import {openPromptLibrary,promptLibraryCall} from '../../Client/Desktop/ui/prompt-library.mjs';
 import {promptSections,joinPromptSections,editPromptSection} from '../../Client/Desktop/ui/prompt-sections.mjs';
 import {tabKeyboard,positionMenu,positionContextMenu,setMenuAction,bindMenuKeys,syncProperty,syncAttribute} from '../../Client/Desktop/ui/interaction.mjs';
 import {contactIdentity,createRoleRing,paintRoleRing,roleIdentity,RING_CHOICES,CONTACT_EFFECT_FIELDS,normalizeContactEffects,applyContactEffects} from '../../../../中枢/UI/role-identity.mjs';
 import {createThoughtView} from '../../Client/Desktop/ui/thought-view.mjs';
 import {createGrowthRoom} from './growth-room.mjs';
+import {communityName,roomName} from './growth-people.mjs';
 import {setupGroups,groupFace,paintGroupFace} from '../../Client/Desktop/ui/groups.mjs';
 import {hoverGlide} from '../../Client/Desktop/ui/glide.mjs';
 import {animateUI,motionAllowed,motionDuration,setNavigationLabel} from '../../Client/Desktop/ui/motion.mjs';
@@ -246,7 +248,7 @@ export function setupContacts(api,navigation,{doc=document,profile=()=>({}),onEr
  const $=id=>doc.getElementById(id),body=doc.body,win=doc.defaultView,store=createContactStore(api,{doc,onError}),bio=setupBioCard(doc);
  confirm=confirm||confirmDialog;
  const returnToGroups=home?()=>{if(!navigation.dismissSession?.())navigation.inbox();openPeople('groups');}:()=>navigation.open('contacts-view','联系人');
- const growthRoom=createGrowthRoom(api,doc,{navigation,profile,onRoomState,onPeople(){paintDrawer();paintPage();},onBack:returnToGroups});
+ const growthRoom=createGrowthRoom(api,doc,{navigation,profile,onRoomState,onPerson:openGrowthProfile,onPeople(){paintDrawer();paintPage();},onBack:returnToGroups});
  const report=e=>onError(String(e?.message||e).replace(/^Error invoking remote method '[^']+': (Error: )?/,''));
  // Dock: the session menu leads the row; creation belongs to Contacts.
  // Open, the menu travels to the sidebar's right edge and becomes its collapse button.
@@ -365,6 +367,7 @@ export function setupContacts(api,navigation,{doc=document,profile=()=>({}),onEr
  resumeButton.onclick=()=>{setDrawer(false);navigation.resume();};
 
  const drawerRows=new Map();
+ let contactsClosed=false;
  const layoutKey='aieyra.drawer.layout.v1';
  function readLayout(){
   try{
@@ -378,7 +381,13 @@ export function setupContacts(api,navigation,{doc=document,profile=()=>({}),onEr
   let l=layout[tab];
   if(!l||typeof l!=='object'||Array.isArray(l))l=layout[tab]={};
   for(const field of ['folders','rank','pins'])if(!Array.isArray(l[field]))l[field]=[];
-  if(!l.member||typeof l.member!=='object'||Array.isArray(l.member))l.member={};
+  l.folders=l.folders.filter(f=>f&&typeof f==='object'&&!Array.isArray(f)&&typeof f.id==='string'&&typeof f.name==='string');
+  if(!l.member||typeof l.member!=='object'||Array.isArray(l.member))l.member=Object.create(null);
+  else if(Object.getPrototypeOf(l.member)!==null){
+   const clean=Object.create(null);
+   for(const [k,v] of Object.entries(l.member))if(typeof v==='string')clean[k]=v;
+   l.member=clean;
+  }
   return l;
  };
  function refreshLayout(){scheduleDrawer();if(navigation.is('contacts-view')){pagePainted='';paintPage();}}
@@ -450,13 +459,13 @@ export function setupContacts(api,navigation,{doc=document,profile=()=>({}),onEr
  const teamId='aieyra-team',growthId='aieyra-growth';
  const fixedTeams=[
   {id:teamId,name:'艾拉团队',setting:'teamClosed'},
-  {id:growthId,name:'Aieyra 共创',setting:'growthClosed'}
+  {id:growthId,name:communityName,setting:'growthClosed'}
  ];
  const fixedFolder=id=>fixedTeams.some(team=>team.id===id);
  // Earlier workspaces left built-in records behind. Keep the data and hide only their program contacts.
- const currentPerson=c=>!['executor','workspace','iris'].includes(c?.program);
+ const currentPerson=c=>!['executor','workspace','iris','operations'].includes(c?.program);
  const teamRank=c=>{
-  const order=['eyra','workstation','browser','link','center','center_lab','operations','settings'];
+  const order=['eyra','workstation','browser','link','center','center_lab','settings'];
   const rank=order.indexOf(c.program||c.builtin);
   return rank<0?order.length:rank;
  };
@@ -510,7 +519,10 @@ export function setupContacts(api,navigation,{doc=document,profile=()=>({}),onEr
    entry.node.title=f.name+' · '+count+(directory?.more?'+':'')+' 人';
    if(directory){
     entry.node.dataset.growthTeam='true';
-    entry.node.title=directory.hint||directory.members.filter(m=>m.online).length+' 人在线';
+    entry.node.title=communityName+' · '+directory.summary;
+    if(!entry.hint){entry.hint=el(doc,'small','sd-community-hint');entry.node.append(entry.hint);}
+    syncProperty(entry.hint,'textContent',directory.hint);
+    syncProperty(entry.hint,'hidden',!directory.hint);
    }
    syncAttribute(entry.node,'aria-expanded',!f.closed);syncAttribute(entry.node,'data-pinned',pinned.has(key));
    syncAttribute(entry.node,'data-team',fixedFolder(f.id));
@@ -532,7 +544,7 @@ export function setupContacts(api,navigation,{doc=document,profile=()=>({}),onEr
     const anims=entry.folds=closingRows.slice(0,16).map((n,i)=>animateUI(n,[{opacity:1,translate:'0 0'},{opacity:0,translate:'0 -8px'}],{kind:'fast',key:'folder-fold',delay:i*12,fill:'forwards'}));
     const waits=anims.filter(Boolean).map(a=>a.finished);
     void Promise.allSettled(waits).then(()=>{
-     if(entry.folds!==anims)return;
+     if(contactsClosed||entry.folds!==anims)return;
      entry.folds=null;
      for(const a of anims)a?.cancel();
      if(entry.folding){entry.folding=false;finish();}
@@ -902,7 +914,7 @@ export function setupContacts(api,navigation,{doc=document,profile=()=>({}),onEr
  function publicRoomFace(){
   const face=el(doc,'span','group-face');
   const icon=el(doc,'span','group-face-grid gr-room-icon');
-  icon.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.65" aria-hidden="true"><path d="M6 16V9a6 6 0 0 1 12 0v3a2 2 0 0 1-2 2H6m3-5h6M6 16a5 5 0 0 0 5 5h2a6 6 0 0 0 5-2.5"/></svg>';
+  icon.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="12" r="3" fill="currentColor" stroke="none"/><ellipse cx="12" cy="12" rx="10.5" ry="5.4" transform="rotate(-35 12 12)"/><path d="M4 9a8.5 8.5 0 0 1 10-5m6 11a8.5 8.5 0 0 1-10 5" stroke-linecap="round"/><circle cx="18" cy="6" r="2.2" fill="currentColor" stroke="none"/></svg>';
   face.append(icon);return face;
  }
  function groupNotice(cls){
@@ -996,9 +1008,15 @@ export function setupContacts(api,navigation,{doc=document,profile=()=>({}),onEr
      const key='growth:member:'+member.id;
      const entry=drawerRows.get(key)||createDrawerRow(key,directory.face(member),()=>{});
      entry.team=growthId;
-     if(!entry.openButton)personButton(entry,()=>growthRoom.openPerson(member.id));
+     if(!entry.openButton){
+      personButton(entry,()=>growthRoom.openPerson(member.id,entry.openButton));
+      entry.openButton.setAttribute('aria-haspopup','dialog');
+     }
      directory.face(member,entry.face);directory.decorate(entry.node,member);
-     update(entry,member.name,directory.label(member),'assistant','',false);
+     const label=directory.label(member);
+     update(entry,member.name,label,'assistant','',false);
+     syncAttribute(entry.openButton,'aria-label',member.name+' · '+label);
+     syncProperty(entry.openButton,'title',member.name+' · '+label);
     }
     if(directory.more){
      const key='growth:next';
@@ -1024,7 +1042,7 @@ export function setupContacts(api,navigation,{doc=document,profile=()=>({}),onEr
    const key='public:eyra-growth';
    const entry=drawerRows.get(key)||createDrawerRow(key,publicRoomFace(),growthRoom.open);
    entry.node.dataset.publicRoom='eyra';entry.node.draggable=false;
-   update(entry,'Eyra 共创群','','assistant','',navigation.is('growth-room-view'));
+   update(entry,roomName,growthRoom.directory.summary,'assistant','',navigation.is('growth-room-view'));
    entry.sortTime=Number.MAX_SAFE_INTEGER;
   }
   if(drawerTab==='groups')for(const g of store.groups){
@@ -1377,19 +1395,21 @@ export function setupContacts(api,navigation,{doc=document,profile=()=>({}),onEr
   const [team,community]=fixedTeams;
   const staff=people.filter(c=>fixedContact(c)&&match([c.name,c.description,team.name].join(' ')));
   if(staff.length&&teamHeader(team))rows.push(...staff.map(personRow));
-  const members=directory.members.filter(m=>match([m.name,community.name,directory.label(m)].join(' ')));
+  const members=directory.members.filter(m=>match([m.name,m.nickname,m.bio,community.name,directory.label(m)].join(' ')));
   if((members.length||match(community.name)||directory.more)&&teamHeader(community)){
    for(const m of members){
     const key='growth:'+m.id,label=directory.label(m);
     let item=peopleRows.get(key);
     if(!item){
      const face=directory.face(m);
-     item={face,node:contactRow({key,face,name:m.name,desc:label,onOpen:()=>growthRoom.openPerson(m.id),cls:'cp-fixed'})};
+     item={face,node:contactRow({key,face,name:m.name,desc:label,onOpen:()=>growthRoom.openPerson(m.id,item.node),cls:'cp-fixed'})};
+     item.node.setAttribute('aria-haspopup','dialog');
      peopleRows.set(key,item);
     }
     directory.face(m,item.face);directory.decorate(item.node,m);
     syncProperty(item.node.querySelector('.cp-name'),'textContent',m.name);
     syncProperty(item.node.querySelector('.cp-desc'),'textContent',label);
+    syncProperty(item.node,'title',m.name+' · '+label);
     rows.push(item.node);
    }
    if(directory.more){
@@ -1410,13 +1430,14 @@ export function setupContacts(api,navigation,{doc=document,profile=()=>({}),onEr
   if(other.length&&teamHeader({id:'unfiled',name:'我的联系人',setting:'unfiledClosed'}))rows.push(...other.map(personRow));
   const shownGroups=store.groups.filter(g=>match(g.name+' '+g.members.map(m=>m.name).join(' ')));
   const groupRows=[];
-  if(match('Eyra 共创群 默认用户群 讨论 成员')){
+  if(match(roomName+' Eyra 共创群 默认用户群 讨论 成员')){
    const key='public:eyra-growth';
    let card=groupsById.get(key);
    if(!card){
-    card={node:contactRow({face:publicRoomFace(),name:'Eyra 共创群',desc:'',onOpen:growthRoom.open,key,cls:'cp-group'})};
+    card={node:contactRow({face:publicRoomFace(),name:roomName,desc:directory.summary,onOpen:growthRoom.open,key,cls:'cp-group'})};
     card.node.dataset.publicRoom='eyra';groupsById.set(key,card);
    }
+   syncProperty(card.node.querySelector('.cp-desc'),'textContent',directory.summary);
    groupRows.push(card.node);
   }
   if(store.groupError||store.groupsUnsupported||!store.groupsLoaded)groupRows.push(groupNotice('cp-empty'));
@@ -1461,11 +1482,12 @@ export function setupContacts(api,navigation,{doc=document,profile=()=>({}),onEr
   doc.removeEventListener('pointerdown',dismissPicker);win.removeEventListener('resize',positionPicker);
   growthRoom.destroy();stopStore();store.close();bio.close();editor.close();groups.close();for(const glide of pageGlides)glide.close();
   if(slide){slide.to(0,{instant:true});slide.close();body.classList.remove('session-drawer-open');}
-  endDrag();closePicker();stopFolderKeys();stopPickerKeys();drawer.remove();drawerHead?.remove();newButton.remove();menuButton?.remove();peopleButton.remove();
+  endDrag();closePicker();stopFolderKeys();stopPickerKeys();contactsClosed=true;drawer.remove();drawerHead?.remove();newButton.remove();menuButton?.remove();peopleButton.remove();page.remove();
  }};
 }
 
 // Small in-app confirmation; resolves true only on the explicit action.
+// AI-NODE: lib.confirm | 轻量确认弹窗 | export function confirmDialog | foundation.dialog
 export function confirmDialog({doc=document,title,body,action='确定',danger=true}){return new Promise(resolve=>{
  const dialog=el(doc,'dialog','contact-editor contact-confirm');dialog.setAttribute('aria-label',title);
  const form=el(doc,'form','cc-shell');form.method='dialog';form.append(el(doc,'h2','',title),el(doc,'p','',body));
@@ -1482,6 +1504,60 @@ const EDITOR_SVG={
  down:'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg>',
  check:'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5.5 12.5 4.2 4.2 8.8-9.4"/></svg>',
 };
+// Use only the public directory projection. No editable contact, private
+// session, prompt or model is resolved for a community member.
+export function openGrowthProfile({doc,member,opener=doc.activeElement,directory,onClose}){
+ const dialog=el(doc,'dialog','contact-editor ce-profile ce-public');
+ dialog.setAttribute('aria-label','个人资料');
+ dialog.innerHTML=`<button type="button" class="ce-close ui-icon-button" aria-label="关闭" autofocus>${SVG.close}</button>
+ <section class="ce-page ce-appearance soft-scroll">
+  <div class="ce-id">
+   <div class="ce-face-wrap"><div class="ce-avatar"></div></div>
+   <div class="ce-idtext">
+    <h2 class="ce-name"></h2><small class="ce-presence"></small>
+    <p class="ce-bio"></p>
+   </div>
+  </div>
+ </section>`;
+ const q=s=>dialog.querySelector(s);
+ let face,closed=false;
+ function update(next){
+  if(closed||next.id!==member.id)return;
+  face=directory.face(next,face);
+  if(!face.parentNode)q('.ce-avatar').append(face);
+  directory.decorate(dialog,next);
+  q('.ce-name').textContent=next.name;
+  q('.ce-presence').textContent=directory.label(next);
+  const bio=[next.nickname,next.bio].filter((s,i,all)=>s&&s!==next.name&&all.indexOf(s)===i);
+  q('.ce-bio').textContent=bio.join('\n');
+  q('.ce-bio').hidden=!bio.length;
+ }
+ function close(){
+  if(closed)return;
+  closed=true;
+  if(dialog.open)dialog.close();
+  directory.release(face);
+  dialog.remove();
+  opener?.removeAttribute('data-profile-open');
+  if(opener?.isConnected&&!doc.querySelector('dialog:modal'))opener.focus({preventScroll:true});
+  onClose?.();
+ }
+ q('.ce-close').onclick=close;
+ dialog.addEventListener('keydown',event=>{
+  if(event.key==='Escape')event.stopPropagation();
+ });
+ dialog.addEventListener('close',close,{once:true});
+ dialog.addEventListener('click',e=>{
+  if(e.target!==dialog)return;
+  const r=dialog.getBoundingClientRect();
+  if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)close();
+ });
+ doc.body.append(dialog);update(member);
+ opener?.setAttribute('data-profile-open','true');
+ dialog.showModal();
+ return {update,close};
+}
+
  // AI-NODE: contacts.editor | 联系人资料编辑 | .contact-editor | contacts.profile
 export function setupContactEditor({doc,store,report,remove,api,profile=()=>({})}){
  const win=doc.defaultView;
@@ -1499,7 +1575,7 @@ export function setupContactEditor({doc,store,report,remove,api,profile=()=>({})
   <div class="ce-face-wrap"><button type="button" class="ce-avatar" aria-label="更换头像" aria-haspopup="listbox" aria-expanded="false" title="更换头像"><span class="ce-avatar-cue">${EDITOR_SVG.camera}</span></button></div>
   <div class="ce-idtext">
    <div class="ce-name-line"><input class="ce-name" maxlength="120" autocomplete="off" spellcheck="false" aria-label="名字"><span class="ce-preview-status presence-work-status" hidden></span></div>
-   <textarea class="ce-bio" rows="1" maxlength="1000" spellcheck="false" placeholder="添加一句角色介绍" aria-label="简介"></textarea>
+   <textarea class="ce-bio" rows="1" maxlength="1000" spellcheck="false" placeholder="添加简介" aria-label="简介"></textarea>
    <div class="ce-live-strip" aria-label="动效实时预览">
     <div class="ce-preview-modes" role="radiogroup" aria-label="预览状态">
      <button type="button" class="ce-mode-btn" role="radio" data-mode="idle" aria-checked="true">待机</button>
@@ -1514,7 +1590,13 @@ export function setupContactEditor({doc,store,report,remove,api,profile=()=>({})
  <label class="ce-row ce-user-color-row" hidden><span class="ce-label">头像边框</span><select class="ce-user-color" aria-label="用户头像边框颜色"></select></label>
  </section>
  <section id="ce-page-prompt" class="ce-page ce-prompt-wrap" role="tabpanel" aria-labelledby="ce-tab-prompt" hidden>
-  <nav class="ce-prompt-layer ui-tabs" role="tablist" aria-label="提示词分区"></nav>
+  <div class="ce-prompt-head">
+   <nav class="ce-prompt-layer ui-tabs" role="tablist" aria-label="提示词分区"></nav>
+   <div class="ce-prompt-tools">
+    <button type="button" class="ce-secondary ce-prompt-history" aria-haspopup="dialog">历史版本</button>
+    <button type="button" class="ce-secondary ce-prompt-templates" aria-haspopup="dialog">模板</button>
+   </div>
+  </div>
   <textarea class="ce-prompt soft-scroll" spellcheck="false" placeholder="写下角色的职责、表达方式和工作要求…" aria-label="当前分区提示词"></textarea>
  </section>
  <section id="ce-page-api" class="ce-page ce-rows soft-scroll" role="tabpanel" aria-labelledby="ce-tab-api" hidden>
@@ -1530,7 +1612,6 @@ export function setupContactEditor({doc,store,report,remove,api,profile=()=>({})
   </div>
   <label class="ce-row"><span class="ce-label">生图模型</span><select class="ce-image" aria-label="生图模型"></select></label>
   <label class="ce-row"><span class="ce-label">视频模型</span><select class="ce-video" aria-label="视频模型"></select></label>
-  <p class="ce-scope"></p>
  </section>
  <footer class="ce-foot"><p class="ce-error" role="alert" hidden></p><span class="ce-subject"></span><div class="ce-foot-actions"><button type="button" class="ce-secondary ce-cancel">取消</button><button type="button" class="ce-primary ce-save">保存</button></div></footer>
  </div>
@@ -1631,7 +1712,7 @@ export function setupContactEditor({doc,store,report,remove,api,profile=()=>({})
   effectSelects.set(field.key,sel);
  }
  // AI-CHAIN: contacts.editor -> lib.select | 装配编辑对话框选项
- setupGlassSelects(dialog);
+ const disposeSelects=setupGlassSelects(dialog);
  userColor.onchange=()=>{if(state&&!state.saving){state.userColor=userColor.value;paintFace();}};
  // AI-CHAIN: contacts.editor -> lib.model-tip | 显示当前模型详情
  setModelTooltip(q('.ce-model'),()=>state?.models.find(m=>m.id===state.model));
@@ -1648,6 +1729,50 @@ export function setupContactEditor({doc,store,report,remove,api,profile=()=>({})
  function displayPrompt(index){capturePrompt();selectedPrompt=index;const row=promptRows()[index];promptInput.value=row?.section.draft||'';promptInput.scrollTop=0;for(const [i,button]of [...q('.ce-prompt-layer').children].entries()){button.setAttribute('aria-selected',String(i===index));button.tabIndex=i===index?0:-1;}}
  tabKeyboard(q('.ce-prompt-layer'));
  promptInput.addEventListener('input',capturePrompt);
+ let closePromptLibrary;
+ function managePrompt(kind){
+  const mine=state, row=promptRows()[selectedPrompt];
+  if(!mine||mine.saving||!row||!dialog.open)return;
+  capturePrompt();
+  const {section,source}=row;
+  const builtin=mine.contact?.builtin||'contact';
+  const target={builtin,section:section.id,library_scope:mine.libraryScope};
+  if(builtin==='contact')target.contact_id=mine.contact?.id||'';
+  if(builtin==='eyra')target.prompt_directory=mine.roleEdit.prompt_directory;
+  const current=()=>state===mine&&dialog.open&&!mine.saving&&promptRows()[selectedPrompt]===row;
+  closePromptLibrary?.();
+  closePromptLibrary=openPromptLibrary({
+   doc,api,kind,target,title:section.title,initial:promptInput.value,
+   saved:mine.contact?section.text:undefined,defaultText:source.default_text,
+   isCurrent:current,
+   apply(text){
+    if(!current())return;
+    promptInput.value=text;
+    capturePrompt();
+    promptInput.scrollTop=0;
+    promptInput.focus({preventScroll:true});
+    q('.ce-subject').textContent='已载入草稿，'+(mine.contact?'保存':'创建')+'后生效';
+   }
+  });
+ }
+ q('.ce-prompt-history').onclick=()=>managePrompt('history');
+ q('.ce-prompt-templates').onclick=()=>managePrompt('templates');
+
+ // A normal contact has one versioned document. Only archive sections from
+ // a successful update. A model-save retry must never archive them twice.
+ async function flushPromptHistory(mine){
+  while(mine.pendingHistory.length){
+   const row=mine.pendingHistory[0];
+   try{
+    await promptLibraryCall(api,'record',{builtin:'contact',contact_id:mine.contact.id,
+     section:row.id,text:row.text,library_scope:mine.libraryScope});
+    mine.pendingHistory.shift();
+   }catch(e){
+    throw Error('资料已保存，历史暂未写入。请再次保存重试。'+e.message);
+   }
+  }
+ }
+
  const snapshot=()=>JSON.stringify([state.media,state.compact,state.builtinThinking,state.promptSources.map(p=>p.draft),name(),bioInput.value.trim(),state.model,JSON.stringify(state.params||null),state.avatarChanged?state.avatar:'',state.avatarRotation,state.ring,normalizeContactEffects(state.effects,state.ring),state.userColor]);
  const dirty=()=>!!state&&snapshot()!==state.initial;
  // A submitted form stays unchanged until its receipt. Native inert also
@@ -1824,6 +1949,7 @@ export function setupContactEditor({doc,store,report,remove,api,profile=()=>({})
   amount.disabled=slider.disabled=!model;
   amount.value=model?compactLabel(value,state.compact==null&&model.compact_follows_window):'未配置';
   slider.value=compactPosition(value);slider.setAttribute('aria-valuetext',amount.value);
+  slider.style.setProperty('--ce-fill',model?Number(slider.value)/10+'%':'0%');
   amount.title='输入 10K 至 1M，输入 0 关闭';
  }
  function setBudget(value){
@@ -1844,11 +1970,9 @@ export function setupContactEditor({doc,store,report,remove,api,profile=()=>({})
   const s=state,pool=s.pool,owner=pool?.media_roles?.find(r=>r.id===roleId(s)),main=roleId(s)==='eyra';
   for(const kind of ['image','video']){
    const control=q('.ce-'+kind),actual=owner?.effective?.[kind];
-   const primary=kind==='image'?pool?.roles?.image_profiles?.[0]:pool?.roles?.video_profile;
    const rows=(pool?.models||[]).filter(m=>m.enabled!==false);
    const option=(title,id)=>{const n=el(doc,'option','',title);n.value=id;return n;};
-   const def=pool?.models?.find(m=>m.id===primary);
-   control.replaceChildren(...(main?[]:[option('跟随 Eyra · '+(def?.name||'未配置'),'follow')]),option('未配置','off'),
+   control.replaceChildren(...(main?[]:[option('默认','follow')]),option('未配置','off'),
      ...rows.map(m=>option(m.name||m.model,'model/'+m.id)));
    const initial=!actual||actual.implicit?{mode:s.model?'off':'follow'}:actual;
    const choice=s.media[kind]||initial;
@@ -1866,10 +1990,9 @@ export function setupContactEditor({doc,store,report,remove,api,profile=()=>({})
    };
   }
  }
- const modelName=id=>{const m=state.models.find(m=>m.id===id);return m?m.name||m.model:id||'跟随 Eyra';};
+ const modelName=id=>{const m=state.models.find(m=>m.id===id);return m?m.name||m.model:id||'默认';};
  function paintModel(){
   paintMedia();paintBudget();
-  q('.ce-scope').textContent=(state.contact?.builtin?'思考与压缩设置由同一模型连接共享。':'压缩设置由同一模型连接共享。')+' 输入 0 关闭压缩。';
   const button=q('.ce-model'),model=state.models.find(m=>m.id===state.model);
   button.disabled=!!state.saving;
   q('.ce-model .ce-pick-text').textContent=modelName(state.model);
@@ -1877,14 +2000,13 @@ export function setupContactEditor({doc,store,report,remove,api,profile=()=>({})
   const provider=[model?.provider_name,model?.provider,model?.protocol].find(v=>typeof v==='string'&&v.length<52&&!v.includes('/'));
   const context=Number(model?.context_window);
   const facts=[provider==='custom'?'自定义连接':provider,model?.model!==model?.name?model?.model:'',context>0?'上下文 '+context.toLocaleString('zh-CN'):null].filter(Boolean);
-  q('.ce-api-note').textContent=!state.model?'跟随 Eyra 的对话模型。可在设置中管理连接和密钥。':
-   !model?'当前模型不可用，请重新选择。':facts.join(' · ')||'沿用所选模型在设置中的连接和参数。';
+  q('.ce-api-note').textContent=!state.model?'':!model?'当前模型不可用，请重新选择。':facts.join(' · ');
  }
  q('.ce-model').onclick=()=>{
   if(menuOwner===q('.ce-model'))return closeMenu(true);
   if(!state.modelsLoaded){error('');void ensureModels(state);return;}
   if(!state.models.length&&(!state.model||state.contact?.builtin)){error('模型池里还没有可用的对话模型，请先在设置中添加。');return;}
-  openMenu(q('.ce-model'),[...(state.contact?.builtin?[]:[{id:'',name:'跟随 Eyra'}]),...state.models].map(m=>{
+  openMenu(q('.ce-model'),[...(state.contact?.builtin?[]:[{id:'',name:'默认'}]),...state.models].map(m=>{
    const b=el(doc,'button','ce-option');b.type='button';b.setAttribute('role','option');b.setAttribute('aria-selected',String(m.id===state.model));
    const text=el(doc,'span','ce-option-text');text.append(el(doc,'b','',m.name||m.model),...(m.model&&m.model!==m.name?[el(doc,'small','',m.model)]:[]));
    const mark=el(doc,'span','ce-option-mark');if(m.id===state.model)mark.innerHTML=EDITOR_SVG.check;b.append(text,mark);
@@ -1957,19 +2079,36 @@ export function setupContactEditor({doc,store,report,remove,api,profile=()=>({})
    const commitModels=async(role_id,preview=false)=>{
     if(!options)return;
     const r=await api.onboard({action:'pool',op:'contact_models',expected_version:mine.pool.version,...options,role_id,preview});
-    if(!r?.ok)throw Error(r?.errors?.join('，')||r?.error||'模型连接保存失败');
+    if(!r?.ok){
+     try{
+      const refreshed=await chatModels();
+      if(refreshed?.pool){mine.pool=refreshed.pool;mine.models=refreshed.models||mine.models;}
+     }catch{}
+     throw Error(r?.errors?.join('，')||r?.error||'模型连接保存失败');
+    }
    };
    if(mine.contact?.builtin==='user'){
     check(await api.builtinRole({action:'save',builtin:'user',profile_version:mine.roleEdit.profile_version,...(mine.userColor!==mine.roleEdit.user_ring_color?{user_ring_color:mine.userColor}:{}),...(mine.avatarChanged?{avatar:mine.avatar}:{}),...(mine.avatarRotationChanged?{avatar_rotation:mine.avatarRotation}:{})}));
     if(here())dialog.close();
    }else if(mine.roleEdit){
     const r=mine.roleEdit;
-    check(await api.builtinRole({action:'save',builtin:mine.contact.builtin,profile_version:r.profile_version,name:label,description,...(mine.avatarChanged?{avatar:mine.avatar||''}:{}),...(mine.avatarRotationChanged?{avatar_rotation:mine.avatarRotation}:{}),prompts:promptChanges,...(mine.model!==r.model_id?{model_id:mine.model,model_version:r.model_version}:{}),...(options?{model_options:options,model_version:r.model_version}:{})}));
+    check(await api.builtinRole({action:'save',builtin:mine.contact.builtin,profile_version:r.profile_version,...(mine.libraryScope?{library_scope:mine.libraryScope}:{}),...(r.prompt_directory?{prompt_directory:r.prompt_directory}:{}),name:label,description,...(mine.avatarChanged?{avatar:mine.avatar||''}:{}),...(mine.avatarRotationChanged?{avatar_rotation:mine.avatarRotation}:{}),prompts:promptChanges,...(mine.model!==r.model_id?{model_id:mine.model,model_version:r.model_version}:{}),...(options?{model_options:options,model_version:r.model_version}:{})}));
     await store.refresh();if(here())dialog.close();
    }else{
+    if(mine.pendingHistory.length)await flushPromptHistory(mine);
+    if(prompt!==mine.prompt&&mine.libraryScope)await promptLibraryCall(api,'scope',{library_scope:mine.libraryScope});
     if(!mine.contact){
      const nextEffects=normalizeContactEffects(mine.effects,mine.ring);
+     if(options&&!options.media)await commitModels('',true);
      const created=await store.create({request_id:mine.createId,name:label,description,model_id:mine.model||'',...(mine.params?{model_parameters:mine.params}:{}),...(mine.avatarRotationChanged?{avatar_rotation:mine.avatarRotation}:{}),prompt_text:prompt,...(mine.ring?{ring:mine.ring}:{}),...(Object.keys(nextEffects).length?{effects:nextEffects}:{}),...(mine.avatar?{avatar:mine.avatar}:{})});
+     // Promote the created contact immediately so a subsequent commitModels error
+     // leaves the editor in update mode for this contact instead of looping create.
+     mine.contact=created;
+     mine.prompt=prompt;
+     mine.promptHash=created.prompt_hash||mine.promptHash;
+     for(const {section} of mine.promptRows)section.text=section.draft;
+     mine.avatarChanged=false;
+     mine.avatarRotationChanged=false;
      await commitModels(created.id);
      if(here())dialog.close();return;
     }
@@ -1987,8 +2126,25 @@ export function setupContactEditor({doc,store,report,remove,api,profile=()=>({})
     if(prompt!==mine.prompt){p.prompt_text=prompt;p.prompt_hash=mine.promptHash;}
     if(Object.keys(p).length>1){
      await commitModels(c.id,true);
-     await store.update(p);
+     const updated=await store.update(p);
+     // Promote committed revisions immediately so a subsequent commitModels error
+     // does not replay stale prompt_hash / avatar_expected_revision on retry.
+     if(updated&&typeof updated==='object'){
+      if(p.prompt_text!==undefined){
+       for(const {section} of mine.promptRows){
+        if(section.text===section.draft)continue;
+        if(mine.libraryScope)mine.pendingHistory.push({id:section.id,text:section.text});
+        section.text=section.draft;
+       }
+      }
+      mine.contact=updated;
+      mine.prompt=prompt;
+      mine.promptHash=updated.prompt_hash||mine.promptHash;
+      mine.avatarChanged=false;
+      mine.avatarRotationChanged=false;
+     }
     }
+    await flushPromptHistory(mine);
     await commitModels(c.id);
     if(here())dialog.close();
    }
@@ -1996,7 +2152,7 @@ export function setupContactEditor({doc,store,report,remove,api,profile=()=>({})
   finally{mine.saving=false;if(state===mine)unlockEditing(mine);}
  }
  q('.ce-save').onclick=()=>void save();
- dialog.addEventListener('close',()=>{if(dialog.open)return;stopPreviewLoop();closeMenu();unlockEditing(state);state=null;error('');});
+ dialog.addEventListener('close',()=>{if(dialog.open)return;closePromptLibrary?.();stopPreviewLoop();closeMenu();unlockEditing(state);state=null;error('');});
 
  // Match the enabled model pool even when the provider labels an alias incorrectly.
  async function chatModels(){
@@ -2015,10 +2171,18 @@ export function setupContactEditor({doc,store,report,remove,api,profile=()=>({})
    if(mine!==ticket||dialog.open)return;
    const roleEdit=detail?.builtin?check(await api.builtinRole({action:'read',builtin:detail.builtin})):null;
    if(mine!==ticket||dialog.open)return;
+   // Older running hosts can still edit contacts while the new library
+   // waits for a desktop restart. Never use a previous owner's scope.
+   let libraryScope=roleEdit?.library_scope;
+   if(!roleEdit&&api.builtinRole){
+    try{libraryScope=(await promptLibraryCall(api,'scope')).library_scope;}
+    catch{ /* opening the library will show the host error */ }
+    if(mine!==ticket||dialog.open)return;
+   }
    if(roleEdit)for(const p of roleEdit.prompts)p.draft=p.text;
    const model=detail?.builtin?roleEdit.model_id||'':detail?.model_inherited?'':detail?.model_id||'';
    const initialEffects=detail?.builtin?{}:normalizeContactEffects(detail?.effects,roleEdit?.ring||detail?.ring||'');
-   state={media:{},createId:crypto.randomUUID(),ring:initialEffects.inner_animation||roleEdit?.ring||detail?.ring||'',effects:initialEffects,contact:detail,roleEdit,models,model,params:detail?.model_parameters&&Object.keys(detail.model_parameters).length?detail.model_parameters:null,thinking:null,
+   state={libraryScope,pendingHistory:[],media:{},createId:crypto.randomUUID(),ring:initialEffects.inner_animation||roleEdit?.ring||detail?.ring||'',effects:initialEffects,contact:detail,roleEdit,models,model,params:detail?.model_parameters&&Object.keys(detail.model_parameters).length?detail.model_parameters:null,thinking:null,
     avatar:roleEdit?.avatar??(detail&&detail.avatar_rev!==0?store.avatar(detail.id):''),avatarChanged:false,avatarTicket:0,avatarRotationChanged:false,
     avatarRotation:structuredClone(roleEdit?.avatar_rotation||detail?.avatar_rotation||{mode:(roleEdit?.avatar||(detail&&(detail.avatar_rev??store.avatar(detail.id))))?'custom':'off',intervalSeconds:900,nextAt:0,id:'',digest:''}),prompt:detail?.prompt??'',promptHash:detail?.prompt_hash||'',
    };
@@ -2036,9 +2200,8 @@ export function setupContactEditor({doc,store,report,remove,api,profile=()=>({})
     userColor.replaceChildren(...roleEdit.palette.map(row=>{const option=el(doc,'option','',row.name);option.value=row.color;return option;}));
     userColor.value=state.userColor;
    }
-   nameInput.maxLength=roleEdit?40:120;nameInput.value=roleEdit?.name||detail?.name||'智能体';bioInput.value=(roleEdit?.description||detail?.description)??'与你协作的助手';
+   nameInput.maxLength=roleEdit?40:120;nameInput.value=roleEdit?.name||detail?.name||'智能体';bioInput.value=roleEdit?.description??detail?.description??'';
    for(const selector of ['.ce-image','.ce-video','#ce-budget','.ce-budget input']){const n=q(selector);n.disabled=true;if(n.tagName==='SELECT')n.replaceChildren();else n.value='';}
-   q('.ce-scope').textContent='';
    state.promptSources=roleEdit?.prompts||[{id:'contact',title:'提示词',text:state.prompt,draft:state.prompt}];
    for(const source of state.promptSources)source.sections=roleEdit&&(source.id==='agreement'||roleEdit.prompts.length>1)?[{id:source.id,title:source.title,prefix:'',present:true,order:0,text:source.draft,draft:source.draft}]:promptSections(source.draft);
    state.promptRows=state.promptSources.flatMap(source=>source.sections.map(section=>({source,section})));
@@ -2061,5 +2224,5 @@ export function setupContactEditor({doc,store,report,remove,api,profile=()=>({})
    void loadSavedAvatar(state);
   }catch(e){if(mine===ticket)report(e);}
  }
- return {open,close(){ticket++;doc.removeEventListener('visibilitychange',syncPreview);stopPreviewLoop();if(dialog.open)dialog.close();stopSavedAvatars?.();stopMenuKeys();menuGlide.close();dialog.remove();}};
+ return {open,close(){ticket++;closePromptLibrary?.();doc.removeEventListener('visibilitychange',syncPreview);stopPreviewLoop();if(dialog.open)dialog.close();stopSavedAvatars?.();stopMenuKeys();menuGlide.close();disposeSelects?.();dialog.remove();}};
 }

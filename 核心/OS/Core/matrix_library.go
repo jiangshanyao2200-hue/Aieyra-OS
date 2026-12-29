@@ -47,6 +47,10 @@ type matrixGrant struct {
 	Allow    []string
 }
 type matrixReceipt struct {
+	TargetKind                                                   string `json:"target_kind,omitempty"`
+	TargetID                                                     string `json:"target_id,omitempty"`
+	State                                                        string `json:"state,omitempty"`
+	Verified                                                     bool   `json:"verified,omitempty"`
 	Tool, Version, Actor, Action, Time, Artifact, Digest, Status string
 	Millis                                                       int64
 	ID                                                           string   `json:",omitempty"`
@@ -71,7 +75,8 @@ type matrixShelf struct {
 	History    map[string][]matrixReceipt
 }
 type matrixToolArgs struct {
-	ListOnly      bool `json:"list_only"`
+	TargetID      string `json:"target_id,omitempty"`
+	ListOnly      bool   `json:"list_only"`
 	operation     string
 	GrantRevision uint64       `json:"grant_revision"`
 	Position      int          `json:"position"`
@@ -224,7 +229,7 @@ func (m *matrixComputer) catalog(s *matrixShelf, p *matrixProject, actor string,
 			a, err := m.asset(s, id, version)
 			if actor != "用户" {
 				if err == nil && s.Verified[hash] != "" {
-					rows = append(rows, map[string]any{"tool": id, "version": version, "description": a.Description})
+					rows = append(rows, map[string]any{"tool": id, "version": version, "description": a.Description, "grant_revision": grant.Revision, "target_id": m.toolTarget(p), "target_kind": "isolated_tool"})
 				}
 				continue
 			}
@@ -242,6 +247,9 @@ func (m *matrixComputer) catalog(s *matrixShelf, p *matrixProject, actor string,
 }
 
 func (m *matrixComputer) library(ctx context.Context, p *matrixProject, actor, action string, r matrixToolArgs) (any, error) {
+	if p == nil || m.state.Projects[p.Name] != p || r.TargetID != "" && r.TargetID != m.toolTarget(p) {
+		return nil, errors.New("工具目标或项目归属已变化，请重新读取当前项目目录")
+	}
 	if actor != "用户" && !slices.Contains([]string{"catalog", "propose", "run"}, action) {
 		return nil, errors.New("只有用户可以验证工具或变更权限")
 	}
@@ -286,6 +294,9 @@ func (m *matrixComputer) library(ctx context.Context, p *matrixProject, actor, a
 	case "run":
 		if g.Active == "" || actor != "用户" && !slices.Contains(g.Allow, actor) {
 			return nil, errors.New("项目尚未授权此成员使用工具")
+		}
+		if (r.GrantRevision != 0 || r.TargetID != "") && g.Revision != r.GrantRevision {
+			return nil, errors.New("工具授权已变化，请重新读取 catalog")
 		}
 		if r.Version != "" && g.Active != r.Version {
 			return nil, errors.New("启用版本发生变化，请重新查询工具")
@@ -337,6 +348,11 @@ func (m *matrixComputer) library(ctx context.Context, p *matrixProject, actor, a
 		}
 		start := time.Now()
 		receipt.Backend = p.Backend
+		receipt.TargetID = m.toolTarget(p)
+		receipt.TargetKind = "isolated_tool"
+		receipt.Revision = g.Revision
+		receipt.Manifest = hash
+		receipt.TaskID, receipt.Generation = matrixTask(ctx, actor)
 		out, runErr := m.runAsset(ctx, p, a, input, 8*time.Second, &receipt)
 		receipt.Millis = time.Since(start).Milliseconds()
 		if runErr == nil {
@@ -347,8 +363,13 @@ func (m *matrixComputer) library(ctx context.Context, p *matrixProject, actor, a
 		}
 		if runErr != nil {
 			receipt.Status = "失败"
+			receipt.State = "failed"
 			if ctx.Err() != nil {
 				receipt.Status = "已取消"
+				receipt.State = "cancelled"
+				if receipt.Instance != "" {
+					receipt.State = "interrupted_unknown"
+				}
 			}
 			if err = m.record(ctx, s, p, receipt); err != nil {
 				return nil, err
@@ -358,7 +379,9 @@ func (m *matrixComputer) library(ctx context.Context, p *matrixProject, actor, a
 		if action == "verify" {
 			s.Verified[hash] = time.Now().UTC().Format(time.RFC3339)
 			receipt.Status = "验证通过"
+			receipt.Verified = true
 		}
+		receipt.State = "completed"
 		receipt.Digest = matrixSHA([]byte(out))
 		if action == "run" {
 			dir := filepath.Join(m.projectPath(p), "artifacts")
@@ -366,8 +389,12 @@ func (m *matrixComputer) library(ctx context.Context, p *matrixProject, actor, a
 				receipt.Artifact = a.ID + "-" + matrixToken() + ".txt"
 				err = atomicWorkspaceFile(dir, receipt.Artifact, []byte(out))
 			}
+			if err == nil {
+				err = verifyMatrixArtifact(dir, receipt)
+				receipt.Verified = err == nil
+			}
 			if err != nil {
-				receipt.Artifact = ""
+				receipt.State = "unverified"
 				receipt.Status = "保存失败"
 				if commitErr := m.record(ctx, s, p, receipt); commitErr != nil {
 					return nil, commitErr
@@ -381,7 +408,7 @@ func (m *matrixComputer) library(ctx context.Context, p *matrixProject, actor, a
 		if actor != "用户" {
 			receipt.Instance = ""
 		}
-		return map[string]any{"tool": a.ID, "version": a.Version, "output": out, "receipt": receipt}, nil
+		return map[string]any{"tool": a.ID, "version": a.Version, "output": out, "receipt": receipt, "request_id": receipt.ID, "target_kind": receipt.TargetKind, "target_id": receipt.TargetID, "state": receipt.State, "verified": receipt.Verified}, nil
 	default:
 		return nil, errors.New("未知工具操作")
 	}

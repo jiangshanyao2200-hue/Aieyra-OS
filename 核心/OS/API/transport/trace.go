@@ -25,8 +25,8 @@ import (
 // 供多模型实验台查适配问题（2026-10-10：百炼 qwen3.8-flash 第二次请求的工具调用被判不完整，没有原始数据可查）。
 // 只存请求体，不存请求头（Key 在请求头里）；每个文件最多 8MB；默认关闭。
 func Trace(base http.RoundTripper) http.RoundTripper {
-	dir := os.Getenv("AIEYRA_PROVIDER_TRACE")
-	if dir == "" || os.MkdirAll(dir, 0o700) != nil {
+	dir := strings.TrimSpace(os.Getenv("AIEYRA_PROVIDER_TRACE"))
+	if dir == "" || isUnsafeLocalPath(dir) || os.MkdirAll(dir, 0o700) != nil {
 		return base
 	}
 	return &traceTransport{base: base, dir: dir}
@@ -40,6 +40,10 @@ type traceTransport struct {
 
 const traceFileLimit = 8 << 20
 
+func (t *traceTransport) Unwrap() http.RoundTripper {
+	return t.base
+}
+
 func (t *traceTransport) CloseIdleConnections() {
 	if closer, ok := t.base.(interface{ CloseIdleConnections() }); ok {
 		closer.CloseIdleConnections()
@@ -47,7 +51,7 @@ func (t *traceTransport) CloseIdleConnections() {
 }
 
 func (t *traceTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	host := strings.NewReplacer(":", "_", "/", "_").Replace(req.URL.Host)
+	host := strings.NewReplacer(":", "_", "/", "_", "\\", "_", "..", "_").Replace(req.URL.Host)
 	name := filepath.Join(t.dir, fmt.Sprintf("%d-%03d-%s", time.Now().UnixMilli(), t.seq.Add(1), host))
 	if req.GetBody != nil {
 		if body, err := req.GetBody(); err == nil {

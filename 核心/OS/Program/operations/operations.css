@@ -153,9 +153,9 @@
  @container (min-width:1150px){
   & .ops-viewport:has(~ .ops-inspector:not([hidden])){right:400px}
   & .ops-zoom:has(~ .ops-inspector:not([hidden])){right:418px}
-  & .ops-inspector:not([hidden])~.ops-toast{left:calc(50% - 200px);max-width:calc(100% - 438px)}
+  & .ops-inspector:not([hidden])~.ops-toast{--caption-center:calc(50% - 200px);--caption-width:calc(100% - 438px)}
  }
- & .ops-toast{position:absolute;bottom:66px;left:50%;transform:translateX(-50%);z-index:8;background:#233146;border:1px solid #ffffff24;padding:9px 14px;border-radius:12px;pointer-events:none}
+ & .ops-toast{--caption-position:absolute;--caption-bottom:66px;z-index:8}
  & :is(.ops-empty,.ops-error){position:absolute;inset:35% auto auto 50%;transform:translateX(-50%);display:grid;justify-items:center;gap:16px;padding:20px}
 }
 #operations-module-view{

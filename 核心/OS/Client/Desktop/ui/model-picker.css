@@ -1,0 +1,17 @@
+/* Shared model chooser typography, search and scroll area. */
+.surface-model-head{display:flex;flex:none;align-items:center;gap:12px;min-width:0;margin:0 0 5px;padding:0 6px 8px 10px;border-bottom:1px solid var(--glass-line,#ffffff18)}
+.surface-model-title{display:flex;flex:1;align-items:baseline;min-width:0;gap:9px;white-space:nowrap;color:var(--ui-text-2);font-size:12px;line-height:1.5}
+.surface-model-title strong,.surface-model-title span{overflow:hidden;text-overflow:ellipsis}
+.surface-model-title span{flex-shrink:0}
+.surface-model-title strong{font-size:13px;font-weight:550;color:var(--ui-text,#f2f6ff)}
+.surface-model-filter{position:relative;display:flex;align-items:center;flex:0 1 39%;min-width:92px;max-width:200px}
+.surface-model-filter svg{position:absolute;left:9px;top:50%;translate:0 -50%;width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;pointer-events:none;color:var(--ui-text-2)}
+.surface-model-filter .surface-model-search{width:100%;min-width:0;height:28px;margin:0;padding:0 8px 0 29px;box-sizing:border-box;border:0;border-radius:var(--ui-radius-control);background:#ffffff0d;box-shadow:inset 0 0 0 1px #ffffff17;color:var(--ui-text,#f2f6ff);font:inherit;font-size:12px;outline:none}
+.surface-model-search::placeholder{color:var(--ui-text-2)}
+.surface-model-filter .surface-model-search:focus{box-shadow:inset 0 0 0 1px rgba(190,212,255,.45);background:rgba(255,255,255,.10)}
+.surface-model-list{display:flex;flex-direction:column;gap:2px;overflow:auto;overscroll-behavior:contain;scrollbar-width:none;min-height:0}
+.surface-model-list>.surface-model-item{flex:none}
+.surface-model-list .surface-model-empty{margin:0;padding:12px;text-align:center;color:var(--ui-text-2);font-size:12px}
+.surface-model-name{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left}
+.surface-model-meta>span+span{padding-left:7px;border-left:1px solid currentColor;color:var(--ui-text-2)}
+.surface-model-meta{display:inline-flex;align-items:center;gap:7px;flex:none;font-size:10.5px;color:var(--ui-text-3,rgba(218,228,246,.62));font-variant-numeric:tabular-nums;white-space:nowrap}

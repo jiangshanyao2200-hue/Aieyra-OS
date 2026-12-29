@@ -31,7 +31,8 @@ export function visibleViewportBounds(bounds,win){
 // editor may move to another window; page changes only show or hide its view.
 export function setupSettingsPage(api,navigation,{doc=document,onError=()=>{}}={}){
  const win=doc.defaultView,host=doc.getElementById('settings-surface'),entry=doc.getElementById('api-bubble');
- let closed=false,frame=0,leaveFrame=0,pending=false,signature='',descriptor=null,latest=null,sending=false,overlay=null,opening=0,viewportRevision=0;
+ let closed=false,frame=0,leaveFrame=0,pending=false,signature='',descriptor=null,latest=null,sending=false,overlay=null,opening=0,viewportRevision=0,skippedRetries=0,retryTimer=0;
+ const clearRetry=()=>{if(retryTimer){win.clearTimeout(retryTimer);retryTimer=0;}};
  // Coalesce actual viewport resizes while the native host applies a rectangle.
  async function send(payload){
   latest={key:'settings',...payload};if(sending)return;sending=true;
@@ -48,7 +49,13 @@ export function setupSettingsPage(api,navigation,{doc=document,onError=()=>{}}={
       // A minimized or clipped owner waits for the next geometry change rather
       // than leaving the settings view hidden after restore.
       if(r.pendingBounds){if(revision!==viewportRevision)schedule();continue;}
-      schedule();
+      if(skippedRetries<5){
+       skippedRetries++;
+       clearRetry();
+       retryTimer=win.setTimeout(()=>{retryTimer=0;if(!closed&&navigation.is('settings-view'))schedule();},40*skippedRetries);
+      }
+     }else if(!r?.skipped&&next.visible){
+      skippedRetries=0;clearRetry();
      }
     }catch(error){signature='';if(!closed)onError(error.message);}
    }
@@ -143,12 +150,13 @@ export function setupSettingsPage(api,navigation,{doc=document,onError=()=>{}}={
   if(detached&&navigation.is('settings-view'))navigation.resume();
  });
  function cancelPending(){
-  opening++;
+  opening++;skippedRetries=0;clearRetry();
   if(pending){pending=false;signature='';void send({visible:false});}
  }
  function switched(){
   win.cancelAnimationFrame(frame);frame=0;
   win.cancelAnimationFrame(leaveFrame);leaveFrame=0;
+  skippedRetries=0;clearRetry();
   if(navigation.is('settings-view'))schedule();else surface();
  }
  doc.addEventListener('workspace-view-request',cancelPending);

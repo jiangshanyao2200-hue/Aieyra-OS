@@ -60,7 +60,7 @@ function createOnboarding(call, file) {
       saved = require('../src/model-pool.cjs').migrate(cfg.load(file).settings),
       prior = saved.api_profiles.find(x=>x.id===p.profile_id&&x.base_url===base),
       key = String(p.api_key || require('./connection.cjs').savedConnection(saved,p,base)?.api_key || '');
-    if (!key || key.length > 4096 || /[\r\n]/.test(key))
+    if (!key || key.length > 4096 || /[\x00-\x1f\x7f]/.test(key))
       throw Error('请输入有效密钥');
     const identity = providers.identity({ base_url: base });
     if(p.user_slot==='bailian')require('../src/bailian.cjs').assertEndpoint(base);

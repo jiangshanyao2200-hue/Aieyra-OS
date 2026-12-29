@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {bindChatSurface} from '../ui/chat-layout.mjs';
+import {bindDockReveal} from '../ui/desktop-shell.mjs';
 import {setupSettingsWindow} from '../ui/settings.mjs';
 import {setupSettingsPage,visibleViewportBounds} from '../ui/settings-page.mjs';
 import {setupSessionStatus} from '../ui/session-status.mjs';
@@ -15,7 +16,7 @@ import {createBriefLines} from '../../../Program/official/link/product/office/we
 import {bindInboxReading} from '../../../Program/contacts/inbox-reading.mjs';
 import {positionMenu} from '../ui/interaction.mjs';
 import {createThemeViewport} from '../ui/theme-library-viewer.mjs';
-import {expansionPlacement,attachPanelResize} from '../../../../../中枢/UI/spatial-domain.mjs';
+import {createSpatialDomain,expansionPlacement,attachPanelResize} from '../../../../../中枢/UI/spatial-domain.mjs';
 import {containViewport} from '../../../../../中枢/UI/infinite-canvas.mjs';
 import {eyraLayout} from '../ui/eyra-float.mjs';
 import {createChatViewport} from '../ui/chat-viewport.mjs';
@@ -314,7 +315,51 @@ test('setupChatLayer defers regionObserver repositioning to rAF and cancels on c
  assert.equal(regionObs.disconnected,true);
 });
 
-test('conversation, desktop-shell, theme-library, look, computer, browser-shell, link, partners, library-preview and agent-dock ResizeObservers schedule via rAF and cancel on teardown',()=>{
+test('desktop shell batches dock ResizeObserver callbacks and releases queued work on teardown',()=>{
+ const doc=new EventTarget(),frames=new Map(),cancelled=[];
+ let resize,observed,disconnected=0,reads=0,nextFrame=1;
+ const win=doc.defaultView=Object.assign(new EventTarget(),{
+  ResizeObserver:class{
+   constructor(callback){resize=callback;}
+   observe(target){observed=target;}
+   disconnect(){disconnected++;}
+  },
+  // The second scheduling request deliberately returns a valid handle of zero.
+  requestAnimationFrame(callback){const id=nextFrame--;frames.set(id,callback);return id;},
+  cancelAnimationFrame(id){cancelled.push(id);frames.delete(id);},
+ });
+ doc.body=makeNode(doc,'body');
+ const dock=makeNode(doc),tab=makeNode(doc,'button');
+ doc.getElementById=id=>id==='desktop-dock'?dock:null;
+ dock.append(tab);
+ dock.clientWidth=120;dock.scrollWidth=300;dock.scrollLeft=0;
+ dock.querySelector=selector=>selector==='[aria-current=page]'?tab:null;
+ tab.getBoundingClientRect=()=>{reads++;return {left:130,right:170};};
+ const stop=bindDockReveal(doc);
+ assert.equal(observed,dock);
+ resize();resize();resize();
+ assert.equal(reads,0);
+ assert.equal(dock.scrollLeft,0);
+ assert.equal(frames.size,1);
+ const [paint]=frames.values();frames.clear();paint();
+ assert.equal(reads,1);
+ assert.ok(dock.scrollLeft>0);
+ resize();resize();
+ assert.equal(frames.size,1);
+ const late=frames.get(0);
+ stop();stop();
+ assert.deepEqual(cancelled,[0]);
+ assert.equal(frames.size,0);
+ assert.equal(disconnected,1);
+ for(const [target,event] of [[doc,'workspace-view-change'],[dock,'module-order-ready'],[dock,'focusin'],[win,'pagehide']]){
+  assert.equal(getEventListeners(target,event).length,0,event);
+ }
+ resize();late();
+ assert.equal(frames.size,0);
+ assert.equal(reads,1);
+});
+
+test('conversation, theme-library, look, computer, browser-shell, link, partners, library-preview and agent-dock ResizeObservers schedule via rAF and cancel on teardown',()=>{
  const uiDir=path.resolve(import.meta.dirname,'../ui');
  const lookPath=path.resolve(import.meta.dirname,'../../../Program/settings/look.mjs');
  const computerPath=path.resolve(import.meta.dirname,'../../../Program/os/computer.mjs');
@@ -323,7 +368,6 @@ test('conversation, desktop-shell, theme-library, look, computer, browser-shell,
  const libraryPreviewPath=path.resolve(import.meta.dirname,'../../../../../中枢/AIDEBUG/library-preview.mjs');
  const checks=[
   [path.join(uiDir,'conversation.mjs'),/new ResizeObserver\(scheduleResize\)/,/cancelAnimationFrame\(resizeFrame\)/],
-  [path.join(uiDir,'desktop-shell.mjs'),/new ResizeObserver\(scheduleReveal\)/,/cancelAnimationFrame\?\.\(revealFrame\)/],
   [path.join(uiDir,'theme-library.mjs'),/new ResizeObserver\(scheduleGridResize\)/,/cancelAnimationFrame\?\.\(gridFrame\)/],
   [path.join(uiDir,'agent-dock.mjs'),/new ResizeObserver\(scheduleFixedDock\)/,/cancelAnimationFrame\?\.\(fixedDockFrame\)/],
   [lookPath,/new ResizeObserver\(scheduleStatusWidth\)/,/cancelAnimationFrame\?\.\(statusFrame\)/],
@@ -525,6 +569,47 @@ test('bindInboxReading coalesces ResizeObserver restores into rAF and cancels on
  assert.equal(disconnected,true);
 });
 
+test('bindInboxReading settles immediately when preference omits rows, skips NaN y, and suppresses post-close errors',async()=>{
+ const doc=new EventTarget();
+ const win=Object.assign(new EventTarget(),{setTimeout,clearTimeout});
+ doc.defaultView=win;
+ const list=Object.assign(makeNode(doc,'div'),{scrollTop:80,clientHeight:400});
+ list.getBoundingClientRect=()=>({top:0});
+ const rowNode=makeNode(doc,'div');rowNode.dataset.key='k1';
+ rowNode.getBoundingClientRect=()=>({top:40});
+ const writes=[],errors=[];
+ let rejectFlush=false;
+ const ctrl=bindInboxReading(list,async payload=>{
+  if(!payload.rows)return {};
+  writes.push(payload.rows);
+  if(rejectFlush)throw Error('late write failure');
+ },{ready:()=>true,rows:()=>[{node:rowNode}],onError:e=>errors.push(e)});
+ await new Promise(r=>setImmediate(r));
+ // Scroll event must now be captured even without user wheel/pointerdown because missing rows settled cleanly.
+ list.dispatchEvent(new Event('scroll'));
+ await ctrl.flush();
+ assert.equal(writes.length,1,'scrolling after empty preference object must persist bookmark');
+ assert.equal(writes[0][0].key,'k1');
+ // Post-close flush rejection must not invoke onError.
+ rejectFlush=true;
+ list.scrollTop=120;
+ rowNode.getBoundingClientRect=()=>({top:10});
+ list.dispatchEvent(new Event('scroll'));
+ ctrl.close();
+ await new Promise(r=>setImmediate(r));
+ assert.deepEqual(errors,[],'errors after close() must be suppressed');
+
+ // Counterexample: non-finite y in saved rows must not turn scrollTop into NaN.
+ const list2=Object.assign(makeNode(doc,'div'),{scrollTop:50,clientHeight:400});
+ list2.getBoundingClientRect=()=>({top:0});
+ const ctrl2=bindInboxReading(list2,async()=>({rows:[{key:'k1',y:Number.NaN}]}),{
+  ready:()=>true,rows:()=>[{node:rowNode}],onError:e=>{throw e;}
+ });
+ await new Promise(r=>setImmediate(r));
+ assert.equal(list2.scrollTop,50,'non-finite saved y must not corrupt scrollTop to NaN');
+ ctrl2.close();
+});
+
 test('positionMenu keeps popups inside 160x28 collapsed and visualViewport-zoomed bounds',()=>{
  const win={innerWidth:160,innerHeight:28};
  const doc={defaultView:win};
@@ -599,15 +684,30 @@ test('createThemeViewport preserves pan position across 0x0 shrink and defers Re
  assert.equal(disconnected,true);
 });
 
-test('code canvas, map-inspection and glass-select guard 0x0 shrink, toolbar width and visualViewport cleanup',()=>{
+test('code canvas guards collapsed sizes, map tracing releases listeners and glass-select cleans up',async()=>{
  const codeDir=path.resolve(import.meta.dirname,'../../../Program/code');
  const uiDir=path.resolve(import.meta.dirname,'../ui');
  const codeSrc=fs.readFileSync(path.join(codeDir,'code.mjs'),'utf8');
  assert.match(codeSrc,/if\(!width\|\|!height\)return;/,'code.mjs skips 0x0 collapsed stage resize');
- assert.match(codeSrc,/bar\.fitWidth\(Math\.max\(0,width-36\)\)/,'code.mjs adapts canvas toolbar width on resize');
- const inspectSrc=fs.readFileSync(path.join(codeDir,'map-inspection.mjs'),'utf8');
- assert.match(inspectSrc,/if\(!v\.width\|\|!v\.height\|\|!root\.width\|\|!root\.height\)return;/,'map-inspection skips 0x0 collapsed bounds');
- assert.match(inspectSrc,/signal\?\.addEventListener\('abort',cancelFrame/, 'map-inspection cancels pending rAF on abort');
+ assert.doesNotMatch(codeSrc,/createCanvasToolbar|setupCodeDesk|code-project-bar/,'observer canvas never installs a toolbar or editor');
+ assert.match(codeSrc,/x:p\.x\+\(width-w\)\/2,y:p\.y\+\(height-h\)\/2/,'manual camera stays centered when resized');
+ assert.match(codeSrc,/observer\.observe\(model\.stage\)/,'resize follows the visible map stage');
+ // Dependency tracing no longer owns a floating inspector or a resize frame.
+ // Exercise selection and teardown while the viewport has no geometry.
+ const {setupMapInspection}=await import('../../../Program/code/map-inspection.mjs');
+ const doc=Object.assign(new EventTarget(),{defaultView:new EventTarget()});
+ const viewport=Object.assign(new EventTarget(),{ownerDocument:doc,dataset:{},clientWidth:0,clientHeight:0});
+ const node={dataset:{inspect:'file:zero.ts',file:'zero.ts'},setAttribute(){}};
+ viewport.closest=()=>node;
+ const model={targets:new Map([['file:zero.ts',node]]),trace:()=>{}};
+ const controller=new AbortController();
+ const inspection=setupMapInspection(viewport,()=>model,()=>true,controller.signal);
+ viewport.dispatchEvent(new Event('click'));
+ assert.equal(inspection.selected,'file:zero.ts');
+ controller.abort();
+ viewport.dispatchEvent(new Event('click'));
+ assert.equal(inspection.selected,'');
+ assert.equal(node.dataset.selected,undefined);
  const selectSrc=fs.readFileSync(path.join(uiDir,'glass-select.mjs'),'utf8');
  assert.match(selectSrc,/vw < 80 \|\| vh < 60/,'glass-select dismisses on collapsed 160x28 viewport');
  assert.match(selectSrc,/visualViewport\?\.removeEventListener\('resize',schedule\)/,'glass-select cleans up visualViewport resize listener');
@@ -889,5 +989,44 @@ test('PTY on a short viewport clears the caption when a complete header still fi
   assert.equal(pane.style.height,'336px');
   assert.deepEqual(writes,[]);
  }finally{sw.close();}
+});
+
+test('createSpatialDomain destroy resets phase/open cleanly and attachPanelResize guards non-positive/NaN scale',()=>{
+ const phases=[];
+ let released=0;
+ const dom=createSpatialDomain({
+  nodes:()=>[],
+  mount(){},
+  release(){released++;},
+  state:p=>phases.push(p),
+ });
+ dom.set(true);
+ assert.equal(dom.open,true);
+ assert.equal(dom.phase,'expanding');
+ dom.destroy();
+ assert.equal(dom.open,false,'destroy must reset open to false');
+ assert.equal(dom.phase,'collapsed','destroy must reset phase to collapsed');
+ assert.equal(phases.at(-1),'collapsed');
+ assert.equal(released,1);
+
+ const doc=new EventTarget();
+ const win=new EventTarget();
+ win.AbortController=AbortController;
+ win.requestAnimationFrame=fn=>{fn();return 1;};
+ win.cancelAnimationFrame=()=>{};
+ doc.defaultView=win;
+ doc.createElement=tag=>makeNode(doc,tag);
+ const panel=Object.assign(makeNode(doc,'div'),{offsetWidth:300,offsetHeight:200});
+ const applied=[];
+ const rz=attachPanelResize(panel,{
+  scale:()=>-2,
+  limits:()=>({minWidth:100,maxWidth:600,minHeight:100,maxHeight:600}),
+  apply:(v,commit)=>applied.push({v,commit}),
+ });
+ rz.grip.onpointerdown({button:0,isPrimary:true,pointerId:1,clientX:100,clientY:100,preventDefault(){},stopPropagation(){}});
+ rz.grip.onpointermove({pointerId:1,clientX:120,clientY:110});
+ rz.grip.onpointerup({pointerId:1,clientX:120,clientY:110});
+ assert.deepEqual(applied.at(-1),{v:{width:320,height:210},commit:true},'negative scale must fall back to 1 instead of inverting resize');
+ rz.destroy();
 });
 

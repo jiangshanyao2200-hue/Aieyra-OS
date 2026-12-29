@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 type ImageEditInput struct {
@@ -52,8 +53,34 @@ type ImageProviderError struct {
 func (e *ImageProviderError) Error() string { return e.Message }
 
 func (p ImageRequest) Validate() error {
-	if strings.TrimSpace(p.Prompt) == "" || len([]rune(p.Prompt)) > 24000 || p.Model == "" || len(p.Model) > 240 || strings.IndexFunc(p.Model, unicode.IsControl) >= 0 {
+	if strings.TrimSpace(p.Prompt) == "" || !utf8.ValidString(p.Prompt) || utf8.RuneCountInString(p.Prompt) > 24000 ||
+		strings.TrimSpace(p.Model) == "" || !utf8.ValidString(p.Model) || len(p.Model) > 240 || strings.IndexFunc(p.Model, unicode.IsControl) >= 0 {
 		return fmt.Errorf("image_gen requires a configured model and a complete prompt")
+	}
+	if p.Operation != "" && p.Operation != "generate" && p.Operation != "edit" {
+		return fmt.Errorf("invalid image operation")
+	}
+	if len(p.ProtocolModel) > 240 || !utf8.ValidString(p.ProtocolModel) || strings.IndexFunc(p.ProtocolModel, unicode.IsControl) >= 0 {
+		return fmt.Errorf("invalid image protocol model")
+	}
+	if len(p.Quality) > 64 || !utf8.ValidString(p.Quality) || strings.IndexFunc(p.Quality, unicode.IsControl) >= 0 {
+		return fmt.Errorf("invalid image quality")
+	}
+	if len(p.Images) > 32 {
+		return fmt.Errorf("too many edit reference images")
+	}
+	var editBytes int64
+	for _, img := range p.Images {
+		editBytes += int64(len(img.Data))
+		if editBytes > ImageEditByteLimit {
+			return fmt.Errorf("edit reference images exceed size limit")
+		}
+	}
+	if p.Mask != nil {
+		editBytes += int64(len(p.Mask.Data))
+		if editBytes > ImageEditByteLimit {
+			return fmt.Errorf("edit reference images exceed size limit")
+		}
 	}
 	if !imageSizes[p.Size] {
 		parts := strings.Split(p.Size, "x")

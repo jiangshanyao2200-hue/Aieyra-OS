@@ -10,8 +10,17 @@
 'use strict';
 // Electron没有原生prompt输入框。页面只获得这个标准同步对话框能力，不能访问壳IPC。
 const {contextBridge,ipcRenderer,webUtils}=require('electron');
-contextBridge.executeInMainWorld({func:()=>{delete window.prompt;}});
-contextBridge.exposeInMainWorld('prompt',(message='',value='')=>ipcRenderer.sendSync('agent-browser:page-prompt',{message:String(message).slice(0,8000),defaultPrompt:String(value).slice(0,4000)}));
+if (process.isMainFrame) {
+ contextBridge.executeInMainWorld({func:()=>{delete window.prompt;}});
+ contextBridge.exposeInMainWorld('prompt',(message='',value='')=>ipcRenderer.sendSync('agent-browser:page-prompt',{message:String(message).slice(0,8000),defaultPrompt:String(value).slice(0,4000)}));
+}
+
+const eventTargetProto = typeof EventTarget === 'function' ? EventTarget.prototype : null;
+const addEventTargetListener = eventTargetProto?.addEventListener;
+const removeEventTargetListener = eventTargetProto?.removeEventListener;
+const nativeRequestSubmit = typeof HTMLFormElement === 'function' ? HTMLFormElement.prototype?.requestSubmit : null;
+const safeAddListener = (target, type, fn, opts) => (addEventTargetListener ? addEventTargetListener.call(target, type, fn, opts) : target.addEventListener(type, fn, opts));
+const safeRemoveListener = (target, type, fn, opts) => (removeEventTargetListener ? removeEventTargetListener.call(target, type, fn, opts) : target.removeEventListener(type, fn, opts));
 
 function formAttr(form, name) {
  const proto = typeof HTMLFormElement === 'function' ? HTMLFormElement.prototype : null;
@@ -19,6 +28,13 @@ function formAttr(form, name) {
  if (getter) return String(getter.call(form) ?? '');
  const value = form?.[name];
  return typeof value === 'string' ? value : '';
+}
+
+function formElementsOf(form) {
+ const proto = typeof HTMLFormElement === 'function' ? HTMLFormElement.prototype : null;
+ const getter = proto ? Object.getOwnPropertyDescriptor(proto, 'elements')?.get : null;
+ const list = getter ? getter.call(form) : form?.elements;
+ return list && typeof list[Symbol.iterator] === 'function' ? [...list] : [];
 }
 
 function loginFields(form) {
@@ -31,7 +47,7 @@ function loginFields(form) {
  let parsed;
  try { parsed = new URL(action, document.baseURI); } catch { return null; }
  if (parsed.origin !== location.origin) return null;
- const inputs = [...form.elements].filter(field => field instanceof HTMLInputElement && !field.disabled);
+ const inputs = formElementsOf(form).filter(field => field instanceof HTMLInputElement && !field.disabled);
  const passwords = inputs.filter(field => field.type === 'password');
  if (passwords.length !== 1 || passwords[0].autocomplete === 'new-password' ||
      !passwords[0].name || !passwords[0].getClientRects().length) return null;
@@ -81,33 +97,72 @@ if (process.isMainFrame && isSecureContext && /^https?:$/.test(location.protocol
   if (!fields || fields.password.value || (value.username && !fields.username)) {done(false);return;}
   const previous = fields.username?.value;
   applying = true;
-  let timer;
+  let timer, finished = false, submitPrevented = false;
   const clear = submitted => {
    clearTimeout(timer);
-   form.removeEventListener('formdata', serialized);
-   fields.password.value = '';
-   if (fields.username) fields.username.value = previous;
+   try { safeRemoveListener(form, 'formdata', serialized); } catch {}
+   try { safeRemoveListener(form, 'submit', onSubmitCapture, true); } catch {}
+   try { safeRemoveListener(form, 'submit', onSubmitBubble, false); } catch {}
+   try { if (typeof window !== 'undefined' && window) { safeRemoveListener(window, 'submit', onSubmitCapture, true); safeRemoveListener(window, 'submit', onSubmitBubble, false); } } catch {}
+   try { fields.password.value = ''; } catch {}
+   try { if (fields.username) fields.username.value = previous; } catch {}
    applying = false;
-   done(submitted);
+   if (!finished) { finished = true; done(submitted); }
   };
-  const serialized = () => queueMicrotask(()=>clear(true));
+  const onSubmitCapture = event => {
+   if (event?.target && event.target !== form) return;
+   let current = null;
+   try { current = loginFields(form); } catch {}
+   if (!current || current.password !== fields.password || current.action !== fields.action) {
+    try { event?.preventDefault?.(); event?.stopImmediatePropagation?.(); } catch {}
+    submitPrevented = true;
+    clear(false);
+   }
+  };
+  const onSubmitBubble = event => {
+   if (event?.target && event.target !== form) return;
+   if (event?.defaultPrevented) {
+    submitPrevented = true;
+    clear(false);
+   }
+  };
+  const serialized = event => {
+   let current = null;
+   try { current = loginFields(form); } catch {}
+   if (!current || current.password !== fields.password || current.action !== fields.action) {
+    try {
+     if (event?.formData) {
+      event.formData.delete(fields.password.name);
+      if (fields.username?.name) event.formData.delete(fields.username.name);
+     }
+    } catch {}
+    clear(false);
+    return;
+   }
+   queueMicrotask(()=>clear(true));
+  };
   try {
    if (fields.username) fields.username.value = value.username;
    fields.password.value = value.password;
-   form.addEventListener('formdata', serialized, {once:true});
+   safeAddListener(form, 'formdata', serialized, {once:true});
+   try { safeAddListener(form, 'submit', onSubmitCapture, true); } catch {}
+   try { safeAddListener(form, 'submit', onSubmitBubble, false); } catch {}
+   try { if (typeof window !== 'undefined' && window) { safeAddListener(window, 'submit', onSubmitCapture, true); safeAddListener(window, 'submit', onSubmitBubble, false); } } catch {}
    timer = setTimeout(()=>clear(false), 500);
-   HTMLFormElement.prototype.requestSubmit.call(form);
+   (nativeRequestSubmit || form.requestSubmit).call(form);
+   if (submitPrevented && !finished) clear(false);
   } catch {
    clear(false);
   }
  });
 }
 
-// Only Core-authorized local artifact origins are registered by the host. A
-// dropped file is handed to the shared composer; no file API reaches the page.
-if(/^https:\/\/[a-f0-9]{36}\.artifact\.aieyra\.invalid$/.test(location.origin)){
- window.addEventListener('dragover',event=>{if(Array.from(event.dataTransfer?.types||[]).includes('Files')){event.preventDefault();event.dataTransfer.dropEffect='copy';}});
+// Only Core-authorized local artifact main frames are registered by the host. A
+// dropped file is handed to the shared composer; reject synthetic drops.
+if(process.isMainFrame&&/^https:\/\/[a-f0-9]{36}\.artifact\.aieyra\.invalid$/.test(location.origin)){
+ window.addEventListener('dragover',event=>{if(!event.isTrusted)return;if(Array.from(event.dataTransfer?.types||[]).includes('Files')){event.preventDefault();event.dataTransfer.dropEffect='copy';}});
  window.addEventListener('drop',async event=>{
+  if(!event.isTrusted)return;
   const items=Array.from(event.dataTransfer?.files||[]);if(!items.length)return;event.preventDefault();event.stopImmediatePropagation();
   if(items.length>10)return;
   const paths=items.map(file=>webUtils.getPathForFile(file));if(paths.some(p=>!p))return;

@@ -24,12 +24,17 @@ function serve(dataRoot, snapshot) {
     socket.on('error', () => socket.destroy());
     socket.setTimeout(1800, () => socket.destroy());
     try {
-      const result = await snapshot();
-      if (!socket.destroyed) socket.end(JSON.stringify(result));
+      const body = JSON.stringify(await snapshot());
+      if (Buffer.byteLength(body, 'utf8') > 2048) {
+        socket.destroy();
+        return;
+      }
+      if (!socket.destroyed) socket.end(body);
     } catch {
       socket.destroy();
     }
   });
+  server.maxConnections = 8;
   server.on('error', error => console.error('desktop_status:', error.code));
   server.listen(endpoint);
   return server;
@@ -38,24 +43,31 @@ function serve(dataRoot, snapshot) {
 function read(dataRoot, service) {
   return new Promise(resolve => {
     const socket = net.connect(address(dataRoot));
-    let body = '';
+    const chunks = [];
+    let totalBytes = 0;
+    let oversized = false;
     let absent = false;
-    socket.setEncoding('utf8');
     socket.setTimeout(1500, () => socket.destroy());
     socket.on('error', error => {
       absent = error.code === 'ENOENT';
       socket.destroy();
     });
     socket.on('data', chunk => {
-      body += chunk;
-      if (body.length > 2048) socket.destroy();
+      totalBytes += chunk.length;
+      if (totalBytes > 2048) {
+        oversized = true;
+        socket.destroy();
+        return;
+      }
+      chunks.push(chunk);
     });
     socket.on('close', () => {
       if (absent) return resolve({state:'unconfirmed', reason:'standalone_endpoint_absent'});
+      if (oversized || !socket.readableEnded) return resolve({state:'unconfirmed'});
       let view;
-      try { view = JSON.parse(body); } catch { /* No responding desktop window. */ }
-      if (!view?.pid || !view.document_release || !view.runtime_id || !service) {
-        return resolve({...view, state:'unconfirmed'});
+      try { view = JSON.parse(Buffer.concat(chunks, totalBytes).toString('utf8')); } catch { /* No responding desktop window. */ }
+      if (!view || typeof view !== 'object' || Array.isArray(view) || !view.pid || !view.document_release || !view.runtime_id || !service) {
+        return resolve({...(view && typeof view === 'object' && !Array.isArray(view) ? view : {}), state:'unconfirmed'});
       }
       const matches = view.shell_release === service.release && view.document_release === service.release &&
         view.runtime_id === service.runtime_id;

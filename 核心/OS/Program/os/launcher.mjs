@@ -5,7 +5,7 @@
 // AI-CHAIN: os.desktop -> lib.canvas | Desktop icons use a single camera below the OS chrome. | workspace | workspace.entry
 import {gesture,cancelGesture} from '../workspace/gesture.mjs';
 import {mountProgramIcon} from '../../Client/Desktop/ui/program-icons.mjs';
-import {canvasControl,onCanvasScrollbar,bindCanvasFocus,bindCanvasPan,canvasWheelFactor,createCanvasCamera,createCanvasToolbar,unproject} from '../../../../中枢/UI/infinite-canvas.mjs';
+import {canvasControl,canvasScrollOwner,createCanvasCamera,createCanvasToolbar,bindCanvasPan,canvasWheelFactor} from '../../../../中枢/UI/infinite-canvas.mjs';
 import {setControlIcon} from '../../Client/Desktop/ui/interaction.mjs';
 import {motionAllowed,animateUI,cancelMotion} from '../../Client/Desktop/ui/motion.mjs';
 // Applications keep their existing entry points, user grants and native views.
@@ -42,30 +42,24 @@ export function desktopDrop(view,cam,size,peers=[]){
  return {x:best.x,y:best.y};
 }
 
-// 在捕获阶段处理纵向滚轮，避免终端、输入框或可滚动面板仅凭悬停抢走画布。
+// 滚轮默认优先服务程序内部滚动（终端、环境、工具库、服务器、下拉菜单与弹窗）；
+// 仅在桌面空白背景（或显式按住 Ctrl）时缩放首页画布，彻底移除窗口焦点缩放冲突。
+const WHEEL_SCROLL_SURFACE='.os-float,.pc-popover,.glass-select-list,[role=listbox],[role=menu],[popover],dialog';
 export function bindDesktopZoom(root,{camera,point,controls=[],blocked=()=>false,signal}){
  const active=()=>!root.inert&&!root.ownerDocument.querySelector('dialog:modal');
  const cursor=event=>point({x:event.clientX,y:event.clientY});
- const focus=bindCanvasFocus(root,{active,signal,
-  resolve(target,event){
-   const frame=target.closest('.os-float[data-window]');
-   if(!frame||target.closest('.os-caption-control,.os-caption-icon'))return null;
-   if(canvasControl(target)||target.closest('.os-window-grip,[data-folding],[inert]')||onCanvasScrollbar(event))return;
-   return frame;
-  },
-  onChange(frame){if(frame)camera.cancel();},
-  onZoom(frame,k,event){frame.zoomCard(k,unproject(cursor(event),camera.state));}
- });
  function wheel(event){
   if(event.defaultPrevented||!active()||blocked())return;
+  const target=event.target?.nodeType&&event.target.nodeType!==1?event.target.parentElement:event.target;
+  // Never hijack scrolling inside any floating app window, dropdown list, popover, or scrollable region.
+  if(!event.ctrlKey&&(target?.closest?.(WHEEL_SCROLL_SURFACE)||canvasScrollOwner(target,root,event)))return;
   const k=canvasWheelFactor({deltaY:event.deltaY||event.deltaX,deltaMode:event.deltaMode},event.deltaY?root.clientHeight:root.clientWidth);
   if(k===1)return;
   event.preventDefault();event.stopPropagation();
-  if(focus.target?.hasAttribute('data-folding'))focus.clear();
-  if(!focus.zoom(k,event))camera.zoom(k,cursor(event),125);
+  camera.zoom(k,cursor(event),125);
  }
  for(const node of [root,...controls])node.addEventListener('wheel',wheel,{capture:true,passive:false,signal});
- return focus;
+ return {get target(){return null;},clear(){},zoom(){return false;},destroy(){}};
 }
 
 function desktopCanvas(root,clock,toggle){

@@ -10,8 +10,10 @@
 package CORE
 
 import (
+	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/aieyra/aieyra-os/CORE/platform"
 )
@@ -104,8 +106,8 @@ func quotedScript(s string) (string, bool) {
 				}
 				i++
 				if runes[i] == 'u' && i+1 < len(runes) && runes[i+1] == '{' {
-					if end := strings.IndexRune(string(runes[i+2:]), '}'); end > 0 {
-						if code, err := strconv.ParseUint(string(runes[i+2:i+2+end]), 16, 32); err == nil {
+					if end := slices.Index(runes[i+2:], '}'); end > 0 && end <= 6 {
+						if code, err := strconv.ParseUint(string(runes[i+2:i+2+end]), 16, 32); err == nil && code <= utf8.MaxRune && utf8.ValidRune(rune(code)) {
 							b.WriteRune(rune(code))
 							i += 2 + end
 							continue

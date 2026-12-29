@@ -26,6 +26,9 @@ class ArchiveContract(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         root = Path(directory.name)
         projects = [{"id": "os", "name": "Fixture"}, {"id": "aieyra-ui", "name": "Other"}]
+        self.local = root/"ordinary"
+        self.local.mkdir()
+        projects.append({"id":"ordinary","name":"独立项目","root":str(self.local),"source":"AGENTS.md"})
         config = {"local_projects": projects}
         hub = create_local_hub(config, root, Hub, os_only=True)
         self.center = hub.client.store
@@ -38,7 +41,7 @@ class ArchiveContract(unittest.TestCase):
             db.execute("INSERT INTO audit VALUES(?,?)", (action, project))
 
         app = SimpleNamespace(
-            config=config, hub=hub, local_link=True, duty_roster=(), registry=hub.registry,
+            config=config, hub=hub, local_link=True, duty_roster=(), duty_projects=(), foreground_only=True, registry=hub.registry,
             store=SimpleNamespace(db=lambda: self.control, event=event),
         )
         app.project_memory = ProjectMemory(app.store, projects)
@@ -48,16 +51,16 @@ class ArchiveContract(unittest.TestCase):
         self.peer = self.station("one")
         self.body = {"session_id": "live-one", "request_id": "backup-01"}
 
-    def station(self, name):
+    def station(self, name, project="os"):
         seat = self.office.app.hub.agent_provision({
-            "local_identity": "", "name": name, "project": "os", "request_id": "fixture-" + name,
+            "local_identity": "", "name": name, "project": project, "request_id": "fixture-" + name,
         })
         actor = seat["actor_id"]
         native, sid = "native-" + name, "live-" + name
         now = time.time()
         with self.control as db:
             db.execute("INSERT INTO agent_credentials VALUES(?,?,?,?,?,?,0,?)",
-                       (name, "fake-" + name, seat["identity"], actor, name, "os", now))
+                       (name, "fake-" + name, seat["identity"], actor, name, project, now))
             db.execute("INSERT INTO agent_sessions VALUES(?,?,?,?,1,?,'connected',?,'idle',?)",
                        (sid, name, actor, seat["seat_id"], now + 900, now, now))
             db.execute("INSERT INTO agent_session_native VALUES(?,?)", (sid, native))
@@ -65,7 +68,34 @@ class ArchiveContract(unittest.TestCase):
                        (actor, seat["seat_id"], native, now))
             db.execute("INSERT INTO agent_station_audit(actor_id,action,document,created) VALUES(?,?,?,?)",
                        (actor, "fixture", "{}", now))
-        return {**seat, "id": name, "name": name, "project": "os"}
+        return {**seat, "id": name, "name": name, "project": project}
+
+    def test_registered_project_conversation_is_not_os_development(self):
+        from os_scope import allows_project_action, accepts
+        from os_agenda import permissions, invitation
+        app=self.office.app
+        a=self.station("writer","ordinary")
+        b=self.station("reviewer","ordinary")
+        self.assertFalse(accepts("ordinary"))
+        self.assertTrue(allows_project_action(app,"ordinary","office/send",{}))
+        self.assertFalse(allows_project_action(app,"ordinary","office/send",{"project":"os"}))
+        self.assertFalse(allows_project_action(app,"ordinary","station/remote-binding",{}))
+        self.assertNotIn("？",invitation(os_project=False)["message"])
+        app.registry=lambda: app.agent_access.station_registry(app.hub.registry())
+        registry=app.registry()
+        registry["office_id"]="demo"
+        with self.control:
+            self.assertNotIn(a["actor_id"],permissions(self.control,registry))
+        self.assertEqual(self.office.delivery_destination(a,b["actor_id"],None,None,False,False)[1],b["seat_id"])
+        message=self.office.agent(a,"send",{"target":b["actor_id"],"session_id":"live-writer","request_id":"project-message-1","body":"本项目进度"})
+        mail=self.office.agent(b,"receive",{"id":message["id"],"native_session_id":"native-reviewer","session_id":"live-reviewer"})
+        self.assertEqual(mail["body"],"本项目进度")
+        self.assertEqual(mail["source"],a["actor_id"])
+        for source,target in ((a,self.peer),(self.peer,a)):
+            with self.assertRaises(Problem):
+                self.office.delivery_destination(source,target["actor_id"],None,None,False,True)
+        self.local.rmdir()
+        self.assertFalse(allows_project_action(app,"ordinary","office/send",{}))
 
     def archive(self):
         return self.office.agent(self.peer, "archive", self.body)

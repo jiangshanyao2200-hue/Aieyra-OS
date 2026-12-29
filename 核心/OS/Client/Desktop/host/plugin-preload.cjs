@@ -18,15 +18,15 @@ if(process.isMainFrame){
  contextBridge.exposeInMainWorld('aieyraProgramSections',(args={})=>ipcRenderer.invoke('extension:invoke',{method:'programSections',args}));
  ipcRenderer.on('workspace:modalProbe',(_event,value)=>{if(typeof value?.token!=='string'||!/^[a-f0-9]{32}$/.test(value.token))return;modalToken=value.token;publishModal();});
  window.addEventListener('pagehide',()=>{modalOpen=false;publishModal();modalToken='';});
+ contextBridge.exposeInMainWorld('aieyraApp',Object.freeze({
+  systemMessage:args=>ipcRenderer.invoke('extension:invoke',{method:'systemMessage',args}),
+  invoke:payload=>ipcRenderer.invoke('plugin:invoke',payload),
+  modalSurface:open=>{modalOpen=open===true;publishModal();return Promise.resolve({ok:true});},
+  pathForFile:file=>webUtils.getPathForFile(file),
+  onVisibility:callback=>{if(typeof callback!=='function')return ()=>{};const listener=(_event,value)=>callback(value);ipcRenderer.on('extension:visibility',listener);return ()=>ipcRenderer.removeListener('extension:visibility',listener);},
+  onAccountChanged:callback=>{if(typeof callback!=='function')return ()=>{};const listener=()=>callback();ipcRenderer.on('extension:accountChanged',listener);return ()=>ipcRenderer.removeListener('extension:accountChanged',listener);},
+  // 后台规则：页面有不能中断的工作（如终端会话）时声明保持唤醒，结束后取消。
+  keepAwake:value=>ipcRenderer.send('plugin:awake',value===true),
+  on:callback=>{if(typeof callback!=='function')return ()=>{};const listener=(_event,value)=>callback(value);ipcRenderer.on('plugin:event',listener);return ()=>ipcRenderer.removeListener('plugin:event',listener);},
+ }));
 }
-contextBridge.exposeInMainWorld('aieyraApp',Object.freeze({
- systemMessage:args=>ipcRenderer.invoke('extension:invoke',{method:'systemMessage',args}),
- invoke:payload=>ipcRenderer.invoke('plugin:invoke',payload),
- modalSurface:open=>{modalOpen=open===true;publishModal();return Promise.resolve({ok:true});},
- pathForFile:file=>webUtils.getPathForFile(file),
- onVisibility:callback=>{if(typeof callback!=='function')return ()=>{};const listener=(_event,value)=>callback(value);ipcRenderer.on('extension:visibility',listener);return ()=>ipcRenderer.removeListener('extension:visibility',listener);},
- onAccountChanged:callback=>{if(typeof callback!=='function')return ()=>{};const listener=()=>callback();ipcRenderer.on('extension:accountChanged',listener);return ()=>ipcRenderer.removeListener('extension:accountChanged',listener);},
- // 后台规则：页面有不能中断的工作（如终端会话）时声明保持唤醒，结束后取消。
- keepAwake:value=>ipcRenderer.send('plugin:awake',value===true),
- on:callback=>{if(typeof callback!=='function')return ()=>{};const listener=(_event,value)=>callback(value);ipcRenderer.on('plugin:event',listener);return ()=>ipcRenderer.removeListener('plugin:event',listener);},
-}));

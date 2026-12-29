@@ -62,6 +62,28 @@ test('canvas toolbar follows zoom bounds, wraps without shrinking and releases i
  toolbar.destroy();assert(root.children.every(c=>c.removed));assert.equal(fit.onclick,null);
 });
 
+test('a 240-step zoom reuses its text node and still synchronizes exact button bounds and workspace overrides',()=>{
+ let replacements=0;
+ const doc={createElement(){return {
+  ownerDocument:doc,classList:{add(){}},setAttribute(){},append(){},remove(){},removeAttribute(){},disabled:false,
+  set textContent(value){replacements++;this.firstChild=this.lastChild={nodeType:3,data:value};},
+  get textContent(){return this.firstChild?.data;}
+ };}};
+ const bar=createCanvasToolbar(doc.createElement(),{min:.09,max:4,setControlIcon(){}});
+ const {scale,plus,minus}=bar.controls,initial=scale.firstChild;
+ for(let i=1;i<=240;i++)bar.update(1+i/100);
+ assert.equal(scale.textContent,'340%');
+ assert.equal(scale.firstChild,initial);
+ assert.equal(replacements,1);
+ bar.update(.09);assert(minus.disabled);
+ bar.update(.091);assert.equal(scale.textContent,'9%');assert(!minus.disabled);
+ bar.update(1);plus.disabled=minus.disabled=true;
+ bar.update(1);assert(!plus.disabled&&!minus.disabled);
+ scale.firstChild=scale.lastChild=null;
+ bar.update(4);assert.equal(scale.textContent,'400%');assert(plus.disabled);
+ bar.destroy();
+});
+
 function frames() {
   let time=0, id=0;
   const pending=new Map();
@@ -143,6 +165,30 @@ test('return starts on card release and never rewinds on a stale frame timestamp
   camera.go({x:0,y:0,scale:1},210,340);
   assert(camera.state.x>36&&camera.state.x<48);
   camera.cancel();assert.equal(clock.count(),0);
+});
+
+test('late return frames reuse one callback and skip duplicate draws while explicit redraws and final paints survive',()=>{
+ const clock=frames(),callbacks=new Set(),request=clock.requestAnimationFrame,poses=[];
+ clock.requestAnimationFrame=fn=>{callbacks.add(fn);return request(fn);};
+ let reduced=false;
+ const camera=createCanvasCamera({min:.2,max:4,clock,reduced:()=>reduced,paint:p=>poses.push([p.x,camera.moving])});
+ clock.next(50);
+ camera.go({x:100,y:20,scale:2},210,40);
+ assert.equal(poses.length,1);
+ clock.take()(43); // Predates the synchronous lead.
+ assert.equal(poses.length,1);assert.equal(clock.count(),1);
+ camera.repaint();
+ assert.equal(poses.length,2);
+ clock.next(76);assert(poses.at(-1)[0]>poses[0][0]);
+ clock.next(76);assert.equal(poses.length,3);
+ reduced=true;
+ clock.next(76);assert.deepEqual(poses.at(-1),[100,false]);
+ assert.equal(clock.count(),0);assert.equal(callbacks.size,1);
+ reduced=false;
+ camera.zoom(1.2,{x:50,y:50},100);
+ clock.next(90);clock.next(120);clock.next(190);
+ assert.equal(callbacks.size,2);
+ assert.equal(camera.state.scale,2.4);assert(!camera.moving);
 });
 
 test('moving the wheel mid-flight anchors the displayed point and reverses on the next frame',()=>{
@@ -335,6 +381,61 @@ test('a short opposite sweep can cancel before the earlier return has caught up'
     near(camera.state.scale,1);at(camera.state,{x:0,y:0});
     assert.equal(clock.count(),0);
   }
+});
+
+test('240 immediate movement samples check pointer capture only on acquisition and keep the pinch midpoint anchored',()=>{
+ for(const touch of [false,true]){
+  const surface=new EventTarget(),captured=new Set();
+  let checks=0,paints=0,measures=0;
+  surface.hasPointerCapture=id=>{checks++;return captured.has(id);};
+  surface.setPointerCapture=id=>captured.add(id);
+  const camera=createCanvasCamera({min:.2,max:4,paint(){paints++;}});
+  const pan=bindCanvasPan(surface,camera,{screenPixels:true,point:p=>{measures++;return {x:p.x-47,y:p.y+20};}});
+  const emit=(type,id,x)=>surface.dispatchEvent(Object.assign(new Event(type),
+   {button:0,buttons:1,pointerType:touch?'touch':'mouse',pointerId:id,clientX:x,clientY:100}));
+  emit('pointerdown',1,100);
+  if(touch)emit('pointerdown',2,300);
+  for(let i=1;i<=240;i++){
+   if(touch){
+    emit('pointermove',2,300+i);
+    at(project({x:153,y:120},camera.state),{x:153+i/2,y:120});
+   }else{
+    emit('pointermove',1,100+i);
+    near(camera.state.x,i>4?i:0);
+   }
+  }
+  assert.equal(paints,touch?240:236);
+  assert.equal(measures,touch?2:1);
+  assert.equal(captured.size,touch?2:1);
+  assert(checks<=2*captured.size);
+  if(touch){
+   emit('pointerup',2,540);
+   const prior=camera.state;
+   emit('pointermove',1,115);
+   near(camera.state.x,prior.x+15);near(camera.state.scale,prior.scale);
+  }
+  emit('pointerup',1,touch?115:340);pan.destroy();
+ }
+});
+
+test('failed pointer capture retries until confirmed and a real loss ends movement',()=>{
+ const surface=new EventTarget();
+ let tries=0,captured=false;
+ surface.hasPointerCapture=()=>captured;
+ surface.setPointerCapture=()=>{
+  if(++tries===1)throw Error('temporarily unavailable');
+  if(tries>2)captured=true;
+ };
+ const camera=createCanvasCamera({min:.2,max:4,paint(){}});
+ const pan=bindCanvasPan(surface,camera,{point:p=>p});
+ const emit=(type,x)=>surface.dispatchEvent(Object.assign(new Event(type),
+  {button:0,buttons:1,pointerType:'pen',pointerId:5,clientX:x,clientY:0}));
+ emit('pointerdown',0);
+ for(let i=1;i<=8;i++)emit('pointermove',10*i);
+ assert.equal(tries,3);assert(captured);near(camera.state.x,80);
+ captured=false;emit('lostpointercapture',80);emit('pointermove',120);
+ assert(!pan.active);near(camera.state.x,80);
+ pan.destroy();
 });
 
 test('bindCanvasPan accepts custom pan buttons without swallowing the next left click', () => {

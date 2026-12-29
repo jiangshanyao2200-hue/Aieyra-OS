@@ -2,6 +2,14 @@
 const size=value=>Number.isSafeInteger(value)&&value>0;
 const bytes=v=>v>=1073741824?(v/1073741824).toFixed(1)+' GiB':Number((v/1048576).toFixed(1))+' MiB';
 const steps={importing:'导入中断',registered:'实例已导入',imported:'待装配引擎',engine:'待自检',ready:'已就绪'};
+// Bundle failures can wrap a private local path and an OS error. Only present known causes.
+function bundleNotice(message){
+ const cause=typeof message==='string'?message:'';
+ if(cause.includes('此离线环境仅支持 x64'))return '仅支持 x64，仍可用 Windows 终端';
+ const name=cause.match(/^(Debian 13|Docker) 离线包不可用。/)?.[1];
+ if(!name)return '离线包未通过校验，请重新检查';
+ return name+(cause.includes('安装包校验失败')?' 校验失败，请修复安装包':' 离线包不可用，请修复安装包');
+}
 export function installSummary(stage,info){
  const host=info?.installation||{};
  const verified=info?.verified===true&&size(info.size);
@@ -18,7 +26,7 @@ export function installSummary(stage,info){
  const registered=host.registered===true;
  let label=!known?'待核验':steps[stage]||'未启用';
  if(blocked||stage==='ready'&&!ready)label='登记位置待核实';
- let note=verified?'离线包 '+bytes(info.size)+' 校验正常':info?.message||'离线包未通过校验';
+ let note=verified?'离线包 '+bytes(info.size)+' 校验正常':bundleNotice(info?.message);
  if(short)note='安装盘仅剩 '+storage+'，请释放空间后重试';
  if(blocked)note='专用目录与登记信息不一致，请核对原位置。已保留安装进度';
  if(host.wsl===false)note='未找到 WSL 2，请先启用 Windows 组件';

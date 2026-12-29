@@ -21,14 +21,15 @@ export function renderToolValue(doc,value,{columns,labels={},depth=0}={}){
  if(object(value)&&Array.isArray(value.output)&&(value.cell_id||value.state||typeof value.ok==='boolean')){
   const root=make('div','tool-values');
   if(value.error)root.append(make('p','digest-error',display(value.error)));
-  for(const block of value.output.slice(0,200))root.append(render(block.type==='text'?block.text:block));
+  for(const block of value.output.slice(0,200))root.append(render(block&&typeof block==='object'&&block.type==='text'?block.text:block));
   if(value.output.length>200||value.has_more)root.append(note());
   if(!value.output.length&&!value.error)root.append(make('p','digest-note','本次没有输出。'));
   return root;
  }
  if(Array.isArray(value)){
   const rows=value.slice(0,200),root=make('div','package-tool-table-wrap');
-  const keys=columns?.length?columns:rows.length&&rows.every(object)?[...new Set(rows.flatMap(row=>Object.keys(row)))].slice(0,12).map(key=>({key,label:labels[key]||key})):null;
+  const labelOf=key=>labels&&Object.hasOwn(labels,key)?labels[key]:key;
+  const keys=columns?.length?columns:rows.length&&rows.every(object)?[...new Set(rows.flatMap(row=>Object.keys(row)))].slice(0,12).map(key=>({key,label:labelOf(key)})):null;
   if(keys?.length){
    const table=make('table','package-tool-table'),head=make('thead'),tr=make('tr'),body=make('tbody');
    for(const c of keys){const th=make('th','',c.label||c.key);th.scope='col';tr.append(th);}head.append(tr);table.append(head,body);
@@ -41,7 +42,7 @@ export function renderToolValue(doc,value,{columns,labels={},depth=0}={}){
  if(object(value)){
   const list=make('dl','digest-facts package-tool-cards'),entries=Object.entries(value);
   for(const [key,val]of entries.slice(0,50)){
-   const box=make('div'),name=make('dt','',labels[key]||key),content=make('dd');
+   const box=make('div'),name=make('dt','',labels&&Object.hasOwn(labels,key)?labels[key]:key),content=make('dd');
    if(key==='workdir'){const details=make('details','digest-section');details.append(make('summary','','查看目录'),render(val));content.append(details);}else content.append(render(val));
    box.append(name,content);list.append(box);
   }

@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/textproto"
 	"net/url"
 	"regexp"
 	"strings"
@@ -46,10 +47,36 @@ type Connection struct {
 }
 
 var routePath = regexp.MustCompile(`^/?[a-zA-Z0-9_./:~-]+$`)
+var httpHeaderToken = regexp.MustCompile(`^[!#$%&'*+\-.^_` + "`" + `|~0-9A-Za-z]+$`)
+
+func isForbiddenAdapterHeader(canon string) bool {
+	switch canon {
+	case "Host", "Content-Length", "Transfer-Encoding", "Authorization", "X-Api-Key", "X-Goog-Api-Key":
+		return true
+	}
+	return false
+}
 
 func (c Connection) Endpoint(stream bool) (string, error) {
+	if hasControlChar(c.BaseURL) {
+		return "", fmt.Errorf("模型基础地址无效")
+	}
+	trimmedBase := strings.TrimSpace(c.BaseURL)
+	u, err := url.Parse(trimmedBase)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.Opaque != "" {
+		return "", fmt.Errorf("模型基础地址无效")
+	}
 	if c.EndpointPath == "" {
-		return Endpoint(c.BaseURL, c.Protocol, c.Model, stream), nil
+		if c.Protocol == protocol.ProtocolGoogle {
+			cleanModel := strings.TrimPrefix(strings.TrimSpace(c.Model), "models/")
+			if strings.EqualFold(u.Hostname(), "generativelanguage.googleapis.com") {
+				cleanModel = strings.TrimPrefix(cleanModel, "google/")
+			}
+			if cleanModel == "" || cleanModel == "." || cleanModel == ".." || hasControlChar(cleanModel) || strings.ContainsAny(cleanModel, "\\?#") {
+				return "", fmt.Errorf("模型标识无效")
+			}
+		}
+		return Endpoint(trimmedBase, c.Protocol, c.Model, stream), nil
 	}
 	path := c.EndpointPath
 	plain := strings.NewReplacer("{model}", "m", "{action}", "a").Replace(path)
@@ -61,17 +88,27 @@ func (c Connection) Endpoint(stream bool) (string, error) {
 			return "", fmt.Errorf("模型请求路径无效")
 		}
 	}
+	model := c.Model
+	if c.Protocol == protocol.ProtocolGoogle {
+		model = strings.TrimPrefix(model, "models/")
+	}
+	if strings.Contains(path, "{model}") {
+		if model == "" || model == "." || model == ".." || hasControlChar(model) {
+			return "", fmt.Errorf("模型标识无效")
+		}
+	}
 	action := "generateContent"
 	if stream {
 		action = "streamGenerateContent"
 	}
-	path = strings.NewReplacer("{model}", url.PathEscape(c.Model), "{action}", action).Replace(path)
-	base := c.BaseURL + "/"
-	if strings.HasPrefix(path, "/") {
-		u, err := url.Parse(c.BaseURL)
-		if err != nil {
-			return "", err
+	path = strings.NewReplacer("{model}", url.PathEscape(model), "{action}", action).Replace(path)
+	for _, part := range strings.Split(strings.SplitN(path, "?", 2)[0], "/") {
+		if part == "." || part == ".." {
+			return "", fmt.Errorf("模型请求路径无效")
 		}
+	}
+	base := strings.TrimRight(trimmedBase, "/") + "/"
+	if strings.HasPrefix(path, "/") {
 		base = u.Scheme + "://" + u.Host
 	}
 	if stream && c.Protocol == protocol.ProtocolGoogle && strings.HasSuffix(path, ":streamGenerateContent") {
@@ -122,35 +159,70 @@ func NewRequest(ctx context.Context, c Connection, body any, stream bool) (*http
 	if endpoint == "" {
 		return nil, fmt.Errorf("unsupported model protocol: %s", c.Protocol)
 	}
-	data, err := json.Marshal(body)
+	var data []byte
 	var headers http.Header
 	if c.Adapter != nil {
-		endpoint, data, headers, err = c.Adapter.Prepare(c.BaseURL, c.Protocol, c.Model, stream, body)
+		baseU, parseErr := url.Parse(strings.TrimSpace(c.BaseURL))
+		if parseErr != nil || (baseU.Scheme != "http" && baseU.Scheme != "https") || baseU.Host == "" || baseU.User != nil {
+			return nil, fmt.Errorf("模型基础地址无效")
+		}
+		endpoint, data, headers, err = c.Adapter.Prepare(strings.TrimSpace(c.BaseURL), c.Protocol, c.Model, stream, body)
+		if err == nil {
+			epU, epErr := url.Parse(endpoint)
+			if epErr != nil || epU.Scheme != baseU.Scheme || !strings.EqualFold(epU.Host, baseU.Host) || epU.User != nil {
+				return nil, fmt.Errorf("适配器不得更改模型请求源地址")
+			}
+		}
+	} else {
+		data, err = json.Marshal(body)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("encode model request: %w", err)
+	}
+	apiKey := strings.TrimSpace(c.APIKey)
+	if hasControlChar(apiKey) {
+		return nil, fmt.Errorf("API 密钥包含无效控制字符")
 	}
 	r, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(data))
 	if err != nil {
 		return nil, err
 	}
 	r.Header.Set("Content-Type", "application/json")
-	ProviderHeaders(r, c.APIKey)
+	ProviderHeaders(r, apiKey)
 	switch c.Protocol {
 	case protocol.ProtocolMessages:
-		r.Header.Set("x-api-key", c.APIKey)
+		if apiKey != "" {
+			r.Header.Set("x-api-key", apiKey)
+		}
 		r.Header.Set("anthropic-version", "2023-06-01")
 	case protocol.ProtocolGoogle:
-		r.Header.Set("x-goog-api-key", c.APIKey)
+		if apiKey != "" {
+			r.Header.Set("x-goog-api-key", apiKey)
+		}
 		// Google AI Studio treats any Authorization: Bearer header as OAuth2 and
 		// rejects AIza... API keys with HTTP 401 UNAUTHENTICATED. Third-party
 		// Gemini relays keep both x-goog-api-key and Bearer for maximum compatibility.
-		if strings.EqualFold(r.URL.Hostname(), "generativelanguage.googleapis.com") && !strings.HasPrefix(strings.TrimSpace(c.APIKey), "ya29.") {
+		if strings.EqualFold(r.URL.Hostname(), "generativelanguage.googleapis.com") && !strings.HasPrefix(apiKey, "ya29.") {
 			r.Header.Del("Authorization")
 		}
 	}
 	for key, values := range headers {
-		r.Header[key] = append([]string(nil), values...)
+		trimmedKey := strings.TrimSpace(key)
+		if trimmedKey == "" || hasControlChar(trimmedKey) || !httpHeaderToken.MatchString(trimmedKey) {
+			return nil, fmt.Errorf("模型请求头名称无效")
+		}
+		canon := textproto.CanonicalMIMEHeaderKey(trimmedKey)
+		if isForbiddenAdapterHeader(canon) {
+			return nil, fmt.Errorf("适配器不得覆盖受保护请求头：%s", canon)
+		}
+		cleanValues := make([]string, 0, len(values))
+		for _, v := range values {
+			if hasControlChar(v) {
+				return nil, fmt.Errorf("模型请求头值包含无效控制字符")
+			}
+			cleanValues = append(cleanValues, v)
+		}
+		r.Header[canon] = cleanValues
 	}
 	if stream {
 		r.Header.Set("Accept", "text/event-stream")

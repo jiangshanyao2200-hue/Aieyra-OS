@@ -9,9 +9,15 @@
 
 'use strict';
 const {contextBridge,ipcRenderer}=require('electron');
+const listen=(channel,forwardValue=true)=>callback=>{
+ if(typeof callback!=='function')return ()=>{};
+ const listener=forwardValue?(_event,value)=>callback(value):()=>callback();
+ ipcRenderer.on(channel,listener);
+ return ()=>ipcRenderer.removeListener(channel,listener);
+};
 contextBridge.exposeInMainWorld('aieyraTakeover',()=>ipcRenderer.send('agent-browser:takeover'));
-contextBridge.exposeInMainWorld('aieyraBrowserIcon',{
+contextBridge.exposeInMainWorld('aieyraBrowserIcon',Object.freeze({
  open:()=>ipcRenderer.send('agent-browser:programIcon'),
- onState:callback=>ipcRenderer.on('agent-browser:iconState',(_event,state)=>callback(state)),
- onFocus:callback=>ipcRenderer.on('agent-browser:focusIcon',()=>callback())
-});
+ onState:listen('agent-browser:iconState',true),
+ onFocus:listen('agent-browser:focusIcon',false),
+}));

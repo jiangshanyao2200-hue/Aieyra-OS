@@ -39,6 +39,7 @@ type ChatRequest struct {
 	// Some thinking endpoints require this key even when a prior assistant
 	// turn returned no reasoning. Keep the wire requirement out of archives.
 	requireReasoningContent bool
+	deepSeekChat            bool
 	Model                   string    `json:"model"`
 	Messages                []Message `json:"messages"`
 
@@ -165,6 +166,10 @@ func (s Profile) requestUser() string {
 }
 
 func (r *ChatRequest) TextOnly() bool { return r != nil && r.textOnly }
+
+// UseDeepSeekChat applies the official Chat Completions wire shape after
+// the host has verified the endpoint. Relay model names are not sufficient.
+func (r *ChatRequest) UseDeepSeekChat() { r.deepSeekChat = true }
 
 // SetPromptCacheKey fills a missing prompt_cache_key on OpenAI Chat Completions
 // requests without overwriting an explicit option.

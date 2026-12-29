@@ -16,6 +16,36 @@ import (
 	"strings"
 )
 
+func foldedStringMatch(args map[string]any, key string, targets ...string) bool {
+	for k, v := range args {
+		if !strings.EqualFold(k, key) {
+			continue
+		}
+		s, ok := v.(string)
+		if !ok {
+			continue
+		}
+		for _, target := range targets {
+			if s == target {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isCredentialArgKey(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "api_key", "apikey", "api_key_history", "password", "passphrase", "private_key",
+		"token", "access_token", "refresh_token", "id_token", "auth_token", "bearer_token",
+		"secret", "secret_key", "client_secret", "authorization",
+		"cookie", "cookies", "session_cookie", "session_cookies",
+		"x-api-key", "x-goog-api-key":
+		return true
+	}
+	return false
+}
+
 // 已识别的凭据参数只在当前执行调用中保留。摘要标记同时保留幂等身份，恢复绝不重跑。
 func archiveToolCall(call ToolCall) ToolCall {
 	if call.Function.Name != "toolbox" && call.Function.Name != "use_toolbox" {
@@ -25,13 +55,21 @@ func archiveToolCall(call ToolCall) ToolCall {
 	if json.Unmarshal([]byte(call.Function.Arguments), &args) != nil {
 		return call
 	}
-	server := args["name"] == "server" || (args["name"] == "link" || args["name"] == "browser") && args["section"] == "servers"
-	system := args["name"] == "settings" || args["name"] == "software_api" || args["name"] == "system"
+	server := foldedStringMatch(args, "name", "server") ||
+		foldedStringMatch(args, "name", "link", "browser") && foldedStringMatch(args, "section", "servers")
+	system := foldedStringMatch(args, "name", "settings", "software_api", "system")
 	if !system && !server {
 		return call
 	}
-	inner, ok := args["arguments"].(map[string]any)
-	if !ok {
+	var inners []map[string]any
+	for k, v := range args {
+		if strings.EqualFold(k, "arguments") {
+			if m, ok := v.(map[string]any); ok {
+				inners = append(inners, m)
+			}
+		}
+	}
+	if len(inners) == 0 {
 		return call
 	}
 	changed := false
@@ -48,13 +86,21 @@ func archiveToolCall(call ToolCall) ToolCall {
 			return
 		}
 		for name, child := range value {
-			if name == "api_key" || name == "api_key_history" || name == "password" || name == "passphrase" || name == "private_key" {
+			if isCredentialArgKey(name) {
 				if items, ok := child.([]any); ok {
 					for i, item := range items {
+						if _, isMap := item.(map[string]any); isMap {
+							redact(item)
+							continue
+						}
 						slot := map[string]any{"api_key": item}
 						redact(slot)
 						items[i] = slot["api_key"]
 					}
+					continue
+				}
+				if _, isMap := child.(map[string]any); isMap {
+					redact(child)
 					continue
 				}
 				key, ok := child.(string)
@@ -68,7 +114,9 @@ func archiveToolCall(call ToolCall) ToolCall {
 			}
 		}
 	}
-	redact(inner)
+	for _, inner := range inners {
+		redact(inner)
+	}
 	if !changed {
 		return call
 	}

@@ -36,7 +36,9 @@ export function setupNavigation(doc=document){
   });
   modalObserver.observe(doc.body,{subtree:true,childList:true,attributes:true,attributeFilter:['open']});
   doc.defaultView.addEventListener('beforeunload',()=>modalObserver.disconnect(),{once:true});
-  function register(id){
+  const returnHandlers=new Map();
+  function register(id,{onBack}={}){
+    if(onBack)returnHandlers.set(id,onBack);else returnHandlers.delete(id);
     const node=$(id);entries.set(id,node);content.append(node);node.hidden=true;node.classList.add('workspace-view');
     node.addEventListener?.('close',()=>{if(!node.open&&current===id)back();});
     node.addEventListener?.('cancel',event=>{event.preventDefault();if(current===id)back();});
@@ -77,8 +79,8 @@ export function setupNavigation(doc=document){
     setEyra(prior.expanded);
   }
   function back(){
+    if(returnHandlers.has(current))return returnHandlers.get(current)();
     if(retained.active){doc.dispatchEvent(new CustomEvent('workspace-close-sessions'));dismissSession();return;}
-    if((current==='group-view'||current==='growth-room-view')&&entries.has('contacts-view'))return entries.get(current).querySelector('.gv-back,.gr-back').click();
     return inbox();
   }
   function inbox(){

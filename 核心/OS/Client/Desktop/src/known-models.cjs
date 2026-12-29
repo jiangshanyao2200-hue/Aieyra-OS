@@ -21,8 +21,7 @@ const {protocols,addressProtocol}=require('./provider-url.cjs');
 //   default to 'chat_completions' so they avoid fragile proxy Responses translators.
 function prefersResponses(connection,model){
  const id=String(model||'').trim().toLowerCase().replace(/^openai\//,'');
- const base=String(connection?.base_url||'').toLowerCase();
- if(base.includes('api.openai.com'))return true;
+ try{if(new URL(String(connection?.base_url||'')).hostname.toLowerCase()==='api.openai.com')return true;}catch{}
  if(connection?.provider==='openai')return true;
  return /^(gpt-|o1\b|o1-|o3\b|o3-|o4\b|o4-|codex-)/.test(id);
 }

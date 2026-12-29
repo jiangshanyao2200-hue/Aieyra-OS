@@ -27,6 +27,121 @@ function setup(t){
  };
  return {call,file,service};
 }
+test('Sera separates a stored revision from the actual consumers and effective zoom',async t=>{
+ const {file,call}=setup(t),scope='interface';
+ const observation=require('../src/settings-observation.cjs');
+ t.after(()=>{observation.release(file,41);observation.release(file,42);});
+ const original=await call('inspect',{scope});
+ const saved=await call('apply',{scope,patch:{zoom:1.25},expected_version:original.version});
+ assert.equal(saved.delivery.storage,'verified');
+ assert.equal(saved.delivery.activation,'pending_observation');
+ assert.equal(saved.delivery.loaded_version,null);
+ assert.ok(observation.acknowledge(file,scope,saved.version,41,1.25,'preference').observed);
+ const request={scope,expected_version:saved.version};
+ const verified=await call('verify',request);
+ assert.equal(verified.delivery.activation,'observed');
+ assert.equal(verified.delivery.loaded_version,saved.version);
+ assert.equal(verified.delivery.effective_windows,1);
+ assert.ok(observation.acknowledge(file,scope,saved.version,42,1,'size_limit').observed);
+ const constrained=await call('verify',request);
+ assert.equal(constrained.delivery.activation,'partially_effective');
+ assert.equal(constrained.delivery.observed_windows,2);
+ assert.equal(constrained.delivery.effective_windows,1);
+ observation.release(file,41);
+ assert.equal((await call('verify',request)).delivery.activation,'effective_unconfirmed');
+ await call('apply',{...request,patch:{zoom:1.3}});
+ const old=await call('verify',request);
+ assert.equal(old.delivery.storage,'superseded');
+ assert.equal(old.delivery.loaded_version,null);
+});
+test('Sera reports pending restart and mixed effects against an isolated runtime only',async t=>{
+ const {file}=setup(t);
+ let current={version:'a',settings:{control_port:32000,settings_reload:'request_boundary'}};
+ const runtime={
+  fields:require('../src/settings-runtime.cjs').fields,
+  read:()=>structuredClone(current),
+  merge:(v,patch)=>({...v,...patch}),
+  update:next=>({ok:true,...(current={version:'b',settings:next})})
+ };
+ const sera=require('../src/sera.cjs').createSera({file,runtime});
+ const result=await sera({action:'apply',scope:'runtime',expected_version:'a',patch:{control_port:32100}});
+ assert.equal(result.ok,true);
+ assert.equal(result.delivery.activation,'pending_restart');
+ assert.equal(result.delivery.loaded_version,null);
+ const check=await sera({action:'verify',scope:'runtime',expected_version:'b',fields:['settings_reload','control_port']});
+ assert.equal(check.delivery.storage,'verified');
+ assert.equal(check.delivery.activation,'mixed');
+ assert.deepEqual(check.delivery.boundaries,{next_request:['settings_reload'],restart:['control_port']});
+ assert.equal(check.delivery.loaded_version,null);
+});
+test('Sera stops a batch after uncertain notification without replaying or writing later targets',async t=>{
+ const {file,call}=setup(t);
+ const a=await call('inspect',{scope:'interface'}),b=await call('inspect',{scope:'eyra_prompt',resource:'work'});
+ const sera=require('../src/sera.cjs').createSera({file,onWrite(){throw Error('fixture lost acknowledgement');}});
+ const result=await sera({action:'global',mode:'apply',targets:[
+  {scope:'interface',patch:{zoom:1.2},expected_version:a.version},
+  {scope:'eyra_prompt',resource:'work',patch:{text:'should not run'},expected_version:b.version}
+ ]});
+ assert.equal(result.ok,false);assert.equal(result.code,'verification_pending');
+ assert.equal(result.partial,true);assert.equal(result.unattempted,1);
+ assert.deepEqual(result.remaining,[{scope:'eyra_prompt',resource:'work',state:'not_attempted'}]);
+ assert.ok(result.items[0].saved&&result.items[0].recovery_id);
+ assert.equal((await call('inspect',{scope:'interface'})).settings.zoom,1.2);
+ assert.equal((await call('inspect',{scope:'eyra_prompt',resource:'work'})).version,b.version);
+});
+test('Sera rechecks earlier targets before claiming a complete batch and keeps a concurrent edit intact',async t=>{
+ const {file,call}=setup(t),zoom=require('../src/interface-zoom.cjs'),pref=zoom.preferenceFile(file);
+ const first=await call('inspect',{scope:'interface'}),second=await call('inspect',{scope:'eyra_prompt',resource:'work'});
+ let writes=0;
+ const sera=require('../src/sera.cjs').createSera({file,onWrite(){
+  if(++writes===2)zoom.writePreference(pref,1.4,cfg.version(pref));
+ }});
+ const batch=await sera({action:'global',mode:'apply',targets:[
+  {scope:'interface',patch:{zoom:1.2},expected_version:first.version},
+  {scope:'eyra_prompt',resource:'work',patch:{text:'sensitive prompt'},expected_version:second.version}
+ ]});
+ assert.equal(writes,2);
+ assert.equal(batch.ok,false);
+ assert.equal(batch.phase,'verify');
+ assert.equal(batch.unattempted,0);
+ assert.equal(batch.items[0].delivery.storage,'superseded');
+ assert.equal(batch.items[0].version_matches,false);
+ assert.equal(batch.items[0].delivery.current_version,cfg.version(pref));
+ assert.equal(batch.items[1].delivery.storage,'verified');
+ assert.ok(batch.items.every(item=>item.saved&&item.recovery_id));
+ assert.doesNotMatch(JSON.stringify(batch),/sensitive prompt/);
+ assert.equal(zoom.readPreference(pref),1.4);
+ const old=await call('restore',{scope:'interface',recovery_id:batch.items[0].recovery_id,expected_version:cfg.version(pref)},false);
+ assert.equal(old.code,'restore_conflict');
+ assert.equal(zoom.readPreference(pref),1.4);
+});
+test('Sera refuses an old recovery point after the same role changed even with a fresh file version',async t=>{
+ const {call}=setup(t),q={scope:'media',resource:alice};
+ const initial=await call('inspect',q);
+ const first=await call('apply',{...q,patch:{image:{mode:'custom',profile_id:'second'}},expected_version:initial.version});
+ assert.equal(first.delivery.storage,'verified');
+ assert.equal(first.delivery.activation,'next_request');assert.equal(first.delivery.loaded_version,null);
+ const second=await call('apply',{...q,patch:{image:{mode:'off'}},expected_version:first.version});
+ const rollback=await call('restore',{...q,expected_version:second.version,recovery_id:first.recovery_id},false);
+ assert.equal(rollback.code,'restore_conflict');
+ assert.equal((await call('inspect',q)).settings.effective.image.mode,'off');
+});
+test('Sera does not certify a subsequent edit as the intended written version',async t=>{
+ const {file}=setup(t);
+ let state={version:'a',settings:{control_port:32100}};
+ const runtime={fields:require('../src/settings-runtime.cjs').fields,
+  read:()=>structuredClone(state),merge:(v,patch)=>({...v,...patch}),
+  update(){state={version:'c',settings:{control_port:32102}};return {ok:true,version:'b'};}
+ };
+ const sera=require('../src/sera.cjs').createSera({file,runtime});
+ const saved=await sera({action:'apply',scope:'runtime',expected_version:'a',patch:{control_port:32101}});
+ assert.equal(saved.delivery.storage,'superseded');
+ assert.equal(saved.delivery.current_version,'c');
+ assert.equal(saved.delivery.loaded_version,null);
+ const back=await sera({action:'restore',scope:'runtime',recovery_id:saved.recovery_id,expected_version:'c'});
+ assert.equal(back.code,'recovery_pending');
+ assert.equal(state.settings.control_port,32102);
+});
 test('Sera reads local cache evidence without exposing session, message or key',async t=>{
  const {call,file}=setup(t);
  const dir=path.join(require('../src/paths.cjs').privatePath(file,'tasks'),'os-tasks','unit');
@@ -207,4 +322,44 @@ test('contact model choices validate as one version and carry no tool grants',as
  const latest=await service.call('pool',{op:'view'});
  assert.equal(latest.media_roles.find(r=>r.id===alice).effective.image.profile_id,'second');
  assert.equal(latest.media_roles.find(r=>r.id===alice).effective.video.mode,'off');
+});
+
+test('role-profile synchronizes active model snapshot and blocks cross-role media mutation; model-setup keeps custom contacts',async t=>{
+ const {file,service}=setup(t);
+ // Give 'second' a distinct max_tokens so we prove top-level snapshot synchronizes on Eyra model switch.
+ const cur=cfg.load(file);
+ cur.settings.api_profiles.find(p=>p.id==='second').parameters.max_tokens=2048;
+ cur.settings.matrix_alternates=['second'];
+ cfg.save(file,cur.settings,cur.version);
+
+ const eyra=await service.call('role_profile',{action:'read',builtin:'eyra'});
+ const switched=await service.call('role_profile',{action:'save',builtin:'eyra',model_id:'second',model_version:eyra.model_version});
+ assert.equal(switched.ok,true);
+ const onDisk=cfg.load(file).settings;
+ assert.equal(onDisk.active_profile,'second');
+ assert.equal(onDisk.model,'gpt-6.2-sol');
+ assert.equal(onDisk.max_tokens,2048);
+ assert.equal(onDisk.matrix_alternates.includes('second'),false);
+
+ // Cota cannot mutate Eyra's role_media by passing role_id: 'eyra'.
+ const cota=await service.call('role_profile',{action:'read',builtin:'cota'});
+ await assert.rejects(
+  ()=>service.call('role_profile',{action:'save',builtin:'cota',model_version:cota.model_version,model_options:{id:cota.model_id,role_id:'eyra',media:{image:{mode:'off'}}}}),
+  /角色连接不匹配/
+ );
+
+ // model-setup duplicate add and unchanged aieyra_bind must preserve custom contact media_roles.
+ const {GATEWAY,AIEYRA}=require('../src/model-setup.cjs');
+ const cur2=cfg.load(file);
+ cur2.settings.user_connection_drafts={aieyra:{api_key:'sk-aieyra-bound',base_url:GATEWAY}};
+ cur2.settings.provider_connections.push({id:AIEYRA,provider:'custom',name:'Aieyra',base_url:GATEWAY,api_key:'sk-aieyra-bound',api_key_history:['sk-aieyra-bound'],request_timeout_seconds:300,user_slot:'aieyra',enabled:true});
+ cfg.save(file,cur2.settings,cur2.version);
+ const v=await service.call('pool',{op:'view'});
+ const dupAdd=await service.call('pool',{op:'add',connection_id:'test',model:'gpt-6.3-astra',expected_version:v.version});
+ assert.equal(dupAdd.ok,true);
+ assert.ok(dupAdd.media_roles.some(r=>r.id===alice),'duplicate add dropped custom contact media_roles');
+ assert.ok(dupAdd.media_roles.some(r=>r.id===bob),'duplicate add dropped custom contact media_roles');
+ const noopBind=await service.call('pool',{op:'aieyra_bind',expected_version:v.version});
+ assert.equal(noopBind.ok,true);
+ assert.ok(noopBind.media_roles.some(r=>r.id===alice),'unchanged aieyra_bind dropped custom contact media_roles');
 });

@@ -10,7 +10,8 @@
 'use strict';
 // 字段规则来自主进程；本页只定义易读的标签与快捷档位，不改变未展示的配置。
 const api = window.aieyra;
-const S = {settings:{},defaults:{},groups:[],models:[],limits:{},dirty:false,busy:false,view:'matrix',baseline:null,savedFields:[],leaving:false,allowExit:false,editEpoch:0};
+const S = {settings:{},defaults:{},groups:[],models:[],limits:{},dirty:false,busy:false,view:'matrix',baseline:null,savedFields:[],leaving:false,allowExit:false,editEpoch:0,closeQueued:false};
+let bootstrapSeq=0;
 const tr=(zh,en)=>S.settings.language==='en-US'?en:zh;
 const $ = id => document.getElementById(id);
 const allKeys = ['api_key','model','max_tokens','thinking_type','reasoning_effort','show_reasoning','stream','response_format','request_timeout_seconds','user_id','compact_percent','compact_keep_turns'];
@@ -87,7 +88,7 @@ function renderField(field) {
  return box;
 }
 async function providerAction(name){
- return action(async()=>{const r=await api.providerAction(name,S.settings);if(!r.ok)throw Error(r.errors?.join('; '));S.settings=r.settings;S.nativeFields=r.nativeFields;S.dirty=true;renderPane();status(name==='add'?tr('已加入模型池','Added to model pool'):'','ok');});
+ return action(async()=>{const r=await api.providerAction(name,S.settings);if(!r.ok)throw Error(r.errors?.join('; '));S.settings=r.settings;S.nativeFields=r.nativeFields;S.dirty=true;S.editEpoch++;renderPane();status(name==='add'?tr('已加入模型池','Added to model pool'):'','ok');});
 }
 function renderCatalog(field){
  const box=el('section','catalog'),fetch=el('button','key-action',tr('获取模型列表','Fetch models'));
@@ -178,7 +179,7 @@ function renderPane() {
  refreshDisabled();
 }
 async function poolAction(name,id){
- return action(async()=>{const r=await api.poolAction(name,S.settings,id);if(!r.ok)throw Error(r.errors?.join('; '));if(name==='test'){status(tr('模型调用成功','Model request succeeded'),'ok');return;}S.settings=r.settings;S.nativeFields=r.nativeFields;if(!['edit','cancel'].includes(name))S.dirty=true;renderPane();if(name==='edit')document.querySelector('.pool-editor')?.scrollIntoView({block:'nearest'});status();});
+ return action(async()=>{const r=await api.poolAction(name,S.settings,id);if(!r.ok)throw Error(r.errors?.join('; '));if(name==='test'){status(tr('模型调用成功','Model request succeeded'),'ok');return;}S.settings=r.settings;S.nativeFields=r.nativeFields;if(!['edit','cancel'].includes(name)){S.dirty=true;S.editEpoch++;}renderPane();if(name==='edit')document.querySelector('.pool-editor')?.scrollIntoView({block:'nearest'});status();});
 }
 function renderPool(){
  const nodes=[];
@@ -203,20 +204,23 @@ async function action(run) {
  if(S.busy)return;
  S.busy=true;refreshDisabled();
  try {await run();}catch(err){status(tr('操作失败：','Operation failed: ')+err.message,'err');}
- finally {S.busy=false;refreshDisabled();}
+ finally {
+  S.busy=false;refreshDisabled();
+  if(S.closeQueued&&!S.leaving){S.closeQueued=false;void confirmLeave();}
+ }
 }
 async function doSave() {
  return action(async()=>{
   if(!(await pendingChanges())){status('已保存','ok');return;}
   status('正在保存…');const r=await api.save(payload(),S.version);
   if(!r.ok){status((r.errors||['保存失败']).join('；'),'err');return;}
-  S.settings=r.settings;S.nativeFields=r.nativeFields;S.version=r.version;S.dirty=false;S.baseline=structuredClone(r.settings);S.savedFields=structuredClone(r.nativeFields);renderPane();status('已保存','ok');
+  S.settings=r.settings;S.nativeFields=r.nativeFields;S.version=r.version;S.dirty=false;S.editEpoch++;S.baseline=structuredClone(r.settings);S.savedFields=structuredClone(r.nativeFields);renderPane();status('已保存','ok');
  });
 }
 async function doTest() {
  return action(async()=>{
   status('正在连接…');const r=await api.ping(payload());
-  if(r.settings){S.settings=r.settings;S.nativeFields=r.nativeFields;renderPane();}
+  if(r.settings){S.settings=r.settings;S.nativeFields=r.nativeFields;S.editEpoch++;renderPane();}
   status(r.ok?(r.notice||tr('连接成功','Connected')):(r.errors||[tr('连接失败','Connection failed')]).join('; ')+(r.hint?`; ${r.hint}`:''),r.ok?'ok':'err');
  });
 }
@@ -225,10 +229,13 @@ async function pendingChanges(){
  const r=await api.draftState(S.settings,S.baseline);S.dirty=r.dirty;return r.dirty;
 }
 async function doReset(){
- return action(async()=>{S.settings=structuredClone(S.baseline);S.nativeFields=structuredClone(S.savedFields);S.dirty=false;renderPane();status();});
+ if(!S.baseline)return;
+ return action(async()=>{if(!S.baseline)return;S.settings=structuredClone(S.baseline);S.nativeFields=structuredClone(S.savedFields);S.dirty=false;S.editEpoch++;renderPane();status();});
 }
 async function confirmLeave(){
- if(S.leaving||S.busy)return;
+ if(S.leaving)return;
+ if(S.busy){S.closeQueued=true;return;}
+ S.closeQueued=false;
  S.leaving=true;S.busy=true;refreshDisabled();
  try{if(await pendingChanges() && !(await api.confirmDiscard(S.settings.language)))return;S.allowExit=true;await api.closeWindow();}
  catch(e){status(e.message,'err');}
@@ -237,8 +244,9 @@ async function confirmLeave(){
 // 主进程先拦住关闭事件，再等待真实修改比较和用户选择，避免 beforeunload 重入。
 api.onCloseRequested?.(confirmLeave);
 async function bootstrap({force=false}={}) {
- const startEpoch=S.editEpoch;
+ const seq=++bootstrapSeq,startEpoch=S.editEpoch;
  const data=await api.bootstrap();
+ if(seq!==bootstrapSeq)return false;
  if(!force&&(S.editEpoch!==startEpoch||S.dirty)){
   $('toast-text').textContent=tr('配置已在外部更改，重新载入将覆盖未保存的修改。','Settings changed externally. Reloading will discard unsaved changes.');
   $('toast').hidden=false;
@@ -255,7 +263,7 @@ $('display-tab').addEventListener('click',()=>{S.view='display';renderPane();});
 $('matrix-tab').addEventListener('click',()=>{S.view='matrix';renderPane();});
 $('api-form').addEventListener('submit',e=>{e.preventDefault();doSave();});
 $('act-test').addEventListener('click',doTest);$('act-reset').addEventListener('click',doReset);
-$('toast-reload').addEventListener('click',async()=>{try{await bootstrap({force:true});$('toast').hidden=true;}catch(err){status(err.message,'err');}});
+$('toast-reload').addEventListener('click',()=>void action(async()=>{await bootstrap({force:true});$('toast').hidden=true;}));
 $('toast-close').addEventListener('click',()=>{$('toast').hidden=true;});
 window.addEventListener('keydown',e=>{if(!(e.ctrlKey||e.metaKey))return;const k=e.key.toLowerCase();if(k==='s'||k==='t'){e.preventDefault();k==='s'?doSave():doTest();}});
 api.onExternalChange(async()=>{

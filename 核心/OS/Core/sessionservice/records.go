@@ -18,6 +18,7 @@ import (
 	"strings"
 
 	"github.com/aieyra/aieyra-os/CORE/internal/privatefile"
+	"github.com/aieyra/aieyra-os/contracts/storage"
 )
 
 const MaxRecordBytes = 64 << 20
@@ -32,8 +33,11 @@ type RecordFile struct {
 }
 
 func (s RecordFile) path() (string, error) {
-	if s.Directory == "" || s.Name == "" || s.Name == "." || s.Name == ".." || strings.ContainsAny(s.Name, `/\:`) || s.MaxBytes < 1 || s.MaxBytes > MaxRecordBytes {
+	if isUnsafeDirPath(s.Directory) || s.Name == "" || s.Name == "." || s.Name == ".." || hasControlChar(s.Name) || strings.ContainsAny(s.Name, `/\:`) || s.MaxBytes < 1 || s.MaxBytes > MaxRecordBytes {
 		return "", fmt.Errorf("invalid session record location or size limit")
+	}
+	if err := storage.CheckProfilePath(s.Directory); err != nil {
+		return "", fmt.Errorf("session record directory is redirected: %w", err)
 	}
 	return filepath.Join(s.Directory, s.Name), nil
 }
@@ -43,7 +47,7 @@ func (s RecordFile) regular(path string) (os.FileInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !st.Mode().IsRegular() || st.Size() > int64(s.MaxBytes) {
+	if !st.Mode().IsRegular() || storage.IsRedirectedEntry(path, st) || st.Size() > int64(s.MaxBytes) {
 		return nil, fmt.Errorf("session record is not a bounded regular file; original retained")
 	}
 	return st, nil
@@ -145,6 +149,24 @@ func LoadRecordDirectory[T any](directory string, maxBytes int, selectName func(
 	if selectName == nil || validate == nil {
 		return nil, fmt.Errorf("session directory selector and validator are required")
 	}
+	if isUnsafeDirPath(directory) {
+		return nil, fmt.Errorf("invalid session record directory")
+	}
+	if err := storage.CheckProfilePath(directory); err != nil {
+		return nil, fmt.Errorf("session record directory is redirected: %w", err)
+	}
+	st, err := os.Lstat(directory)
+	if err != nil {
+		return nil, err
+	}
+	if !st.IsDir() || storage.IsRedirectedEntry(directory, st) {
+		return nil, fmt.Errorf("session record directory is redirected or not a directory")
+	}
+	dirRoot, err := os.OpenRoot(directory)
+	if err != nil {
+		return nil, err
+	}
+	defer dirRoot.Close()
 	entries, err := os.ReadDir(directory)
 	if err != nil {
 		return nil, err
@@ -155,11 +177,62 @@ func LoadRecordDirectory[T any](directory string, maxBytes int, selectName func(
 		if !selectName(name) {
 			continue
 		}
-		record, err := ReadRecord(RecordFile{Directory: directory, Name: name, MaxBytes: maxBytes}, func(record T) error { return validate(name, record) })
+		if name == "" || name == "." || name == ".." || hasControlChar(name) || strings.ContainsAny(name, `/\:`) || maxBytes < 1 || maxBytes > MaxRecordBytes {
+			return nil, fmt.Errorf("session directory record %s: invalid name or size limit", name)
+		}
+		data, err := readBoundedFromRoot(dirRoot, name, maxBytes)
 		if err != nil {
+			return nil, fmt.Errorf("session directory record %s: %w", name, err)
+		}
+		var record T
+		if err = json.Unmarshal(data, &record); err != nil {
+			return nil, fmt.Errorf("session directory record %s: session record JSON is damaged; original retained: %w", name, err)
+		}
+		if err = validate(name, record); err != nil {
 			return nil, fmt.Errorf("session directory record %s: %w", name, err)
 		}
 		records = append(records, record)
 	}
 	return records, nil
+}
+
+func readBoundedFromRoot(dirRoot *os.Root, name string, maxBytes int) ([]byte, error) {
+	for attempt := 0; attempt < 3; attempt++ {
+		before, err := dirRoot.Lstat(name)
+		if err != nil {
+			return nil, err
+		}
+		if !before.Mode().IsRegular() || before.Size() > int64(maxBytes) {
+			return nil, fmt.Errorf("session record is not a bounded regular file; original retained")
+		}
+		f, err := dirRoot.Open(name)
+		if err != nil {
+			return nil, err
+		}
+		opened, err := f.Stat()
+		if err != nil || !os.SameFile(before, opened) {
+			f.Close()
+			if err != nil {
+				return nil, err
+			}
+			continue
+		}
+		data, err := io.ReadAll(io.LimitReader(f, int64(maxBytes)+1))
+		after, statErr := f.Stat()
+		closed := f.Close()
+		if err != nil {
+			return nil, err
+		}
+		if statErr != nil {
+			return nil, statErr
+		}
+		if closed != nil {
+			return nil, closed
+		}
+		if len(data) > maxBytes || int64(len(data)) != after.Size() || opened.Size() != after.Size() || !opened.ModTime().Equal(after.ModTime()) {
+			return nil, fmt.Errorf("session record changed during reading or exceeds its limit; original retained")
+		}
+		return data, nil
+	}
+	return nil, fmt.Errorf("session record changed during opening; retry the read")
 }

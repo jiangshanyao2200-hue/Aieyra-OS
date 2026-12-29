@@ -65,6 +65,11 @@ body #onboarding .user-profile .avatar-slot::after {inset:-7%;border-width:2px;o
 body #onboarding #avatar-eyra { overflow:visible;background:transparent;box-shadow:none; }
 body #onboarding .avatar-slot img { width:100%;height:100%;margin:0;border-radius:50%;object-fit:cover; }
 body #onboarding #avatar-eyra img {width:var(--profile-avatar-size);height:var(--profile-avatar-size);max-width:none;max-height:none;}
+@media(max-width:480px){
+ body #onboarding .profile-pair{--profile-avatar-size:64px;gap:14px 0}
+ body #onboarding .profile-card{grid-template-columns:minmax(0,1fr);justify-items:center;gap:10px}
+ body #onboarding .identity-controls{width:100%}
+}
 body #onboarding :is(#user-ring-colors,#eyra-ring-colors) { display:flex;align-items:center;flex-wrap:wrap;align-content:center;gap:2px;min-height:32px;min-width:0; }
 body #onboarding :is(#user-ring-colors,#eyra-ring-colors) button { display:grid;place-items:center;flex:0 0 22px;width:22px;height:24px;min-height:0;padding:0;border:0;background:transparent;box-shadow:none;cursor:pointer; }
 body #onboarding :is(#user-ring-colors,#eyra-ring-colors) button::before { content:"";width:14px;height:14px;border-radius:50%;background:var(--swatch);box-shadow:inset 0 0 0 1px #ffffff40;transition:transform var(--ui-fast) var(--ui-ease); }
@@ -145,9 +150,33 @@ body :is(#plan-pop,#report-pop,#diary-pop,#extension-overflow-list,#onboarding .
 body :is(#plan-pop,#report-pop,#diary-pop,#system-popover,#exit-ask) {
  transition-duration:var(--ui-enter);transition-timing-function:var(--ui-ease);
 }
-.account-status{display:grid;place-items:center;flex:0 0 32px;width:32px;height:32px;padding:2px;border:0;border-radius:50%;background:transparent;color:var(--ui-text);-webkit-app-region:no-drag;cursor:default;transition:background-color var(--ui-fast) var(--ui-ease)}
-.account-status[hidden]{display:none}.account-status:hover{background:#ffffff10}.account-status:focus-visible{outline:1px solid var(--ui-accent);outline-offset:2px}
-.account-status-avatar{display:grid;place-items:center;width:26px;height:26px;border-radius:50%;overflow:hidden;background:#ffffff0b;color:var(--ui-accent);font-size:12px;font-weight:500}.account-status-avatar img{display:block;width:100%;height:100%;object-fit:cover}
+/* Keep the account target generous while the face follows the toolbar scale. */
+.account-status{
+ display:grid;place-items:center;flex:0 0 36px;width:36px;height:36px;padding:0;
+ border:0;background:transparent;color:var(--ui-text-2);
+ app-region:no-drag;cursor:pointer;
+}
+.account-status[hidden]{display:none}
+.account-status-avatar{
+ display:grid;place-items:center;grid-template:100% / 100%;border-radius:50%;overflow:hidden;
+ width:clamp(24px,calc(var(--ui-control-icon-size,18px) + 8px),28px);aspect-ratio:1;
+ font-size:0;opacity:.9;
+ transition:opacity var(--ui-fast) var(--ui-ease),color var(--ui-fast) var(--ui-ease);
+}
+/* Use the toolbar glyph until the photo decodes. The card keeps the initial. */
+.account-status-avatar:not(:has(img))::before{
+ content:"";width:min(100%,var(--ui-control-icon-size,18px));aspect-ratio:1;
+ background:currentColor;
+ mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='12' cy='7.5' r='3.75'/%3E%3Cpath d='M4.6 20c.35-7.1 14.45-7.1 14.8 0'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+@media(forced-colors:active){
+ .account-status-avatar:not(:has(img))::before{forced-color-adjust:none;background:ButtonText}
+}
+body #status-anchor .account-status:is(:hover,:focus-visible,[aria-expanded=true]){
+ color:var(--ui-text);background:transparent;box-shadow:none;
+}
+.account-status:is(:hover,:focus-visible,[aria-expanded=true]) .account-status-avatar{opacity:1}
+.account-status-avatar img{display:block;width:100%;height:100%;object-fit:cover}
 
 /* Brief remains readable while the state is carried by the shared accent. */
 body .stage-head .stage-state { min-width:0;flex:1;text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ui-text-2); }
@@ -181,25 +210,11 @@ body .chat-entry[data-streaming=true] .sub-tool-dot { background:currentColor; }
 body[data-form=folded] #screen #conversation :is(#presence-caption,#muse,.thought-view), body[data-form=folded]:not([data-caption=true]) #screen #conversation :is(#answer-stage,.team-voice), body[data-form=folded] #sub-overlay { display:none!important; }
 /* 复制改为双击文字（copy-gesture.mjs），不显示复制按钮。 */
 body .notice-copy { display:none!important; }
-/* 执行中第一次 Esc 的顶部提示（esc-stop.mjs）：标题栏中间空白处“叮”地亮一下——光点一闪、字上扫过一道光，
-   2.5 秒内再按 Esc 才停止；到时自己淡出。不接收指针，不挡标题栏拖动。 */
-body .esc-stop-hint { position:fixed; z-index:95; top:calc(var(--titlebar-height,56px) / 2); left:50%; translate:-50% -50%; display:flex; align-items:center; gap:9px; padding:6px 16px; border-radius:var(--ui-radius-menu); pointer-events:none; white-space:nowrap; font-size:12.5px; letter-spacing:.06em; color:#dfe5f2; background:radial-gradient(ellipse 70% 90% at 50% 50%,rgba(185,200,255,.13),rgba(185,200,255,0) 72%); opacity:1; transition:opacity 220ms var(--ui-ease,ease),translate 220ms var(--ui-ease,ease); }
+/* 停止操作沿用全局文字提示，二次确认仍由 esc-stop.mjs 管理。 */
+body .esc-stop-hint { z-index:130; --caption-bottom:max(var(--caption-clearance,0px),clamp(26px,5.5vh,68px)); }
 body .esc-stop-hint[hidden] { display:none; }
-body .esc-stop-hint[data-place=below] { top:calc(var(--titlebar-height,56px) + 20px)!important; left:50%!important; }
-body .esc-stop-hint .esc-stop-text { background:linear-gradient(100deg,#c3cbdd 0 38%,#ffffff 50%,#c3cbdd 62% 100%) 100% 0/260% 100% no-repeat; -webkit-background-clip:text; background-clip:text; color:transparent; text-shadow:0 0 14px rgba(185,200,255,.28); }
-body .esc-stop-hint .esc-stop-spark { position:relative; flex:0 0 6px; width:6px; height:6px; border-radius:50%; background:#f4f6ff; box-shadow:0 0 8px 1px var(--eyra-glow,#b9c8ffaa); }
-body .esc-stop-hint .esc-stop-spark::after { content:''; position:absolute; inset:-5px; border-radius:50%; border:1px solid #dfe6ffaa; opacity:0; }
-body .esc-stop-hint[data-state=stopping] .esc-stop-spark { border-radius:1.5px; }
-body .esc-stop-hint.esc-stop-ping { animation:esc-hint-in 280ms cubic-bezier(.2,.8,.2,1); }
-body .esc-stop-hint.esc-stop-ping .esc-stop-text { animation:esc-hint-sheen 1100ms 80ms cubic-bezier(.3,.6,.2,1) both; }
-body .esc-stop-hint.esc-stop-ping .esc-stop-spark { animation:esc-hint-spark 700ms cubic-bezier(.2,.8,.2,1); }
-body .esc-stop-hint.esc-stop-ping .esc-stop-spark::after { animation:esc-hint-ripple 760ms 60ms ease-out; }
-body .esc-stop-hint[data-state=leaving] { opacity:0; translate:-50% calc(-50% - 4px); }
-@keyframes esc-hint-in { from { opacity:0; translate:-50% calc(-50% + 5px); scale:.96; } }
-@keyframes esc-hint-sheen { from { background-position:100% 0; } to { background-position:0 0; } }
-@keyframes esc-hint-spark { 0% { scale:0; opacity:0; } 45% { scale:1.7; opacity:1; } 100% { scale:1; } }
-@keyframes esc-hint-ripple { 0% { scale:.4; opacity:.9; } 100% { scale:1.8; opacity:0; } }
-body.reduce-motion .esc-stop-hint, body.reduce-motion .esc-stop-hint * , body.reduce-motion .esc-stop-hint .esc-stop-spark::after { animation:none!important; transition:none!important; }
+body:has(#esc-stop-hint:not([hidden])) #toast.ui-feedback:not(.error) { visibility:hidden; }
+body:has(#toast.error:not([hidden])) .esc-stop-hint { --caption-bottom:max(var(--caption-clearance,0px) + 60px,104px); }
 /* State-specific ring shorthand must not restart hidden or reduced-motion effects. */
 body:is([data-visible=false],[data-ui-hidden=true],.native-eyra-overlay,[data-view=browser-view],[data-view$=-module-view]) #screen #conversation :is(#eyra-trigger,.role-trigger),
 body:is([data-visible=false],[data-ui-hidden=true],.native-eyra-overlay,[data-view=browser-view],[data-view$=-module-view]) #screen #conversation :is(#eyra-trigger,.role-trigger) *,
@@ -207,7 +222,7 @@ body:is([data-visible=false],[data-ui-hidden=true],.native-eyra-overlay,[data-vi
 body:is([data-visible=false],[data-ui-hidden=true],.native-eyra-overlay,[data-view=browser-view],[data-view$=-module-view]) #screen #conversation :is(#eyra-trigger,.role-trigger)::after { animation-play-state:paused!important; }
 body.reduce-motion #screen #conversation :is(#eyra-trigger,.role-trigger),body.reduce-motion #screen #conversation :is(#eyra-trigger,.role-trigger) *,body.reduce-motion #screen #conversation :is(#eyra-trigger,.role-trigger)::before,body.reduce-motion #screen #conversation :is(#eyra-trigger,.role-trigger)::after { animation:none!important;transition:none!important; }
 @media(prefers-reduced-motion:reduce) { body #screen #conversation :is(#eyra-trigger,.role-trigger),body #screen #conversation :is(#eyra-trigger,.role-trigger) *,body #screen #conversation :is(#eyra-trigger,.role-trigger)::before,body #screen #conversation :is(#eyra-trigger,.role-trigger)::after { animation:none!important;transition:none!important; } }
-@media (prefers-reduced-motion: reduce) { body .esc-stop-hint, body .esc-stop-hint *, body .esc-stop-hint .esc-stop-spark::after { animation:none!important; transition:none!important; } }
+
 /* 折叠页不再显示输入框（只留光圈），首页留着未发草稿（composer-open）时 Link 也不能再为输入框让出高度（R46：486→320）。 */
 body[data-form=folded].composer-open #control-view #control-surface { margin-bottom:calc(var(--eyra-ring-size,104px) + 44px)!important; }
 body[data-form=folded].composer-open #control-remote { margin-bottom:calc(var(--eyra-ring-size,104px) + 44px); }
@@ -252,7 +267,8 @@ body #status-anchor #window-drag-region{display:block;flex:0 0 clamp(26px,3.5vw,
 body:is(.module-container,.settings-extension) #status-anchor #window-drag-region{display:none}
 body #status-anchor .session-indicators{display:flex;align-items:center;gap:8px;flex:none;margin-left:auto;app-region:drag}
 body #status-anchor .topbar-icon{display:grid;place-items:center;flex:none;box-sizing:border-box;width:32px;height:32px;min-width:32px;max-width:none;padding:0;margin:0;border:0;border-radius:50%;background:transparent;color:var(--ui-text-2);overflow:visible;mask-image:none;cursor:pointer;app-region:no-drag;transition:background-color var(--ui-fast) var(--ui-ease),color var(--ui-fast) var(--ui-ease),opacity var(--ui-fast) var(--ui-ease)}
-body #status-anchor .topbar-icon:is(:hover,:focus-visible){background:color-mix(in srgb,var(--ui-text) 8%,transparent);color:var(--ui-text)}
+body #status-anchor .topbar-icon:is(:hover,:focus-visible,[aria-expanded=true]){background:transparent;color:var(--ui-text)}
+body #status-anchor .usage-readout:is(:hover,:focus-visible) .usage-current{color:inherit}
 body #status-anchor .topbar-icon [hidden]{display:none}
 .topbar-icon[data-active=true] .usage-meter{transform-box:fill-box;transform-origin:center;animation:status-meter 1.5s var(--ui-ease) infinite}
 .model-readout[data-expanded=true] .model-orbit{transform-box:fill-box;transform-origin:center;animation:status-orbit 520ms cubic-bezier(.22,.78,.2,1)}
@@ -262,6 +278,24 @@ body.reduce-motion .topbar-icon svg path,body[data-visible=false] .topbar-icon s
 @media(prefers-reduced-motion:reduce){.topbar-icon svg path{animation:none!important}}
 
 body #status-anchor .session-indicators[hidden]{display:none}
+body #status-anchor:not(.module-bar) .session-indicators{gap:6px}
+body #status-anchor:not(.module-bar) .usage-readout{font-weight:400;padding-inline:6px 0}
+body #status-anchor:not(.module-bar) .model-readout{font-weight:400}
+body #status-anchor [data-usage-only=true] .model-slot{display:none}
+/* Keyboard marker stays within the hit area, independent of photo cropping. */
+body #status-anchor button:is(.topbar-icon,.account-status):focus-visible{position:relative;outline:none;box-shadow:none}
+body #status-anchor button:is(.topbar-icon,.account-status):focus-visible::before{
+ content:"";position:absolute;bottom:1px;left:50%;transform:translateX(-50%);
+ width:16px;height:2px;background:currentColor;border-radius:1px;pointer-events:none;forced-color-adjust:none;
+}
+@media(max-width:700px){
+ body #status-anchor:not(.module-bar) .account-status{width:32px;height:32px;flex-basis:32px}
+ body #status-anchor:not(.module-bar) .account-status-avatar{width:24px}
+}
+@media(prefers-reduced-motion:reduce){
+ .account-status-avatar,.model-slot,body #status-anchor .model-readout,.model-readout>span{transition:none!important}
+}
+body.reduce-motion :is(.account-status-avatar,.model-slot,.model-readout,.model-readout>span){transition:none!important}
 body.workspace-slide-host > #status-anchor{position:fixed;inset:0 0 auto var(--workspace-x,0px);box-sizing:border-box;height:var(--titlebar-height)}
 body.session-drawer-open #status-anchor{gap:6px;padding-inline:8px}
 @media(max-width:850px){
@@ -271,8 +305,7 @@ body.session-drawer-open #status-anchor{gap:6px;padding-inline:8px}
  body.session-drawer-open #status-anchor{gap:3px;padding-inline:4px}
  body.session-drawer-open #status-anchor .window-controls button{width:28px}
 }
-body.session-drawer-open #session-indicators[data-unconfigured=true] #model-display,
-body #session-indicators[data-icons-only=true][data-unconfigured=true] #model-display{width:32px;min-width:32px}
+body.session-drawer-open #session-indicators[data-unconfigured=true] :is(.model-slot,#model-display){width:32px;min-width:32px}
 body.session-drawer-open #session-indicators[data-unconfigured=true] #model-name,
 body #session-indicators[data-icons-only=true][data-unconfigured=true] #model-name{display:none}
 body.session-drawer-open #status-anchor .usage-readout,body #status-anchor [data-icons-only=true] .usage-readout{width:32px;min-width:32px;display:grid;grid-template-columns:1fr;justify-content:center;padding:0}
@@ -292,12 +325,16 @@ body #status-anchor .usage-readout .status-readout::before{content:"上下文 10
 body #status-anchor .usage-readout .status-readout>span{display:block!important;grid-area:1/1;font:inherit}
 .usage-current{display:block;color:var(--ui-text-2)}
 body #status-anchor .model-readout{transition:width 420ms cubic-bezier(.22,.82,.2,1),background-color var(--ui-fast) var(--ui-ease),color var(--ui-fast) var(--ui-ease),opacity var(--ui-fast) var(--ui-ease);position:relative;display:flex;justify-content:flex-end;width:32px;min-width:32px;gap:0;border-radius:var(--ui-radius-control);overflow:hidden}
+body #status-anchor:not(.module-bar) .model-readout{justify-content:flex-start}
+body #status-anchor:not(.module-bar) .model-readout>span{left:36px;right:auto;text-align:left}
+body #status-anchor:not(.module-bar) .model-readout[data-expanded=true]>svg{margin-left:10px}
 body #status-anchor .model-readout>svg{flex:none;margin:0 calc((32px - var(--ui-control-icon-size)) / 2)}
 .model-slot{display:flex;justify-content:flex-end;flex:none;app-region:drag;transition:width 420ms cubic-bezier(.22,.82,.2,1)}
 .model-slot[data-wide=true]{width:var(--model-width,176px)}
+body #status-anchor .model-readout[aria-busy=true]{cursor:progress;opacity:.78}
 body #status-anchor .model-readout[data-expanded=true]{width:var(--model-width,176px);min-width:32px}
-/* The icon owns the rightmost 32px throughout the width transition. Reveal
-   the label through the left clip edge so its glyphs never cross the icon. */
+/* Absolute labels leave an icon-sized gutter through expansion. Detached
+   toolbars retain the trailing icon in their narrower model slot. */
 .model-readout>span{position:absolute;right:40px;width:calc(var(--model-width,176px) - 52px);max-width:calc(var(--model-width,176px) - 52px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;opacity:0;transform:translateX(-6px);transition:opacity 240ms cubic-bezier(.22,.82,.2,1) 60ms,transform 320ms cubic-bezier(.22,.82,.2,1) 40ms}
 .model-readout[data-expanded=true]>span{opacity:1;transform:translateX(0)}
 /* Electron collects app-region boxes even for transparent, clipped children.
@@ -358,3 +395,6 @@ body>#document-viewer[data-kind=usage][popover] .document-header h2{min-width:0;
 body>#document-viewer[data-kind=usage][popover] #document-content{flex:1 1 auto;min-height:0;height:auto;overflow:auto;overscroll-behavior:contain}
 body>#document-viewer[data-kind=usage][popover] :is(button,[tabindex]):focus-visible{outline:2px solid var(--ui-accent);outline-offset:-2px}
 
+
+/* Workspace owns both model bindings in its composer. */
+body #session-indicators[data-usage-only=true] #model-display{display:none!important}

@@ -169,3 +169,108 @@ func TestQwenNativeWithoutSourcesUsesResponsesReceipt(t *testing.T) {
 		}
 	}
 }
+
+func TestWebSearchRecordsOutcomeUsageStatusAndTTFT(t *testing.T) {
+	t.Run("reported_success_sets_outcome_and_ttft", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprint(w, `{"status":"completed","usage":{"input_tokens":120,"output_tokens":30},"output":[{"type":"web_search_call","status":"completed","action":{"sources":[{"type":"url","url":"https://official.example/a"}]}},{"type":"message","content":[{"type":"output_text","text":"answer","annotations":[{"type":"url_citation","title":"Official","url":"https://official.example/a"}]}]}]}`)
+		}))
+		defer srv.Close()
+		var recorded []AgentUsage
+		ctx := context.WithValue(context.Background(), webSearchKey{}, webSearcher{kind: "openai", endpoint: srv.URL, key: "secret-key-xyz", model: "gpt-search", client: srv.Client()})
+		ctx = context.WithValue(ctx, webSearchUsageWriterKey{}, func(u AgentUsage) { recorded = append(recorded, u) })
+		res := webSearch(ctx, executionCall("web_search", WebSearchRequest{Query: "private-search-query"}))
+		if !res.OK {
+			t.Fatalf("expected OK search, got %+v", res)
+		}
+		if len(recorded) != 1 {
+			t.Fatalf("expected 1 usage row, got %+v", recorded)
+		}
+		u := recorded[0]
+		if u.Kind != "web_search" || u.Outcome != "succeeded" || u.UsageStatus != "reported" || !u.Reported || u.Estimated || u.Input != 120 || u.Output != 30 {
+			t.Fatalf("search success telemetry misclassified: %+v", u)
+		}
+		if u.Timing == nil || u.Timing.FirstByteMS == nil {
+			t.Fatalf("search success missing FirstByteMS timing: %+v", u.Timing)
+		}
+		raw := string(rawJSON(u))
+		if strings.Contains(raw, "secret-key-xyz") || strings.Contains(raw, "private-search-query") {
+			t.Fatalf("search telemetry leaked secret/query: %s", raw)
+		}
+	})
+
+	t.Run("http_401_failure_records_unknown_usage_and_http_status", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusUnauthorized)
+			fmt.Fprint(w, `{"error":{"message":"bad key secret-key-xyz"}}`)
+		}))
+		defer srv.Close()
+		var recorded []AgentUsage
+		ctx := context.WithValue(context.Background(), webSearchKey{}, webSearcher{kind: "openai", endpoint: srv.URL, key: "secret-key-xyz", model: "gpt-search", client: srv.Client()})
+		ctx = context.WithValue(ctx, webSearchUsageWriterKey{}, func(u AgentUsage) { recorded = append(recorded, u) })
+		res := webSearch(ctx, executionCall("web_search", WebSearchRequest{Query: "private-search-query"}))
+		if res.OK {
+			t.Fatalf("expected 401 failure, got %+v", res)
+		}
+		if len(recorded) != 1 {
+			t.Fatalf("expected 1 failed search telemetry row, got %+v", recorded)
+		}
+		u := recorded[0]
+		if u.Kind != "web_search" || u.Outcome != "failed" || u.ErrorCategory != "auth_error" || u.HTTPStatus != 401 || u.UsageStatus != "unknown" || u.Reported || u.Estimated || u.Input != 0 || u.Output != 0 {
+			t.Fatalf("401 search telemetry misclassified: %+v", u)
+		}
+		if u.Timing == nil || u.Timing.FirstByteMS == nil {
+			t.Fatalf("401 search telemetry missing FirstByteMS: %+v", u.Timing)
+		}
+		raw := string(rawJSON(u))
+		if strings.Contains(raw, "secret-key-xyz") || strings.Contains(raw, "private-search-query") {
+			t.Fatalf("401 search telemetry leaked secret/query: %s", raw)
+		}
+	})
+
+	t.Run("cancelled_search_records_cancelled_unknown_usage", func(t *testing.T) {
+		started := make(chan struct{}, 1)
+		release := make(chan struct{})
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case started <- struct{}{}:
+			default:
+			}
+			select {
+			case <-r.Context().Done():
+			case <-release:
+			}
+		}))
+		defer srv.Close()
+		defer close(release)
+		var recorded []AgentUsage
+		ctx, cancel := context.WithCancel(context.Background())
+		ctx = context.WithValue(ctx, webSearchKey{}, webSearcher{kind: "openai", endpoint: srv.URL, key: "secret-key-xyz", model: "gpt-search", client: srv.Client()})
+		ctx = context.WithValue(ctx, webSearchUsageWriterKey{}, func(u AgentUsage) { recorded = append(recorded, u) })
+		go func() {
+			<-started
+			cancel()
+		}()
+		res := webSearch(ctx, executionCall("web_search", WebSearchRequest{Query: "cancel-query"}))
+		if res.OK || res.State != "cancelled" {
+			t.Fatalf("expected cancelled search, got %+v", res)
+		}
+		if len(recorded) != 1 {
+			t.Fatalf("expected 1 cancelled search telemetry row, got %+v", recorded)
+		}
+		u := recorded[0]
+		if u.Outcome != "cancelled" || u.ErrorCategory != "canceled" || u.UsageStatus != "unknown" || u.Reported || u.Estimated || u.Input != 0 || u.Output != 0 {
+			t.Fatalf("cancelled search telemetry misclassified: %+v", u)
+		}
+	})
+
+	t.Run("invalid_arguments_do_not_write_usage", func(t *testing.T) {
+		var recorded []AgentUsage
+		ctx := context.WithValue(context.Background(), webSearchKey{}, webSearcher{kind: "openai", endpoint: "https://api.openai.com/v1/responses", key: "k", model: "gpt-search"})
+		ctx = context.WithValue(ctx, webSearchUsageWriterKey{}, func(u AgentUsage) { recorded = append(recorded, u) })
+		res := webSearch(ctx, executionCall("web_search", WebSearchRequest{Query: "   "}))
+		if res.OK || len(recorded) != 0 {
+			t.Fatalf("invalid local rejection must not emit usage row: res=%+v recorded=%+v", res, recorded)
+		}
+	})
+}

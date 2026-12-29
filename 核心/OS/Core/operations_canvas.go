@@ -356,8 +356,11 @@ func opsDecode(raw []byte, target any) error {
 // snapshot stays in the existing desktop reader, never in the conversation.
 func opsSummary(root string) any {
 	path := filepath.Join(root, "new-api.json")
+	if storage.CheckProfilePath(path) != nil {
+		return nil
+	}
 	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Size() > 128<<10 {
+	if err != nil || !info.Mode().IsRegular() || storage.IsRedirectedEntry(path, info) || info.Size() > 128<<10 {
 		return nil
 	}
 	f, err := privatefile.OpenSnapshot(path)
@@ -365,6 +368,10 @@ func opsSummary(root string) any {
 		return nil
 	}
 	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() || !os.SameFile(info, st) || st.Size() > 128<<10 {
+		return nil
+	}
 	var v struct {
 		Name       string
 		At, Quoted int64
@@ -434,14 +441,14 @@ func operationsCanvas(ctx context.Context, config string, args json.RawMessage, 
 	if err != nil {
 		return nil, errors.New("运营成果目录不可用")
 	}
-	b, err := opsLoadBoard(config, root, legacy)
+	b, sourceRoot, err := opsLoadBoard(config, root, legacy)
 	if err != nil {
 		return nil, err
 	}
 	if r.Action == "read" && desktop && r.Revision != nil && *r.Revision == b.Revision {
 		return map[string]any{"ok": true, "unchanged": true}, nil
 	}
-	if err = opsHydrate(root, &b); err != nil {
+	if err = opsHydrate(sourceRoot, &b); err != nil {
 		return nil, err
 	}
 	publishing := r.Action == "publish_module"
@@ -491,7 +498,7 @@ func operationsCanvas(ctx context.Context, config string, args json.RawMessage, 
 	}
 	if r.Action != "read" {
 		if r.Action == "undo_module" {
-			if err := opsUndo(root, &b, r); err != nil {
+			if err := opsUndo(sourceRoot, &b, r); err != nil {
 				return nil, err
 			}
 		} else if e := b.change(r, desktop); e != nil {
@@ -501,7 +508,7 @@ func operationsCanvas(ctx context.Context, config string, args json.RawMessage, 
 		if e := valid(); e != nil {
 			return nil, e
 		}
-		if e := opsPersist(root, &b, valid); e != nil {
+		if e := opsPersist(root, sourceRoot, &b, valid); e != nil {
 			return nil, errors.New("画布未保存，请检查目录权限、数据量或授权")
 		}
 	}

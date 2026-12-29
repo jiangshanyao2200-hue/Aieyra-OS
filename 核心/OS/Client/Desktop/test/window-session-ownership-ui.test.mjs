@@ -228,7 +228,7 @@ async function codeSurface(t,pending){
  t.after(()=>{for(const key of Object.keys(globals))if(saved[key])Object.defineProperty(globalThis,key,saved[key]);else delete globalThis[key];});
  const navigation={current:'code-module-view',projectId:'proj-a'};
  const contact={id:'mira',name:'Mira',program:'workspace',model_id:'model'};
- const frames=[],errors=[],calls=[],reports=[];
+ const frames=[],errors=[],calls=[],reports=[],snapshot={},peer={};
  doc.addEventListener('aieyra:program-agent',e=>reports.push(e.detail));
  let action;
  const api={
@@ -240,9 +240,9 @@ async function codeSurface(t,pending){
     if(pending&&p.project_id==='proj-a')await pending;
     return {configured:true,contact,session:{id:'mira-'+p.project_id}};
    }
-   if(p.action==='program'&&p.program==='executor')return {contact:{program:'executor'},configured:false};
+   if(p.action==='program'&&p.program==='executor')return {contact:{id:'aria',name:'Aria',program:'executor'},configured:!!peer.agent,session:peer.agent};
    if(p.action==='draft_shared_load')return {draft:{},revision:'v1'};
-   if(p.action==='snapshot')return {core_epoch:'ep',agent:{id:p.id,generation:2,state:'running'}};
+   if(p.action==='snapshot')return {core_epoch:'ep',agent:{id:p.id,generation:2,state:'running'},...(p.id===peer.agent?.id?peer:snapshot)};
    calls.push(p);return {ok:true};
   },
  };
@@ -250,11 +250,54 @@ async function codeSurface(t,pending){
  t.after(()=>surface.close());
  surface.connectStore({subscribe(fn){fn([contact]);return ()=>{};},avatar:()=>''});
  await new Promise(r=>setImmediate(r));
- return {calls,action,errors,frames,reports,surface,switchTo(projectId){
+ return {calls,action,errors,frames,reports,surface,snapshot,peer,switchTo(projectId){
   navigation.projectId=projectId;
   doc.dispatchEvent(new CustomEvent('code-project-change',{detail:{projectId}}));
  }};
 }
+
+test('program work streams publish same-row edits to folded and open readers, skipping repeated or stale snapshots',async t=>{
+ const {surface,snapshot,frames,errors}=await codeSurface(t);
+ async function stream(revision,phase,text){
+  snapshot.live={generation:2,body_id:'turn-2',revision,phase,[phase==='thinking'?'thought':'text']:text};
+  await surface.refresh();
+  assert.deepEqual(errors,[]);
+ }
+ await stream(1,'thinking','核对');
+ assert.equal(frames.at(-1).compact_live.at(-1).text,'核对');
+ await stream(2,'thinking','核对回执');
+ assert.equal(frames.at(-1).compact_live.at(-1).text,'核对回执');
+ surface.toggle();
+ const lastBody=()=>frames.at(-1).messages.findLast(m=>m.work).work.journal.rows.at(-1).text;
+ await stream(3,'body','收到 A');
+ assert.equal(lastBody(),'收到 A');
+ await stream(4,'body','收到 B');
+ assert.equal(lastBody(),'收到 B');
+ const count=frames.length;
+ await stream(4,'body','收到 B');
+ await stream(3,'body','收到 A');
+ assert.equal(lastBody(),'收到 B');
+ assert.equal(frames.length,count);
+});
+
+test('Code rechecks the delegated command result even if its transport already says completed',async t=>{
+ const {summarizeToolTicker}=await import('../../../../../中枢/UI/chat-tool-stream.mjs');
+ const {surface,peer,frames,errors}=await codeSurface(t);
+ peer.agent={id:'aria-proj-a',generation:5,state:'running'};
+ async function receipt(exit_code){
+  peer.activity={items:[{id:'exec-7',tool:'exec_command',generation:5,state:'completed',preview:{result:{exit_code}}}]};
+  await surface.refresh();
+  assert.deepEqual(errors,[]);
+  return summarizeToolTicker(frames.at(-1).compact_tools);
+ }
+ assert.equal((await receipt(0)).state,'done');
+ const updated=await receipt(7);
+ assert.equal(updated.member,peer.agent.id);
+ assert.equal(updated.state,'failed');
+ const count=frames.length;
+ await receipt(7);
+ assert.equal(frames.length,count);
+});
 
 test('Code stop, escape and compact require the displayed generation and project',async t=>{
  const {calls,errors,action,frames,surface}=await codeSurface(t);

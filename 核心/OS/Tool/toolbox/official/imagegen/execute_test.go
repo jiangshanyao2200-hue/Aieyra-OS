@@ -1,12 +1,20 @@
 package imagegen
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"github.com/aieyra/aieyra-os/contracts/protocol"
 	"github.com/aieyra/aieyra-os/tool/toolbox/official/imagegen/contract"
 	imagetext "github.com/aieyra/aieyra-os/tool/toolbox/official/imagegen/presentation/text"
+	"image"
+	"image/color"
+	"image/png"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -81,5 +89,75 @@ func TestImageTextProjectionDoesNotClaimOtherReceipts(t *testing.T) {
 		if _, ok := imagetext.Preview([]byte(raw)); ok {
 			t.Fatal(raw)
 		}
+	}
+}
+
+func TestReadEditInputRejectsUNCControlCharsAndRedirectedAncestors(t *testing.T) {
+	for _, bad := range []string{
+		"",
+		"relative.png",
+		`\\127.0.0.1\share\evil.png`,
+		`//127.0.0.1/share/evil.png`,
+		filepath.Join(t.TempDir(), "bad\n.png"),
+	} {
+		if _, err := ReadEditInput(bad); err == nil {
+			t.Fatalf("ReadEditInput accepted unsafe path %q", bad)
+		}
+	}
+	root := t.TempDir()
+	realDir := filepath.Join(root, "real")
+	if err := os.MkdirAll(realDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	var pngBuf bytes.Buffer
+	img := image.NewNRGBA(image.Rect(0, 0, 2, 2))
+	img.Set(0, 0, color.NRGBA{R: 255, A: 255})
+	if err := png.Encode(&pngBuf, img); err != nil {
+		t.Fatal(err)
+	}
+	realFile := filepath.Join(realDir, "ok.png")
+	if err := os.WriteFile(realFile, pngBuf.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	linkDir := filepath.Join(root, "link")
+	if runtime.GOOS == "windows" {
+		if out, err := exec.Command("cmd.exe", "/C", "mklink", "/J", linkDir, realDir).CombinedOutput(); err != nil {
+			t.Fatalf("mklink /J failed: %v (%s)", err, out)
+		}
+	} else if err := os.Symlink(realDir, linkDir); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	if _, err := ReadEditInput(filepath.Join(linkDir, "ok.png")); err == nil {
+		t.Fatal("ReadEditInput traversed redirected ancestor")
+	}
+	// Counterexample: real local PNG succeeds.
+	got, err := ReadEditInput(realFile)
+	if err != nil || got.Width != 2 || got.Height != 2 {
+		t.Fatalf("valid local PNG rejected: got=%+v err=%v", got, err)
+	}
+}
+
+func TestExecuteRejectsCaseInsensitiveDuplicateUnknownAndTrailingArgs(t *testing.T) {
+	calls := 0
+	host := Host{
+		Resolve:  func(string) (Choice, error) { calls++; return Choice{Model: "image"}, nil },
+		Prepare:  func() error { return nil },
+		Generate: func(context.Context, protocol.ImageRequest, func(*protocol.AgentUsage) error) ([]byte, error) { return []byte("x"), nil },
+		Save:     func([]byte, contract.Image) (contract.Image, error) { return contract.Image{Path: "a.png"}, nil },
+	}
+	for _, raw := range []string{
+		`{"Prompt":"uppercase bypass"}`,
+		`{"prompt":"dup","quality":"high","Quality":"low"}`,
+		`{"prompt":"dup","count":1,"count":4}`,
+		`{"prompt":"unknown","extra_field":true}`,
+		`{"prompt":"trailing"} {}`,
+		`null`,
+	} {
+		if _, err := Execute(context.Background(), []byte(raw), host); err == nil {
+			t.Fatalf("Execute accepted unsafe args: %s", raw)
+		}
+	}
+	if calls != 0 {
+		t.Fatalf("rejected args reached Resolve %d times", calls)
 	}
 }

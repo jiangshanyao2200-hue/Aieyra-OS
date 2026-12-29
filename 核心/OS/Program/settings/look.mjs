@@ -9,14 +9,14 @@
 
 // 外观：正文、状态与思考动画、头像与名字、版面。
 // 每个标签顶部是一块实景预览，用和真实界面同一套类名与样式画出来；拖动只改预览，保存后才落到界面上。
-// 存储分两处：尺寸与版面在个人资料的 chatLayout 里（chat-layout.mjs）；字体、字重、间距、描边与阴影、首行缩进在外观配置里，
+// 存储分两处：普通对话和侧栏排版分别在个人资料的 chatLayout 和 sidebarChatLayout 里（chat-layout.mjs）；字体、字重、间距、描边与阴影、首行缩进在外观配置里，
 // Eyra 与你的正文用同一套，保存时同时写进 assistant 与 user 两个区域。
 import {reportSystemError} from '../../Client/Desktop/ui/feedback.mjs';
 import {el} from '../../Client/Desktop/ui/views.mjs';
 import {colorField} from '../../Client/Desktop/ui/glass-color.mjs';
 import {renderMarkdown} from '../../Client/Desktop/ui/markdown.mjs';
 import {applyAppearance,regionStyle,THINKING_STYLE} from '../../Client/Desktop/ui/appearance.mjs';
-import {CHAT_LAYOUT,normalizeChatLayout,applyChatLayout,slider} from '../../Client/Desktop/ui/chat-layout.mjs';
+import {CHAT_LAYOUT,SIDEBAR_CHAT_LAYOUT,normalizeChatLayout,normalizeSidebarChatLayout,applyChatLayout,applySidebarChatLayout,slider} from '../../Client/Desktop/ui/chat-layout.mjs';
 import {chatAvatar,renderUserText} from '../../Client/Desktop/ui/chat-column.mjs';
 import {createRoleRing,paintRoleRing,roleIdentity} from '../../../../中枢/UI/role-identity.mjs';
 import {tabKeyboard,syncChildren} from '../../Client/Desktop/ui/interaction.mjs';
@@ -25,8 +25,12 @@ import {motionAllowed,observeMotion} from '../../Client/Desktop/ui/motion.mjs';
 import {watchPresentation} from '../../Client/Desktop/ui/live-presentation.mjs';
 import {arrangeLookFields} from './look-layout.mjs';
 
-const TABS=[['text','正文'],['status','状态'],['people','头像与名字'],['layout','版面']];
-const layoutField=key=>CHAT_LAYOUT.find(f=>f.key===key);
+const TABS=[['text','正文'],['status','状态'],['people','头像与名字'],['layout','版面'],['sidebar','对话侧栏']];
+export function cssUrlValue(raw){
+ const value=String(raw||'').trim();
+ if(!value||/[\r\n\0]/.test(value))return '';
+ return 'url("'+value.replace(/\\/g,'\\\\').replace(/"/g,'\\"')+'")';
+}
 // 正文的字体与修饰保存在 appearance 的两个作者区域，字号与行距同时投影到 chatLayout。
 const TEXT_KEYS=['font_latin','font_cjk','color','weight','letter_spacing','paragraph_spacing','stroke_width','shadow_blur'];
 const MOTION_LABELS={status_animation:'状态',thinking_animation:'思考',spread_animation:'扩散',work_animation:'工作',name_animation:'名字特效',inner_animation:'内圈'};
@@ -48,6 +52,9 @@ function textOf(settings){const a=settings.regions.assistant,out={stroke_color:a
 export function matchesAppearanceBase(latest,read,baseline){
  if(latest?.ok===false||!latest?.settings?.regions?.assistant)return false;
  if(latest.settings.regions.identity?.color!==read?.settings?.regions?.identity?.color)return false;
+ const curAssistant=latest.settings.regions.assistant,baseAssistant=read?.settings?.regions?.assistant;
+ if(curAssistant.size!==baseAssistant?.size||curAssistant.line_height!==baseAssistant?.line_height)return false;
+ if(JSON.stringify(latest.settings.regions.user??null)!==JSON.stringify(read?.settings?.regions?.user??null))return false;
  return JSON.stringify([extraMotion(latest.settings),textOf(latest.settings),latest.settings.first_line_indent,latest.settings.regions.status,latest.settings.thinking_animation,latest.settings.status_animation])===JSON.stringify([baseline.motion,baseline.text,baseline.indent,baseline.status,baseline.thinkingAnimation,baseline.statusAnimation]);
 }
 
@@ -86,12 +93,15 @@ export function setupLook(api,{profile,saveLayout,onApply=()=>{}}){
  const sizeObserver=new ResizeObserver(scheduleStatusWidth);sizeObserver.observe(settingsBody);
  let read=null,saved=null,draft=null,tab='text',busy=false,dirty=false,refreshRevision=0,frameObserver=null,thoughtPreview=null,exampleTimer=0,visible=false;
  const report=text=>$('look-status').textContent=text;
- const value=key=>key in draft.motion?draft.motion[key]:key==='thinking_animation'?draft.thinkingAnimation:key==='status_animation'?draft.statusAnimation:key.startsWith('status_')?draft.status[key.slice(7)]:key in draft.layout?draft.layout[key]:key==='first_line_indent'?draft.indent:draft.text[key];
+ const layoutDraft=()=>tab==='sidebar'?draft.sidebar:draft.layout;
+ const value=key=>key in draft.motion?draft.motion[key]:key==='thinking_animation'?draft.thinkingAnimation:key==='status_animation'?draft.statusAnimation:key.startsWith('status_')?draft.status[key.slice(7)]:key in layoutDraft()?layoutDraft()[key]:key==='first_line_indent'?draft.indent:draft.text[key];
 
  // 预览容器上的变量：尺寸来自 chatLayout，正文参数按真实规则算成 --os-assistant-*（预览里两人都用它）。
  function paintVars(node){
-  applyChatLayout(node.style,draft.layout);
-  const style=regionStyle({...read.settings.regions.assistant,...draft.text,size:draft.layout.textSize,line_height:draft.layout.lineHeight},read.fields);
+  const layout=layoutDraft();
+  if(tab==='sidebar')applySidebarChatLayout(node.style,layout,node.clientWidth);
+  else applyChatLayout(node.style,layout);
+  const style=regionStyle({...read.settings.regions.assistant,...draft.text,size:layout.textSize,line_height:layout.lineHeight},read.fields);
   for(const [k,v] of Object.entries(style)){node.style.setProperty('--os-assistant-'+k,v);node.style.setProperty('--os-user-'+k,v);}
   node.style.setProperty('--os-first-indent',draft.indent+'em');
   for(const [k,v]of Object.entries(regionStyle(THINKING_STYLE,read.fields)))node.style.setProperty('--os-thinking-'+k,v);
@@ -108,7 +118,8 @@ export function setupLook(api,{profile,saveLayout,onApply=()=>{}}){
   node.style.setProperty('--os-identity-color',draft.text.color);
   const p=profile();
   node.style.setProperty('--user-ring-color',p.userRingColor||'#e6e9f0');
-  if(p.background)node.style.setProperty('--look-bg','url("'+p.background+'")');else node.style.removeProperty('--look-bg');
+  const safeBg=cssUrlValue(p.background);
+  if(safeBg)node.style.setProperty('--look-bg',safeBg);else node.style.removeProperty('--look-bg');
   node.style.setProperty('--look-blur',(p.backgroundBlur??0)+'px');
   node.style.setProperty('--look-veil',String(p.backgroundOpacity??0));
   node.style.setProperty('--look-chat-blur',(p.chatBlur??12)+'px');
@@ -124,6 +135,10 @@ export function setupLook(api,{profile,saveLayout,onApply=()=>{}}){
  // 正文、头像与名字：真实尺寸的一段对话。
  function conversation(){
   const box=el('div',undefined,'look-screen'),col=el('div',undefined,'look-column');
+  if(tab==='sidebar'){
+   box.classList.add('chat-viewport');
+   col.classList.add('chat-layer-material');
+  }
   col.append(entry('user',SAMPLE_USER),entry('eyra',SAMPLE_EYRA));box.append(col);return box;
  }
  // 版面：和当前窗口等比例的小窗口，里面按真实像素排好再整体缩小，顶部留白、左右边距、最大宽度都看得见。
@@ -231,7 +246,9 @@ export function setupLook(api,{profile,saveLayout,onApply=()=>{}}){
    label.append(el('span',name),select);return label;
   }
   const status=key.startsWith('status_'),field=status?key.slice(7):key,region=status?draft.status:draft.text;
-  const layout=layoutField(key);
+  // Bind the slider to its own draft, including a final input on tab change.
+  const sidebar=tab==='sidebar';
+  const layout=(sidebar?SIDEBAR_CHAT_LAYOUT:CHAT_LAYOUT).find(f=>f.key===key);
   const spec=layout || (key==='first_line_indent'?{label:'首行缩进',min:0,max:10,step:.01,unit:'em',default:.5}:read.fields[field]);
   if(!spec)return el('div');
   if(spec.type==='color' || spec.options){
@@ -252,7 +269,7 @@ export function setupLook(api,{profile,saveLayout,onApply=()=>{}}){
   }
   const settings={...spec,label:field==='weight'?'字重':spec.label.replace(/（px(?:，0 关闭)?）$/,''),unit:spec.unit??(field==='weight'?'':'px')};
   const entry=slider(document,settings,value(key),v=>{
-   if(layout)draft.layout[key]=v;
+   if(layout)(sidebar?draft.sidebar:draft.layout)[key]=v;
    else if(key==='first_line_indent')draft.indent=v;
    else region[field]=v;
    changed();
@@ -278,13 +295,14 @@ export function setupLook(api,{profile,saveLayout,onApply=()=>{}}){
  function select(id){if(!TABS.some(([key])=>key===id)||tab===id)return;tab=id;paintTabs();paintStage();paintFields();}
  function changed(){
   draft.layout=normalizeChatLayout(draft.layout);
+  draft.sidebar=normalizeSidebarChatLayout(draft.sidebar);
   dirty=JSON.stringify(draft)!==JSON.stringify(saved);
   report('');
   paintVars($('look-stage'));
  }
  function load(){
   if(!read)return;
-  const current={motion:extraMotion(read.settings),layout:normalizeChatLayout(profile().chatLayout),text:textOf(read.settings),indent:read.settings.first_line_indent,status:structuredClone(read.settings.regions.status),statusAnimation:read.settings.status_animation,thinkingAnimation:read.settings.thinking_animation};
+  const current={motion:extraMotion(read.settings),layout:normalizeChatLayout(profile().chatLayout),sidebar:normalizeSidebarChatLayout(profile().sidebarChatLayout),text:textOf(read.settings),indent:read.settings.first_line_indent,status:structuredClone(read.settings.regions.status),statusAnimation:read.settings.status_animation,thinkingAnimation:read.settings.thinking_animation};
   saved=structuredClone(current);draft=structuredClone(current);dirty=false;
   if(visible&&!section.hidden){paintTabs();paintStage();paintFields();}
   report('');
@@ -317,7 +335,9 @@ export function setupLook(api,{profile,saveLayout,onApply=()=>{}}){
  };
  $('look-reset').onclick=()=>{
   if(!read)return;
-  draft={motion:extraMotion(read.defaults),layout:normalizeChatLayout(),text:textOf(read.defaults),indent:read.defaults.first_line_indent,status:structuredClone(read.defaults.regions.status),statusAnimation:read.defaults.status_animation,thinkingAnimation:read.defaults.thinking_animation};paintStage();paintFields();changed();
+  if(tab==='sidebar')draft.sidebar=normalizeSidebarChatLayout();
+  else draft={motion:extraMotion(read.defaults),layout:normalizeChatLayout(),sidebar:draft.sidebar,text:textOf(read.defaults),indent:read.defaults.first_line_indent,status:structuredClone(read.defaults.regions.status),statusAnimation:read.defaults.status_animation,thinkingAnimation:read.defaults.thinking_animation};
+  paintStage();paintFields();changed();
  };
  $('look-save').onclick=async()=>{
   if(busy||!read||!draft)return;busy=true;refreshRevision++;$('look-save').disabled=true;report('正在保存…');
@@ -326,19 +346,28 @@ export function setupLook(api,{profile,saveLayout,onApply=()=>{}}){
   // newer edits, including a reset or revert made while either write waits.
   const committed=values=>{saved={...saved,...structuredClone(values)};dirty=JSON.stringify(draft)!==JSON.stringify(saved);};
   try{
-   const patch={...submitted.motion,first_line_indent:submitted.indent,thinking_animation:submitted.thinkingAnimation,status_animation:submitted.statusAnimation,regions:{identity:{color:submitted.text.color},assistant:{...submitted.text,size:submitted.layout.textSize,line_height:submitted.layout.lineHeight},user:{...submitted.text,size:submitted.layout.textSize,line_height:submitted.layout.lineHeight},status:{...submitted.status}}};
-   let result=await api.appearance({action:'os_appearance_update',expected_version:read.version,patch});
-   // A theme may commit between showing this page and clicking Save. Retry
-   // once only when every editable appearance field still matches our base;
-   // an actual concurrent edit remains a conflict, with the draft preserved.
-   if(result?.code==='version_conflict'){
-    const latest=await api.appearance({action:'os_appearance_read'});
-    if(matchesAppearanceBase(latest,read,baseline))result=await api.appearance({action:'os_appearance_update',expected_version:latest.version,patch});
+   const differs=key=>JSON.stringify(submitted[key])!==JSON.stringify(baseline[key]);
+   const sidebarChanged=differs('sidebar');
+   const normalChanged=Object.keys(submitted).some(key=>key!=='sidebar'&&differs(key));
+   if(normalChanged){
+    const patch={...submitted.motion,first_line_indent:submitted.indent,thinking_animation:submitted.thinkingAnimation,status_animation:submitted.statusAnimation,regions:{identity:{color:submitted.text.color},assistant:{...submitted.text,size:submitted.layout.textSize,line_height:submitted.layout.lineHeight},user:{...submitted.text,size:submitted.layout.textSize,line_height:submitted.layout.lineHeight},status:{...submitted.status}}};
+    let result=await api.appearance({action:'os_appearance_update',expected_version:read.version,patch});
+    // A theme may commit between showing this page and clicking Save. Retry
+    // once only when every editable appearance field still matches our base;
+    // an actual concurrent edit remains a conflict, with the draft preserved.
+    if(result?.code==='version_conflict'){
+     const latest=await api.appearance({action:'os_appearance_read'});
+     if(matchesAppearanceBase(latest,read,baseline))result=await api.appearance({action:'os_appearance_update',expected_version:latest.version,patch});
+    }
+    if(!accept(result))return;
+    committed({motion:extraMotion(result.settings),text:textOf(result.settings),indent:result.settings.first_line_indent,status:result.settings.regions.status,statusAnimation:result.settings.status_animation,thinkingAnimation:result.settings.thinking_animation});
    }
-   if(!accept(result))return;
-   committed({motion:extraMotion(result.settings),text:textOf(result.settings),indent:result.settings.first_line_indent,status:result.settings.regions.status,statusAnimation:result.settings.status_animation,thinkingAnimation:result.settings.thinking_animation});
-   const profile=await saveLayout(submitted.layout);
-   committed({layout:normalizeChatLayout(profile?.chatLayout||submitted.layout)});
+   if(normalChanged||sidebarChanged){
+    const sidebarPatch=sidebarChanged?Object.fromEntries(Object.entries(submitted.sidebar).filter(([key,n])=>n!==baseline.sidebar[key])):null;
+    const result=await saveLayout(normalChanged?submitted.layout:null,sidebarPatch);
+    if(normalChanged)committed({layout:normalizeChatLayout(result?.chatLayout||submitted.layout)});
+    if(sidebarChanged)committed({sidebar:submitted.sidebar});
+   }
    report(dirty?'已保存，仍有未保存的修改。':'已保存，界面已更新。');
   }catch(e){reportSystemError(e.message+'；当前编辑内容已保留。',$('look-status'));}finally{busy=false;$('look-save').disabled=false;}
  };
@@ -348,7 +377,9 @@ export function setupLook(api,{profile,saveLayout,onApply=()=>{}}){
   select,
   visibility(value){
    visible=value===true;
-   if(!visible){stopExample();if(replicaFrame){win?.cancelAnimationFrame?.(replicaFrame);replicaFrame=0;}frameObserver?.disconnect();}
+   // Returning from another tab must see theme changes even within the
+   // same 600 ms observer window. Coalesce only while the tab stays open.
+   if(!visible){lastRefreshAt=0;stopExample();if(replicaFrame){win?.cancelAnimationFrame?.(replicaFrame);replicaFrame=0;}frameObserver?.disconnect();}
    else{
     if(read){paintTabs();paintStage();if(!$('look-fields').childElementCount)paintFields();else paintExample();}
     if(Date.now()-lastRefreshAt>=600){lastRefreshAt=Date.now();return refresh();}

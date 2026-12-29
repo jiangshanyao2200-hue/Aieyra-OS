@@ -31,26 +31,59 @@ export function cacheReporting(usage){
  const chat=cacheSampleCount(usage);
  return chat>0?`${usage.cacheReported} / ${chat} 次已报告`:'没有聊天请求';
 }
+// Image totals are included in input/output. Count requests, not files.
+// An unmetered response is not evidence of a zero-token request.
+export function imageReadout(image){
+ if(!image?.samples)return null;
+ const known=image.reported>0||image.estimated>0;
+ const count=n=>Number(n||0).toLocaleString('zh-CN');
+ const amount=known?'输入 '+count(image.input)+' · 输出 '+count(image.output):'用量未报告';
+ const coverage=[image.estimated?'估算 '+image.estimated:'',known&&image.unknown?'未报告 '+image.unknown:''].filter(Boolean);
+ return {label:'生图请求',value:count(image.samples)+' 次',sub:[amount,...coverage].join(' · ')};
+}
+// A small image receipt can be far below one hundredth of a million.
+export const receiptTokens=n=>Number.isSafeInteger(n)&&n>=0&&n<10000?n.toLocaleString('zh-CN'):formatTokens(n);
 // Compact values share the same unknown/partial rules as the full usage view.
 export function usageReadouts(usage,context){
  const known=!usage.samples||usage.reported>0||usage.estimated>0;
- const tokens=value=>known?formatTokens(value):'—';
- const hover=value=>known?formatTokens(value):'未报告';
+ const format=usage.image?.samples||context?.last_input?receiptTokens:formatTokens;
+ const tokens=value=>known?format(value):'—';
+ const hover=value=>known?format(value):'未报告';
  const cache=usage.cacheRate==null?'—':usage.cacheRate+'%';
  const rows=[
   {label:'本次总用量',value:hover(usage.input+usage.output)},
   {label:'发给模型',value:hover(usage.input)},
   {label:'模型回复',value:hover(usage.output)},
   {label:'输入缓存命中',value:usage.cacheRate==null?'未报告':cache},
-  {label:'对话容量已用',value:formatContext(context)}
+  {label:context?.last_input?'上次对话输入占比':'对话容量已用',value:formatContext(context)}
  ];
+ if(context?.last_input)rows.push({label:context.estimated?'上次输入估算':'上次对话输入',value:context.tokens.toLocaleString('zh-CN')+' tokens'});
+ const media=imageReadout(usage.image);
+ if(media)rows.push({label:media.label,value:media.value},{label:'其中生图用量',value:media.sub});
+ if(usage.estimated>0||usage.unknown>0){
+  const basis=[];
+  if(usage.reported>0)basis.push('实报 '+usage.reported);
+  if(usage.estimated>0)basis.push('估算 '+usage.estimated);
+  if(usage.unknown>0)basis.push('未知 '+usage.unknown);
+  if(basis.length)rows.push({label:'用量口径',value:basis.join(' / ')});
+ }
+ const outcomes=usage.outcomes||{};
+ const stateParts=[];
+ if(outcomes.failed>0)stateParts.push('失败 '+outcomes.failed);
+ if(outcomes.stream_error>0)stateParts.push('断流 '+outcomes.stream_error);
+ if(outcomes.retried>0)stateParts.push('重传 '+outcomes.retried);
+ if(usage.partialOutputs>0)stateParts.push('部分输出 '+usage.partialOutputs);
+ if(usage.recovery?.recovered===true&&usage.stale!==true)stateParts.push('失败后已恢复');
+ if(usage.stale===true)stateParts.push('采样已过期');
+ if(stateParts.length)rows.push({label:'请求状态',value:stateParts.join(' / ')});
  if(context?.local_projection===true)rows.push({label:'本轮上下文',value:'已精简，原文保留'});
  const tip=row=>row.label+'　'+row.value;
  return {total:tokens(usage.input+usage.output),tip:tip(rows[0]),rows,items:[
   {key:'input',label:'输入',value:tokens(usage.input),tip:tip(rows[1])},
   {key:'output',label:'输出',value:tokens(usage.output),tip:tip(rows[2])},
   {key:'cache',label:'缓存',value:cache,tip:tip(rows[3])},
-  {key:'context',label:'上下文',value:formatContext(context),tip:tip(rows[4])}
+  {key:'context',label:'上下文',value:formatContext(context),tip:tip(rows[4])},
+  ...(media?[{key:'image',label:'生图',value:media.value,tip:media.sub}]:[])
  ]};
 }
 // CTX follows the user's compression target. Provider capacity and the actual

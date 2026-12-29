@@ -39,6 +39,16 @@ type matrixLedgerPage struct {
 	Next, Total int
 }
 
+// A successful exit only proves command completion. Verify the artifact at its
+// final location before recording it as readable. Never repeat a failed write.
+func verifyMatrixArtifact(dir string, receipt matrixReceipt) error {
+	data, err := matrixReadFile(dir, receipt.Artifact, 64<<10)
+	if err != nil || matrixSHA(data) != receipt.Digest {
+		return errors.New("工具已执行，成果文件回读未通过。请先核查项目成果，勿重复执行")
+	}
+	return nil
+}
+
 func (m *matrixComputer) archivePath(owner string) string {
 	return filepath.Join(m.shelfRoot(), "ledger", owner)
 }
@@ -216,7 +226,7 @@ func (m *matrixComputer) ledger(ctx context.Context, s *matrixShelf, p *matrixPr
 			return page, err
 		}
 		for _, r := range rows {
-			if query == "" || strings.Contains(strings.ToLower(strings.Join([]string{r.Tool, r.Version, r.Actor, r.Author, r.Status, r.Action, r.TaskID, r.ID, r.Artifact, r.Manifest, r.Digest, r.Instance}, " ")), query) {
+			if query == "" || strings.Contains(strings.ToLower(strings.Join([]string{r.Tool, r.Version, r.Actor, r.Author, r.Status, r.Action, r.TaskID, r.ID, r.Artifact, r.Manifest, r.Digest, r.Instance, r.TargetID, r.State}, " ")), query) {
 				page.Rows = append(page.Rows, matrixLedgerRow{r, pos})
 			}
 			pos--

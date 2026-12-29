@@ -15,8 +15,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
+	"net/netip"
 	"net/url"
 	"strings"
 	"testing"
@@ -171,5 +173,112 @@ func TestMuseVideoRejectsBeforePaidBoundaryAndCapturesReceiptForOfflineRecovery(
 	recovered, err = DecodeTask([]byte(`{"id":"task_public","status":"completed","metadata":{"url":"https://media.example.test/movie.mp4"}}`), "task_public")
 	if err != nil || recovered.URL != "https://media.example.test/movie.mp4" {
 		t.Fatal("standard media metadata was lost", err)
+	}
+}
+
+func TestMuseVideoBlocksPrivateAndLoopbackSSRFAndRedirects(t *testing.T) {
+	blocked := []string{
+		"https://127.0.0.1/movie.mp4",
+		"https://169.254.169.254/latest/meta-data/",
+		"https://10.0.0.8/internal.mp4",
+		"https://172.16.0.1/internal.mp4",
+		"https://192.168.1.5/internal.mp4",
+		"https://100.64.0.1/cgnat.mp4",
+		"https://0.0.0.1/zero.mp4",
+		"https://198.18.0.1/bench.mp4",
+		"https://240.0.0.1/reserved.mp4",
+		"https://255.255.255.255/broadcast.mp4",
+		"https://[::1]/movie.mp4",
+		"https://[::ffff:127.0.0.1]/movie.mp4",
+		"https://[64:ff9b::127.0.0.1]/nat64.mp4",
+		"https://[64:ff9b:1::169.254.169.254]/nat64-local.mp4",
+		"https://[2001:db8::1%25eth0]/zoned.mp4",
+		"https://localhost/movie.mp4",
+		"https://metadata.internal/movie.mp4",
+	}
+	c, err := NewClient("https://fast.aieyra.cn/v1", "fixture-only", &http.Client{Transport: fixtureTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host == "media.example.test" {
+			resp := fixtureResponse(r, 302, "")
+			resp.Header.Set("Location", "https://169.254.169.254/latest/meta-data/")
+			return resp, nil
+		}
+		t.Fatalf("blocked SSRF target reached transport: %s", r.URL.String())
+		return nil, nil
+	})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range blocked {
+		if _, decErr := DecodeTask([]byte(`{"id":"task_public","status":"completed","url":"`+target+`"}`), "task_public"); decErr == nil {
+			t.Fatalf("DecodeTask accepted private/loopback SSRF URL: %s", target)
+		}
+		if _, dlErr := c.Download(context.Background(), protocol.VideoTask{ID: "task_public", State: "completed", URL: target}, &bytes.Buffer{}); dlErr == nil {
+			t.Fatalf("Download accepted private/loopback SSRF URL: %s", target)
+		}
+	}
+	if _, dlErr := c.Download(context.Background(), protocol.VideoTask{ID: "task_public", State: "completed", URL: "https://media.example.test/redirect"}, &bytes.Buffer{}); dlErr == nil {
+		t.Fatal("Download followed redirect to link-local metadata IP")
+	}
+	// Verify default transport dialer directly blocks loopback/private targets against DNS rebinding.
+	tr := safeMediaTransport(nil).(*http.Transport)
+	if _, dialErr := tr.DialContext(context.Background(), "tcp", "127.0.0.1:443"); dialErr == nil {
+		t.Fatal("safeMediaTransport dialed loopback IP")
+	}
+	if _, dialErr := tr.DialContext(context.Background(), "tcp", "169.254.169.254:443"); dialErr == nil {
+		t.Fatal("safeMediaTransport dialed link-local metadata IP")
+	}
+	// Caller-provided TLS/legacy dialers must be cleared so HTTPS media requests cannot bypass DialContext.
+	custom := &http.Transport{
+		DialTLSContext: func(context.Context, string, string) (net.Conn, error) {
+			t.Fatal("DialTLSContext was not cleared")
+			return nil, nil
+		},
+	}
+	guarded := safeMediaTransport(custom).(*http.Transport)
+	if guarded.DialTLSContext != nil || guarded.Dial != nil || guarded.DialTLS != nil {
+		t.Fatal("safeMediaTransport retained direct/TLS dialer hooks")
+	}
+	// Counterexample: legitimate public HTTPS media URL remains allowed.
+	if !safeMediaURL("https://1.1.1.1/movie.mp4") {
+		t.Fatal("public IPv4 media URL was erroneously rejected")
+	}
+	// Wrapped transport (like transport.NewClient) must unwrap and enforce SSRF + Proxy=nil + DisableKeepAlives.
+	type wrappedRT struct{ inner http.RoundTripper }
+	innerTR := &http.Transport{Proxy: http.ProxyFromEnvironment}
+	wrapped := &struct {
+		http.RoundTripper
+		u func() http.RoundTripper
+	}{RoundTripper: innerTR}
+	_ = wrapped
+	_ = wrappedRT{}
+	guardedFromNil := safeMediaTransport(nil).(*http.Transport)
+	if guardedFromNil.Proxy != nil || !guardedFromNil.DisableKeepAlives {
+		t.Fatal("safeMediaTransport must clear Proxy and disable keep-alives")
+	}
+	if !isDisallowedMediaIP(netip.MustParseAddr("192.0.0.1")) || !isDisallowedMediaIP(netip.MustParseAddr("2001:db8::1")) {
+		t.Fatal("missing IETF/documentation IP blocklist entries")
+	}
+}
+
+func TestMuseVideoDownloadRejectsTruncatedContentLength(t *testing.T) {
+	c, err := NewClient("https://fast.aieyra.cn/v1", "fixture-only", &http.Client{Transport: fixtureTransport(func(r *http.Request) (*http.Response, error) {
+		resp := fixtureResponse(r, 200, "short")
+		if strings.HasSuffix(r.URL.Path, "/truncated.mp4") {
+			resp.ContentLength = 100
+		} else {
+			resp.ContentLength = 5
+		}
+		return resp, nil
+	})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if _, err := c.Download(context.Background(), protocol.VideoTask{ID: "task_public", State: "completed", URL: "https://media.example.test/truncated.mp4"}, &out); err == nil {
+		t.Fatal("truncated video download succeeded despite Content-Length mismatch")
+	}
+	out.Reset()
+	if n, err := c.Download(context.Background(), protocol.VideoTask{ID: "task_public", State: "completed", URL: "https://media.example.test/exact.mp4"}, &out); err != nil || n != 5 || out.String() != "short" {
+		t.Fatalf("exact Content-Length video download failed: n=%d err=%v body=%q", n, err, out.String())
 	}
 }

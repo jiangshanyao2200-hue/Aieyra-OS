@@ -85,7 +85,7 @@ export function createCanvasMap(ctx,nav,offsetFor){
     if(!model)return;
     const c=drawing.getContext('2d');
     c.setTransform(2,0,0,2,0,0);c.clearRect(0,0,232,138);c.drawImage(plane,0,0,232,138);
-    const viewport=mapWindow(model,{x,y,scale},ctx.bounds);
+    const viewport=mapWindow(model,ctx.storedCamera({x,y,scale}),{width:ctx.bounds.width-ctx.bounds.left,height:ctx.bounds.height});
     c.fillStyle='#f6fbff12';c.fillRect(...viewport);c.strokeStyle='#fff';c.lineWidth=1.3;c.strokeRect(...viewport);
   }
   drawing.onpointerdown=e=>{
@@ -96,7 +96,7 @@ export function createCanvasMap(ctx,nav,offsetFor){
     const move=event=>{
       if(!model||ctx.scene!==scene)return;
       const p=point(event),scale=before.scale;
-      ctx.camera.set({x:ctx.bounds.width/2-p.x*scale,y:ctx.bounds.height/2-p.y*scale,scale});
+      ctx.camera.set({x:ctx.middlePoint().x-p.x*scale,y:ctx.bounds.height/2-p.y*scale,scale});
     };
     gesture(e,{
       start(){ctx.camera.cancel();drawing.classList.add('is-panning');},
@@ -106,7 +106,7 @@ export function createCanvasMap(ctx,nav,offsetFor){
         drawing.classList.remove('is-panning');
         if(!model||ctx.scene!==scene)return;
         move(event);
-        scene.history.push(before);if(scene.history.length>48)scene.history.shift();ctx.mark();
+        scene.history.push(ctx.storedCamera(before));if(scene.history.length>48)scene.history.shift();ctx.mark();
       },
       cancel(){
         drawing.classList.remove('is-panning');

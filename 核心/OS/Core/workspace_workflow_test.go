@@ -295,3 +295,86 @@ func TestWorkflowReceiptRefsPreserveEvidenceGuards(t *testing.T) {
 		t.Fatal("alias bypassed changed-file guard")
 	}
 }
+
+func TestWorkflowRejectsPrivateRootsStaleReconciliationAndBadCaptureTime(t *testing.T) {
+	w, dir := testWorkspace(t, func(http.ResponseWriter, *http.Request) { t.Error("no model") })
+	if err := os.WriteFile(filepath.Join(dir, "deliverable.txt"), []byte("v1"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "reconciled.txt"), []byte("r1"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// 1. Private state root inside workdir (config/data) must be rejected by isPrivateWorkflowPath.
+	if !w.isPrivateWorkflowPath(w.config) || !w.isPrivateWorkflowPath(filepath.Join(w.dir, "nested.json")) {
+		t.Fatal("expected private workflow path check to block config and workspace storage dir")
+	}
+
+	// 2. Malformed capture.At must be rejected by workflow_evidence instead of parsing to zero time.
+	zero := 0
+	okShell := ShellResult{OK: true, State: "exited", ExitCode: &zero, StartedAt: time.Now()}
+	plan := &PlanEngine{
+		Receipts: map[string]ToolReceipt{
+			"check:1": {Key: "check:1", ToolName: "exec_command", Output: string(rawJSON(okShell))},
+		},
+	}
+	ctx := context.WithValue(context.Background(), workflowContextKey{}, workflowContext{plan, "agent", 1})
+	badState := WorkflowState{
+		Version:    1,
+		Revision:   1,
+		Agent:      "agent",
+		Generation: 1,
+		Captures: []WorkflowCapture{{
+			ID:    "cap-bad-time",
+			At:    "not-a-timestamp",
+			Files: []WorkflowFile{{Path: "deliverable.txt", SHA256: workspaceHash([]byte("v1")), Bytes: 2}},
+		}},
+		Resolved: map[string]string{},
+	}
+	w.mu.Lock()
+	if err := w.saveWorkflowLocked(&badState); err != nil {
+		w.mu.Unlock()
+		t.Fatal(err)
+	}
+	w.mu.Unlock()
+	if _, err := w.workflow(ctx, rawJSON(map[string]any{
+		"action": "workflow_evidence", "id": "cap-bad-time", "receipt_key": "check:1", "expected_version": badState.Revision,
+	})); err == nil {
+		t.Fatal("malformed capture.At bypassed chronology guard in workflow_evidence")
+	}
+
+	// 3. Stale reconciliation evidence must trigger workflowBoundary even when main delivery evidence stays fresh.
+	outHash := workspaceHash([]byte(plan.Receipts["check:1"].Output))
+	recState := WorkflowState{
+		Version:    1,
+		Revision:   2,
+		Agent:      "agent",
+		Generation: 1,
+		Unknown:    []string{"interrupted:call"},
+		Captures: []WorkflowCapture{
+			{ID: "cap-main", At: time.Now().Add(-time.Second).Format(time.RFC3339Nano), Files: []WorkflowFile{{Path: "deliverable.txt", SHA256: workspaceHash([]byte("v1")), Bytes: 2}}},
+			{ID: "cap-rec", At: time.Now().Add(-time.Second).Format(time.RFC3339Nano), Files: []WorkflowFile{{Path: "reconciled.txt", SHA256: workspaceHash([]byte("r1")), Bytes: 2}}},
+		},
+		Evidence: []WorkflowEvidence{
+			{ID: "ev-main", CaptureID: "cap-main", Receipt: "check:1", OutputHash: outHash},
+			{ID: "ev-rec", CaptureID: "cap-rec", Receipt: "check:1", OutputHash: outHash},
+		},
+		Resolved: map[string]string{"interrupted:call": "ev-rec"},
+		Delivery: &WorkflowDelivery{Verdict: "complete", Summary: "done", Evidence: []string{"ev-main"}},
+	}
+	w.mu.Lock()
+	if err := w.saveWorkflowLocked(&recState); err != nil {
+		w.mu.Unlock()
+		t.Fatal(err)
+	}
+	w.mu.Unlock()
+	if notice, err := w.workflowBoundary(ctx, "agent", 1); err != nil || notice != "" {
+		t.Fatalf("expected clean boundary before mutation, got notice=%q err=%v", notice, err)
+	}
+	// Mutate reconciled.txt while keeping deliverable.txt untouched -> boundary must report stale!
+	if err := os.WriteFile(filepath.Join(dir, "reconciled.txt"), []byte("r2-changed"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if notice, err := w.workflowBoundary(ctx, "agent", 1); err != nil || notice == "" {
+		t.Fatalf("expected stale delivery boundary when reconciled file changed, got notice=%q err=%v", notice, err)
+	}
+}

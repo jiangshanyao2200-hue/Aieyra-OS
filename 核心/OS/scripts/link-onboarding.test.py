@@ -12,6 +12,34 @@ sys.path[:0] = [str(ROOT / d) for d in ('office/service','office/scripts','runti
 cli = importlib.import_module('link-office')
 
 
+class StationChoice(unittest.TestCase):
+    def test_consent_survives_compact_join_and_resume(self):
+        grant={"state":"pending","agent":"public","user":"pending"}
+        for command in ("join","resume","agenda"):
+            output=cli.compact_command_output(command,{"project":"os","recovery":{},"participation":grant})
+            self.assertEqual(output["participation"],grant)
+
+
+    def test_native_hosts_forward_their_own_invitation_on_start(self):
+        adapter=importlib.import_module("agent-station")
+        for host,event in (("claude","SessionStart"),("cursor","sessionStart")):
+            station=adapter.Station.__new__(adapter.Station)
+            station.p={"host":host}
+            station.root=ROOT.resolve()
+            station.state_dir=station.root
+            station.ensure=Mock(return_value={"status":"connected"})
+            note={"ask_user":True,"instruction":"本人在此会话询问"}
+            station.client=NS(call=Mock(return_value={"participation":note}))
+            identity={"session_id":"test-session","cwd":str(station.root)} if host=="claude" else {
+                "conversation_id":"test-session","workspace_roots":[str(station.root)]}
+            with patch.object(adapter,"atomic"):
+                result,payload=station.hook(dict(identity,hook_event_name=event))
+                self.assertEqual(result["participation"],note)
+                self.assertIn(note["instruction"],json.dumps(payload,ensure_ascii=False))
+                self.assertFalse(station.hook(dict(identity,hook_event_name=event,agent_id="ignored"))[1])
+            station.client.call.assert_called_once_with("office/participation")
+
+
 class AgentOnboarding(unittest.TestCase):
     def setUp(self):
         self.head = dict(version=2, binding_version=4, state='ready')
@@ -69,6 +97,14 @@ class AgentOnboarding(unittest.TestCase):
         self.view['tasks']=[self.task]+[dict(self.task,id='n'+str(i)) for i in range(128)]
         self.assertEqual(cli._onboarding_action(self.guide()),'continue_task')
         self.read.assert_called_once()
+
+    def test_turn_sync_retains_own_invitation_with_compact_board(self):
+        grant={"ask_user":True,"message":"本人询问"}
+        with patch.object(cli,"status",return_value=self.view), patch.object(cli,"project_share",
+                return_value={"participation":grant}), patch.object(cli,"inbox_mentions",return_value={"items":[]}):
+            reply=cli.turn_sync(self.station,NS(task="local",full=False),{},"unused")
+            final=cli.compact_command_output("turn-sync",reply)
+            self.assertEqual(final["participation"],grant)
 
     def test_explicit_turn_sync_reuses_the_authorized_read_without_acknowledging(self):
         args=NS(task='local',full=False)

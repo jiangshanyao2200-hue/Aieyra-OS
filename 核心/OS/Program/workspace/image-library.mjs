@@ -3,7 +3,7 @@ import {button,el} from './elements.mjs';
 import {getCard,getGroup,getVersion,reference,restoreCard,restoreCards,binFolders,uid} from './scene.mjs';
 import {referenceCode,cardAddress} from './address.mjs';
 import {clipboardWriter} from '../../Client/Desktop/ui/copy-gesture.mjs';
-import {irisScene,refsOf,refKey,checkRefs,referenceImage} from './image-workflow.mjs';
+import {irisScene,refKey,checkRefs,referenceImage} from './image-workflow.mjs';
 
 function modal(ctx,title){
   const pane=el('dialog','ws-prompt-panel ws-glass ws-library');
@@ -77,7 +77,7 @@ export function editTemplate(ctx,old=null,card=null,value){
   const pane=modal(ctx,old?'编辑模板':'新建提示词模板');
   const name=field('input','模板名称',old?.name||(card?s.artifacts[card.artifactId].name:''),80);
   const prompt=field('textarea','描述主体、构图、文字和要保留的细节',value??old?.prompt??(v?.promptDraft||v?.prompt||v?.characterPrompt||''),24000);
-  const refs=old?[...old.refs]:card?[reference(s,card)]:refsOf(s.reference);
+  const refs=old?[...old.refs]:card?[reference(s,card)]:[];
   const inputs=el('div','ws-template-pictures'),select=el('select');
   select.setAttribute('aria-label','添加参考图');
   const options=irisScene(s).placements.map(p=>reference(s,p));

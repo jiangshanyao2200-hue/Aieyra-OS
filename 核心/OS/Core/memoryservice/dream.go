@@ -18,7 +18,7 @@ import (
 	"unicode"
 )
 
-var dreamPrivate = regexp.MustCompile(`(?i)https?://\S+|\S+@\S+|\b(?:sk-|Bearer\s+)\S+`)
+var dreamPrivate = regexp.MustCompile(`(?i)https?://\S+|\S+@\S+|\b(?:sk-|ghp_|github_pat_|AIzaSy|AKIA[0-9A-Z]{12,}|(?:Bearer|Basic)\s+)\S+|[A-Za-z]:\\(?:Users|Documents and Settings)\\[^\s"'<>|]+|(?:^|[\s"'(])(?:/Users/|/home/)[^\s"'<>|]+`)
 var dreamExcluded = strings.Fields("记忆 计划 保存 测试 验证 模型 参数 设置 接口 需要 已经 完成 内容 回复 今天 昨天 明天 自己 应该 可能 可以 一个 进行 api key token password secret")
 
 // Only bounded, visible memory supplies fictional imagery. No current task or

@@ -80,7 +80,10 @@ module.exports=async function({home,extensions,folder,report,save,config,core,of
    let result;
    try{
     let value;
-    if(q.op==='replay'){
+    if(q.op==='parity'){
+     try{value=await require('./parity.cjs')({home,owner,extensions,folder,report,save,config,core,handlers,probe});}
+     finally{await rememberResources();}
+    }else if(q.op==='replay'){
      const impl=require('../../../../中枢/AIDEBUG/replays.cjs');
      const progress=(count,id)=>emit('progress-'+n+'-'+count+'.json',{id});
      try{value=await impl.run(q,{home,owner,extensions,folder,report,save,config,core,officialAccount,handlers,probe,rememberResources,progress,gpuMemory});}

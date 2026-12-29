@@ -189,23 +189,38 @@ class StationKeepalive:
             raise AgentError("invalid_keepalive_action")
         rid = ident(value["request_id"])
         hashed = digest(canonical(value))
-        with self.store.db() as db:
-            old = db.execute("SELECT * FROM station_keepalive_requests WHERE credential_id=? AND request_id=?",
-                             (peer["id"], rid)).fetchone()
-        if old:
-            if old["digest"] != hashed:
-                raise AgentError("request_id_conflict", 409)
-            return {**json.loads(old["response"]), "replayed": True}
-        if value["action"] != "fire":
-            session = self.access.session(peer, value["session_id"])
-            self.access.validate_center(peer, session)
-        result = getattr(self, "_" + value["action"])(peer, value)
-        with self.store.db() as db:
-            db.execute("INSERT INTO station_keepalive_requests VALUES(?,?,?,?)", (peer["id"], rid, hashed, canonical(result)))
-        return result
+        with self.lock:
+            with self.store.db() as db:
+                old = db.execute("SELECT * FROM station_keepalive_requests WHERE credential_id=? AND request_id=?",
+                                 (peer["id"], rid)).fetchone()
+            if old:
+                if old["digest"] != hashed:
+                    raise AgentError("request_id_conflict", 409)
+                return {**json.loads(old["response"]), "replayed": True}
+            if value["action"] != "fire":
+                session = self.access.session(peer, value["session_id"])
+                self.access.validate_center(peer, session)
+            return getattr(self, "_" + value["action"])(peer, value, rid, hashed)
+
+    def _lookup_replay(self, db, credential_id, rid, hashed):
+        old = db.execute(
+            "SELECT * FROM station_keepalive_requests WHERE credential_id=? AND request_id=?",
+            (credential_id, rid),
+        ).fetchone()
+        if not old:
+            return None
+        if old["digest"] != hashed:
+            raise AgentError("request_id_conflict", 409)
+        return {**json.loads(old["response"]), "replayed": True}
+
+    def _record_request(self, db, credential_id, rid, hashed, result):
+        db.execute(
+            "INSERT INTO station_keepalive_requests VALUES(?,?,?,?)",
+            (credential_id, rid, hashed, canonical(result)),
+        )
 
     # @chain-region StationKeepalive._set | calls: (presence or {}).get, AgentError, canonical, db.execute, db.execute('SELECT * FROM station_keepalive WHERE id=?', (pid,)).fetchone, db.execute('SELECT b.* FROM agent_station_bindings b JOIN agent_credentials c ON c.actor_id=b.actor_id WHERE b.actor_id=? AND c.id=? AND c.revoked=0', (peer['actor_id'], peer['id'])).fetchone, digest, self.app.sync_wake.set …
-    def _set(self, peer, value):
+    def _set(self, peer, value, rid, hashed):
         mode, delivery = value["mode"], value["delivery"]
         if mode not in ("cache", "resume") or delivery not in ("native", "host"):
             raise AgentError("invalid_keepalive_mode")
@@ -219,13 +234,13 @@ class StationKeepalive:
             raise AgentError("keepalive_cache_message_fixed")
         message = text(value["message"], 600) if "message" in value else (CACHE_TEXT if mode == "cache" else RESUME_DEFAULT)
         with self.store.db() as db:
-            binding = db.execute(
+            probe_binding = db.execute(
                 "SELECT b.* FROM agent_station_bindings b JOIN agent_credentials c ON c.actor_id=b.actor_id WHERE b.actor_id=? AND c.id=? AND c.revoked=0",
                 (peer["actor_id"], peer["id"]),
             ).fetchone()
-        if not binding or not binding["native_session_id"]:
+        if not probe_binding or not probe_binding["native_session_id"]:
             raise AgentError("station_native_binding_missing", 409)
-        presence = self.observe(binding["native_session_id"])
+        presence = self.observe(probe_binding["native_session_id"])
         host = (presence or {}).get("host") or "unknown"
         if delivery == "native" and host != "codex":
             raise AgentError("keepalive_native_host_unsupported_use_host_delivery", 409)
@@ -233,50 +248,89 @@ class StationKeepalive:
         pid = "keepalive-" + uuid.uuid4().hex[:20]
         with self.store.db() as db:
             db.execute("BEGIN IMMEDIATE")
+            replayed = self._lookup_replay(db, peer["id"], rid, hashed)
+            if replayed is not None:
+                return replayed
+            binding = db.execute(
+                "SELECT b.* FROM agent_station_bindings b JOIN agent_credentials c ON c.actor_id=b.actor_id WHERE b.actor_id=? AND c.id=? AND c.revoked=0",
+                (peer["actor_id"], peer["id"]),
+            ).fetchone()
+            if not binding or not binding["native_session_id"] or binding["native_session_id"] != probe_binding["native_session_id"] or binding["version"] != probe_binding["version"]:
+                raise AgentError("station_native_binding_missing", 409)
             db.execute("UPDATE station_keepalive SET state='superseded',updated=? WHERE actor_id=? AND state IN ('active','waiting_host','needs_attention')",
                        (now, peer["actor_id"]))
             db.execute(
                 "INSERT INTO station_keepalive(id,credential_id,request_id,digest,actor_id,project,seat_id,native_session_id,binding_version,host,mode,delivery,interval_seconds,max_fires,message,user_request,state,created,updated,next_check) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (pid, peer["id"], value["request_id"], digest(canonical(value)), peer["actor_id"], peer["project"], binding["seat_id"],
+                (pid, peer["id"], value["request_id"], hashed, peer["actor_id"], peer["project"], binding["seat_id"],
                  binding["native_session_id"], binding["version"], host, mode, delivery, interval, fires, message, user_request,
                  "active" if delivery == "native" else "waiting_host", now, now, now + interval),
             )
             row = db.execute("SELECT * FROM station_keepalive WHERE id=?", (pid,)).fetchone()
+            result = {"keepalive": self.view(row), "next_due": self.due(row)}
+            self._record_request(db, peer["id"], rid, hashed, result)
         self.app.sync_wake.set()
-        return {"keepalive": self.view(row), "next_due": self.due(row)}
+        return result
 
     # @chain-region StationKeepalive._cancel | calls: AgentError, db.execute, db.execute("SELECT * FROM station_keepalive WHERE actor_id=? AND state IN ('active','waiting_host','needs_attention') ORDER BY created DESC LIMIT 1", (peer['actor_id'],)).fetchone, db.execute('SELECT * FROM station_keepalive WHERE id=?', (row['id'],)).fetchone, self.clock, self.store.db, self.view, text
-    def _cancel(self, peer, value):
+    def _cancel(self, peer, value, rid, hashed):
         reason = text(value["reason"], 600)
         now = self.clock()
         with self.store.db() as db:
             db.execute("BEGIN IMMEDIATE")
+            replayed = self._lookup_replay(db, peer["id"], rid, hashed)
+            if replayed is not None:
+                return replayed
             row = db.execute("SELECT * FROM station_keepalive WHERE actor_id=? AND state IN ('active','waiting_host','needs_attention') ORDER BY created DESC LIMIT 1",
                              (peer["actor_id"],)).fetchone()
             if not row:
                 raise AgentError("keepalive_not_active", 404)
             db.execute("UPDATE station_keepalive SET state='cancelled',error=?,updated=? WHERE id=?", ("cancelled: " + reason, now, row["id"]))
             row = db.execute("SELECT * FROM station_keepalive WHERE id=?", (row["id"],)).fetchone()
-        return {"keepalive": self.view(row)}
+            result = {"keepalive": self.view(row)}
+            self._record_request(db, peer["id"], rid, hashed, result)
+            return result
 
     # @chain-region StationKeepalive._fire | calls: AgentError, db.execute, db.execute('SELECT * FROM station_keepalive WHERE id=? AND actor_id=?', (ident(value['id']), peer['actor_id'])).fetchone, ident, self.clock, self.due, self.finish, self.prompt …
-    def _fire(self, peer, value):
+    def _fire(self, peer, value, rid, hashed):
         """Host delivery: the waiter records the fire it is about to hand to its host."""
+        target_id = ident(value["id"])
+        binding_changed = False
         with self.store.db() as db:
-            row = db.execute("SELECT * FROM station_keepalive WHERE id=? AND actor_id=?", (ident(value["id"]), peer["actor_id"])).fetchone()
-        if not row:
-            raise AgentError("keepalive_missing", 404)
-        if row["delivery"] != "host" or row["state"] != "waiting_host":
-            raise AgentError("keepalive_not_waiting_host", 409)
-        if not self.valid_binding(row):
-            self.finish(row["id"], "superseded", "station_binding_changed")
+            db.execute("BEGIN IMMEDIATE")
+            replayed = self._lookup_replay(db, peer["id"], rid, hashed)
+            if replayed is not None:
+                return replayed
+            row = db.execute("SELECT * FROM station_keepalive WHERE id=? AND actor_id=?", (target_id, peer["actor_id"])).fetchone()
+            if not row:
+                raise AgentError("keepalive_missing", 404)
+            if row["delivery"] != "host" or row["state"] != "waiting_host":
+                raise AgentError("keepalive_not_waiting_host", 409)
+            binding = db.execute(
+                "SELECT b.* FROM agent_station_bindings b JOIN agent_credentials c ON c.actor_id=b.actor_id WHERE b.actor_id=? AND c.id=? AND c.revoked=0",
+                (row["actor_id"], row["credential_id"]),
+            ).fetchone()
+            if not (binding and binding["native_session_id"] == row["native_session_id"] and binding["version"] == row["binding_version"]):
+                db.execute("UPDATE station_keepalive SET state='superseded',error=?,updated=? WHERE id=? AND state IN ('active','waiting_host')",
+                           ("station_binding_changed", self.clock(), row["id"]))
+                binding_changed = True
+            else:
+                due = self.due(row)
+                now = self.clock()
+                if now < due - 15:
+                    raise AgentError("keepalive_not_due", 409)
+                fires = row["fires"] + 1
+                state = "completed" if fires >= row["max_fires"] else row["state"]
+                receipt = {"delivery": "host", "fired_at": now}
+                db.execute(
+                    "UPDATE station_keepalive SET fires=?,state=?,last_fire_at=?,last_receipt=?,error=NULL,updated=?,next_check=?,pending_fire=NULL WHERE id=?",
+                    (fires, state, now, canonical(receipt), now, now + row["interval_seconds"], row["id"]),
+                )
+                row = db.execute("SELECT * FROM station_keepalive WHERE id=?", (row["id"],)).fetchone()
+                result = {"keepalive": self.view(row), "message": self.prompt(row), "next_due": self.due(row) if row["state"] in ACTIVE else None}
+                self._record_request(db, peer["id"], rid, hashed, result)
+                return result
+        if binding_changed:
             raise AgentError("keepalive_binding_changed", 409)
-        due = self.due(row)
-        if self.clock() < due - 15:
-            raise AgentError("keepalive_not_due", 409)
-        receipt = {"delivery": "host", "fired_at": self.clock()}
-        row = self.record_fire(row, receipt, require_waiting=True)
-        return {"keepalive": self.view(row), "message": self.prompt(row), "next_due": self.due(row) if row["state"] in ACTIVE else None}
 
     # —— scheduler ——
     # @chain-region StationKeepalive.prompt

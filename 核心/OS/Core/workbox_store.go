@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/aieyra/aieyra-os/CORE/sessionservice"
+	"github.com/aieyra/aieyra-os/contracts/storage"
 	"github.com/aieyra/aieyra-os/tool/workbox"
 )
 
@@ -52,12 +53,32 @@ func validWorkflowID(id string) bool {
 // A kernel lease survives neither crashes nor process exits. Lock files stay
 // in place, so another process cannot lock a replacement inode.
 func (s workboxStore) lock(name string) (*os.File, error) {
+	if err := storage.CheckProfilePath(s.dir); err != nil {
+		return nil, fmt.Errorf("workflow directory is redirected: %w", err)
+	}
 	if err := os.MkdirAll(s.dir, 0700); err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(filepath.Join(s.dir, name+".lock"), os.O_CREATE|os.O_RDWR, 0600)
+	lockPath := filepath.Join(s.dir, name+".lock")
+	if err := storage.CheckProfilePath(lockPath); err != nil {
+		return nil, fmt.Errorf("workflow lock path is redirected: %w", err)
+	}
+	pre, lstatErr := os.Lstat(lockPath)
+	if lstatErr == nil {
+		if storage.IsRedirectedEntry(lockPath, pre) || !pre.Mode().IsRegular() {
+			return nil, fmt.Errorf("workflow lock is not a regular file")
+		}
+	} else if !os.IsNotExist(lstatErr) {
+		return nil, lstatErr
+	}
+	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return nil, err
+	}
+	st, statErr := f.Stat()
+	if statErr != nil || !st.Mode().IsRegular() || (lstatErr == nil && !os.SameFile(pre, st)) {
+		f.Close()
+		return nil, fmt.Errorf("workflow lock identity changed")
 	}
 	if err = lockImageBatch(f); err != nil {
 		f.Close()

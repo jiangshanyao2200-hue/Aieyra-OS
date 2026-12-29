@@ -30,10 +30,61 @@ func validEvidence(items []string) bool {
 	}
 	return true
 }
+func decodeStrictPlanObjectKeys(args string) (map[string]json.RawMessage, error) {
+	dec := json.NewDecoder(strings.NewReader(args))
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, planError("invalid_arguments", "计划参数必须是 JSON 对象：%v", err)
+	}
+	if delim, ok := tok.(json.Delim); !ok || delim != '{' {
+		return nil, planError("invalid_arguments", "计划参数必须是 JSON 对象")
+	}
+	fields := make(map[string]json.RawMessage)
+	seenLower := make(map[string]string)
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return nil, planError("invalid_arguments", "计划参数键无效：%v", err)
+		}
+		key, ok := keyTok.(string)
+		if !ok {
+			return nil, planError("invalid_arguments", "计划参数键必须是字符串")
+		}
+		lower := strings.ToLower(key)
+		if prev, dup := seenLower[lower]; dup {
+			return nil, planError("invalid_arguments", "计划参数包含重复字段：%s / %s", prev, key)
+		}
+		if key != lower {
+			return nil, planError("invalid_arguments", "计划参数字段名必须使用小写：%s", key)
+		}
+		seenLower[lower] = key
+		var val json.RawMessage
+		if err := dec.Decode(&val); err != nil {
+			return nil, planError("invalid_arguments", "计划参数字段 %s 无效：%v", key, err)
+		}
+		fields[key] = val
+	}
+	endTok, err := dec.Token()
+	if err != nil {
+		return nil, planError("invalid_arguments", "计划参数对象未正常结束：%v", err)
+	}
+	if delim, ok := endTok.(json.Delim); !ok || delim != '}' {
+		return nil, planError("invalid_arguments", "计划参数对象格式错误")
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, planError("invalid_arguments", "计划参数含额外 JSON")
+	}
+	return fields, nil
+}
+
 func ParsePlanUpdate(args string) (PlanUpdate, error) {
 	var u PlanUpdate
 	if len(args) > 256<<10 {
 		return u, planError("invalid_arguments", "计划参数超过 256 KiB")
+	}
+	fields, err := decodeStrictPlanObjectKeys(args)
+	if err != nil {
+		return u, err
 	}
 	d := json.NewDecoder(strings.NewReader(args))
 	d.DisallowUnknownFields()
@@ -43,8 +94,6 @@ func ParsePlanUpdate(args string) (PlanUpdate, error) {
 	if d.Decode(new(any)) != io.EOF {
 		return u, planError("invalid_arguments", "计划参数含额外 JSON")
 	}
-	var fields map[string]json.RawMessage
-	_ = json.Unmarshal([]byte(args), &fields)
 	_, u.RevisionSpecified = fields["expected_revision"]
 	return u, nil
 }
@@ -61,8 +110,8 @@ func ValidatePlan(p *PlanState) error {
 	if p.Mode != "plan" && p.Mode != "goal" && p.Mode != "todo" {
 		return planError("invalid_arguments", "mode 只能为 todo、plan 或 goal")
 	}
-	if p.PlanDoc != "" && !planText(p.PlanDoc, 400) {
-		return planError("invalid_arguments", "plan_doc 路径无效")
+	if p.PlanDoc != "" && !validPlanDocPath(p.PlanDoc) {
+		return planError("invalid_arguments", "plan_doc 路径无效或包含越界片段")
 	}
 	if len(p.Phases) < 1 || len(p.Phases) > maxPlanPhases || (p.Mode == "plan" || p.Mode == "todo") && len(p.Phases) != 1 {
 		return planError("invalid_arguments", "Todo/Plan 只有一个 P 阶段；Goal 蓝图最多 %d 阶段", maxPlanPhases)
@@ -391,14 +440,25 @@ func applyOperation(p *PlanState, o PlanOperation, revision int) ([]PlanChange, 
 		if (o.Status == PlanRunning || o.Status == PlanCompleted) && !p.DependenciesComplete(s) {
 			return nil, planError("dependency_conflict", "前置条件尚未全部完成")
 		}
-		// 有明确前置时，不能仅改状态就绕开恢复条件。
-		if (o.Status == PlanRunning || o.Status == PlanCompleted || o.Status == PlanPending) && s.Resume != nil && s.Resume.StepID != "" {
+		// 有明确前置时，不能仅改状态就绕开恢复条件（包括先转 blocked/deferred 清空 resume 再转 completed）。
+		resume := o.Resume
+		if s.Resume != nil && s.Resume.StepID != "" {
 			_, dep := p.FindStep(s.Resume.StepID)
-			if dep == nil || dep.Status != PlanCompleted {
-				return nil, planError("dependency_conflict", "前置条件尚未完成")
+			depUnmet := dep == nil || dep.Status != PlanCompleted
+			if depUnmet {
+				if o.Status == PlanRunning || o.Status == PlanCompleted || o.Status == PlanPending {
+					return nil, planError("dependency_conflict", "前置条件尚未完成")
+				}
+				if o.Status != PlanCancelled {
+					if resume == nil {
+						resume = s.Resume
+					} else if resume.StepID != s.Resume.StepID {
+						return nil, planError("dependency_conflict", "前置条件尚未完成，不能清空或替换恢复条件")
+					}
+				}
 			}
 		}
-		if s.Status == o.Status && s.Reason == o.Reason && reflect.DeepEqual(s.Evidence, o.Evidence) && reflect.DeepEqual(s.Resume, o.Resume) {
+		if s.Status == o.Status && s.Reason == o.Reason && reflect.DeepEqual(s.Evidence, o.Evidence) && reflect.DeepEqual(s.Resume, resume) {
 			return nil, nil
 		}
 		if o.Status == PlanSuperseded {
@@ -407,7 +467,7 @@ func applyOperation(p *PlanState, o PlanOperation, revision int) ([]PlanChange, 
 		s.Status = o.Status
 		s.Reason = o.Reason
 		s.Evidence = o.Evidence
-		s.Resume = o.Resume
+		s.Resume = resume
 		ch.Status = o.Status
 		ch.After = s.Text
 	case "move":

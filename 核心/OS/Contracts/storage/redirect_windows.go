@@ -2,6 +2,8 @@ package storage
 
 import (
 	"os"
+	"path/filepath"
+	"strings"
 	"syscall"
 )
 
@@ -12,6 +14,26 @@ import (
 func redirectTag(tag uint32) bool {
 	const nameSurrogate = 0x20000000 // IsReparseTagNameSurrogate
 	return tag == 0 || tag&nameSurrogate != 0
+}
+
+func windowsLookupPath(target string) string {
+	clean := filepath.Clean(target)
+	if len(clean) > 3 && strings.HasSuffix(clean, `\`) {
+		clean = strings.TrimRight(clean, `\`)
+	}
+	if len(clean) < 248 || strings.HasPrefix(clean, `\\?\`) {
+		return clean
+	}
+	if strings.HasPrefix(clean, `\\`) {
+		return `\\?\UNC\` + strings.TrimPrefix(clean, `\\`)
+	}
+	if abs, err := filepath.Abs(clean); err == nil {
+		clean = abs
+	}
+	if strings.HasPrefix(clean, `\\`) {
+		return `\\?\UNC\` + strings.TrimPrefix(clean, `\\`)
+	}
+	return `\\?\` + clean
 }
 
 func redirected(path string, info os.FileInfo) bool {
@@ -25,7 +47,7 @@ func redirected(path string, info os.FileInfo) bool {
 
 	// Inspect the entry without opening its target. Reject an unreadable
 	// tag or a different kind of entry appearing in between both probes.
-	p, err := syscall.UTF16PtrFromString(path)
+	p, err := syscall.UTF16PtrFromString(windowsLookupPath(path))
 	if err != nil {
 		return true
 	}

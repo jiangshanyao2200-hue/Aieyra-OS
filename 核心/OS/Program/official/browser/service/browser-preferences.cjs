@@ -30,12 +30,26 @@ function waitTransient(attempt){
  while(Date.now()<deadline){}
 }
 function readPreferencesText(file){
+ if(typeof file!=='string'||!file||/[\x00-\x1f\x7f]/.test(file)||/^[\\/]{2}/.test(file))throw Error('invalid preferences');
  let lastError=null;
  for(let attempt=0;attempt<5;attempt++){
   try{
    const info=fs.lstatSync(file);
    if(!info.isFile()||info.isSymbolicLink()||info.size>16384)throw Error('invalid preferences');
-   return fs.readFileSync(file,'utf8');
+   const fd=fs.openSync(file,fs.constants.O_RDONLY|(fs.constants.O_NOFOLLOW||0));
+   try{
+    const fst=fs.fstatSync(fd);
+    if(!fst.isFile()||fst.size>16384||(info.ino&&fst.ino&&(fst.dev!==info.dev||fst.ino!==info.ino)))throw Error('invalid preferences');
+    const buf=Buffer.allocUnsafe(16385);
+    let total=0;
+    for(;;){
+     const n=fs.readSync(fd,buf,total,buf.length-total,null);
+     if(n<=0)break;
+     total+=n;
+     if(total>16384)throw Error('invalid preferences');
+    }
+    return buf.subarray(0,total).toString('utf8');
+   }finally{fs.closeSync(fd);}
   }catch(error){
    lastError=error;
    if(!TRANSIENT_FS_CODES.has(String(error?.code||'').toUpperCase())||attempt>=4)throw error;
@@ -49,11 +63,11 @@ function homepage(value){if(value==='about:blank')return value;const u=new URL(v
 const tabDestination=value=>value==='homepage'?value:homepage(value);
 function createBrowserPreferences(storage,{atomicWriteJson,legacyHome,defaultHome=DEFAULT_NEW_TAB}={}){
  const file=path.join(storage,'preferences.json');let state={search_engine:'auto',homepage:defaultHome,new_tab:'homepage'},error='';
- try{const v=JSON.parse(readPreferencesText(file));if(v.search_engine!=='auto'&&!Object.hasOwn(ENGINES,v.search_engine))throw Error('invalid search engine');
+ try{const v=JSON.parse(readPreferencesText(file));if(!v||typeof v!=='object'||Array.isArray(v)||v.search_engine!=='auto'&&!Object.hasOwn(ENGINES,v.search_engine))throw Error('invalid search engine');
  const saved=homepage(v.homepage||DEFAULT_NEW_TAB);
  state={search_engine:v.search_engine,homepage:!v.version&&legacyHome&&saved===homepage(legacyHome)?DEFAULT_NEW_TAB:saved,new_tab:!v.version&&v.new_tab===DEFAULT_NEW_TAB?'homepage':tabDestination(v.new_tab??'homepage')};
  }catch(e){if(e.code!=='ENOENT')error='浏览器设置暂不可读，原文件已保留；本次使用默认设置。';}
- return {read:()=>({...state,search_engines:['auto',...Object.keys(ENGINES)],...(error?{error}:{})}),update(value){if(error)throw Error(error);if(!value||Object.keys(value).some(k=>!['search_engine','homepage','new_tab'].includes(k))||value.search_engine!==undefined&&value.search_engine!=='auto'&&!Object.hasOwn(ENGINES,value.search_engine))throw Error('无效的浏览器设置');const next={...state,...value};next.homepage=homepage(next.homepage);next.new_tab=tabDestination(next.new_tab);atomicWriteJson(file,{version:1,...next});state=next;return this.read();},
+ return {read:()=>({...state,search_engines:['auto',...Object.keys(ENGINES)],...(error?{error}:{})}),update(value){if(error)throw Error(error);if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).some(k=>!['search_engine','homepage','new_tab'].includes(k))||value.search_engine!==undefined&&value.search_engine!=='auto'&&!Object.hasOwn(ENGINES,value.search_engine))throw Error('无效的浏览器设置');const next={...state,...value};next.homepage=homepage(next.homepage);next.new_tab=tabDestination(next.new_tab);atomicWriteJson(file,{version:1,...next});state=next;return this.read();},
  cookiePolicy(profile){return {available:validProfile(profile),mode:'retain'};},
  setCookiePolicy(profile,mode){
   if(!validProfile(profile)||mode!=='retain')throw Error('Cookie 自动保存，清理请使用浏览器菜单');

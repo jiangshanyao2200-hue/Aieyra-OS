@@ -11,6 +11,7 @@ package contract
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -29,6 +30,9 @@ func TestDefinitionRejectsInvalidDefaultsAndResourceReferences(t *testing.T) {
 		"drive":              func(d *Definition) { d.Prompts["role"] = "C:/private/fixture.txt" },
 		"backslash":          func(d *Definition) { d.Prompts["role"] = "a\\b.txt" },
 		"missing fragment":   func(d *Definition) { d.Prompts["role"] = "a.txt#" },
+		"empty stem dotfile": func(d *Definition) { d.Prompts["role"] = ".txt" },
+		"nested dotfile":     func(d *Definition) { d.Prompts["role"] = "sub/.hidden.txt" },
+		"control char":       func(d *Definition) { d.Prompts["role"] = "a\tb.txt" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			d := fixtureDefinition()
@@ -53,6 +57,18 @@ func TestDefinitionRejectsInvalidDefaultsAndResourceReferences(t *testing.T) {
 	data, _ = json.Marshal(extra)
 	if _, err := ParseDefinition(data); err == nil {
 		t.Fatal("accepted undeclared field")
+	}
+	if validPackageFile(".json", ".json") || validPackageFile("dir/.json", ".json") {
+		t.Fatal("validPackageFile accepted empty-stem dotfile")
+	}
+	if validPrompt(string([]byte{'a', 0xff, '.', 't', 'x', 't'})) {
+		t.Fatal("validPrompt accepted invalid UTF-8")
+	}
+	if _, err := ParseDefinition([]byte("{\"schema\":1,\"id\":\"a\",\"name\":\"a\xff\"}")); err == nil {
+		t.Fatal("ParseDefinition accepted raw invalid UTF-8 JSON")
+	}
+	if !validPackageFile("team.json", ".json") || !validPrompt("子代/模板/工作.txt#角色") {
+		t.Fatal("valid prompt or package file was rejected")
 	}
 }
 
@@ -79,5 +95,24 @@ func TestTeamRejectsUnknownMembersAndDuplicateRoleOrSetting(t *testing.T) {
 	data, _ := json.Marshal(base)
 	if _, err := ParseTeam(data, ds); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestStrictAgentContractRejectsNullDuplicatesAndCaseFoldedFields(t *testing.T) {
+	d := fixtureDefinition()
+	raw, _ := json.Marshal(d)
+	for name, payload := range map[string]string{
+		"null":              `null`,
+		"array":             `[]`,
+		"dup-default-tools": strings.Replace(string(raw), `"default_tools":["project"]`, `"default_tools":[],"default_tools":["project"]`, 1),
+		"case-default-tool": strings.Replace(string(raw), `"default_tools"`, `"Default_Tools"`, 1),
+		"dup-prompt-key":    strings.Replace(string(raw), `"role":"子代/模板/工作.txt"`, `"role":"a.txt","role":"b.txt"`, 1),
+	} {
+		if _, err := ParseDefinition([]byte(payload)); err == nil {
+			t.Fatalf("ParseDefinition accepted invalid %s payload", name)
+		}
+	}
+	if _, err := ParseTeam([]byte(`null`), map[string]Definition{d.ID: d}); err == nil {
+		t.Fatal("ParseTeam accepted null JSON")
 	}
 }

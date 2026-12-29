@@ -201,7 +201,7 @@ test('app bootstrap applies appearance and profile before first snapshot paint a
  const appSrc=fs.readFileSync(path.join(here,'../../../Program/os/app.mjs'),'utf8');
  const appearIdx=appSrc.indexOf('applyAppearance(document.body,initial.appearance.settings,initial.appearance.fields)');
  const initIdx=appSrc.indexOf('await companion.initialize(initial.profile)');
- const acceptIdx=appSrc.indexOf('accept(initial.snapshot)');
+ const acceptIdx=appSrc.indexOf('accept(initial.snapshot,checkpoint)');
  assert.ok(appearIdx>0&&initIdx>appearIdx&&acceptIdx>initIdx,'bootstrap must apply appearance -> profile -> snapshot in single unified paint order');
  assert.match(appSrc,/addEventListener\('input',\s*\(\)\s*=>\s*saveDraft\(\{syncAttachments:false\}\)\)/);
  assert.doesNotMatch(appSrc,/snapshot\.identity,snapshot\.link,/,'paintScene must summarize snapshot.link instead of full JSON.stringify');
@@ -217,4 +217,132 @@ test('app bootstrap applies appearance and profile before first snapshot paint a
 
  const foldSrc=fs.readFileSync(path.join(here,'../ui/folded-surface.mjs'),'utf8');
  assert.match(foldSrc,/if\(event\?\.type==='resize'\)\{[\s\S]*requestAnimationFrame/,'folded-surface window resize must be rAF-throttled');
+});
+
+test('Home scans pending messages once per accepted snapshot, using only its reconciled queue',async()=>{
+ const {runInNewContext}=await import('node:vm');
+ const src=fs.readFileSync(path.join(here,'../../../Program/os/app.mjs'),'utf8');
+ const accept=src.slice(src.indexOf('  function accept('),src.indexOf('  let refreshInFlight'));
+ const paint=src.slice(src.indexOf('  function paintScene('),src.indexOf('  function paintPanel('));
+ const updates=[],marks=[],noop=()=>{},node={hidden:true,dataset:{},classList:{toggle:noop}};
+ class SendQueue{
+  constructor(id){this.id=id;this.entries=[];}
+  reconcile(rows){this.entries=[this.id+':'+rows.length];}
+ }
+ const ctx={
+  snapshot:null,cursor:0,history:{reset:noop,update:noop},themeSounds:{observe:noop},asks:{prepare:noop,update:noop},
+  subconscious:{update:noop},taskView:{id:'home'},$:()=>node,applyTheme:noop,
+  WorkspacePresentation:class{ingest(){} tick(){}},stored:()=>null,SendQueue,outbox:new Map(),
+  draftKey:()=>'',paste:{restore:noop},attachments:{restore:noop},syncAttachmentReferences:noop,toggleComposer:noop,
+  sendRecovery:{paint:noop},recoveredSends:{paint:noop},checkRecovered:noop,notice:noop,hubTelemetry:null,
+  activeStates:new Set(),save:noop,paintAnchors:noop,paintTasks:noop,paintPanel:noop,navigation:{},
+  homeTeam:null,paintTeamControls:noop,performance:{now:()=>5,getEntriesByName:()=>[{}]},foldedSurface:null,
+  companion:{paint:noop},paintVoiceArtifacts:noop,desktop:{update:noop},sessionStatus:null,awaitingComposer:'',
+  supplements:{update:(row,entries)=>updates.push([row.session_id,...entries])},
+ };
+ const api=runInNewContext(accept+'\n'+paint+'\n;({accept,paintScene})',ctx);
+ const row={version:1,session_id:'A',revision:1,cursor:1,roles:[],messages:[]};
+ api.accept({...row},k=>marks.push(k));
+ api.accept({...row,messages:[{}]}); // Unchanged scene, different transport.
+ api.accept({...row,session_id:'B'});
+ assert.deepEqual(updates,[['A','A:0'],['A','A:1'],['B','B:0']]);
+ assert.deepEqual(marks,['state','queue','scene','companion','layout']);
+ assert.equal(api.paintScene(),false);
+ assert.equal(updates.length,3);
+ ctx.companion.needsAnimation=true;
+ assert.equal(api.paintScene(),true);
+ assert.deepEqual(updates[3],['B','B:0']);
+});
+
+async function dockFixture({fallback=false}={}){
+ const {bindDockReveal}=await import('../ui/desktop-shell.mjs');
+ const doc=new EventTarget(),win=doc.defaultView=new EventTarget(),dock=new EventTarget();
+ const frames=new Map(),stats={reads:0,stops:0,drag:false};
+ const tab=(left,right)=>({hidden:false,matches:()=>true,getBoundingClientRect:()=>({left,right})});
+ const first=tab(2,32),last=tab(83,122);
+ const menu={getBoundingClientRect:()=>({right:25,width:25})};
+ doc.getElementById=id=>id==='desktop-dock'?dock:id==='dock-sessions'?menu:null;
+ doc.body={classList:{contains:()=>stats.drag}};
+ let resize,id=0;
+ win.ResizeObserver=class{
+  constructor(fn){resize=fn;}
+  observe(el){assert.equal(el,dock);}
+  disconnect(){stats.stops++;}
+ };
+ if(!fallback){
+  win.requestAnimationFrame=fn=>{frames.set(id,fn);return id++;};
+  win.cancelAnimationFrame=key=>frames.delete(key);
+ }
+ dock.contains=node=>node===first||node===last;
+ dock.querySelector=()=>dock.current;
+ dock.getBoundingClientRect=()=>({left:0,right:100});
+ dock.clientWidth=100;dock.scrollLeft=40;dock.current=first;
+ Object.defineProperty(dock,'scrollWidth',{get:()=>{stats.reads++;return 150;}});
+ const stop=bindDockReveal(doc);
+ const flush=()=>{const jobs=[...frames.values()];frames.clear();for(const fn of jobs)fn();};
+ const change=()=>doc.dispatchEvent(new Event('workspace-view-change'));
+ const focus=target=>{
+  doc.activeElement=target;
+  const event=new Event('focusin');
+  Object.defineProperty(event,'target',{value:target});
+  dock.dispatchEvent(event);
+ };
+ return {doc,win,dock,stats,frames,first,last,stop,change,focus,flush,resize};
+}
+
+test('page, order and resize events share one dock read after the final selection, even for frame ID zero',async()=>{
+ const {dock,stats,frames,last,stop,change,flush,resize}=await dockFixture();
+ change();dock.dispatchEvent(new Event('module-order-ready'));resize();
+ await Promise.resolve();
+ change();dock.current=last;
+ assert.equal(stats.reads,0);assert.equal(frames.size,1);
+ flush();assert.equal(stats.reads,1);assert.equal(dock.scrollLeft,64);
+ dock.clientWidth=180;
+ change();flush();assert.equal(dock.scrollLeft,64);
+ stop();
+});
+
+test('keyboard focus takes priority over current selection, respects the sticky menu and cannot follow lost focus',async()=>{
+ const {doc,dock,first,last,stats,change,focus,flush,stop}=await dockFixture();
+ dock.current=last;change();focus(first);flush();
+ assert.equal(dock.scrollLeft,10);
+ focus(first);doc.activeElement=null;flush();
+ assert.equal(stats.reads,1);
+ stats.drag=true;change();flush();
+ stats.drag=false;last.hidden=true;change();flush();
+ dock.current=null;change();flush();
+ assert.equal(stats.reads,1);
+ stop();
+});
+
+test('pagehide cancels dock reads, including fallback callbacks in a view without animation frames',async()=>{
+ for(const fallback of [true,false]){
+  const {win,stats,frames,change,stop,resize}=await dockFixture({fallback});
+  change();win.dispatchEvent(new Event('pagehide'));stop();resize();change();await Promise.resolve();
+  assert.equal(stats.reads,0);assert.equal(stats.stops,1);assert.equal(frames.size,0);
+ }
+ const plain=await dockFixture({fallback:true});
+ plain.change();plain.resize();await Promise.resolve();
+ assert.equal(plain.stats.reads,1);plain.stop();
+});
+
+test('isolated Home post-snapshot measurement separates long frames from actual tasks and emits numeric timing only',async()=>{
+ const {runInNewContext}=await import('node:vm');
+ const src=fs.readFileSync(path.join(here,'../../../AIDEBUG/settings-controls/run.cjs'),'utf8');
+ const fn=src.slice(src.indexOf('function startupTail('),src.indexOf('function inventory('));
+ const origin=Date.now()-3000,marks=[{startTime:500}];
+ const perf={timeOrigin:origin,now:()=>1520,getEntriesByName:()=>marks,
+  getEntriesByType:()=>[499,611,1500].map(startTime=>({startTime,duration:140,blockingDuration:0,scripts:[{sourceURL:'PRIVATE'}]}))};
+ const row={at:origin+500+113+209,last:209,node:'os.home',kind:'busy',status:'alert'};
+ const baseline={enabled:true,snapshot:()=>({enabled:true,rows:[row]})};
+ const window={performance:perf,PerformanceObserver:{supportedEntryTypes:['longtask','long-animation-frame']},
+  [Symbol.for('aieyra.runtime.immune')]:{baseline}};
+ const read=()=>JSON.parse(JSON.stringify(runInNewContext(fn+';startupTail(1000)',{window})));
+ const frames=[{offsetMs:111,durationMs:140,blockingMs:0}];
+ assert.deepEqual(read(),{observedMs:1000,frames,latestTask:{offsetMs:113,durationMs:209}});
+ row.status='stale';assert.deepEqual(read(),{observedMs:1000,frames,latestTask:null});
+ row.status='alert';row.node='hub.map';assert.equal(read().latestTask,null);
+ window.PerformanceObserver.supportedEntryTypes=[];assert.equal(read().frames,null);
+ marks.push({...marks[0]});assert.equal(read(),null);
+ marks.pop();baseline.enabled=false;assert.equal(read(),null);
 });

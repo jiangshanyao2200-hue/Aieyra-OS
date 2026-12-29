@@ -8,6 +8,9 @@ const {promisify} = require('node:util');
 
 const runFile = promisify(execFile);
 const canvasScript = "({ready:document.documentElement.dataset.linkReady==='true'&&!!document.querySelector('#canvas'),release:document.documentElement.dataset.release,runtime:document.querySelector('#canvas')?.dataset.runtimeId})";
+// Read facts in the same document evaluation as the existing runtime check.
+// An older page or a broken observer must never affect office availability.
+const proofScript = `(()=>{const result=${canvasScript};try{result.operation=window[Symbol.for('aieyra.link.station-proof')]?.();}catch{}return result;})()`;
 
 // The host permits fragment navigation within the office's root document.
 function isOfficePage(page, url) {
@@ -17,18 +20,18 @@ function isOfficePage(page, url) {
 // A suspended renderer must not hold up a service sample or a restart decision.
 // Share each attempt until its deadline. A late reply cannot replace a subsequent read.
 const canvasReads = new WeakMap();
-function readCanvasIdentity(page, runtime) {
+function readCanvasIdentity(page, runtime, station=false) {
   const existing = canvasReads.get(page);
-  if (existing && existing.runtime === runtime) return existing.result;
+  if (existing && existing.runtime === runtime && (!station || existing.station)) return existing.result;
   let timer;
-  const reply = Promise.resolve().then(() => page.executeJavaScript(canvasScript)).catch(() => null);
+  const reply = Promise.resolve().then(() => page.executeJavaScript(station?proofScript:canvasScript)).catch(() => null);
   const result = Promise.race([reply, new Promise(resolve => {
     timer = setTimeout(() => resolve(null), 1500);
   })]).finally(() => {
     clearTimeout(timer);
     if (canvasReads.get(page)?.result === result) canvasReads.delete(page);
   });
-  canvasReads.set(page, {runtime, result});
+  canvasReads.set(page, {runtime, result, station});
   return result;
 }
 
@@ -148,9 +151,11 @@ function createLinkOfficeStatus({productRoot, profile, electron, env = process.e
     }
   }
 
-  return async function readLink(refresh=false) {
+  return async function readLink(refresh=false, {station=false,cachedOnly=false}={}) {
     const age = now() - sampledAt;
-    if (!pending && (refresh || age < 0 || age >= 15000)) {
+    // A passive diagnostic must not start a service command or wait on one.
+    if (cachedOnly && (pending || !identity || !workspacePage?.() || age<0))return null;
+    if (!cachedOnly && !pending && (refresh || age < 0 || age >= 15000)) {
       pending = sample().then(result => {
         cached = result;
         sampledAt = now();
@@ -159,18 +164,26 @@ function createLinkOfficeStatus({productRoot, profile, electron, env = process.e
     }
     // Retry one superseded sample. Continuous restarts must not hold the reader open.
     for (let attempt = 0; attempt < 2; attempt++) {
+      if(cachedOnly && pending)return null;
       const base = pending ? await pending : cached;
       if (pending || cached !== base) continue;
       const expected = identity, page = workspacePage?.();
       if (!base?.available || !expected || !isOfficePage(page, expected.url)) return base;
-      const document = await readCanvasIdentity(page, expected.runtime);
+      const document = await readCanvasIdentity(page, expected.runtime,station);
       // Service evidence alone cannot confirm a docked page across a restart.
       if (pending || identity !== expected || cached !== base) continue;
       if (workspacePage() !== page || !isOfficePage(page, expected.url)) return base;
       if (!document?.release || !document.runtime) return {...base, desktop_state:'unconfirmed'};
       const matches = document.release === expected.release && document.runtime === expected.runtime;
+      if (station && matches && document.ready && document.operation?.scenario==='link.station') {
+        const {safeOperation}=await import('../ui/operation-evidence.mjs');
+        const operation=safeOperation(document.operation,now());
+        if(operation && !pending && identity===expected && workspacePage()===page && isOfficePage(page,expected.url))
+          return {...base,desktop_state:'current',operation};
+      }
       return {...base, desktop_state:matches ? 'current' : 'mismatch'};
     }
+    if(cachedOnly)return null;
     const latest = pending ? await pending : cached;
     return latest?.available ? {...latest, desktop_state:'unconfirmed'} : latest;
   };

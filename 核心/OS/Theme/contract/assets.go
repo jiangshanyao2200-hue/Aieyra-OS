@@ -81,7 +81,7 @@ func (p Definition) ValidateFiles(files map[string][]byte) error {
 			continue
 		}
 		if a.MIME == "font/woff2" {
-			if len(raw) < 48 || string(raw[:4]) != "wOF2" || binary.BigEndian.Uint32(raw[8:12]) != uint32(len(raw)) || binary.BigEndian.Uint16(raw[12:14]) == 0 || binary.BigEndian.Uint16(raw[12:14]) > 256 || binary.BigEndian.Uint16(raw[14:16]) != 0 || binary.BigEndian.Uint32(raw[16:20]) > 32*1024*1024 || binary.BigEndian.Uint32(raw[16:20]) < 12 || binary.BigEndian.Uint32(raw[20:24]) == 0 || uint64(binary.BigEndian.Uint32(raw[20:24]))+48 > uint64(len(raw)) {
+			if !validateWOFF2Header(raw) {
 				return fmt.Errorf("invalid WOFF2 theme asset: %s", id)
 			}
 			fonts += uint64(binary.BigEndian.Uint32(raw[16:20]))
@@ -104,4 +104,52 @@ func (p Definition) ValidateFiles(files map[string][]byte) error {
 		}
 	}
 	return nil
+}
+
+func validateWOFF2Header(raw []byte) bool {
+	if len(raw) < 48 || string(raw[:4]) != "wOF2" {
+		return false
+	}
+	flavor := binary.BigEndian.Uint32(raw[4:8])
+	if flavor != 0x00010000 && flavor != 0x4F54544F && flavor != 0x74746366 {
+		return false
+	}
+	fileLen := uint64(len(raw))
+	if uint64(binary.BigEndian.Uint32(raw[8:12])) != fileLen {
+		return false
+	}
+	numTables := binary.BigEndian.Uint16(raw[12:14])
+	reserved := binary.BigEndian.Uint16(raw[14:16])
+	totalSfnt := binary.BigEndian.Uint32(raw[16:20])
+	totalComp := binary.BigEndian.Uint32(raw[20:24])
+	if numTables == 0 || numTables > 256 || reserved != 0 || totalSfnt < 12 || totalSfnt > 32*1024*1024 || totalComp == 0 || uint64(totalComp)+48 > fileLen {
+		return false
+	}
+	metaOff := uint64(binary.BigEndian.Uint32(raw[28:32]))
+	metaLen := uint64(binary.BigEndian.Uint32(raw[32:36]))
+	metaOrig := uint64(binary.BigEndian.Uint32(raw[36:40]))
+	if metaLen == 0 {
+		if metaOff != 0 || metaOrig != 0 {
+			return false
+		}
+	} else {
+		if metaOff < 48+uint64(totalComp) || metaOff+metaLen > fileLen || metaOrig == 0 || metaOrig > 1*1024*1024 {
+			return false
+		}
+	}
+	privOff := uint64(binary.BigEndian.Uint32(raw[40:44]))
+	privLen := uint64(binary.BigEndian.Uint32(raw[44:48]))
+	if privLen == 0 {
+		if privOff != 0 {
+			return false
+		}
+	} else {
+		if privOff < 48+uint64(totalComp) || privOff+privLen > fileLen {
+			return false
+		}
+		if metaLen > 0 && privOff < metaOff+metaLen {
+			return false
+		}
+	}
+	return true
 }

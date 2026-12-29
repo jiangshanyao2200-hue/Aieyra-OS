@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -240,5 +242,141 @@ func TestHandoffMainHidden(t *testing.T) {
 	writeState(false, time.Now().Add(-2*time.Minute).UnixMilli())
 	if handoffMainHidden(config) {
 		t.Fatal("expired handoff should not hide main window")
+	}
+}
+
+func TestShadowPrunesAbandonedStageTmpAndKeepsFreshTmp(t *testing.T) {
+	dir := t.TempDir()
+	source := filepath.Join(dir, "Aieyra OS.exe")
+	cache := filepath.Join(dir, "Runtime", "OS")
+	if err := os.MkdirAll(cache, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(source, []byte("shadow-payload"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	oldTmp := filepath.Join(cache, "aieyra-os-stage-crashed.tmp")
+	freshTmp := filepath.Join(cache, "aieyra-os-stage-active.tmp")
+	for _, p := range []string{oldTmp, freshTmp} {
+		if err := os.WriteFile(p, []byte("part"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	staleAt := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(oldTmp, staleAt, staleAt); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PrepareShadowExecutable(source, cache, "33333333cccc3333"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(oldTmp); !os.IsNotExist(err) {
+		t.Fatalf("expected >1h abandoned stage tmp to be removed, stat err=%v", err)
+	}
+	if _, err := os.Stat(freshTmp); err != nil {
+		t.Fatalf("expected fresh stage tmp to be preserved, stat err=%v", err)
+	}
+}
+
+func TestBuildShadowEnvDeduplicatesCaseInsensitively(t *testing.T) {
+	base := []string{
+		"PATH=C:\\Windows",
+		"aieyra_shadow_launched=0",
+		"AIEYRA_INSTALL_EXE=C:\\old\\Aieyra OS.exe",
+		"aieyra_os_handoff_wait=0",
+		"AIEYRA_OS_RESTART=1",
+	}
+	env := buildShadowEnv(base, `C:\new\Aieyra OS.exe`, "AIEYRA_OS_HANDOFF_WAIT=1", "aieyra_os_restart=0", "AIEYRA_OS_RESTART=0")
+	seen := map[string]string{}
+	for _, item := range env {
+		k, v, ok := strings.Cut(item, "=")
+		if !ok {
+			t.Fatalf("invalid env entry: %q", item)
+		}
+		up := strings.ToUpper(k)
+		if prev, dup := seen[up]; dup {
+			t.Fatalf("duplicate case-insensitive env key %s: %q and %q", up, prev, v)
+		}
+		seen[up] = v
+	}
+	if seen[envShadowLaunched] != "1" || seen[envInstallExe] != `C:\new\Aieyra OS.exe` || seen["AIEYRA_OS_HANDOFF_WAIT"] != "1" || seen["AIEYRA_OS_RESTART"] != "0" || seen["PATH"] != `C:\Windows` {
+		t.Fatalf("unexpected shadow env: %#v", seen)
+	}
+}
+
+func TestResolveInstalledExecutableRejectsNonRegularMainEntry(t *testing.T) {
+	dir := t.TempDir()
+	installExe := filepath.Join(dir, "Aieyra OS.exe")
+	mainEntry := filepath.Join(dir, "核心", "OS", "Client", "Desktop", "host", "main.cjs")
+	if err := os.WriteFile(installExe, []byte("exe"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// Plant a directory where main.cjs must be a regular file.
+	if err := os.MkdirAll(mainEntry, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(envShadowLaunched, "1")
+	t.Setenv(envInstallExe, installExe)
+	if _, _, err := ResolveInstalledExecutable(filepath.Join(dir, "shadow.exe")); err == nil {
+		t.Fatal("accepted directory as desktop main.cjs entry")
+	}
+}
+
+func TestBuildWorkspaceEnvDeduplicatesAieyraRootCaseInsensitively(t *testing.T) {
+	base := []string{
+		"PATH=C:\\Windows",
+		"aieyra_root=C:\\stale",
+		"AIEYRA_ROOT=C:\\also-stale",
+		"ELECTRON_RUN_AS_NODE=1",
+		"AIEYRA_WORKSPACE_BRIDGE=old",
+	}
+	env := buildWorkspaceEnv(base, `C:\fresh\OS`, `{"ok":true}`)
+	seen := map[string]string{}
+	for _, item := range env {
+		k, v, ok := strings.Cut(item, "=")
+		if !ok {
+			t.Fatalf("invalid env entry: %q", item)
+		}
+		up := strings.ToUpper(k)
+		if prev, dup := seen[up]; dup {
+			t.Fatalf("duplicate env key %s: %q and %q", up, prev, v)
+		}
+		seen[up] = v
+	}
+	if seen["AIEYRA_ROOT"] != `C:\fresh\OS` || seen["AIEYRA_WORKSPACE_BRIDGE"] != `{"ok":true}` || seen["ELECTRON_RUN_AS_NODE"] != "" || seen["PATH"] != `C:\Windows` {
+		t.Fatalf("unexpected workspace env: %#v", seen)
+	}
+}
+
+func TestResolveInstalledExecutableRejectsUNCAndRedirectedAncestors(t *testing.T) {
+	t.Setenv(envShadowLaunched, "1")
+	for _, bad := range []string{`\\127.0.0.1\share\Aieyra OS.exe`, `//127.0.0.1/share/Aieyra OS.exe`, "C:\\bad\n\\Aieyra OS.exe"} {
+		t.Setenv(envInstallExe, bad)
+		if _, _, err := ResolveInstalledExecutable("shadow.exe"); err == nil {
+			t.Fatalf("ResolveInstalledExecutable accepted unsafe installExe %q", bad)
+		}
+	}
+	root := t.TempDir()
+	realDir := filepath.Join(root, "real")
+	mainEntry := filepath.Join(realDir, "核心", "OS", "Client", "Desktop", "host", "main.cjs")
+	if err := os.MkdirAll(filepath.Dir(mainEntry), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(realDir, "Aieyra OS.exe"), []byte("exe"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(mainEntry, []byte("// main"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	linkDir := filepath.Join(root, "link")
+	if runtime.GOOS == "windows" {
+		if out, err := exec.Command("cmd.exe", "/C", "mklink", "/J", linkDir, realDir).CombinedOutput(); err != nil {
+			t.Fatalf("mklink /J failed: %v (%s)", err, out)
+		}
+	} else if err := os.Symlink(realDir, linkDir); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	t.Setenv(envInstallExe, filepath.Join(linkDir, "Aieyra OS.exe"))
+	if _, _, err := ResolveInstalledExecutable("shadow.exe"); err == nil {
+		t.Fatal("ResolveInstalledExecutable accepted redirected ancestor dir")
 	}
 }

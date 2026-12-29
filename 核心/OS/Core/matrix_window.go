@@ -12,6 +12,7 @@ package CORE
 import (
 	"bufio"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -21,10 +22,104 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/aieyra/aieyra-os/CORE/platform"
 )
+
+const (
+	matrixWindowLineLimit    = 4096
+	matrixWindowHelloTimeout = 500 * time.Millisecond
+	matrixWindowMaxPending   = 8
+)
+
+func readMatrixWindowLine(reader *bufio.Reader) (string, error) {
+	raw, err := reader.ReadSlice('\n')
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
+}
+
+func acceptMatrixWindowBridge(listener net.Listener, token string, deadline time.Time) (net.Conn, *bufio.Reader, error) {
+	tcp, _ := listener.(*net.TCPListener)
+	type authedBridge struct {
+		conn   net.Conn
+		reader *bufio.Reader
+	}
+	authed := make(chan authedBridge, 1)
+	stop := make(chan struct{})
+	defer close(stop)
+	slots := make(chan struct{}, matrixWindowMaxPending)
+	var sawPeer atomic.Bool
+
+	go func() {
+		for {
+			if time.Now().After(deadline) {
+				return
+			}
+			if tcp != nil {
+				_ = tcp.SetDeadline(deadline)
+			}
+			connection, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			sawPeer.Store(true)
+			select {
+			case <-stop:
+				_ = connection.Close()
+				return
+			case slots <- struct{}{}:
+			default:
+				_ = connection.Close()
+				continue
+			}
+			go func(c net.Conn) {
+				defer func() { <-slots }()
+				peerDeadline := time.Now().Add(matrixWindowHelloTimeout)
+				if peerDeadline.After(deadline) {
+					peerDeadline = deadline
+				}
+				_ = c.SetDeadline(peerDeadline)
+				reader := bufio.NewReaderSize(c, matrixWindowLineLimit)
+				line, err := readMatrixWindowLine(reader)
+				var hello struct {
+					Token string `json:"token"`
+				}
+				if err != nil || json.Unmarshal([]byte(line), &hello) != nil || subtle.ConstantTimeCompare([]byte(hello.Token), []byte(token)) != 1 {
+					_ = c.Close()
+					return
+				}
+				select {
+				case authed <- authedBridge{conn: c, reader: reader}:
+				case <-stop:
+					_ = c.Close()
+				}
+			}(connection)
+		}
+	}()
+
+	wait := time.Until(deadline)
+	if wait < 0 {
+		wait = 0
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case res := <-authed:
+		return res.conn, res.reader, nil
+	case <-timer.C:
+		if tcp != nil {
+			_ = tcp.SetDeadline(time.Now())
+		}
+		if sawPeer.Load() {
+			return nil, nil, fmt.Errorf("task window bridge identity mismatch")
+		}
+		return nil, nil, fmt.Errorf("task window bridge did not connect")
+	}
+}
 
 type MatrixWindow struct {
 	mu            sync.Mutex
@@ -33,6 +128,8 @@ type MatrixWindow struct {
 	cmd           *exec.Cmd
 	connection    net.Conn
 	reader        *bufio.Reader
+	opening       bool
+	openDone      chan struct{}
 	closed        bool
 	done          chan struct{}
 }
@@ -41,8 +138,6 @@ func (c *MatrixControl) TaskWindow() *MatrixWindow {
 	return &MatrixWindow{config: c.manager.config, file: c.file}
 }
 func (w *MatrixWindow) Open(presentation ...string) error {
-	w.mu.Lock()
-	defer w.mu.Unlock()
 	mode := "display"
 	if len(presentation) > 0 {
 		mode = presentation[0]
@@ -50,15 +145,50 @@ func (w *MatrixWindow) Open(presentation ...string) error {
 	if mode != "display" && mode != "interactive" {
 		return fmt.Errorf("presentation must be display or interactive")
 	}
-	if w.closed {
-		return fmt.Errorf("task window service is closed")
-	}
-	if w.cmd != nil {
-		if len(presentation) == 0 {
-			mode = ""
+	var configPath, discoveryFile, taskID, sessionID string
+	var openDone chan struct{}
+	for {
+		w.mu.Lock()
+		if w.closed {
+			w.mu.Unlock()
+			return fmt.Errorf("task window service is closed")
 		}
-		return w.commandLocked("show", mode)
+		if w.cmd != nil {
+			if len(presentation) == 0 {
+				mode = ""
+			}
+			err := w.commandLocked("show", mode)
+			w.mu.Unlock()
+			return err
+		}
+		if w.opening {
+			waitCh := w.openDone
+			w.mu.Unlock()
+			<-waitCh
+			continue
+		}
+		w.opening = true
+		openDone = make(chan struct{})
+		w.openDone = openDone
+		configPath, discoveryFile, taskID, sessionID = w.config, w.file, w.task, w.session
+		w.mu.Unlock()
+		break
 	}
+	finishedOpening := false
+	finishOpen := func() {
+		if !finishedOpening {
+			finishedOpening = true
+			w.mu.Lock()
+			w.opening = false
+			if w.openDone == openDone {
+				w.openDone = nil
+			}
+			w.mu.Unlock()
+			close(openDone)
+		}
+	}
+	defer finishOpen()
+
 	root := os.Getenv("AIEYRA_ROOT")
 	if root == "" {
 		exe, _ := os.Executable()
@@ -83,7 +213,7 @@ func (w *MatrixWindow) Open(presentation ...string) error {
 	// private connection. Do not put a path or bridge secret on the command line.
 	bridge, err := json.Marshal(map[string]any{
 		"port": listener.Addr().(*net.TCPAddr).Port, "token": token,
-		"config": w.config, "task_id": w.task, "session_id": w.session,
+		"config": configPath, "task_id": taskID, "session_id": sessionID,
 	})
 	if err != nil {
 		return fmt.Errorf("task window configuration unavailable")
@@ -107,10 +237,10 @@ func (w *MatrixWindow) Open(presentation ...string) error {
 			_ = cmd.Wait()
 		}
 	}()
-	_ = listener.(*net.TCPListener).SetDeadline(time.Now().Add(12 * time.Second))
-	connection, err := listener.Accept()
+	deadline := time.Now().Add(12 * time.Second)
+	connection, reader, err := acceptMatrixWindowBridge(listener, token, deadline)
 	if err != nil {
-		return fmt.Errorf("task window bridge did not connect")
+		return err
 	}
 	defer func() {
 		if failed {
@@ -118,29 +248,39 @@ func (w *MatrixWindow) Open(presentation ...string) error {
 		}
 	}()
 	_ = connection.SetDeadline(time.Now().Add(12 * time.Second))
-	reader := bufio.NewReaderSize(connection, 4096)
-	line, err := reader.ReadString('\n')
-	var hello struct {
-		Token string `json:"token"`
-	}
-	if err != nil || len(line) > 4096 || json.Unmarshal([]byte(line), &hello) != nil || hello.Token != token {
-		return fmt.Errorf("task window bridge identity mismatch")
-	}
-	if err = json.NewEncoder(connection).Encode(map[string]string{"discovery": w.file, "config": w.config, "presentation": mode, "task_id": w.task, "session_id": w.session}); err != nil {
+	if err = json.NewEncoder(connection).Encode(map[string]string{"discovery": discoveryFile, "config": configPath, "presentation": mode, "task_id": taskID, "session_id": sessionID}); err != nil {
 		return fmt.Errorf("task window bridge failed")
 	}
-	line, err = reader.ReadString('\n')
+	line, err := readMatrixWindowLine(reader)
 	var reply struct {
 		Ready bool `json:"ready"`
 	}
-	if err != nil || len(line) > 4096 || json.Unmarshal([]byte(line), &reply) != nil || !reply.Ready {
+	if err != nil || json.Unmarshal([]byte(line), &reply) != nil || !reply.Ready {
 		return fmt.Errorf("task window did not become ready; check the Desktop runtime")
 	}
 	_ = connection.SetDeadline(time.Time{})
+	w.mu.Lock()
+	if w.closed {
+		w.opening = false
+		if w.openDone == openDone {
+			w.openDone = nil
+		}
+		w.mu.Unlock()
+		finishedOpening = true
+		close(openDone)
+		return fmt.Errorf("task window service is closed")
+	}
 	w.cmd, w.connection = cmd, connection
 	w.reader = reader
 	done := make(chan struct{})
 	w.done = done
+	w.opening = false
+	if w.openDone == openDone {
+		w.openDone = nil
+	}
+	w.mu.Unlock()
+	finishedOpening = true
+	close(openDone)
 	failed = false
 	go func() {
 		defer close(done)
@@ -186,8 +326,8 @@ func (w *MatrixWindow) commandLocked(action, mode string) error {
 	}
 	if err == nil {
 		var line string
-		line, err = w.reader.ReadString('\n')
-		if err == nil && (len(line) > 4096 || json.Unmarshal([]byte(line), &ack) != nil || ack.Action != action || (mode != "" && ack.Presentation != mode)) {
+		line, err = readMatrixWindowLine(w.reader)
+		if err == nil && (json.Unmarshal([]byte(line), &ack) != nil || ack.Action != action || (mode != "" && ack.Presentation != mode)) {
 			err = fmt.Errorf("unexpected window acknowledgement")
 		}
 	}

@@ -18,7 +18,12 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/aieyra/aieyra-os/CORE/internal/privatefile"
+	"github.com/aieyra/aieyra-os/contracts/storage"
 )
+
+const maxTranscriptQueueRows = 4096
 
 type transcriptEnvelope struct {
 	Project string          `json:"project"`
@@ -64,23 +69,57 @@ func (w *Workspace) transcribeAt(session, workdir string, rows []transcriptRow) 
 	if w == nil || w.service == nil {
 		return
 	}
-	if settings, _, err := loadSnapshotSettings(w.config); err != nil || !settings.MemoryEnabled {
+	settings, _, settingsErr := loadSnapshotSettings(w.config)
+	if settingsErr == nil && !settings.MemoryEnabled {
 		return
 	}
 	f := &w.fast
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	// Retain new observations even when the durable directory cannot be read.
-	f.queue = append(f.queue, rows...)
+	// Retain new observations with their immutable (Project, Session) route even
+	// when the durable directory cannot be read, so a transient write failure never
+	// misattributes queued rows to a later session or workdir.
+	route := transcriptRoute{project: w.memoryProject(workdir), session: session}
+	if len(f.queueRoutes) > len(f.queue) {
+		f.queueRoutes = f.queueRoutes[:len(f.queue)]
+	}
+	for len(f.queueRoutes) < len(f.queue) {
+		f.queueRoutes = append(f.queueRoutes, route)
+	}
+	if len(rows) > 0 {
+		room := maxTranscriptQueueRows - len(f.queue)
+		if room > 0 {
+			keep := rows
+			if len(keep) > room {
+				keep = keep[:room]
+			}
+			f.queue = append(f.queue, keep...)
+			for range keep {
+				f.queueRoutes = append(f.queueRoutes, route)
+			}
+		}
+	}
+	if settingsErr != nil {
+		f.writeError = "配置暂不可读；原文仍保留在当前会话"
+		return
+	}
 	dir := w.transcriptOutboxDirectory()
 	if !f.loaded {
+		if err := storage.CheckProfilePath(dir); err != nil {
+			f.writeError = "原文待写队列目录异常"
+			return
+		}
+		if _, err := os.Lstat(dir); err == nil && !ordinaryRuntimeDirectory(dir) {
+			f.writeError = "原文待写队列目录异常"
+			return
+		}
 		entries, err := os.ReadDir(dir)
 		if err != nil && !os.IsNotExist(err) {
 			f.writeError = "原文待写队列读取失败"
 			return
 		}
 		for _, entry := range entries {
-			if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".json") {
+			if !entry.IsDir() && entry.Type()&os.ModeSymlink == 0 && strings.HasSuffix(entry.Name(), ".json") {
 				f.outbox = append(f.outbox, filepath.Join(dir, entry.Name()))
 			}
 		}
@@ -88,11 +127,26 @@ func (w *Workspace) transcribeAt(session, workdir string, rows []transcriptRow) 
 		f.loaded = true
 	}
 	for len(f.queue) > 0 {
-		batch := f.queue[:min(128, len(f.queue))]
-		env := transcriptEnvelope{Project: w.memoryProject(workdir), Session: session, Rows: batch}
+		batchRoute := route
+		if len(f.queueRoutes) > 0 {
+			batchRoute = f.queueRoutes[0]
+		}
+		limit := min(128, len(f.queue))
+		n := 1
+		for n < limit && n < len(f.queueRoutes) && f.queueRoutes[n] == batchRoute {
+			n++
+		}
+		batch := f.queue[:n]
+		env := transcriptEnvelope{Project: batchRoute.project, Session: batchRoute.session, Rows: batch}
 		data, err := json.Marshal(env)
 		if err == nil {
+			err = storage.CheckProfilePath(dir)
+		}
+		if err == nil {
 			err = os.MkdirAll(dir, 0700)
+		}
+		if err == nil && !ordinaryRuntimeDirectory(dir) {
+			err = fmt.Errorf("transcript outbox directory redirected")
 		}
 		name := fmt.Sprintf("%020d-%s.json", batch[0].At, workspaceHash(data))
 		file := filepath.Join(dir, name)
@@ -103,12 +157,17 @@ func (w *Workspace) transcribeAt(session, workdir string, rows []transcriptRow) 
 				break
 			}
 		}
-		// Names are content hashes: an existing file already holds these exact
+		// Names are content hashes: an existing regular file already holds these exact
 		// rows. Rewriting it races the drain reading it (Windows denies rename
 		// over an open file) and would leave a permanent write error.
 		if err == nil && !queued {
-			if _, e := os.Stat(file); e != nil {
-				err = atomicWorkspaceFile(dir, name, data)
+			st, lerr := os.Lstat(file)
+			if os.IsNotExist(lerr) {
+				err = privatefile.WriteSnapshot(file, data)
+			} else if lerr != nil {
+				err = lerr
+			} else if !st.Mode().IsRegular() || storage.IsRedirectedEntry(file, st) {
+				err = fmt.Errorf("transcript outbox entry is redirected or non-regular")
 			}
 		}
 		if err != nil {
@@ -118,10 +177,15 @@ func (w *Workspace) transcribeAt(session, workdir string, rows []transcriptRow) 
 		if !queued {
 			f.outbox = append(f.outbox, file)
 		}
-		clear(f.queue[:len(batch)])
-		f.queue = f.queue[len(batch):]
+		clear(f.queue[:n])
+		f.queue = f.queue[n:]
+		if len(f.queueRoutes) >= n {
+			clear(f.queueRoutes[:n])
+			f.queueRoutes = f.queueRoutes[n:]
+		}
 		if len(f.queue) == 0 {
 			f.queue = nil
+			f.queueRoutes = nil
 		}
 	}
 	if f.running || len(f.outbox) == 0 {
@@ -160,7 +224,7 @@ func (w *Workspace) drainTranscript() {
 		// try every other batch once, then retry on the next observer/flush.
 		attempted[file] = true
 		f.mu.Unlock()
-		data, err := os.ReadFile(file)
+		data, err := readBoundedGCFile(file, 32<<20)
 		// Another OS window may already have committed this shared durable file.
 		acknowledged := os.IsNotExist(err)
 		var env transcriptEnvelope
@@ -177,7 +241,17 @@ func (w *Workspace) drainTranscript() {
 			cancel()
 		}
 		if err == nil {
-			err = os.Remove(file)
+			dir := filepath.Dir(file)
+			if ordinaryRuntimeDirectory(dir) {
+				if root, rerr := os.OpenRoot(dir); rerr == nil {
+					err = root.Remove(filepath.Base(file))
+					_ = root.Close()
+				} else {
+					err = rerr
+				}
+			} else {
+				err = fmt.Errorf("transcript outbox directory redirected")
+			}
 			if os.IsNotExist(err) {
 				err = nil
 			}

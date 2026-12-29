@@ -14,13 +14,81 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"path"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
+
+var legacyOriginHost = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$`)
+
+var blockedLegacyPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("192.0.2.0/24"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("198.51.100.0/24"),
+	netip.MustParsePrefix("203.0.113.0/24"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("2001:db8::/32"),
+	netip.MustParsePrefix("2001::/32"),
+	netip.MustParsePrefix("2002::/16"),
+}
+
+func isPublicLegacyAddr(addr netip.Addr) bool {
+	if addr.Zone() != "" {
+		return false
+	}
+	addr = addr.Unmap()
+	if !addr.IsValid() || addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsMulticast() || addr.IsUnspecified() {
+		return false
+	}
+	for _, p := range blockedLegacyPrefixes {
+		if p.Contains(addr) {
+			return false
+		}
+	}
+	if addr.Is6() && !netip.MustParsePrefix("2000::/3").Contains(addr) {
+		return false
+	}
+	return true
+}
+
+func validLegacyHTTPSOrigin(origin string) bool {
+	if origin == "" || strings.ContainsAny(origin, ";,'\" \t\r\n") {
+		return false
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u.Scheme != "https" || u.Opaque != "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.String() != origin {
+		return false
+	}
+	host := u.Hostname()
+	if host == "" || strings.Contains(u.Host, "*") {
+		return false
+	}
+	if addr, err := netip.ParseAddr(host); err == nil {
+		if !isPublicLegacyAddr(addr) {
+			return false
+		}
+	} else {
+		lower := strings.TrimSuffix(strings.ToLower(host), ".")
+		if len(host) > 253 || !legacyOriginHost.MatchString(host) || lower == "" || lower == "localhost" || strings.HasSuffix(lower, ".localhost") || strings.HasSuffix(lower, ".local") || strings.HasSuffix(lower, ".internal") {
+			return false
+		}
+	}
+	if portStr := u.Port(); portStr != "" {
+		port, err := strconv.Atoi(portStr)
+		if err != nil || port < 1 || port > 65535 || strconv.Itoa(port) != portStr {
+			return false
+		}
+	}
+	return true
+}
 
 // ConvertLegacy is a pure format adapter. The common package manager still
 // validates files, identity, compatibility, origin and the user's grants.
@@ -46,6 +114,9 @@ func ConvertLegacy(metadata, archive []byte) (map[string][]byte, error) {
 	if len(metadata) > 1<<20 || len(archive) > 64<<20 || !utf8.Valid(metadata) || !utf8.Valid(archive) {
 		return nil, fmt.Errorf("legacy program exceeds limits or has invalid UTF-8")
 	}
+	if err := rejectDuplicateJSONKeys(metadata); err != nil {
+		return nil, err
+	}
 	if err := json.Unmarshal(metadata, &m); err != nil {
 		return nil, err
 	}
@@ -62,6 +133,9 @@ func ConvertLegacy(metadata, archive []byte) (map[string][]byte, error) {
 		Entry  string            `json:"entry"`
 		Files  map[string]string `json:"files"`
 	}
+	if err := rejectDuplicateJSONKeys(archive); err != nil {
+		return nil, err
+	}
 	if err := json.Unmarshal(archive, &b); err != nil {
 		return nil, err
 	}
@@ -73,6 +147,7 @@ func ConvertLegacy(metadata, archive []byte) (map[string][]byte, error) {
 	}
 	files := map[string][]byte{}
 	seen := map[string]bool{}
+	dirs := map[string]string{}
 	total := 0
 	for name, text := range b.Files {
 		key := strings.ToLower(name)
@@ -89,6 +164,13 @@ func ConvertLegacy(metadata, archive []byte) (map[string][]byte, error) {
 				return nil, fmt.Errorf("invalid legacy path")
 			}
 		}
+		for dir := path.Dir(name); dir != "." && dir != "/"; dir = path.Dir(dir) {
+			ldir := strings.ToLower(dir)
+			if prev, ok := dirs[ldir]; ok && prev != dir {
+				return nil, fmt.Errorf("legacy directory case collision: %s", dir)
+			}
+			dirs[ldir] = dir
+		}
 		if !regexp.MustCompile(`\.(html|css|js|mjs|json|svg|txt)$`).MatchString(name) {
 			return nil, fmt.Errorf("unsupported legacy file: %s", name)
 		}
@@ -98,6 +180,15 @@ func ConvertLegacy(metadata, archive []byte) (map[string][]byte, error) {
 		}
 		seen[key] = true
 		files[name] = []byte(text)
+	}
+	for key := range seen {
+		parts := strings.Split(key, "/")
+		for len(parts) > 1 {
+			parts = parts[:len(parts)-1]
+			if seen[strings.Join(parts, "/")] {
+				return nil, fmt.Errorf("legacy file conflicts with directory prefix: %s", strings.Join(parts, "/"))
+			}
+		}
 	}
 	permissions := []map[string]string{}
 	network := false
@@ -113,8 +204,7 @@ func ConvertLegacy(metadata, archive []byte) (map[string][]byte, error) {
 	sort.Strings(m.NetworkOrigins)
 	prior := ""
 	for _, origin := range m.NetworkOrigins {
-		u, err := url.Parse(origin)
-		if err != nil || u.Scheme != "https" || u.Hostname() == "" || strings.Contains(u.Host, "*") || u.User != nil || u.Path != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.String() != origin || origin == prior {
+		if !validLegacyHTTPSOrigin(origin) || origin == prior {
 			return nil, fmt.Errorf("invalid legacy HTTPS origin")
 		}
 		prior = origin

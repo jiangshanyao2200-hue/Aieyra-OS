@@ -82,6 +82,7 @@ function createServersAdapter({open,releasePage,onReloadError=console.warn,refre
         const timeout=new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('服务器候选版本目录读回超时')),1500);});
         const list={action:'list'};
         const reads=Promise.all([service.agentCall(list),candidate.agentCall(list),candidate.user(list)]);
+        reads.catch(()=>{});
         const results=await Promise.race([reads,timeout]);
         if(ticket!==request)return;
         checkCurrent();

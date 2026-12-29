@@ -214,3 +214,47 @@ func TestLinkNoticeQueuesWithOriginAndStaysIdempotent(t *testing.T) {
 		t.Fatal("the same notice must not queue twice", err, len(w.state.Messages))
 	}
 }
+
+func TestControlEventsReadsUnifiedContextArchiveAndNextCursor(t *testing.T) {
+	w, _ := testWorkspace(t, func(http.ResponseWriter, *http.Request) { t.Error("controlEvents must not call model") })
+	empty, err := w.controlEvents(rawJSON(map[string]any{"cursor": 0, "limit": 10}))
+	if err != nil {
+		t.Fatalf("empty controlEvents failed: %v", err)
+	}
+	em := empty.(map[string]any)
+	if _, hasNext := em["next_cursor"]; !hasNext {
+		t.Fatalf("missing next_cursor in empty controlEvents: %#v", em)
+	}
+	if _, hasOld := em["cursor"]; hasOld {
+		t.Fatalf("unexpected legacy cursor key in empty controlEvents: %#v", em)
+	}
+	if _, err := w.controlEvents(rawJSON(map[string]any{"cursor": -1})); err == nil {
+		t.Fatal("negative cursor accepted on empty workspace")
+	}
+
+	// Unified HostOS mode must read w.contextArchivePath(s.Archive) instead of sessions/<id>.jsonl.
+	m, dir := matrixTestManager(t, func(http.ResponseWriter, *http.Request) { t.Error("unexpected model call") })
+	osw := modeWorkspace(t, m.config, dir, HostOS)
+	osw.mu.Lock()
+	if err := osw.beginContextBookLocked(); err != nil {
+		osw.mu.Unlock()
+		t.Fatalf("beginContextBookLocked: %v", err)
+	}
+	s := osw.contextSessionLocked()
+	archivePath := osw.contextArchivePath(s.Archive)
+	osw.mu.Unlock()
+
+	line := `{"type":"user_message","text":"hello unified events"}` + "\n"
+	if err := os.WriteFile(archivePath, []byte(line), 0600); err != nil {
+		t.Fatal(err)
+	}
+	res, err := osw.controlEvents(rawJSON(map[string]any{"cursor": 0, "limit": 10}))
+	if err != nil {
+		t.Fatalf("unified controlEvents failed: %v", err)
+	}
+	rm := res.(map[string]any)
+	rows := rm["events"].([]json.RawMessage)
+	if len(rows) != 1 || rm["next_cursor"].(int64) != int64(len(line)) {
+		t.Fatalf("expected 1 unified archive event, got %#v", rm)
+	}
+}

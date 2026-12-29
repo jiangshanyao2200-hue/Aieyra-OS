@@ -12,6 +12,7 @@ package CORE
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -1123,5 +1124,105 @@ func checkManualCompactInputWindow(t *testing.T, withPrefix bool) {
 	}
 	if cp.Compression == nil || cp.Compression.BeforeTokens != compactSourceTokens(nil, all[:len(prefix)]) {
 		t.Fatal("compression accounting included the uncompressed tail")
+	}
+}
+
+func TestManualPACCompactionIncludesPriorCheckpointInBeforeTokens(t *testing.T) {
+	var mu sync.Mutex
+	calls := 0
+	m, dir := memoryTestManager(t, func(rw http.ResponseWriter, req *http.Request) {
+		mu.Lock()
+		calls++
+		n := calls
+		mu.Unlock()
+		if n == 1 {
+			fixtureAnswer(rw, "turn", "NEW_BATCH_BODY "+strings.Repeat("checked staging step ", 180), nil)
+			return
+		}
+		fixtureAnswer(rw, "pac", "精简PAC摘要：已完成本轮检查，保留既有历史。", nil)
+	})
+	s, err := Load(m.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.MemoryEnabled = true
+	s.CompactPercent = 0
+	zero := 0
+	for i := range s.APIProfiles {
+		s.APIProfiles[i].CompactAtTokens = &zero
+	}
+	if err = s.Save(); err != nil {
+		t.Fatal(err)
+	}
+	w := modeWorkspace(t, m.config, dir, HostOS)
+	w.service = NewSettingsService(m.config)
+	t.Cleanup(w.service.Close)
+	contextTestAction(t, w, "new", map[string]any{"auto_memory": true})
+	contextTestAction(t, w, "provider", map[string]any{"provider": legacyContextProvider(true)})
+
+	w.mu.Lock()
+	a, err := w.contextArchiveLocked()
+	w.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Seed a prior PAC checkpoint whose inherited RecentUsers is larger than the new turn batch.
+	var priorUsers []string
+	for i := 0; i < 12; i++ {
+		priorUsers = append(priorUsers, fmt.Sprintf("既有用户要求%d：%s", i, strings.Repeat("保留细节规则与边界约束。", 25)))
+	}
+	if err := a.Append("message", Message{Role: RoleUser, Content: priorUsers[0]}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Append("message", Message{Role: RoleAssistant, Content: "prior reply"}); err != nil {
+		t.Fatal(err)
+	}
+	oldCP := &Checkpoint{
+		Covered:     2,
+		Packet:      "pac_prior_seed_001",
+		LastUser:    priorUsers[len(priorUsers)-1],
+		RecentUsers: priorUsers[:len(priorUsers)-1],
+		PacketText:  "既有进度摘要",
+	}
+	if err := a.Append("checkpoint", oldCP); err != nil {
+		t.Fatal(err)
+	}
+
+	contextTestTurn(t, w, "继续完成下一轮精简压缩。")
+	w.mu.Lock()
+	agent := w.state.Roles[WorkspaceMatrix]
+	w.mu.Unlock()
+	_, before := workspaceCompactArchive(t, w, agent)
+	batch := before.Messages[before.Checkpoint.Covered:]
+	wantBefore := compactSourceTokens(before.Checkpoint, batch)
+	if EstimateMessages(batch) >= EstimateMessages([]Message{before.Checkpoint.Message()}) {
+		t.Fatalf("fixture requires prior checkpoint >= new batch: batch=%d prior=%d", EstimateMessages(batch), EstimateMessages([]Message{before.Checkpoint.Message()}))
+	}
+
+	if _, err := w.contextCall(context.Background(), rawJSON(map[string]any{"action": "compact"})); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		w.mu.Lock()
+		busy := w.manualCompactID != ""
+		w.mu.Unlock()
+		if !busy {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("manual PAC compaction timed out")
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	_, after := workspaceCompactArchive(t, w, agent)
+	if after.Compaction == nil || after.Compaction.State != "completed" {
+		t.Fatalf("manual PAC compaction spuriously failed instead of completing: %+v", after.Compaction)
+	}
+	if after.Checkpoint == nil || after.Checkpoint.Covered != len(before.Messages) {
+		t.Fatalf("new PAC checkpoint not committed: %+v", after.Checkpoint)
+	}
+	if after.Checkpoint.Compression == nil || after.Checkpoint.Compression.BeforeTokens != wantBefore {
+		t.Fatalf("BeforeTokens=%v, want %d (including prior checkpoint)", after.Checkpoint.Compression, wantBefore)
 	}
 }

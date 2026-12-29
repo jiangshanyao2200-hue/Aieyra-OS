@@ -51,7 +51,7 @@ test('the local OS feed sends the public canvas only and drops stale status on d
   const {teamStations}=await import('../../Program/official/link/product/office/web/station-map.mjs');
   const desks=teamStations(fallback);
   assert.deepEqual(desks.map(s=>s.id).sort(),
-    ['browser','center','center_lab','core','executor','iris','link','operations','settings']);
+    ['browser','center','center_lab','core','executor','iris','link','settings']);
   assert.equal(desks.find(s=>s.id==='iris').name,'Iris');
   assert.deepEqual(desks.find(s=>s.id==='core').members.map(m=>m.id),['core','workstation']);
   assert.deepEqual(desks.find(s=>s.id==='executor').members.map(m=>m.id),['executor','workspace']);
@@ -84,6 +84,80 @@ test('the local OS feed sends the public canvas only and drops stale status on d
   }
   assert.deepEqual(await team.read(root, fallback), fallback);
 });
+
+// The channels fixture created these three disposable stations. Exercise
+// their own participation API on the isolated server, with no cloud traffic.
+async function checkAgendaRecovery({root,project,service,read,board}) {
+  const {linkAgenda}=require('../../Client/Desktop/host/link-agenda.cjs');
+  const {growthSurface}=require('../../Client/Desktop/host/growth-surface.cjs');
+  const choose=async step=>{
+    const script=`
+import importlib,sys,os
+from pathlib import Path
+root=Path(os.environ['AIEYRA_LINK_TEST_ROOT']).resolve()
+scratch=Path(os.environ['TEMP']).resolve()
+assert scratch.name.startswith('aieyra-ui-session-') and root==scratch/'Programs/Link Office'
+sys.path.insert(0,sys.argv[1])
+cli=importlib.import_module('link-office')
+for label in (['turn','manual'] if sys.argv[3]=='workers' else ['coordination']):
+    native='aidebug-'+label
+    peer=cli.station_cli.Station(root/'agents/stations'/(native+'.json'))
+    assert peer.client.url==sys.argv[2]
+    session=peer.require_live_binding(native)['session_id']
+    def choose(**fields):
+        return peer.client.call('office/board',dict(action='participation',session_id=session,**fields))['participation']
+    if sys.argv[3]=='withdraw':
+        assert choose(choice='decline')['state']=='declined'
+    else:
+        invite=choose(choice='public')
+        assert invite['ask_user']
+        choose(asked=invite['question'])
+        assert choose(question=invite['question'],reply='join')['source_requested']
+`;
+    await run(python,['-B','-X','utf8','-c',script,path.join(productRoot,'product/office/scripts'),service.origin,step],
+      {cwd:project,windowsHide:true,timeout:15000,env:{...process.env,AIEYRA_LINK_TEST_ROOT:root,
+        AIEYRA_RESEARCH_LINK_PROJECT:project,AIEYRA_RESEARCH_LINK_PROFILE:root,AIEYRA_RESEARCH_LINK_PORT:'0'}});
+  };
+  await choose('workers');
+  const pending=await board(service);
+  assert.equal(pending.co_creation_leader,null);
+  assert.equal(pending.development.filter(r=>r.by_account).length,2);
+  const writes=[];
+  const client={subscribe(){},growthState:()=>'live',async growth(p){
+    if(p.action==='binding')return {ok:true,seat:9,agendaScope:'abcde01234567890'};
+    if(p.action==='catalog')return {ok:true,seat:9,files:[]};
+    if(p.action==='agenda')return {ok:true,seat:9,joined:true,leaderConnected:true};
+    writes.push(p);
+    return {ok:true,updated:true};
+  }};
+  const feed=linkAgenda({profile:root,office:()=>read(true),client,verifyEnrollment:true,interval:250});
+  const local=()=>growthSurface(client,'link',{action:'localDevelopment'},null,feed);
+  const waitFor=async predicate=>{
+    const deadline=Date.now()+8000;
+    while(!predicate()&&Date.now()<deadline)await new Promise(resolve=>setTimeout(resolve,50));
+    assert.ok(predicate(),JSON.stringify(feed.status()));
+  };
+  try {
+    await feed.sample();
+    assert.equal(local().leaderConnected,false);
+    assert.equal(local().localDevelopment.length,2);
+    assert.equal(writes.length,0);
+    await choose('leader');
+    // Only the real timer can detect the transition. Do not call sample().
+    await waitFor(()=>local().leaderConnected&&local().member===9);
+    const active=await board(service);
+    assert.equal(writes.length,1);
+    assert.equal(writes[0].action,'station_agenda');
+    assert.equal(writes[0].leader.worker,active.co_creation_leader.worker);
+    assert.deepEqual(writes[0].entries.map(r=>r.ref).sort(),active.development.map(r=>r.ref).sort());
+    assert.doesNotMatch(JSON.stringify(writes),/brief|consent|pending/);
+    await choose('withdraw');
+    await waitFor(()=>!local().leaderConnected&&writes.length===2);
+    assert.equal(local().member,undefined);
+    assert.deepEqual(writes[1].entries,[]);
+    assert.equal(writes[1].leader,undefined);
+  } finally {feed.close();}
+}
 
 // AI-CHAIN: hub.replays -> link.channel | 隔离运行本人工位改名、通信与重启保留检查 | link | link.channel, link.presence
 test('five clients share scopes, signed inbox messages, handoffs and issues across a restart', {
@@ -174,6 +248,8 @@ test('five clients share scopes, signed inbox messages, handoffs and issues acro
     assert.match(saved[4].brief,/^已调整 delivery v1/);
     assert.equal(saved[4].actor,sharing.left);
     assert.equal(snapshot.latest,saved[4].seq);
+    await t.test('领导尚未参与时只读本地，加入后自动推送全部公开工位，撤回后清空',()=>
+      checkAgendaRecovery({root,project,service:first,read,board}));
     await assert.rejects(control('stop','0'.repeat(32)), /office_instance_changed/);
     sameService(await control('status'));
     const next = await control('restart', first.runtime_id);

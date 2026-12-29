@@ -22,8 +22,29 @@ app.whenReady().then(async()=>{
  const adapter=step=>run('('+tableStep.toString()+')('+JSON.stringify({...step,origin,revision:'r',table:code.table,columns:code.columns})+')');
  try{
   const samples=[];
-  for(const [query,y,reason] of [['',1600,'complete'],['',690,'complete'],['?unknown',0,'unknown_total'],['?no-id',0,'no_stable_row_id']]){
+  for(const [query,y,reason] of [['',1600,'complete'],['',690,'complete'],['?delay',0,'complete'],['?late-values',0,'complete'],['?unknown',0,'unknown_total'],['?no-id',0,'no_stable_row_id']]){
    await wc.loadURL(origin+'/ledger'+query);
+   if(query==='?late-values')await evaluate(wc,()=>{
+    // New IDs are visible before a second task repaints numeric cells.
+    const grid=document.querySelector('[role=grid]');
+    grid.addEventListener('scroll',()=>{
+     if(!grid.scrollTop)return;
+     const amount=grid.querySelector('[role=row]').lastElementChild;
+     const value=amount.textContent;
+     amount.textContent=String(Number(value)-20);
+     setTimeout(()=>{amount.textContent=value;},70);
+    });
+   });
+   if(query==='?delay')await evaluate(wc,()=>{
+    // During restoration the row IDs arrive before the values.
+    const grid=document.querySelector('[role=grid]');
+    grid.addEventListener('scroll',()=>{
+     if(grid.scrollTop!==0)return;
+     const amount=grid.querySelector('[role=row]').lastElementChild;
+     amount.textContent='loading';
+     setTimeout(()=>{amount.textContent='1';},80);
+    });
+   });
    await evaluate(wc,y=>{document.querySelector('[role=grid]').scrollTop=y;},y);
    const at=()=>evaluate(wc,y=>{
     const grid=document.querySelector('[role=grid]');
@@ -36,9 +57,48 @@ app.whenReady().then(async()=>{
    if(r.reason!==reason)console.error(y,trace);
    assert.equal(r.reason,reason);assert.equal(r.coverage,reason==='complete'?'complete':'partial');
    if(reason==='complete'){assert.equal(r.rows_read,100);assert.equal(r.tools[0].results[0].total,'5050');}
-   await waitFor('restored scroll offset and DOM',at,2500);
+   assert.equal(r.restored,true);
+   assert.equal(await at(),true,'restore must include the recycled row values '+JSON.stringify({query,y,trace}));
+   if(reason==='complete'){
+    const again=await collect(code,adapter,()=>{});
+    assert.equal(again.coverage,'complete');
+    assert.equal(again.restored,true);
+    assert.deepEqual(again.tools,r.tools);
+    assert.equal(await at(),true);
+   }else assert(r.tools.every(tool=>!tool.results.length));
    samples.push([query,y,r.reason,r.rows_read]);
   }
+  const columns=['金额'],tableCode={...code,columns,tools:code.tools.slice(0,1)};
+  const tableAdapter=step=>run('('+tableStep.toString()+')('+JSON.stringify({...step,origin,revision:'r',table:'账目',columns})+')');
+  async function ledger({head=0,keys=[1,2],total=2,cells='<td>客户</td><td>月份</td>',amount='',header=''}={}){
+   await evaluate(wc,html=>{document.body.innerHTML=html;},
+    '<table aria-label="账目" aria-rowcount="'+total+'">'+
+    '<thead><tr'+(head?' aria-rowindex="'+head+'"':'')+'><th '+header+'>客户</th><th>月份</th><th id="amount">金额</th><th id="count">笔数</th></tr></thead>'+
+    '<tbody>'+keys.map((k,i)=>'<tr aria-rowindex="'+k+'">'+cells+'<td '+amount+'>'+(i?2300:1200)+'</td><td>'+(i?8:7)+'</td></tr>').join('')+'</tbody></table>');
+   await read({role:'table',name:'账目'});
+   return collect(tableCode,tableAdapter,()=>{});
+  }
+  for(const setup of [{},{head:1,keys:[2,3],total:3},{amount:'aria-colindex="3"'},{amount:'headers="amount"'}]){
+   const r=await ledger(setup);
+   assert.equal(r.coverage,'complete');assert.equal(r.total_reported,2);
+   assert.equal(r.tools[0].results[0].total,'3500');
+  }
+  const missing=await ledger({head:1,keys:[2,4],total:4});
+  assert.deepEqual(missing.missing_ranges,[[2,2]]);assert.deepEqual(missing.tools[0].results,[]);
+  for(const setup of [{cells:'<td colspan="2">合计</td>'},{cells:'<td>错列</td>'},
+   {cells:'<td rowspan="2">客户</td><td>月份</td>'},{header:'aria-colspan="2"'},
+   {amount:'aria-colindex="4"'},{amount:'aria-rowspan="0"'},{amount:'headers="count"'},
+   {amount:'headers="unknown"'},{amount:'headers="amount count"'},{amount:'aria-labelledby="count"'},
+   {header:'id="amount"',amount:'headers="amount"'}])
+   await assert.rejects(ledger(setup),/ambiguous_column_layout/);
+  for(const keys of [[1,1,2],[2,1],['1.0',2]])await assert.rejects(ledger({keys}),/ambiguous_row_index/);
+  await assert.rejects(ledger({head:2}),/ambiguous_header_index/);
+  await assert.rejects(ledger({total:''}),/invalid_or_changed_total/);
+  await ledger();
+  await tableAdapter({op:'read',start:true});
+  await evaluate(wc,()=>{document.querySelector('td:nth-child(3)').textContent='0';});
+  assert.equal((await tableAdapter({op:'restore'})).error,'restore_unconfirmed');
+  assert.equal((await tableAdapter({op:'read'})).error,'stale_document');
   await evaluate(wc,()=>{
    const list=document.createElement('main');
    for(let i=1;i<=1000;i++){
@@ -63,7 +123,7 @@ app.whenReady().then(async()=>{
   await evaluate(wc,()=>{document.querySelector('main').lastChild.lastChild.textContent='已更新';});
   assert.equal(await run("(()=>{try{globalThis.__aieyraValidate(0,'r');return false;}catch(e){return e.message.includes('stale_snapshot');}})()"),true);
   target.name='已更新';const changed=await timed();
-  const missing=await read({...target,name:'查看记录 1000'});assert.equal(missing.total,0);
+  const missingButton=await read({...target,name:'查看记录 1000'});assert.equal(missingButton.total,0);
   const shadow=await read({...target,name:'内层按钮'});assert.equal(shadow.total,1);
   const full=await read({text_limit:16000});assert(full.text.length>1000);
   console.log(JSON.stringify({samples,cold,hot:{count:series.length,median:pct('ms',.5),p95:pct('ms',.95),roundtrip95:pct('roundtrip',.95)},changed}));

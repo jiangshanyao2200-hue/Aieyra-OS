@@ -25,6 +25,9 @@ import (
 
 // NewResponseDecoder keeps one ordered, validated response assembly per request.
 func NewResponseDecoder(send func(Event) error) *ResponseDecoder {
+	if send == nil {
+		send = func(Event) error { return nil }
+	}
 	return &ResponseDecoder{
 		dialect: DefaultRelayDialect(),
 		slots:   map[int]*responseSlot{},
@@ -78,7 +81,50 @@ func (item *responseItem) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-type ResponseFeatures struct{ NativePatch, ToolSearch bool }
+type ResponseFeatures struct {
+	NativePatch, ToolSearch bool
+	// Only declared function tools with an object schema are constrained.
+	// Custom text tools and gateways accepting other JSON shapes are separate.
+	ObjectArguments map[string]bool
+}
+
+type ResponseError struct {
+	Code    string `json:"code"`
+	Type    string `json:"type"`
+	Message string `json:"message"`
+}
+
+func (e *ResponseError) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		Code    json.RawMessage `json:"code"`
+		Type    string          `json:"type"`
+		Message string          `json:"message"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	e.Type = raw.Type
+	e.Message = raw.Message
+	trimmed := strings.TrimSpace(string(raw.Code))
+	switch {
+	case trimmed == "" || trimmed == "null":
+		e.Code = ""
+	case strings.HasPrefix(trimmed, `"`):
+		var s string
+		if err := json.Unmarshal(raw.Code, &s); err != nil {
+			return err
+		}
+		e.Code = s
+	case trimmed[0] == '-' || (trimmed[0] >= '0' && trimmed[0] <= '9'):
+		var num json.Number
+		if err := json.Unmarshal(raw.Code, &num); err == nil {
+			e.Code = num.String()
+		}
+	default:
+		e.Code = ""
+	}
+	return nil
+}
 
 type ResponseEnvelope struct {
 	ID     string            `json:"id"`
@@ -97,11 +143,7 @@ type ResponseEnvelope struct {
 			Reasoning *int `json:"reasoning_tokens"`
 		} `json:"output_tokens_details"`
 	} `json:"usage"`
-	Error *struct {
-		Code    string `json:"code"`
-		Type    string `json:"type"`
-		Message string `json:"message"`
-	} `json:"error"`
+	Error      *ResponseError `json:"error"`
 	Incomplete *struct {
 		Reason string `json:"reason"`
 	} `json:"incomplete_details"`
@@ -111,7 +153,11 @@ func (r ResponseEnvelope) UsageValue() *Usage {
 	if r.Usage == nil {
 		return nil
 	}
-	u := &Usage{PromptTokens: r.Usage.Input, CompletionTokens: r.Usage.Output, TotalTokens: r.Usage.Total}
+	u := &Usage{
+		PromptTokens:     max(0, r.Usage.Input),
+		CompletionTokens: max(0, r.Usage.Output),
+		TotalTokens:      max(0, r.Usage.Total),
+	}
 	if u.TotalTokens == 0 {
 		u.TotalTokens = u.PromptTokens + u.CompletionTokens
 	}
@@ -132,7 +178,7 @@ func (r ResponseEnvelope) UsageValue() *Usage {
 		v := *d.Safety
 		u.Safety = &v
 	}
-	if d := r.Usage.OutputDetails; d != nil && d.Reasoning != nil {
+	if d := r.Usage.OutputDetails; d != nil && d.Reasoning != nil && *d.Reasoning >= 0 {
 		u.CompletionTokensDetails = &struct {
 			ReasoningTokens int `json:"reasoning_tokens"`
 		}{*d.Reasoning}
@@ -142,6 +188,15 @@ func (r ResponseEnvelope) UsageValue() *Usage {
 func (r ResponseEnvelope) Message() (Message, error) {
 	return r.MessageWithFeatures(ResponseFeatures{})
 }
+func hasResponseControlByte(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
 func (r ResponseEnvelope) MessageWithFeatures(features ResponseFeatures) (Message, error) {
 	m := Message{Role: RoleAssistant, ResponseID: r.ID, FinishReason: "stop"}
 	if r.Status == "failed" {
@@ -152,8 +207,24 @@ func (r ResponseEnvelope) MessageWithFeatures(features ResponseFeatures) (Messag
 		}
 		return m, fmt.Errorf("Responses 未正常完成：failed")
 	}
+	if len(r.Output) > 512 {
+		return m, fmt.Errorf("Responses 输出项数量超过上限")
+	}
 	ids := map[string]bool{}
 	itemIDs := map[string]bool{}
+	var contentBuf, reasoningBuf strings.Builder
+	totalTextBytes := 0
+	appendBounded := func(buf *strings.Builder, text string) error {
+		if len(text) == 0 {
+			return nil
+		}
+		if totalTextBytes+len(text) > maxResponseDecodedTextBytes {
+			return fmt.Errorf("Responses 文本总长度超过 32 MiB 上限")
+		}
+		totalTextBytes += len(text)
+		buf.WriteString(text)
+		return nil
+	}
 	for _, raw := range r.Output {
 		var item responseItem
 		if err := json.Unmarshal(raw, &item); err != nil {
@@ -173,9 +244,13 @@ func (r ResponseEnvelope) MessageWithFeatures(features ResponseFeatures) (Messag
 			for _, part := range item.Content {
 				switch part.Type {
 				case "output_text":
-					m.Content += part.Text
+					if err := appendBounded(&contentBuf, part.Text); err != nil {
+						return m, err
+					}
 				case "reasoning_text":
-					m.ReasoningContent += part.Text
+					if err := appendBounded(&reasoningBuf, part.Text); err != nil {
+						return m, err
+					}
 				case "refusal":
 					return m, fmt.Errorf("模型拒绝生成该内容")
 				}
@@ -183,17 +258,33 @@ func (r ResponseEnvelope) MessageWithFeatures(features ResponseFeatures) (Messag
 			if item.Type == "reasoning" {
 				for _, part := range item.Summary {
 					if part.Type == "summary_text" {
-						m.ReasoningContent += part.Text
+						if err := appendBounded(&reasoningBuf, part.Text); err != nil {
+							return m, err
+						}
 					}
 				}
 			}
 		case "function_call":
+			if len(item.CallID) > 256 || len(item.Name) > 128 || hasResponseControlByte(item.CallID) || hasResponseControlByte(item.Name) {
+				return m, fmt.Errorf("Responses 工具调用参数或身份无效")
+			}
 			if r.Status == "incomplete" {
+				if len(m.IncompleteTools) >= 32 {
+					return m, fmt.Errorf("Responses 未完成工具调用数量超过上限")
+				}
 				m.IncompleteTools = append(m.IncompleteTools, ToolCall{ID: item.CallID, Type: "function", Function: FunctionCall{Name: item.Name, Arguments: item.Arguments}})
 			}
 			if r.Status == "completed" {
-				if item.CallID == "" || item.Name == "" || ids[item.CallID] || !json.Valid([]byte(item.Arguments)) {
+				if features.ObjectArguments != nil && (strings.TrimSpace(item.CallID) == "" ||
+					strings.TrimSpace(item.Name) == "" || strings.TrimSpace(item.Name) != item.Name ||
+					features.ObjectArguments[item.Name] && !strings.HasPrefix(strings.TrimSpace(item.Arguments), "{")) {
+					return m, &InvalidToolResponseError{Message: "Responses 工具调用标识、名称或参数类型不符合声明，未执行"}
+				}
+				if item.CallID == "" || item.Name == "" || ids[item.CallID] || len(item.Arguments) > 256<<10 || !json.Valid([]byte(item.Arguments)) {
 					return m, fmt.Errorf("Responses 工具调用参数或身份无效")
+				}
+				if len(m.ToolCalls) >= 32 {
+					return m, fmt.Errorf("Responses 工具调用数量超过上限 32")
 				}
 				ids[item.CallID] = true
 				m.ToolCalls = append(m.ToolCalls, ToolCall{ID: item.CallID, Type: "function", Function: FunctionCall{Name: item.Name, Arguments: item.Arguments}})
@@ -201,17 +292,20 @@ func (r ResponseEnvelope) MessageWithFeatures(features ResponseFeatures) (Messag
 		case "tool_search_output":
 			return m, fmt.Errorf("模型不能自己提供工具定义")
 		case "tool_search_call":
-			if _, ok := ReadToolSearchCall(raw); !features.ToolSearch || ids[item.CallID] || !ok {
+			if _, ok := ReadToolSearchCall(raw); !features.ToolSearch || len(item.CallID) > 256 || hasResponseControlByte(item.CallID) || ids[item.CallID] || !ok {
 				return m, fmt.Errorf("无效或未声明的客户端工具查询")
 			}
 			ids[item.CallID] = true
 			m.FinishReason = "tool_search"
 		case "custom_tool_call":
-			if !features.NativePatch || item.Name != "apply_patch" || item.CallID == "" || ids[item.CallID] || len(item.Input) > 256<<10 || strings.ContainsRune(item.Input, 0) {
+			if !features.NativePatch || item.Name != "apply_patch" || item.CallID == "" || len(item.CallID) > 256 || hasResponseControlByte(item.CallID) || ids[item.CallID] || len(item.Input) > 256<<10 || strings.ContainsRune(item.Input, 0) {
 				return m, fmt.Errorf("未声明的自定义工具或补丁身份无效")
 			}
 			ids[item.CallID] = true
 			if r.Status == "completed" {
+				if len(m.ToolCalls) >= 32 {
+					return m, fmt.Errorf("Responses 工具调用数量超过上限 32")
+				}
 				if !strings.HasPrefix(item.Input, "*** Begin Patch") || !strings.HasSuffix(strings.TrimSpace(item.Input), "*** End Patch") {
 					return m, fmt.Errorf("原生补丁格式无效")
 				}
@@ -220,6 +314,8 @@ func (r ResponseEnvelope) MessageWithFeatures(features ResponseFeatures) (Messag
 			}
 		}
 	}
+	m.Content = contentBuf.String()
+	m.ReasoningContent = reasoningBuf.String()
 	if r.Status == "completed" {
 		if r.ID == "" {
 			id, err := compatResponseID("resp_compat_")
@@ -332,6 +428,12 @@ func (s *responseSlot) setArgs(v string) {
 	s.arguments.Reset()
 	s.arguments.WriteString(v)
 }
+
+const (
+	maxResponseDecodedTextBytes = 32 << 20
+	maxResponseSeenSequences    = 100000
+)
+
 type ResponseDecoder struct {
 	features       ResponseFeatures
 	dialect        DialectCompat
@@ -344,6 +446,19 @@ type ResponseDecoder struct {
 	send           func(Event) error
 	bodyStarted    bool
 	bodyIndex      int
+	totalTextBytes int
+}
+
+func (a *ResponseDecoder) accountTextDelta(delta int) error {
+	next := a.totalTextBytes + delta
+	if next < 0 {
+		next = 0
+	}
+	if next > maxResponseDecodedTextBytes {
+		return fmt.Errorf("Responses 流式文本累计超过 32 MiB")
+	}
+	a.totalTextBytes = next
+	return nil
 }
 
 func (a *ResponseDecoder) slot(index int, id string) (*responseSlot, error) {
@@ -365,7 +480,9 @@ func (a *ResponseDecoder) slot(index int, id string) (*responseSlot, error) {
 			return nil, &ProtocolDialectError{Protocol: ProtocolResponses, Code: "item_id_changed", Message: "Responses 输出项身份发生变化"}
 		}
 		if a.send != nil {
-			_ = a.send(Event{Kind: EventWarn, Err: fmt.Errorf("Responses 兼容网关输出项 ID 变更：%s -> %s", s.id, id)})
+			if err := a.send(Event{Kind: EventWarn, Err: fmt.Errorf("Responses 兼容网关输出项 ID 变更：%s -> %s", s.id, id)}); err != nil {
+				return nil, err
+			}
 		}
 		s.id = id
 	}
@@ -400,8 +517,8 @@ func (a *ResponseDecoder) drain() error {
 		}
 	}
 	for pos, i := range indices {
-		if pos > 0 && i != indices[pos-1]+1 {
-			// A missing intermediate output_index could be an unannounced text slot;
+		if i != pos {
+			// A missing leading or intermediate output_index could be an unannounced text slot;
 			// pause public body emission until the gap fills or response.completed settles all items.
 			return nil
 		}
@@ -409,8 +526,20 @@ func (a *ResponseDecoder) drain() error {
 		if s == nil {
 			return nil
 		}
-		if s.kind == "reasoning" || s.kind == "function_call" || s.kind == "custom_tool_call" || s.kind == "tool_search_call" {
+		if s.kind == "function_call" || s.kind == "custom_tool_call" || s.kind == "tool_search_call" {
 			continue
+		}
+		if s.kind == "reasoning" {
+			hasPublic := false
+			for _, p := range s.parts {
+				if p != nil && p.kind != EventReasoning {
+					hasPublic = true
+					break
+				}
+			}
+			if !hasPublic {
+				continue
+			}
 		}
 		parts := make([]int, 0, len(s.parts))
 		for j := range s.parts {
@@ -490,7 +619,9 @@ func (s *responseSlot) textKind(kind EventKind) error {
 	if s.kind != "" && s.kind != want && !((s.kind == "message" || s.kind == "reasoning") && (want == "message" || want == "reasoning")) {
 		return fmt.Errorf("Responses 输出项内容类型不一致")
 	}
-	s.kind = want
+	if s.kind == "" || want == "message" {
+		s.kind = want
+	}
 	return nil
 }
 
@@ -546,7 +677,10 @@ func (a *ResponseDecoder) settleText(p *responseTextBuffer, full string) error {
 			return err
 		}
 	}
-	if p.sent > 0 && (len(full) < p.sent || full[:p.sent] != old[:p.sent]) {
+	if err := a.accountTextDelta(len(full) - p.text.Len()); err != nil {
+		return err
+	}
+	if p.sent > 0 && (p.correction || len(full) < p.sent || len(old) < p.sent || full[:p.sent] != old[:p.sent]) {
 		p.correction = true
 	}
 	p.text.Reset()
@@ -634,6 +768,9 @@ func (a *ResponseDecoder) Item(index int, raw json.RawMessage, done bool) error 
 				return err
 			}
 		} else if p.text.Len() == 0 {
+			if err := a.accountTextDelta(len(part.Text)); err != nil {
+				return err
+			}
 			p.text.WriteString(part.Text)
 		}
 		if kind == EventDelta {
@@ -662,8 +799,8 @@ func (a *ResponseDecoder) Item(index int, raw json.RawMessage, done bool) error 
 		}
 	}
 	if item.Type == "function_call" {
-		if s.callID != "" && item.CallID != s.callID || s.name != "" && item.Name != s.name {
-			return fmt.Errorf("工具调用身份发生变化")
+		if s.callID != "" && item.CallID != s.callID || s.name != "" && item.Name != s.name || len(item.Arguments) > 256<<10 {
+			return fmt.Errorf("工具调用身份或参数大小无效")
 		}
 		s.callID, s.name = item.CallID, item.Name
 		if done {
@@ -712,35 +849,51 @@ func (a *ResponseDecoder) Feed(payload, eventType string) (bool, error) {
 	if e.Sequence != nil {
 		seq := *e.Sequence
 		hash := sha256.Sum256([]byte(payload))
-		if seq == 0 {
+		isDelta := e.Type == "response.output_text.delta" ||
+			e.Type == "response.reasoning_text.delta" ||
+			e.Type == "response.reasoning_summary_text.delta" ||
+			e.Type == "response.function_call_arguments.delta" ||
+			e.Type == "response.custom_tool_call_input.delta"
+		if seq == 0 && a.dialect.AllowZeroOrRepeatedSeq {
 			// Many OpenAI-compatible Responses gateways (e.g. Qwen/vLLM/New-API) emit
-			// sequence_number=0 as a placeholder on every frame; deduplicate only exact
-			// duplicate payloads while still enforcing response/item/argument integrity.
-			if old, ok := a.seen[0]; ok && old == hash {
-				return false, nil
+			// sequence_number=0 as a placeholder on every frame, while standard Responses
+			// streams begin monotonically at sequence_number=0 (response.created) then 1, 2, ...
+			// Only enter placeholder-zero non-monotonic mode once seq=0 repeats or arrives
+			// after a prior sequence number.
+			_, seenZero := a.seen[0]
+			if seenZero || a.haveSeq {
+				a.nonMonotonicOK = true
 			}
-			a.seen[0] = hash
-			a.nonMonotonicOK = true
+			if !isDelta {
+				if old, ok := a.seen[0]; ok && old == hash {
+					return false, nil
+				}
+				a.seen[0] = hash
+			} else if !a.nonMonotonicOK {
+				a.seen[0] = hash
+			}
+			a.haveSeq = true
 		} else {
 			if old, ok := a.seen[seq]; ok {
 				if old == hash {
+					// A zero-valued first event does not make numbered replays new deltas.
 					return false, nil
-				}
-				// If a gateway repeats a positive sequence_number across distinct event types
-				// (e.g. delta vs done or non-monotonic proxy rewrites) after an already-active
-				// stream or zero-sequence header, allow distinct event types while still
-				// rejecting corrupted same-event conflicts on strict monotonic streams.
-				if !a.nonMonotonicOK && e.Type != "response.output_text.delta" && e.Type != "response.reasoning_text.delta" && e.Type != "response.function_call_arguments.delta" && e.Type != "response.output_item.done" && e.Type != "response.completed" {
+				} else if !a.dialect.AllowZeroOrRepeatedSeq || (!a.nonMonotonicOK && !isDelta && e.Type != "response.output_item.done" && e.Type != "response.completed") {
 					return false, fmt.Errorf("重复序号内容冲突")
 				}
 			}
-			if a.haveSeq && seq < a.lastSeq && !a.nonMonotonicOK {
+			if a.haveSeq && seq < a.lastSeq && !(a.nonMonotonicOK && a.dialect.AllowZeroOrRepeatedSeq) {
 				return false, fmt.Errorf("SSE 序号逆序")
 			}
 			if seq > a.lastSeq {
 				a.lastSeq = seq
 			}
 			a.haveSeq = true
+			if _, exists := a.seen[seq]; !exists {
+				if len(a.seen) >= maxResponseSeenSequences {
+					return false, fmt.Errorf("SSE 事件序号数量超出上限")
+				}
+			}
 			a.seen[seq] = hash
 		}
 	}
@@ -831,6 +984,9 @@ func (a *ResponseDecoder) Feed(payload, eventType string) (bool, error) {
 				// late function arguments remain a fatal validation error below.
 				return false, a.send(Event{Kind: EventWarn, Err: fmt.Errorf("Responses 完成后忽略文本增量：type=%s delta_bytes=%d", e.Type, len(e.Delta))})
 			}
+			if err := a.accountTextDelta(len(e.Delta)); err != nil {
+				return false, err
+			}
 			p.text.WriteString(e.Delta)
 		} else if strings.HasSuffix(e.Type, ".done") {
 			text := e.Text
@@ -841,6 +997,9 @@ func (a *ResponseDecoder) Feed(payload, eventType string) (bool, error) {
 				return false, err
 			}
 		} else if e.Part != nil && p.text.Len() == 0 {
+			if err := a.accountTextDelta(len(e.Part.Text)); err != nil {
+				return false, err
+			}
 			p.text.WriteString(e.Part.Text)
 		}
 		if kind == EventDelta {
@@ -893,6 +1052,9 @@ func (a *ResponseDecoder) Feed(payload, eventType string) (bool, error) {
 		} else {
 			// An empty done frame can end the deltas without repeating their
 			// payload. The final output item must still match the kept bytes.
+			if len(e.Arguments) > 256<<10 {
+				return false, fmt.Errorf("工具参数超过 256 KiB")
+			}
 			if e.Arguments != "" {
 				if !toolArgumentsAgree(s.argsString(), e.Arguments, s.argsDone) {
 					return false, fmt.Errorf("工具参数不一致，已停止执行工具")
@@ -991,25 +1153,29 @@ const maxSSELineBytes = maxSSEEventBytes + (64 << 10)
 // readBoundedLine reads one newline-terminated line without allowing an
 // unbounded single line to exhaust memory before per-event byte limits apply.
 func readBoundedLine(r *bufio.Reader, limit int) (line string, tooLong bool, err error) {
+	line, tooLong, _, err = readBoundedLineWithState(r, limit)
+	if tooLong {
+		return "", true, nil
+	}
+	return line, false, err
+}
+
+func readBoundedLineWithState(r *bufio.Reader, limit int) (line string, tooLong, endedLine bool, err error) {
 	var buf []byte
 	for {
 		frag, sliceErr := r.ReadSlice('\n')
 		if len(buf)+len(frag) > limit {
-			// Drain remaining bytes of the oversized line until '\n' or EOF/error.
-			for sliceErr == bufio.ErrBufferFull {
-				_, sliceErr = r.ReadSlice('\n')
-			}
-			if sliceErr != nil && sliceErr != io.EOF {
-				return "", true, sliceErr
-			}
-			return "", true, sliceErr
+			// Callers immediately abort and close the stream on tooLong; stop at once
+			// instead of draining an unbounded adversarial stream until HTTP timeout.
+			// endedLine tells skipping callers whether '\n' was already consumed.
+			return "", true, sliceErr != bufio.ErrBufferFull, sliceErr
 		}
 		if len(buf) == 0 && sliceErr != bufio.ErrBufferFull {
-			return string(frag), false, sliceErr
+			return string(frag), false, true, sliceErr
 		}
 		buf = append(buf, frag...)
 		if sliceErr != bufio.ErrBufferFull {
-			return string(buf), false, sliceErr
+			return string(buf), false, true, sliceErr
 		}
 	}
 }
@@ -1080,8 +1246,8 @@ func ReadResponseStreamWithFeatures(reader io.Reader, send func(Event) error, fe
 				return nil
 			}
 			if !sawData {
-				if summary, ok := transport.SummarizeHTMLError(rawNonSSE.String(), "", 502); ok {
-					return &transport.APIError{StatusCode: 502, Code: "gateway_html_error", Type: "gateway_html", Message: summary, Raw: summary}
+				if err := inspectNonSSEPayload(rawNonSSE.String()); err != nil {
+					return err
 				}
 				if strings.TrimSpace(rawNonSSE.String()) == "" {
 					return fmt.Errorf("Responses 返回了空事件流，未执行工具：%w", io.ErrUnexpectedEOF)

@@ -32,19 +32,32 @@ async function request(settings,body,timeoutMs){
  return new Promise((resolve,reject)=>{
   const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>!['NODE_OPTIONS','ELECTRON_RUN_AS_NODE','AIEYRA_WORKSPACE_BRIDGE'].includes(k)&&!k.startsWith('NODE_TEST_')&&!k.startsWith('AIEYRA_OS_OWNER_')));
   const child=spawn(executable(),['--model-diagnostic-worker'],{env,windowsHide:true,stdio:['pipe','pipe','ignore']});
-  let chunks=[],size=0,failure=null,killTimer,settled=false;
-  const stop=error=>{if(!failure)failure=error;child.stdin.end();killTimer??=setTimeout(()=>child.kill(),3000);};
+  let chunks=[],size=0,failure=null,killTimer,hardKillTimer,settled=false;
+  const stop=error=>{
+   if(!failure)failure=error;
+   try{child.stdin.end();}catch{}
+   if(!killTimer){
+    killTimer=setTimeout(()=>{
+     try{child.kill();}catch{}
+     hardKillTimer=setTimeout(()=>{try{child.kill('SIGKILL');}catch{}},1000);
+     hardKillTimer.unref?.();
+    },3000);
+    killTimer.unref?.();
+   }
+  };
   const abort=()=>stop(Error('诊断已取消'));
   const timer=setTimeout(()=>stop(Error(`诊断请求超时（${Math.round(limit/1000)} 秒）`)),limit+1000);
+  timer.unref?.();
   owner.signal?.addEventListener('abort',abort,{once:true});
-  const finish=(error,value)=>{if(settled)return;settled=true;clearTimeout(timer);clearTimeout(killTimer);owner.signal?.removeEventListener('abort',abort);error?reject(error):resolve(value);};
+  const finish=(error,value)=>{if(settled)return;settled=true;clearTimeout(timer);clearTimeout(killTimer);clearTimeout(hardKillTimer);owner.signal?.removeEventListener('abort',abort);try{child.stdin.end();}catch{}error?reject(error):resolve(value);};
   child.once('error',()=>finish(Error('共同Core诊断进程无法启动')));
   child.stdin.on('error',()=>stop(Error('共同Core诊断输入已关闭')));
-  child.stdout.on('data',data=>{size+=data.length;if(size>5*1024*1024){stop(Error('诊断响应过大'));return;}chunks.push(data);});
+  child.stdout.on('data',data=>{size+=data.length;if(size>5*1024*1024){child.stdout.destroy();stop(Error('诊断响应过大'));return;}chunks.push(data);});
   child.once('close',code=>{
    if(failure)return finish(failure);if(code!==0)return finish(Error('共同Core诊断未正常完成'));
    try{const result=JSON.parse(Buffer.concat(chunks).toString('utf8'));if(!result.ok){const error=Error(result.error||'诊断未完成');if(result.status)error.apiError={status:result.status,message:error.message,hint:result.hint||''};return finish(error);}finish(null,result.reply);}catch{return finish(Error('共同Core诊断响应无效'));}
   });
+  // Keep stdin open while the admitted diagnostic request runs; Core cancels on stdin EOF.
   child.stdin.write(input+'\n');
  });
 }

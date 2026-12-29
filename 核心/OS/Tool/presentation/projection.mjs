@@ -35,9 +35,10 @@ export function projectionKind(item){
  return 'receipt';
 }
 export function projectionIdentity(scope,item){return JSON.stringify([scope,item.member||item.agent||'',item.generation||0,item.call_id||item.id]);}
-export function projectionLabel(item){const kind=projectionKind(item);return kind==='toolbox'?'Toolbox':['browser','contacts','link'].includes(kind)?projectionTitles[kind]:toolNames[item.tool]||projectionTitles[kind];}
+const ownValue=(map,key)=>typeof key==='string'&&Object.hasOwn(map,key)?map[key]:'';
+export function projectionLabel(item){const kind=projectionKind(item);return kind==='toolbox'?'Toolbox':['browser','contacts','link'].includes(kind)?ownValue(projectionTitles,kind):ownValue(toolNames,item?.tool)||ownValue(projectionTitles,kind);}
 const stateLabels={queued:'排队中',starting:'准备中',running:'进行中',cancelling:'正在停止',waiting_user:'等待回答',waiting:'等待回执',pending:'尚未执行',in_progress:'进行中',in_flight:'进行中',completed:'完成',exited:'结束',ready:'就绪',paused:'暂停',cancelled:'已停止',failed:'未成功',timed_out:'超时',blocked:'受阻',unknown:'结果待确认',interrupted_unknown:'结果待确认',interrupted:'已中断',persistence_failed:'记录未保存',awaiting_review:'等待审阅'};
-export const projectionState=state=>stateLabels[state]||state||'状态待确认';
+export const projectionState=state=>ownValue(stateLabels,state)||state||'状态待确认';
 
 export function createToolProjection(doc,{kind,loadImage,loadArtifact,loadProgram,nativeProgram,onDecision=()=>{},facts=()=>[]}={}){
  const make=(tag,cls,text)=>{const n=doc.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=String(text);return n;};
@@ -65,17 +66,17 @@ export function createToolProjection(doc,{kind,loadImage,loadArtifact,loadProgra
   }
   else if(kind==='toolbox'){
    const action=['unload_tool','close'].includes(item.action||input.action)?'close':['load_tool','open'].includes(item.action||input.action)?'open':'list',name=data.name||input.name||item.tool;
-   const n=make('section','projection-capability');n.dataset.action=action;n.append(make('span','projection-symbol',action==='open'?'＋':action==='close'?'−':'◇'),make('strong','',toolNames[name]||name||'Toolbox'),make('span','',action==='open'?'开启能力':action==='close'?'关闭能力':'能力目录'));body.append(n);
-   const capabilities=data.tools||data.catalog||data.available;if(Array.isArray(capabilities))body.append(list(capabilities,(v,i)=>card(typeof v==='string'?toolNames[v]||v:v.title||v.name||v.id,v.state?projectionState(v.state):'',v.description,'cap'+i)));
+   const n=make('section','projection-capability');n.dataset.action=action;n.append(make('span','projection-symbol',action==='open'?'＋':action==='close'?'−':'◇'),make('strong','',ownValue(toolNames,name)||name||'Toolbox'),make('span','',action==='open'?'开启能力':action==='close'?'关闭能力':'能力目录'));body.append(n);
+   const capabilities=data.tools||data.catalog||data.available;if(Array.isArray(capabilities))body.append(list(capabilities,(v,i)=>{if(typeof v==='string')return card(ownValue(toolNames,v)||v,'','','cap'+i);const row=v&&typeof v==='object'?v:{};return card(row.title||row.name||row.id||'能力',row.state?projectionState(row.state):'',row.description,'cap'+i);}));
   }else if(kind==='decision'){
    const q=item.decision||data.request||data;
    body.append(make('h3','projection-question',q.question||input.question||item.title||'等待你的决定'));
    if(q.recommendation||q.assumption)note(q.recommendation||q.assumption);
-   if(Array.isArray(q.options))body.append(list(q.options,(o,i)=>card(o.label,'',o.detail||o.impact||o.description,'option'+i)));
+   if(Array.isArray(q.options))body.append(list(q.options,(o,i)=>{if(typeof o==='string')return card(o,'','','option'+i);const row=o&&typeof o==='object'?o:{};return card(row.label||String(o??''),'',row.detail||row.impact||row.description,'option'+i);}));
    if(item.decision){const b=make('button','projection-decision','在输入框回答');b.type='button';b.onclick=()=>onDecision(item.decision.key);body.append(b);}
   }else if(kind==='project'){
    const records=data.files||data.entries||data.matches||data.results||data.paths;
-   if(Array.isArray(records))body.append(list(records,(f,i)=>{if(typeof f==='string')return card(f,'','','file'+i);const n=card(f.path||f.name||f.file||f.title||'文件',f.line?':'+f.line:'',f.snippet||f.preview||f.text,'file'+i);n.classList.add('projection-file');return n;}));
+   if(Array.isArray(records))body.append(list(records,(f,i)=>{if(typeof f==='string')return card(f,'','','file'+i);const row=f&&typeof f==='object'?f:{};const n=card(row.path||row.name||row.file||row.title||'文件',row.line?':'+row.line:'',row.snippet||row.preview||row.text,'file'+i);n.classList.add('projection-file');return n;}));
    else if(data.path||input.path)body.append(card(data.path||input.path,data.language||'',data.content||data.text||data.snippet,'file'));
   }else if(kind==='report'){
    const report=data.report||data;
@@ -86,17 +87,17 @@ export function createToolProjection(doc,{kind,loadImage,loadArtifact,loadProgra
   }else if(kind==='workflow'){
    const plan=planData(item),steps=plan.steps?.length?plan.steps:data.steps||data.instance?.steps;
    if(plan.objective||data.title||data.summary)note(plan.objective||data.title||data.summary);
-   if(Array.isArray(steps)){const ol=make('ol','projection-flow');steps.slice(0,60).forEach((s,i)=>{const n=make('li');n.dataset.digestKey=s.id||'step'+i;n.dataset.state=s.state||s.status||'pending';n.append(make('i','projection-flow-dot'),make('strong','',s.title||s.step||s.text||s.description||s.id||String(i+1)),make('span','',projectionState(s.state||s.status||'pending')));if(s.error)n.append(make('p','',s.error));ol.append(n);});body.append(ol);}
+   if(Array.isArray(steps)){const ol=make('ol','projection-flow');steps.slice(0,60).forEach((s,i)=>{const row=s&&typeof s==='object'?s:{title:String(s??'')};const n=make('li');n.dataset.digestKey=row.id||'step'+i;n.dataset.state=row.state||row.status||'pending';n.append(make('i','projection-flow-dot'),make('strong','',row.title||row.step||row.text||row.description||row.id||String(i+1)),make('span','',projectionState(row.state||row.status||'pending')));if(row.error)n.append(make('p','',row.error));ol.append(n);});body.append(ol);}
    if(data.before_tokens!==undefined||data.after_tokens!==undefined)body.append(card('上下文',data.before_tokens!==undefined?String(data.before_tokens):'',data.after_tokens!==undefined?'整理后 '+data.after_tokens:''));
   }else if(kind==='agents'){
    const records=data.agents||data.tasks||data.members||data.records||(data.record?[data.record]:data.agent?[data.agent]:data.id?[data]:[]);
-   if(Array.isArray(records))body.append(list(records,(a,i)=>{const n=card(a.spec?.title||a.title||a.name||a.role||'专项任务',projectionState(a.state),a.result||a.error||a.spec?.task||a.task,'agent'+(a.id||i));n.dataset.state=a.state||'';return n;}));
+   if(Array.isArray(records))body.append(list(records,(a,i)=>{const row=a&&typeof a==='object'?a:{};const n=card(row.spec?.title||row.title||row.name||row.role||'专项任务',projectionState(row.state),row.result||row.error||row.spec?.task||row.task,'agent'+(row.id||i));n.dataset.state=row.state||'';return n;}));
   }else if(kind==='image'||kind==='video'){
    const ready=Number.isInteger(data.completed)&&Number.isInteger(data.requested);
    const state=data.unknown?'结果待确认':projectionState(data.state||item.state);
    body.append(card(kind==='video'?'视频创作':'影像处理',state,ready?data.completed+' / '+data.requested+' 张完成':data.model||'','phase'));
    if(ready&&data.requested>0){const progress=make('progress');progress.max=data.requested;progress.value=data.completed;progress.setAttribute('aria-label','已返回图片');body.append(progress);}
-   const paths=data.images||[];if(Array.isArray(paths)&&paths.length)body.append(list(paths,(f,i)=>card(f.name||f.path||f.id||'影像',f.width&&f.height?f.width+' × '+f.height:'','','image'+i)));
+   const paths=data.images||[];if(Array.isArray(paths)&&paths.length)body.append(list(paths,(f,i)=>{if(typeof f==='string')return card(f,'','','image'+i);const row=f&&typeof f==='object'?f:{};return card(row.name||row.path||row.id||'影像',row.width&&row.height?row.width+' × '+row.height:'','','image'+i);}));
    if(data.path)body.append(card('文件',data.path));if(data.recovery)note(data.recovery);
   }
   if(!body.childElementCount){const rows=facts(item);if(rows.length)body.append(list(rows,(f,i)=>card(f.label,f.value,'','fact'+i)));else if(live(item.state))note('等待工具回执…');}
@@ -122,7 +123,7 @@ export function createToolProjection(doc,{kind,loadImage,loadArtifact,loadProgra
   }
   if(kind!=='image')return;
   const raw=activityData(item),data=raw.result&&typeof raw.result==='object'?raw.result:raw,id=data.image_id;
-  const paths=(data.images||[]).map(f=>typeof f==='string'?f:f.path).filter(Boolean),sources=id&&loadImage?[{id}]:loadArtifact?paths.slice(0,8).map(path=>({path})):[];
+  const paths=(data.images||[]).map(f=>typeof f==='string'?f:f&&typeof f==='object'?f.path:'').filter(Boolean),sources=id&&loadImage?[{id}]:loadArtifact?paths.slice(0,8).map(path=>({path})):[];
   const keyMedia=JSON.stringify([source,sources]);if(!sources.length){media.remove();mediaKey='';revision++;return;}
   if(mediaKey===keyMedia)return;mediaKey=keyMedia;const own=++revision;media.replaceChildren();root.prepend(media);
   for(const source of sources){const tile=make('div','projection-image'),status=make('p','projection-note','正在读取影像…');tile.append(status);media.append(tile);
@@ -149,7 +150,7 @@ export function createToolProjection(doc,{kind,loadImage,loadArtifact,loadProgra
     const bar=make('div','projection-browser-bar');bar.append(make('span','',frame.profile==='default'?'默认身份':frame.profile||'浏览器'),make('span','',frame.control==='human'?'由你操作':(item.name||'Agent')+' 操作'));content.append(bar);
     if(typeof frame.url==='string'&&/^data:image\/(jpeg|png);base64,/.test(frame.url)){const image=make('img','projection-browser-image');image.alt='当前浏览器的真实页面';image.src=frame.url;image.draggable=false;content.append(image);content.dataset.identity=frame.identity||'';}
    }else if(kind==='contacts'&&frame.program==='contacts'){
-    const contacts=frame.contacts||[];content.append(list(contacts,(c,i)=>{const n=card(c.name,c.program?({browser:'浏览器',settings:'设置',contacts:'联系人'}[c.program]||c.program):'',c.description,'contact-'+c.id);n.classList.add('projection-contact');if(c.sessions?.length)n.append(make('small','',c.sessions.map(s=>projectionState(s.state)).join(' · ')));return n;}));
+    const contacts=Array.isArray(frame.contacts)?frame.contacts:[];content.append(list(contacts,(c,i)=>{const row=c&&typeof c==='object'?c:{};const n=card(row.name||'联系人',row.program?({browser:'浏览器',settings:'设置',contacts:'联系人'}[row.program]||row.program):'',row.description,'contact-'+(row.id??i));n.classList.add('projection-contact');if(Array.isArray(row.sessions)&&row.sessions.length)n.append(make('small','',row.sessions.map(s=>projectionState(s?.state)).join(' · ')));return n;}));
    }
    const old=programBody.firstElementChild;if(old?.className===content.className)reconcilePresentation(old,content);else programBody.replaceChildren(content);
    const note=root.querySelector('.projection-content');if(note)note.hidden=true;

@@ -392,7 +392,7 @@ export function renderTerminal(root,items,key,active,{loadDetail,readingItems=it
       const fingerprint=JSON.stringify([kind,item.patch,data,item.targets,item.state]);
       if(row.visualFingerprint!==fingerprint){const next=toolView(item);if(row.visual.firstElementChild)reconcileNode(row.visual.firstElementChild,next);else row.visual.append(next);row.visualFingerprint=fingerprint;}
     }
-    updateLiveText(row.summary,terminalSummary(item));const title=activityLabel(item)+' · 展开输入和输出';if(row.summary.title!==title)row.summary.title=title;
+    updateLiveText(row.summary,terminalSummary(item));const label=activityLabel(item)+' · 展开输入和输出';if(row.summary.getAttribute('aria-label')!==label)row.summary.setAttribute('aria-label',label);
     const command=item.input||(item.tool==='exec_command'?(item.command||data.cmd):'')||[item.tool,item.action,...item.targets||[]].filter(Boolean).join(' ');
     const output=terminalPreview(item,data);
     const target=cleanTerminal(typeof output==='string'?output:JSON.stringify(output,null,2));
@@ -400,7 +400,7 @@ export function renderTerminal(root,items,key,active,{loadDetail,readingItems=it
     if(changed){row.detailFingerprint=detailFingerprint;row.detailVersion++;row.fullLoaded=false;}
     if(row.target!==target){row.target=target;if(!row.manual||!view.loadDetail)updateLiveText(row.output,target);if(!row.manual&&!row.collapsed)row.until=performance.now()+900;}
     if(!row.fullLoaded&&(!row.manual||!view.loadDetail)){updateLiveText(row.command,command?'› '+cleanTerminal(command):'');row.command.hidden=!command;row.output.hidden=!target;}
-    const state=item.state&&item.state!=='completed'?(stateLabels[item.state]||item.state):item.exit_code!==undefined&&item.exit_code!==0?'退出码 '+item.exit_code:'';
+    const state=item.state&&item.state!=='completed'?(stateLabels[item.state]||item.state):item.exit_code!==undefined&&item.exit_code!==0?'未通过':'';
     row.stateText=state;
     if(!row.fetching&&!row.receiptError)updateLiveText(row.state,[state,data.truncated&&!row.fullLoaded?'当前为输出预览':''].filter(Boolean).join(' · '));
     row.node.dataset.state=item.state;row.node.dataset.streaming=String(['running','queued'].includes(item.state));

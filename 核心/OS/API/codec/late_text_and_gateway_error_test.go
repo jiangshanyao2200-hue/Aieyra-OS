@@ -182,3 +182,105 @@ func TestFourProtocolsDirtyHTMLAndEmptyPayloadSummaries(t *testing.T) {
 		t.Fatalf("Responses error event lost detail or transient 503 classification: %v", errResp)
 	}
 }
+
+func TestReadChatStreamErrorsAndNonSSEJSONAcrossAllProtocols(t *testing.T) {
+	// 1) ReadChat inline SSE error, HTML error page, and empty stream must NOT silently succeed.
+	inlineErr := "data: {\"error\":{\"code\":503,\"message\":\"Upstream overloaded\"}}\n\ndata: [DONE]\n\n"
+	if err := ReadChat(strings.NewReader(inlineErr), func(Event) bool { return true }); err == nil || transport.TransientRequestError(err) != "http_503" || !strings.Contains(err.Error(), "Upstream overloaded") {
+		t.Fatalf("ReadChat swallowed inline SSE error: %v", err)
+	}
+	html502 := "<html><head><title>502 Bad Gateway</title></head><body><center><h1>502 Bad Gateway</h1></center></body></html>"
+	var apiErr *transport.APIError
+	if err := ReadChat(strings.NewReader(html502), func(Event) bool { return true }); !errors.As(err, &apiErr) || apiErr.Code != "gateway_html_error" {
+		t.Fatalf("ReadChat swallowed HTML 502 page: %v", err)
+	}
+	if err := ReadChat(strings.NewReader(": keepalive\n\n"), func(Event) bool { return true }); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("ReadChat swallowed empty/heartbeat stream: %v", err)
+	}
+
+	// 2) HTTP 200 non-SSE JSON error bodies across ALL 5 streaming decoders preserve message and never misclassify quota as retryable EOF.
+	quotaJSON := `{"error":{"code":"insufficient_quota","message":"Quota exceeded on billing account"}}`
+	geminiArrayQuota := `[{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","message":"Quota exceeded for quota metric"}}]`
+	transientJSON := `{"error":{"code":503,"message":"Upstream overloaded"}}`
+
+	runners := map[string]func(string) error{
+		"ReadChat":  func(s string) error { return ReadChat(strings.NewReader(s), func(Event) bool { return true }) },
+		"ChatTools": func(s string) error { return ReadChatTools(strings.NewReader(s), func(Event) error { return nil }) },
+		"Responses": func(s string) error { return ReadResponseStream(strings.NewReader(s), func(Event) error { return nil }) },
+		"Anthropic": func(s string) error { _, _, e := ReadAnthropic(strings.NewReader(s), nil); return e },
+		"Google":    func(s string) error { _, _, e := ReadGoogle(strings.NewReader(s), nil); return e },
+	}
+	for name, run := range runners {
+		for kind, body := range map[string]string{"quota": quotaJSON, "gemini_array_quota": geminiArrayQuota} {
+			err := run(body)
+			if err == nil || !strings.Contains(err.Error(), "Quota exceeded") {
+				t.Fatalf("%s/%s lost upstream error detail: %v", name, kind, err)
+			}
+			if reason := transport.TransientRequestError(err); reason != "" {
+				t.Fatalf("%s/%s misclassified permanent quota error as retryable %q: %v", name, kind, reason, err)
+			}
+		}
+		// Counterexample: transient 503 non-SSE JSON remains retryable.
+		err503 := run(transientJSON)
+		if err503 == nil || transport.TransientRequestError(err503) != "http_503" {
+			t.Fatalf("%s transient non-SSE 503 must remain retryable http_503: %v", name, err503)
+		}
+	}
+}
+
+func TestResponsesEnvelopeNumericErrorCodePreservesUsage(t *testing.T) {
+	wire := `data: {"type":"response.failed","response":{"id":"resp_num_1","status":"failed","usage":{"input_tokens":100,"output_tokens":5,"total_tokens":105},"error":{"code":503,"type":"overloaded_error","message":"Upstream overloaded"}}}` + "\n\n"
+	var gotUsage *Usage
+	err := ReadResponseStream(strings.NewReader(wire), func(e Event) error {
+		if e.Kind == EventUsage {
+			gotUsage = e.Usage
+		}
+		return nil
+	})
+	var apiErr *transport.APIError
+	if !errors.As(err, &apiErr) || apiErr.Code != "503" || apiErr.Message != "Upstream overloaded" {
+		t.Fatalf("numeric response.failed error code failed: err=%v", err)
+	}
+	if gotUsage == nil || gotUsage.PromptTokens != 100 || gotUsage.CompletionTokens != 5 {
+		t.Fatalf("response.failed usage was lost on numeric error code: %+v", gotUsage)
+	}
+}
+
+func TestReadChatToolsTrailingStopNeverOverwritesRestrictiveFinish(t *testing.T) {
+	// 1) finish_reason="length" followed by empty trailing finish_reason="stop" must keep IncompleteTools and zero executable ToolCalls.
+	lengthStream := strings.Join([]string{
+		`data: {"id":"chat_len","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"write_file","arguments":""}}]},"finish_reason":"length"}]}`,
+		`data: {"id":"chat_len","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`,
+		`data: [DONE]`,
+	}, "\n\n") + "\n\n"
+	var lengthMsg *Message
+	if err := ReadChatTools(strings.NewReader(lengthStream), func(ev Event) error {
+		if ev.Kind == EventResponse {
+			lengthMsg = ev.Message
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("ReadChatTools length+stop failed: %v", err)
+	}
+	if lengthMsg == nil || lengthMsg.FinishReason != "length" || len(lengthMsg.ToolCalls) != 0 || len(lengthMsg.IncompleteTools) != 1 {
+		t.Fatalf("trailing stop overwrote length terminal: %+v", lengthMsg)
+	}
+
+	// 2) finish_reason="content_filter" followed by empty trailing finish_reason="stop" must reject tool execution.
+	filterStream := strings.Join([]string{
+		`data: {"id":"chat_cf","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_2","type":"function","function":{"name":"run","arguments":"{}"}}]},"finish_reason":"content_filter"}]}`,
+		`data: {"id":"chat_cf","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`,
+		`data: [DONE]`,
+	}, "\n\n") + "\n\n"
+	var filterErr error
+	var gotToolCalls int
+	filterErr = ReadChatTools(strings.NewReader(filterStream), func(ev Event) error {
+		if ev.Kind == EventResponse && ev.Message != nil {
+			gotToolCalls = len(ev.Message.ToolCalls)
+		}
+		return nil
+	})
+	if filterErr == nil || gotToolCalls != 0 {
+		t.Fatalf("trailing stop overwrote content_filter and admitted tools: err=%v toolCalls=%d", filterErr, gotToolCalls)
+	}
+}

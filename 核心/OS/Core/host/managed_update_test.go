@@ -12,9 +12,11 @@ package host
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func testUpdatePlan(t *testing.T) (updatePlan, string) {
@@ -249,5 +251,145 @@ func BenchmarkUpdatePath(b *testing.B) {
 		if _, err := updatePath(root, files[i%len(files)]); err != nil {
 			b.Fatal(err)
 		}
+	}
+}
+
+func TestManagedUpdateCleanEnvCaseInsensitive(t *testing.T) {
+	env := []string{
+		"PATH=C:\\Windows\\System32",
+		"electron_run_as_node=1",
+		"Aieyra_Update_Health=http://127.0.0.1:9999/tok",
+		"aieyra_root=C:\\OldRoot",
+		"Aieyra_Workspace_Bridge=1",
+		"USERPROFILE=C:\\Users\\demo",
+	}
+	got := filterUpdateEnv(env, `C:\NewRoot`)
+	joined := strings.Join(got, "\n")
+	for _, forbidden := range []string{"electron_run_as_node=", "Aieyra_Update_Health=", "aieyra_root=", "Aieyra_Workspace_Bridge="} {
+		if strings.Contains(joined, forbidden) {
+			t.Fatalf("leaked case-variant env %q in %v", forbidden, got)
+		}
+	}
+	if !strings.Contains(joined, "PATH=C:\\Windows\\System32") || !strings.Contains(joined, "USERPROFILE=C:\\Users\\demo") {
+		t.Fatalf("unrelated env vars were dropped: %v", got)
+	}
+	if got[len(got)-1] != `AIEYRA_ROOT=C:\NewRoot` {
+		t.Fatalf("expected fresh AIEYRA_ROOT at tail, got %v", got)
+	}
+}
+
+func TestManagedUpdateRejectsInvalidPendingMarkers(t *testing.T) {
+	p, planFile := testUpdatePlan(t)
+	marker := filepath.Join(p.Root, ".aieyra-updates", "pending.json")
+
+	// Empty plan must not fall back to cwd via filepath.Abs("").
+	if err := os.WriteFile(marker, []byte(`{"plan":""}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := recoverPendingUpdate(marker); err == nil {
+		t.Fatal("accepted empty plan in recovery marker")
+	}
+
+	// Non-apply.json target inside release directory must be rejected.
+	other := filepath.Join(filepath.Dir(planFile), "other.json")
+	if err := os.WriteFile(other, []byte(`{}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(map[string]string{"plan": other})
+	if err := os.WriteFile(marker, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := recoverPendingUpdate(marker); err == nil {
+		t.Fatal("accepted non-apply.json recovery marker")
+	}
+
+	// Oversized marker (>64 KiB) must be rejected before JSON decode.
+	if err := os.WriteFile(marker, []byte(`{"plan":"`+strings.Repeat("a", 70<<10)+`"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := recoverPendingUpdate(marker); err == nil || !strings.Contains(err.Error(), "too large") {
+		t.Fatalf("expected oversized marker error, got %v", err)
+	}
+
+	// Counterexample: valid pending marker pointing at apply.json succeeds.
+	raw, _ = json.Marshal(map[string]string{"plan": planFile})
+	if err := os.WriteFile(marker, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := recoverPendingUpdate(marker)
+	if err != nil || got != planFile {
+		t.Fatalf("expected valid plan %q, got %q err=%v", planFile, got, err)
+	}
+}
+
+func TestManagedUpdateWriteJSONRejectsHardlinksAndCleansStaleTemp(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "state.json")
+	// Stale regular .next file from an interrupted write is safely replaced via O_EXCL.
+	if err := os.WriteFile(target+".next", []byte("partial"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeUpdateJSON(target, map[string]string{"ok": "yes"}); err != nil {
+		t.Fatalf("writeUpdateJSON failed to replace stale regular .next: %v", err)
+	}
+	// Pre-existing hardlink at .next must be rejected rather than unlinked/overwritten.
+	victim := filepath.Join(dir, "victim.txt")
+	if err := os.WriteFile(victim, []byte("precious"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(victim, target+".next"); err != nil {
+		t.Skip(err)
+	}
+	if err := writeUpdateJSON(target, map[string]string{"ok": "no"}); err == nil {
+		t.Fatal("writeUpdateJSON accepted hardlinked .next staging file")
+	}
+	_ = os.Remove(target + ".next")
+	if got, _ := os.ReadFile(victim); string(got) != "precious" {
+		t.Fatalf("victim file altered: %q", got)
+	}
+	// Destination hardlink must be rejected rather than clobbered silently.
+	linked := filepath.Join(dir, "alias.json")
+	if err := os.Link(target, linked); err != nil {
+		t.Skip(err)
+	}
+	if err := writeUpdateJSON(target, map[string]string{"ok": "no"}); err == nil {
+		t.Fatal("writeUpdateJSON accepted hardlinked target")
+	}
+}
+
+func TestManagedUpdateRecoveryChildHelper(t *testing.T) {
+	mode := os.Getenv("AIEYRA_TEST_RECOVERY_MODE")
+	if mode == "" {
+		return
+	}
+	switch mode {
+	case "ack":
+		_, _ = os.Stdout.Write([]byte{1})
+		os.Exit(0)
+	case "hang":
+		time.Sleep(10 * time.Second)
+		os.Exit(0)
+	}
+}
+
+func TestStartUpdateRecoveryTimeoutDoesNotRaceOrLeak(t *testing.T) {
+	// 1) Valid 0x01 acknowledgement returns nil cleanly.
+	ackCmd := exec.Command(os.Args[0], "-test.run=^TestManagedUpdateRecoveryChildHelper$")
+	ackCmd.Env = append(os.Environ(), "AIEYRA_TEST_RECOVERY_MODE=ack")
+	if err := startUpdateRecovery(ackCmd, 5*time.Second); err != nil {
+		t.Fatalf("expected ack recovery child to succeed: %v", err)
+	}
+
+	// 2) Silent hanging child times out, kills child, unblocks reader, and waits without pipe/Wait race.
+	hangCmd := exec.Command(os.Args[0], "-test.run=^TestManagedUpdateRecoveryChildHelper$")
+	hangCmd.Env = append(os.Environ(), "AIEYRA_TEST_RECOVERY_MODE=hang")
+	started := time.Now()
+	err := startUpdateRecovery(hangCmd, 150*time.Millisecond)
+	elapsed := time.Since(started)
+	if err == nil || !strings.Contains(err.Error(), "timeout") {
+		t.Fatalf("expected recovery timeout error, got err=%v", err)
+	}
+	if elapsed > 4*time.Second {
+		t.Fatalf("startUpdateRecovery hung too long after timeout: %v", elapsed)
 	}
 }

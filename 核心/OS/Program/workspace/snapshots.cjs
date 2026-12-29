@@ -1,8 +1,10 @@
 // AI-CHAIN: workspace.canvas -> desktop.ipc | Keep one previous scene and the exact change to its committed successor.
 'use strict';
 const fs=require('node:fs/promises');
+const {constants:fsConstants}=require('node:fs');
 const path=require('node:path');
 const {createHash}=require('node:crypto');
+const {TextDecoder}=require('node:util');
 
 const hash=data=>createHash('sha256').update(data).digest('hex');
 const limit=32*1024*1024;
@@ -11,23 +13,46 @@ const digest=scene=>hash(JSON.stringify(scene));
 const seal=(scene,revision)=>({revision,scene,scene_sha256:digest(scene)});
 const damaged=()=>Error('画布快照校验失败，请重新打开项目恢复。原件已保留');
 async function bytes(file){
+  const maxBytes=limit+16384;
+  let fh=null;
   try{
-    const info=await fs.lstat(file);
-    if(!info.isFile()||info.isSymbolicLink()||info.size>limit+16384)
+    const lst=await fs.lstat(file,{bigint:true});
+    if(!lst.isFile()||lst.isSymbolicLink()||lst.nlink>1n||lst.size>BigInt(maxBytes))
       throw Error('画布快照位置或大小异常，原件已保留');
-    return await fs.readFile(file);
-  }catch(e){if(e.code==='ENOENT')return null;throw e;}
+    fh=await fs.open(file,fsConstants.O_RDONLY|(fsConstants.O_NOFOLLOW||0)|(fsConstants.O_NONBLOCK||0));
+    const st=await fh.stat({bigint:true});
+    if(!st.isFile()||st.nlink>1n||st.size>BigInt(maxBytes))
+      throw Error('画布快照位置或大小异常，原件已保留');
+    if((lst.ino!==0n||st.ino!==0n)&&(lst.ino!==st.ino||lst.dev!==st.dev))
+      throw Error('画布快照位置或大小异常，原件已保留');
+    const chunks=[];let total=0;const buf=Buffer.allocUnsafe(Math.min(65536,maxBytes+1));
+    for(;;){
+      const {bytesRead}=await fh.read(buf,0,Math.min(buf.length,maxBytes+1-total),null);
+      if(bytesRead<=0)break;
+      total+=bytesRead;
+      if(total>maxBytes)throw Error('画布快照位置或大小异常，原件已保留');
+      chunks.push(Buffer.from(buf.subarray(0,bytesRead)));
+    }
+    return Buffer.concat(chunks,total);
+  }catch(e){
+    if(e.code==='ENOENT')return null;
+    if(e.code==='ELOOP')throw Error('画布快照位置或大小异常，原件已保留');
+    throw e;
+  }finally{
+    if(fh)await fh.close().catch(()=>{});
+  }
 }
 function decode(raw,id,validate){
   if(!raw)return null;
   let doc;
-  try{doc=JSON.parse(raw.toString('utf8'));}catch{throw damaged();}
+  try{doc=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(raw));}catch{throw damaged();}
   // Never treat another project or a newer schema as a damaged old snapshot.
   if(doc?.scene?.projectId&&doc.scene.projectId!==id)
     throw Object.assign(Error('画布归属异常，已保留全部快照'),{foreign:true});
   if(doc?.scene?.canvasSchemaVersion>1)
     throw Object.assign(Error('需要新版程序来打开这份画布，原件已保留'),{foreign:true});
-  if(!doc||!Number.isSafeInteger(doc.revision)||doc.revision<0||
+  if(!doc||typeof doc!=='object'||Array.isArray(doc)||!doc.scene||typeof doc.scene!=='object'||Array.isArray(doc.scene)||
+     !Number.isSafeInteger(doc.revision)||doc.revision<0||
      doc.scene_sha256!==undefined&&doc.scene_sha256!==digest(doc.scene))throw damaged();
   validate(doc.scene,id);
   return doc;
@@ -68,9 +93,13 @@ module.exports=function snapshots(validate,atomic,asset){
   }
   async function present(dir,file){
     if(typeof file!=='string'||!asset.test(file))throw damaged();
-    const assets=path.join(dir,'assets'),st=await fs.lstat(assets);
+    const assets=path.join(dir,'assets'),st=await fs.lstat(assets,{bigint:true});
     if(!st.isDirectory()||st.isSymbolicLink())throw damaged();
-    try{await fs.lstat(path.join(assets,file));return true;}
+    try{
+      const fst=await fs.lstat(path.join(assets,file),{bigint:true});
+      if(!fst.isFile()||fst.isSymbolicLink()||fst.nlink>1n)throw damaged();
+      return true;
+    }
     catch(err){if(err.code==='ENOENT')return false;throw err;}
   }
   // Resolve a crash either side of the shell call from local evidence.

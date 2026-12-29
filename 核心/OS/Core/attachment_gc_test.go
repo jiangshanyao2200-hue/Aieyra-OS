@@ -294,3 +294,42 @@ func TestAttachmentGCNativeProcessLocks(t *testing.T) {
 		t.Fatalf("kernel release: %+v", got)
 	}
 }
+
+func TestAttachmentGCScansSQLite3AndCaseInsensitiveExtensions(t *testing.T) {
+	config, base := gcFixture(t)
+	hSQLite3 := gcAsset(t, base, "referenced in sqlite3 db")
+	hUpperJSON := gcAsset(t, base, "referenced in uppercase JSON")
+	hUnref := gcAsset(t, base, "unreferenced asset")
+
+	memDir := PrivatePaths(config).Memory
+	if err := os.MkdirAll(memDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(memDir, "notes.SQLITE3")
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE refs (body TEXT); INSERT INTO refs(body) VALUES (?);`, "sha:"+hSQLite3); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	progDir := PrivatePaths(config).Programs
+	if err := os.MkdirAll(progDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(progDir, "STATE.JSON"), []byte(`{"asset":"`+hUpperJSON+`"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	got := collectAttachments(config)
+	if got.Skipped != "" || got.Retained != 2 || got.Removed != 1 {
+		t.Fatalf("expected 2 retained (sqlite3+JSON) and 1 removed, got %+v", got)
+	}
+	if !gcExists(t, base, hSQLite3) || !gcExists(t, base, hUpperJSON) || gcExists(t, base, hUnref) {
+		t.Fatalf("wrong retention set: sqlite3=%v upperJSON=%v unref=%v", gcExists(t, base, hSQLite3), gcExists(t, base, hUpperJSON), gcExists(t, base, hUnref))
+	}
+}

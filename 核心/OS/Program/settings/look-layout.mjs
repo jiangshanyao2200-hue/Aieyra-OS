@@ -8,6 +8,8 @@ const layout={
   ['status_size','status_weight','status_letter_spacing','status_shadow_blur']),
   ['look-motions',['status_animation','thinking_animation','spread_animation','work_animation','name_animation','inner_animation']]],
  people:[['look-people',['eyraAvatar','userAvatar','eyraName','userName','eyraIdentityGap','userIdentityGap','eyraTextGap','userTextGap']]],
+ sidebar:[['look-people',['textSize','lineHeight','eyraAvatar','userAvatar','eyraName','userName',
+  'eyraIdentityGap','userIdentityGap','eyraTextGap','userTextGap','top','gap']]],
  layout:[['look-ranges',['maxWidth','position','top','gap']],['look-windows',['terminal_close']]],
 };
 

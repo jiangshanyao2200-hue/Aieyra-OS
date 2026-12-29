@@ -12,7 +12,7 @@ const test=require('node:test'),assert=require('node:assert/strict'),fs=require(
 function fixture(t,{mainAvailable=()=>true,deskPark=()=>null,nativeModal=null,presence=null,attachAgentShell=null}={}){
  const privateRoot=fs.mkdtempSync(require('node:path').join(require('node:os').tmpdir(),'browser-host-paths-'));t.after(()=>fs.rmSync(privateRoot,{recursive:true,force:true}));
  const groups=[];
- class Contents extends EventEmitter{loadFile(){return Promise.resolve();}isDestroyed(){return false;}close(){}send(){}getZoomFactor(){return 1;}}
+ class Contents extends EventEmitter{setWindowOpenHandler(fn){this.onOpen=fn;}loadFile(){return Promise.resolve();}isDestroyed(){return false;}close(){}send(){}getZoomFactor(){return 1;}}
  class View{constructor(){this.webContents=new Contents();}setBounds(r){this.bounds=r;}getBounds(){return this.bounds;}setVisible(v){this.visible=v;}setBackgroundColor(){}addChildView(){}removeChildView(){}}
  class Window extends EventEmitter{constructor(){super();this.webContents=new Contents();this.contentView=new View();}getContentSize(){return [640,500];}isVisible(){return true;}isDestroyed(){return false;}setMenu(){}loadFile(){return Promise.resolve();}showInactive(){}destroy(){this.emit('closed');}}
  const runtime={previewTarget:()=>null,status:()=>({groups:groups.map(g=>({id:g.id,owner:g.owner,profile:g.profile,count:1,active_tab_id:g.id+'-tab',detached:g.detached,visible:g.visible()})),count:groups.length}),closeGroup(id){const i=groups.findIndex(g=>g.id===id);if(i>=0){groups[i].dispose();groups.splice(i,1);}},close(){for(const g of [...groups])this.closeGroup(g.id);},async user(){return {};}};

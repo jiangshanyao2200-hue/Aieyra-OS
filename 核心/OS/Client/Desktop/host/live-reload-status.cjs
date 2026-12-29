@@ -14,10 +14,24 @@ async function officeRevision(base,product,changed){
   return rel&&!path.isAbsolute(rel)&&rel!=='..'&&!rel.startsWith('..'+path.sep);
  };
  async function bytes(file){
+  const maxBytes=64*1024*1024;
   if(!within(file)||path.relative(file,await fs.promises.realpath(file)))throw Error('office resource outside assembly');
-  const stat=await fs.promises.lstat(file);
-  if(!stat.isFile()||stat.nlink!==1||stat.size>64*1024*1024)throw Error('invalid office resource');
-  return fs.promises.readFile(file);
+  const stat=await fs.promises.lstat(file,{bigint:true});
+  if(stat.isSymbolicLink()||!stat.isFile()||stat.nlink!==1n||stat.size>BigInt(maxBytes))throw Error('invalid office resource');
+  const fh=await fs.promises.open(file,(fs.constants?.O_RDONLY??0)|(fs.constants?.O_NOFOLLOW||0)|(fs.constants?.O_NONBLOCK||0));
+  try{
+   const opened=await fh.stat({bigint:true});
+   if(!opened.isFile()||opened.nlink!==1n||opened.size>BigInt(maxBytes)||(stat.ino!==0n&&opened.ino!==0n&&(opened.dev!==stat.dev||opened.ino!==stat.ino)))throw Error('invalid office resource');
+   const chunks=[],buf=Buffer.allocUnsafe(Math.min(65536,maxBytes+1));let total=0;
+   for(;;){
+    const {bytesRead}=await fh.read(buf,0,Math.min(buf.length,maxBytes+1-total),null);
+    if(bytesRead<=0)break;
+    total+=bytesRead;
+    if(total>maxBytes)throw Error('invalid office resource');
+    chunks.push(Buffer.from(buf.subarray(0,bytesRead)));
+   }
+   return Buffer.concat(chunks,total);
+  }finally{await fh.close().catch(()=>{});}
  }
  const manifest=JSON.parse((await bytes(path.join(product,'os-assets.json'))).toString('utf8').replace(/^\uFEFF/,''));
  for(const [route,file] of Object.entries(manifest)){

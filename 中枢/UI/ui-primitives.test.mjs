@@ -59,7 +59,8 @@ test('paintRoleRing avoids redundant style/attribute writes, pauses halo-code wh
   createElement(t){return new HaloEl(t,doc);},
  };
 
- const id=roleIdentity({eyraName:'Eyra',eyraAvatar:'https://invalid.local/avatar.png',eyraRingColor:'#ffffff'},'matrix');
+ // A permitted local image reaches the decoder. Remote URLs are rejected before an img is created.
+ const id=roleIdentity({eyraName:'Eyra',eyraAvatar:'./fixtures/broken-avatar.png',eyraRingColor:'#ffffff'},'matrix');
  const ring=createRoleRing(id,{doc,state:'tool',toolEffect:'terminal'});
  const firstAttrWrites=attrWrites,firstStyleWrites=styleWrites;
 
@@ -78,6 +79,7 @@ test('paintRoleRing avoids redundant style/attribute writes, pauses halo-code wh
  // Broken avatar image gracefully falls back to initial glyph instead of leaving a blank circle.
  const imgFace=ring.querySelector(':scope > .role-face');
  assert.equal(imgFace.tagName,'IMG');
+ assert.equal(imgFace.src,'./fixtures/broken-avatar.png');
  imgFace.onerror();
  const fallbackFace=ring.querySelector(':scope > .role-face');
  assert.equal(fallbackFace.tagName,'SPAN');

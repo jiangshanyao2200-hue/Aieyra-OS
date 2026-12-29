@@ -11,6 +11,8 @@
 // 应用：模块和从中心安装的程序都走这里。负责顶栏显示哪些，并把“本机有什么”写给 Eyra。
 // 内置程序的页面和窗口归 module-catalog 和 extensions，这里不开窗口。
 const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
+const {replaceConfigFile,version:fileVersion}=require('../../../Core/platform/config-file.cjs');
+const {inspectJson}=require('./json-storage.cjs');
 const officialPrograms=require('../../../Program/official/catalog.cjs');
 const officialTools=require('../../../Tool/catalog.json');
 const {findEditionsDir,loadRegistry,readRuntimeEdition}=require('./edition.cjs');
@@ -39,17 +41,41 @@ const programUse={
  'aieyra.coding':'编码任务委派给 executor（Aria），Coding 群由 Cota 主持、Vaya 复核',
  'aieyra.workspace':'Coding 群内使用 group 的 canvas 操作当前项目，画布助手负责画布与素材'
 };
+const isUnsafePath=p=>typeof p!=='string'||!p||/[\x00-\x1f\x7f]/.test(p)||/^[\\/]{2}/.test(p);
+const assertOrdinaryAncestors=target=>{
+ if(isUnsafePath(target))throw Error('路径无效');
+ const parts=[];
+ for(let cur=path.resolve(target);;cur=path.dirname(cur)){
+  parts.push(cur);
+  if(path.dirname(cur)===cur)break;
+ }
+ for(let i=parts.length-1;i>=0;i--){
+  let st;
+  try{st=fs.lstatSync(parts[i]);}catch(e){if(e.code==='ENOENT')break;throw e;}
+  if(st.isSymbolicLink())throw Error('路径不能经过链接');
+ }
+};
+const normalizeIdList=list=>Array.isArray(list)?list.filter(x=>typeof x==='string'&&x.trim().length>0&&x.length<=200&&!/[\x00-\x1f\x7f]/.test(x)).slice(0,500):[];
 function createPlugins({dataDir,configFile,modules,resources,modPackages,summaries={}}){
  const summaryFor=id=>summaries[id]||MODULE_SUMMARY[id];
  const file=configFile||path.join(require('../../../Contracts/storage/paths.cjs').root(dataDir,'runtime'),'os-dock.json'),legacy=path.join(require('../../../Contracts/storage/paths.cjs').root(dataDir,'runtime'),'os-apps.json'),capabilities=path.join(require('../../../Contracts/storage/paths.cjs').root(dataDir,'runtime'),'capabilities.json');
- const load=f=>{try{const v=JSON.parse(fs.readFileSync(f,'utf8'));return v&&typeof v==='object'?v:null;}catch{return null;}};
+ const load=f=>{try{assertOrdinaryAncestors(f);const res=inspectJson(f);if(res.status!=='valid')return null;const v=res.value;return v&&typeof v==='object'&&!Array.isArray(v)?v:null;}catch{return null;}};
  // 0.2.84 的服务器和市场还不是模块，存的是不带前缀的编号。
- const moved=list=>Array.isArray(list)?list.map(id=>['servers','market'].includes(id)?'module:'+id:id):[];
- const read=()=>{const own=load(file);if(own?.pinned||own?.hidden)return own;const old=load(legacy);return {...own,...(old?{pinned:moved(old.pinned),hidden:moved(old.hidden)}:{})};};
- const atomic=(f,value)=>{fs.mkdirSync(path.dirname(f),{recursive:true});const tmp=f+'.'+crypto.randomUUID()+'.tmp';fs.writeFileSync(tmp,JSON.stringify(value,null,1));fs.renameSync(tmp,f);};
+ const moved=list=>normalizeIdList(list).map(id=>['servers','market'].includes(id)?'module:'+id:id);
+ const read=()=>{const own=load(file);if(own&&(Array.isArray(own.pinned)||Array.isArray(own.hidden)))return {...own,pinned:normalizeIdList(own.pinned),hidden:normalizeIdList(own.hidden)};const old=load(legacy);return {...own,...(old?{pinned:moved(old.pinned),hidden:moved(old.hidden)}:{pinned:[],hidden:[]})};};
+ const atomic=(f,value)=>{
+  assertOrdinaryAncestors(f);
+  fs.mkdirSync(path.dirname(f),{recursive:true});
+  const expected=fileVersion(f),tmp=f+'.'+crypto.randomUUID()+'.tmp';
+  try{
+   const fd=fs.openSync(tmp,'wx',0o600);
+   try{fs.writeFileSync(fd,JSON.stringify(value,null,1));fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
+   replaceConfigFile(tmp,f,expected);
+  }finally{try{fs.unlinkSync(tmp);}catch{}}
+ };
  let prefs=read();const listeners=new Set();
  async function installed(){try{return (await resources.call({action:'center_local'})).items||[];}catch{return [];}}
- const pinnedOf=(id,fallback)=>prefs.hidden?.includes(id)?false:prefs.pinned?.includes(id)?true:fallback;
+ const pinnedOf=(id,fallback)=>normalizeIdList(prefs.hidden).includes(id)?false:normalizeIdList(prefs.pinned).includes(id)?true:fallback;
  async function list(){
   const local=modPackages?((await modPackages.call({action:'mod_list'})).items||[]):null;
   const available=m=>!m.packageID||!local||local.some(r=>r.enabled&&r.manifest.id===m.packageID&&r.origin==='official');
@@ -71,14 +97,18 @@ function createPlugins({dataDir,configFile,modules,resources,modPackages,summari
  async function call(p={}){
   if(p.action==='list')return list();
   if(p.action==='pin'){
-   if(typeof p.id!=='string'||typeof p.pinned!=='boolean')throw Error('参数无效');
-   const pinned=new Set(prefs.pinned||[]),hidden=new Set(prefs.hidden||[]);
+   if(typeof p.id!=='string'||!p.id.trim()||p.id.length>200||/[\x00-\x1f\x7f]/.test(p.id)||typeof p.pinned!=='boolean')throw Error('参数无效');
+   const disk=load(file);
+   const base=disk&& (Array.isArray(disk.pinned)||Array.isArray(disk.hidden))?disk:prefs;
+   const pinned=new Set(normalizeIdList(base.pinned)),hidden=new Set(normalizeIdList(base.hidden));
    if(p.pinned){pinned.add(p.id);hidden.delete(p.id);}else{hidden.add(p.id);pinned.delete(p.id);}
-   prefs={...load(file),pinned:[...pinned],hidden:[...hidden]};atomic(file,prefs);broadcast();return list();
+   if(pinned.size>500||hidden.size>500)throw Error('顶栏应用配置项数量超限');
+   prefs={...disk,pinned:[...pinned],hidden:[...hidden]};atomic(file,prefs);broadcast();return list();
   }
   if(p.action==='open'){
-   if(String(p.id).startsWith('mod:')&&modPackages)return modPackages.call({action:'mod_open',id:String(p.id).slice(4)});
-   if(String(p.id).startsWith('center:'))return resources.call({action:'center_open',id:String(p.id).slice(7)});
+   if(typeof p.id!=='string'||/[\x00-\x1f\x7f]/.test(p.id))throw Error('未知的应用');
+   if(p.id.startsWith('mod:')&&p.id.slice(4).trim()&&modPackages)return modPackages.call({action:'mod_open',id:p.id.slice(4)});
+   if(p.id.startsWith('center:')&&p.id.slice(7).trim())return resources.call({action:'center_open',id:p.id.slice(7)});
    throw Error('未知的应用');
   }
   throw Error('未知的应用操作');

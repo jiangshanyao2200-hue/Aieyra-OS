@@ -1,8 +1,11 @@
 """Bounded factual observations for the current profile's situation report."""
 import json
+import os
 import re
+import stat
 import time
 
+import catalog
 from host_observations import read_agent_queue, seconds
 
 
@@ -30,10 +33,33 @@ def perception_fields(sample):
 
 def latest_check(center):
     try:
-        with (center / "investigation.json").open("rb") as stream:
-            data = stream.read(1048577)
-        if len(data) > 1048576:
+        inv_path = center / "investigation.json"
+        if not catalog.unlinked(center) or not catalog.unlinked_within(inv_path, center):
             return None
+        lst = os.lstat(inv_path)
+        if not stat.S_ISREG(lst.st_mode) or lst.st_size > 1048576:
+            return None
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+        fd = os.open(inv_path, flags)
+        try:
+            fst = os.fstat(fd)
+            if not stat.S_ISREG(fst.st_mode) or fst.st_size > 1048576:
+                return None
+            if lst.st_ino and fst.st_ino and (lst.st_ino != fst.st_ino or lst.st_dev != fst.st_dev):
+                return None
+            chunks = []
+            total = 0
+            while True:
+                chunk = os.read(fd, min(65536, 1048577 - total))
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > 1048576:
+                    return None
+                chunks.append(chunk)
+            data = b"".join(chunks)
+        finally:
+            os.close(fd)
         report = json.loads(data)
         if report.get("schema") != "aieyra.center-investigation/1":
             return None

@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -111,5 +112,48 @@ func TestCompanionContractUsesEditableResourceRoot(t *testing.T) {
 	baseToolMode = false
 	if got := companionContract(false); got != "人工修改的桌面说明" {
 		t.Fatalf("desktop reload: %q", got)
+	}
+}
+
+func TestLoadChildPromptConcurrentAtomicPublish(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("AIEYRA_RESOURCE_ROOT", root)
+	t.Setenv("AIEYRA_ROOT", root)
+	t.Setenv("AIEYRA_LOCAL_DATA_DIR", filepath.Join(root, "Data"))
+	t.Setenv("AIEYRA_CONFIG_DIR", filepath.Join(root, "Config"))
+	if err := os.MkdirAll(filepath.Join(root, "Prompt", "子代", "模板"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "Prompt", "子代", "模板", "提示词.txt"), []byte("shared-template"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(root, "Config", "config.json")
+	id := strings.Repeat("c", 32)
+	const workers = 16
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+	results := make(chan string, workers)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			got, err := loadChildPrompt(config, id, "atomic-body")
+			if err != nil {
+				errs <- err
+				return
+			}
+			results <- got
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	close(results)
+	for err := range errs {
+		t.Fatalf("concurrent loadChildPrompt failed: %v", err)
+	}
+	for got := range results {
+		if !strings.Contains(got, "shared-template\n\natomic-body") {
+			t.Fatalf("concurrent reader saw empty/partial child prompt: %q", got)
+		}
 	}
 }

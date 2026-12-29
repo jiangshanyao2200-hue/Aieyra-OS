@@ -18,15 +18,38 @@ import (
 
 var parameterIdentifier = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{0,63}$`)
 
-func ValidPath(f Spec) bool {
-	if len(f.WirePath) < 1 || len(f.WirePath) > 3 || utf8.RuneCountInString(f.Source) < 3 || utf8.RuneCountInString(f.Source) > 500 {
+const reservedWireSegments = "|system|contents|systeminstruction|include|provider|metadata|model|messages|input|instructions|tools|tool_choice|tool_config|toolconfig|functions|function_call|parallel_tool_calls|stream|stream_options|store|previous_response_id|api_key|authorization|headers|url|base_url|__proto__|prototype|constructor|n|user|user_id|prompt_cache_key|prompt_cache_retention|extra_body|modalities|audio|prediction|web_search_options|max_tokens|max_completion_tokens|max_output_tokens|temperature|top_p|top_k|min_p|frequency_penalty|presence_penalty|repetition_penalty|seed|stop|stop_sequences|logprobs|top_logprobs|response_format|safetysettings|cachedcontent|"
+
+func isReservedWireSegment(segment string) bool {
+	return strings.Contains(reservedWireSegments, "|"+strings.ToLower(segment)+"|")
+}
+
+func safeWirePath(wirePath []string) bool {
+	if len(wirePath) < 1 || len(wirePath) > 3 {
 		return false
 	}
-	reserved := "|system|contents|systemInstruction|include|provider|metadata|model|messages|input|instructions|tools|tool_choice|stream|stream_options|store|previous_response_id|api_key|authorization|headers|url|base_url|__proto__|prototype|constructor|max_tokens|max_output_tokens|temperature|top_p|response_format|"
-	for _, k := range append([]string{f.Key}, f.WirePath...) {
-		if !parameterIdentifier.MatchString(k) || strings.Contains(reserved, "|"+k+"|") {
+	for _, k := range wirePath {
+		if !parameterIdentifier.MatchString(k) || isReservedWireSegment(k) {
 			return false
 		}
+	}
+	path := strings.ToLower(strings.Join(wirePath, "."))
+	for _, k := range strings.Split("reasoning.effort|reasoning.enabled|reasoning.max_tokens|reasoning.summary|thinking.type|thinking.reasoning_effort|thinking.budget_tokens|generationconfig.maxoutputtokens|generationconfig.candidatecount|generationconfig.responseschema|generationconfig.responsejsonschema|generationconfig.temperature|generationconfig.topp|generationconfig.topk|generationconfig.seed|generationconfig.stopsequences|generationconfig.responsemimetype|generationconfig.thinkingconfig|output_config.effort", "|") {
+		if path == k || strings.HasPrefix(path, k+".") {
+			return false
+		}
+	}
+	root := strings.ToLower(wirePath[0])
+	nested := strings.Contains("|reasoning|thinking|generationconfig|output_config|text|", "|"+root+"|")
+	return !(len(wirePath) == 1 && nested || len(wirePath) > 1 && !nested || root == "text" && len(wirePath) > 1 && strings.ToLower(wirePath[1]) == "format")
+}
+
+func ValidPath(f Spec) bool {
+	if utf8.RuneCountInString(f.Source) < 3 || utf8.RuneCountInString(f.Source) > 500 {
+		return false
+	}
+	if !parameterIdentifier.MatchString(f.Key) || isReservedWireSegment(f.Key) || !safeWirePath(f.WirePath) {
+		return false
 	}
 	if f.Type != "boolean" && f.Type != "enum" && f.Type != "strings" && f.Type != "number" && f.Type != "integer" {
 		return false
@@ -46,12 +69,5 @@ func ValidPath(f Spec) bool {
 			}
 		}
 	}
-	path := strings.Join(f.WirePath, ".")
-	for _, k := range strings.Split("reasoning.effort|reasoning.enabled|reasoning.max_tokens|reasoning.summary|thinking.type|thinking.reasoning_effort|thinking.budget_tokens|generationConfig.maxOutputTokens|generationConfig.temperature|generationConfig.topP|generationConfig.topK|generationConfig.seed|generationConfig.stopSequences|generationConfig.responseMimeType|generationConfig.thinkingConfig|output_config.effort", "|") {
-		if path == k || strings.HasPrefix(path, k+".") {
-			return false
-		}
-	}
-	nested := strings.Contains("|reasoning|thinking|generationConfig|output_config|text|", "|"+f.WirePath[0]+"|")
-	return !(len(f.WirePath) == 1 && nested || len(f.WirePath) > 1 && !nested || f.WirePath[0] == "text" && len(f.WirePath) > 1 && f.WirePath[1] == "format")
+	return true
 }

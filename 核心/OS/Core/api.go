@@ -296,19 +296,29 @@ func isContextErr(err error) bool {
 type streamChunk = codec.ChatChunk
 
 func (c *Client) doStream(ctx context.Context, req *ChatRequest, out chan<- Event) error {
+	idle := c.http.Timeout
+	if idle <= 0 {
+		idle = 300 * time.Second
+	}
+	attemptCtx, responseStarted, cancelAttempt := streamAttempt(ctx, idle, idle)
+	defer cancelAttempt()
+
 	send := func(ev Event) bool {
+		if modelResponseEvent(ev) {
+			responseStarted()
+		}
 		if req.TextOnly() && ev.Kind == EventUsage {
 			ev.Usage = nil
 		}
 		select {
 		case out <- ev:
 			return true
-		case <-ctx.Done():
+		case <-attemptCtx.Done():
 			return false
 		}
 	}
 
-	httpReq, err := c.newRequest(ctx, req)
+	httpReq, err := c.newRequest(attemptCtx, req)
 	if err != nil {
 		return err
 	}
@@ -316,11 +326,14 @@ func (c *Client) doStream(ctx context.Context, req *ChatRequest, out chan<- Even
 
 	// 流式不能用 http.Client.Timeout 掐整流：它覆盖整个 body，
 	// 深度思考 + 慢网超过 300s 会被误杀。用无超时的 clone，
-	// 超时只靠调用方的 ctx（Complete/RunOnce 侧已包 WithTimeout）。
+	// 并通过 streamAttempt 强制首响与流空闲超时，避免半开连接永久挂死。
 	streamHTTP := *c.http
 	streamHTTP.Timeout = 0
 	resp, err := streamHTTP.Do(httpReq)
 	if err != nil {
+		if cause := context.Cause(attemptCtx); cause != nil && ctx.Err() == nil {
+			return cause
+		}
 		if isContextErr(err) {
 			return err
 		}
@@ -333,6 +346,9 @@ func (c *Client) doStream(ctx context.Context, req *ChatRequest, out chan<- Even
 	}
 
 	if err := codec.ReadChat(resp.Body, send); err != nil {
+		if cause := context.Cause(attemptCtx); cause != nil && ctx.Err() == nil {
+			return cause
+		}
 		return err
 	}
 	transport.FinishEventStream(resp)

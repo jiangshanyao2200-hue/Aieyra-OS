@@ -58,7 +58,10 @@ func (m *AgentManager) ensurePackageAgentHost(required bool) (*AgentManager, err
 	service.taskProjection = m.workspace
 	if m.workspace.Mode() == HostOS && !m.workspace.isTerminal() {
 		service.packageProgram = func(ctx context.Context, raw json.RawMessage) (json.RawMessage, error) {
-			return m.service.CallTool(ctx, "desktop", m.workspace.state.ID, raw)
+			m.workspace.mu.Lock()
+			sessionID := m.workspace.state.ID
+			m.workspace.mu.Unlock()
+			return m.service.CallTool(ctx, "desktop", sessionID, raw)
 		}
 	}
 	service.taskWindow = func(string, string) error { return nil }

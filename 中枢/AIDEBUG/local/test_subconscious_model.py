@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 import atlas
-from cli import curate_replay_examples, ingest_replays
+from cli import curate_replay_examples, distill_growth_memories, growth_pulse, ingest_replays
 import subconscious
 
 
@@ -106,6 +106,7 @@ class SubconsciousModelTests(unittest.TestCase):
                         "replays": [{
                             "scene": "center",
                             "fault": fault,
+                            "firstBreak": None if passed else "center.wheel",
                             "checks": [{
                                 "id": "center.wheel",
                                 "status": "pass" if passed else "fail",
@@ -115,7 +116,14 @@ class SubconsciousModelTests(unittest.TestCase):
                         }],
                     },
                 }
-                (d / "observation.json").write_text(json.dumps(obs), encoding="utf-8")
+                raw = json.dumps(obs).encode("utf-8")
+                (d / "observation.json").write_bytes(raw)
+                (d / "identity.json").write_text(json.dumps({
+                    "schema": "aieyra.hub.evidence/1", "frozen": True, "fault": fault,
+                    "binarySHA": obs["binarySHA256"], "receiptSHA": hashlib.sha256(raw).hexdigest(),
+                    "probeExit": 0 if passed else 1, "build": {"build_id": "d" * 32},
+                    "scene": "center", "finished": "2026-12-24T08:00:00Z" if passed else "2026-12-24T08:01:00Z",
+                }), encoding="utf-8")
 
             make_run("run-pass", True)
             make_run("run-fail", False)
@@ -176,6 +184,170 @@ class SubconsciousModelTests(unittest.TestCase):
             risk_tail = subconscious.context_tail(db, query="回放 风险 优先级", max_items=4)
             self.assertIn("riskSummary", risk_tail)
 
+            pulse = growth_pulse(db)
+            self.assertEqual(pulse["schema"], "aieyra.central.growth-pulse/1")
+            self.assertEqual(pulse["activeModel"]["version"], tr["version"])
+            self.assertGreaterEqual(pulse["riskSummary"]["sceneCount"], 1)
+            self.assertNotIn("checkpoints", json.dumps(pulse))
+
+            # Explicit growth memory distillation: idempotent, factual, zero examples created, recallable via context_tail
+            distilled = distill_growth_memories(db)
+            self.assertEqual(distilled["schema"], "aieyra.central.growth-memories/1")
+            self.assertEqual(distilled["examplesCreated"], 0)
+            self.assertGreaterEqual(distilled["created"], 2)
+            self.assertIn("growth.model.active", distilled["keys"])
+            self.assertIn("growth.risk.top-scenes", distilled["keys"])
+
+            # Second run with unchanged state is strictly idempotent (0 created, 0 updated)
+            again = distill_growth_memories(db)
+            self.assertEqual((again["created"], again["updated"]), (0, 0))
+            self.assertEqual(again["unchanged"], distilled["created"])
+
+            recalled = subconscious.context_tail(db, query="潜意识 模型 校准 风险", max_items=6)
+            recalled_keys = {m["memory_key"] for m in recalled["memories"]}
+            self.assertIn("growth.model.active", recalled_keys)
+            self.assertIn("growth.risk.top-scenes", recalled_keys)
+            self.assertEqual(growth_pulse(db)["memories"], distilled["totalActive"])
+
+    def test_atlas_scan_populates_source_index_for_context_tail_and_growth_pulse(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state = root / "state"
+            (root / "a.mjs").write_text("import './b.mjs';\nexport function alphaEntry() {}\n", encoding="utf-8")
+            (root / "b.mjs").write_text("export function betaHelper() {}\n", encoding="utf-8")
+            (root / "数据").mkdir()
+            (root / "数据" / "private.json").write_text('{"secret":"nope"}', encoding="utf-8")
+            (root / "核心" / "OS" / "Client" / "Desktop" / "assets" / "monaco").mkdir(parents=True)
+            (root / "核心" / "OS" / "Client" / "Desktop" / "assets" / "monaco" / "skip.js").write_text("x", encoding="utf-8")
+
+            scan_res = atlas.scan(root, state)
+            self.assertEqual(scan_res["files"], 2)
+            with closing(atlas.connect(state, root)) as db:
+                pulse = growth_pulse(db)
+                self.assertEqual(pulse["sourceIndex"]["state"], "indexed")
+                self.assertEqual(pulse["sourceIndex"]["files"], 2)
+                self.assertGreaterEqual(pulse["sourceIndex"]["edges"], 1)
+                tail = subconscious.context_tail(db, query="alphaEntry b.mjs", max_items=4)
+                self.assertEqual(tail["sourceContext"]["state"], "indexed")
+                paths = {f["path"] for f in tail["sourceContext"]["files"]}
+                self.assertIn("a.mjs", paths)
+                self.assertIn("b.mjs", paths)
+                self.assertNotIn("数据/private.json", paths)
+
+    def test_rss_mib_returns_positive_value_without_psutil_and_supports_max_rss_budget(self):
+        import sys
+        saved_psutil = sys.modules.get("psutil", ...)
+        sys.modules["psutil"] = None
+        try:
+            rss = subconscious._rss_mib()
+            self.assertIsNotNone(rss)
+            self.assertGreater(rss, 0.0)
+        finally:
+            if saved_psutil is ...:
+                sys.modules.pop("psutil", None)
+            else:
+                sys.modules["psutil"] = saved_psutil
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            db = atlas.connect(root / "state", root)
+            try:
+                subconscious.setup(db)
+                for i in range(16):
+                    degraded = (i % 2 == 1)
+                    subconscious.add_example(
+                        db,
+                        {"_build": "a" * 32, "err_count": 10 if degraded else 0, "latency": 500 if degraded else 20},
+                        {"state": "degraded" if degraded else "nominal", "tone": "alert" if degraded else "calm", "program": "investigate" if degraded else "continue"},
+                        source="test",
+                        at=1700000000.0 + i * 10,
+                    )
+                res = subconscious.train(db, max_rss_mib=4096.0)
+                self.assertTrue(res["accepted"], res)
+                self.assertIsNotNone(res["resources"]["rssMiB"])
+                self.assertGreater(res["resources"]["rssMiB"], 0.0)
+                rejected = subconscious.train(db, max_rss_mib=0.001)
+                self.assertFalse(rejected["accepted"])
+                self.assertIn("rss-budget", rejected["metrics"]["reasons"])
+            finally:
+                db.close()
+
+    def test_domain_heads_isolate_replay_and_os_runtime_and_resume_rejects_corrupt_or_oversized_checkpoints(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            db = atlas.connect(root / "state", root)
+            try:
+                subconscious.setup(db)
+                build_id = "b" * 32
+                # Train heavily degraded replay examples (including a shared `status` key) plus os-runtime examples.
+                for i in range(18):
+                    replay_fail = (i % 3 != 0)
+                    subconscious.add_example(
+                        db,
+                        {"_build": build_id, "replay_scene": "models" if replay_fail else "home", "status": "fail" if replay_fail else "pass", "failed_checks": 3 if replay_fail else 0},
+                        {"state": "degraded" if replay_fail else "nominal", "tone": "alert" if replay_fail else "calm", "program": "investigate" if replay_fail else "continue"},
+                        source="aidebug:replay",
+                        at=1700001000.0 + i * 10,
+                    )
+                # Fit with replay-only first: os-runtime query sharing `status` must abstain with domain-training-unavailable!
+                replay_only_rows = db.execute("select * from sc_examples order by at, id").fetchall()
+                replay_doc = subconscious._fit(replay_only_rows)
+                self.assertIn("aidebug-replay", replay_doc["byDomain"])
+                self.assertNotIn("os-runtime", replay_doc["byDomain"])
+                os_probe = subconscious._predict(replay_doc, {"kind": "os-runtime", "status": "fail", "diskUsedPercent": 35, "longTaskMs": 12})
+                self.assertEqual(os_probe.get("abstained"), "domain-training-unavailable")
+
+                # Now add os-runtime examples with distinct calibration (mostly nominal unless disk/longTask spikes).
+                for i in range(18):
+                    os_bad = (i % 4 == 0)
+                    subconscious.add_example(
+                        db,
+                        {"kind": "os-runtime", "diskUsedPercent": 96 if os_bad else 40, "longTaskMs": 450 if os_bad else 12},
+                        {"state": "degraded" if os_bad else "nominal", "tone": "alert" if os_bad else "calm", "program": "investigate" if os_bad else "continue"},
+                        source="eyra.os.bridge:health-rule",
+                        at=1700002000.0 + i * 10,
+                    )
+                both_rows = db.execute("select * from sc_examples order by at, id").fetchall()
+                both_doc = subconscious._fit(both_rows)
+                self.assertIn("os-runtime", both_doc["byDomain"])
+                self.assertIn("aidebug-replay", both_doc["byDomain"])
+                os_healthy = subconscious._predict(both_doc, {"kind": "os-runtime", "diskUsedPercent": 40, "longTaskMs": 12})
+                self.assertTrue(os_healthy.get("source", "").startswith("domain:os-runtime:"))
+                self.assertEqual(os_healthy["label"]["state"], "nominal")
+                os_degraded = subconscious._predict(both_doc, {"kind": "os-runtime", "diskUsedPercent": 96, "longTaskMs": 450})
+                self.assertEqual(os_degraded["label"]["state"], "degraded")
+
+                # Resume hardening: reject NaN JSON constants, malformed tables, and >8MiB files.
+                nan_file = root / "nan.json"
+                nan_file.write_text('{"schema":"aieyra.central.checkpoint/1","version":"x","document":{"algorithm":"structured-hierarchical-eb/4","shrinkageTau":NaN},"metrics":{}}', encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    subconscious.resume(db, nan_file)
+
+                huge_file = root / "huge.json"
+                with huge_file.open("wb") as fh:
+                    fh.seek(subconscious.MAX_CHECKPOINT_BYTES + 16)
+                    fh.write(b" ")
+                with self.assertRaises(ValueError):
+                    subconscious.resume(db, huge_file)
+
+                bad_temp = {
+                    "algorithm": "structured-hierarchical-eb/4",
+                    "shrinkageTau": 8.0,
+                    "global": {"labels": {"a": 1}, "labelCounts": {"a": 1}, "temperature": -1.0, "featureWeights": {}},
+                    "byBuild": {},
+                }
+                bad_file = root / "bad-temp.json"
+                ver = subconscious._model_version(bad_temp, {})
+                bad_file.write_text(subconscious._json({
+                    "schema": "aieyra.central.checkpoint/1",
+                    "version": ver,
+                    "document": bad_temp,
+                    "metrics": {},
+                }), encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    subconscious.resume(db, bad_file)
+            finally:
+                db.close()
 
 
 if __name__ == "__main__":

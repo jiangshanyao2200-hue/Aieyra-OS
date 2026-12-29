@@ -14,6 +14,7 @@ const TEXT_COLORS={'#ffffff':'白色','#e8edf5':'柔白','#a9c0ec':'浅蓝','#9f
 const hsl=hex=>{const n=parseInt(hex.slice(1),16),r=(n>>16&255)/255,g=(n>>8&255)/255,b=(n&255)/255,max=Math.max(r,g,b),min=Math.min(r,g,b),d=max-min,l=(max+min)/2;let h=0;if(d){h=max===r?((g-b)/d+6)%6:max===g?(b-r)/d+2:(r-g)/d+4;}return {h:Math.round(h*60),s:d?d/(1-Math.abs(2*l-1)):0,l};};
 const toHex=(h,s,l)=>{const f=n=>{const k=(n+h/30)%12,a=s*Math.min(l,1-l);return Math.round((l-a*Math.max(-1,Math.min(k-3,9-k,1)))*255).toString(16).padStart(2,'0');};return '#'+f(0)+f(8)+f(4);};
 export const validHex=value=>typeof value==='string'&&/^#[0-9a-f]{6}$/i.test(value);
+// AI-NODE: lib.color | 玻璃取色器 | export function colorField | foundation.color
 export function colorField(doc,{value,label,onChange,dropdown=false,disabled=false}){
  let current=validHex(value)?value.toLowerCase():'#000000',panel=null,sync=null,release=null;
  const button=doc.createElement('button');button.type='button';button.disabled=!!disabled;button.className=dropdown?'glass-color glass-color-dropdown glass-select':'glass-color';button.setAttribute('aria-label',label);button.setAttribute('aria-haspopup','dialog');button.setAttribute('aria-expanded','false');button.style.setProperty('--swatch',current);

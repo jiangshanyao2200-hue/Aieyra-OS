@@ -23,6 +23,7 @@ type mapStep struct {
 	Path      string `json:"path,omitempty"`
 	At        int64  `json:"at"`
 	Line      int    `json:"line,omitempty"`
+	EndLine   int    `json:"end_line,omitempty"`
 	Added     int    `json:"added,omitempty"`
 	Removed   int    `json:"removed,omitempty"`
 	Before    string `json:"before,omitempty"`
@@ -36,6 +37,7 @@ type mapStep struct {
 type mapLog struct {
 	Owner string
 	Steps []mapStep
+	Edits *codingEditLog `json:"edits,omitempty"`
 }
 type mapCard struct {
 	Key       string `json:"key"`
@@ -348,7 +350,7 @@ func mapPath(root, workdir, name string) string {
 		}
 		name = filepath.Join(workdir, name)
 	}
-	rel, e := filepath.Rel(root, name)
+	rel, e := relCaseAware(root, name)
 	rel = filepath.ToSlash(rel)
 	if e != nil || !surveyAllowed(rel) || !surveySource(rel) {
 		return ""
@@ -441,6 +443,8 @@ func mapReceipt(g navigationGrant, role string, call ToolCall, r ToolReceipt) []
 			Added   int `json:"added_lines"`
 			Removed int `json:"removed_lines"`
 			Start   int `json:"start_line"`
+			End     int `json:"end_line"`
+			Total   int `json:"total_lines"`
 		}
 		if json.Unmarshal([]byte(r.Output), &out) != nil || !out.OK {
 			return nil
@@ -453,13 +457,61 @@ func mapReceipt(g navigationGrant, role string, call ToolCall, r ToolReceipt) []
 		step.Added = out.Added
 		step.Removed = out.Removed
 		step.Line = out.Start
+		// The tool can truncate a requested range at its byte or line budget.
+		if step.Action == "read_file" && out.Start > 0 && out.End > out.Start && (out.Total == 0 || out.End <= out.Total) {
+			step.EndLine = out.End
+		}
+	case "exec_command", "terminal":
+		// Observe only the verified working directory inside the granted root,
+		// never the command line, arguments, environment, or stdout/stderr.
+		var out struct {
+			OK        bool   `json:"ok"`
+			CommandOK *bool  `json:"command_ok"`
+			Workdir   string `json:"workdir"`
+			ExitCode  *int   `json:"exit_code"`
+		}
+		if json.Unmarshal([]byte(r.Output), &out) != nil || !out.OK || !filepath.IsAbs(out.Workdir) {
+			return nil
+		}
+		if out.CommandOK != nil && !*out.CommandOK {
+			return nil
+		}
+		if out.ExitCode != nil && *out.ExitCode != 0 {
+			return nil
+		}
+		real, err := filepath.EvalSymlinks(out.Workdir)
+		if err != nil || !sameCodingProjectRoot(real, out.Workdir) {
+			return nil
+		}
+		rel, err := filepath.Rel(g.Root, real)
+		name := filepath.ToSlash(rel)
+		if err != nil || (name != "." && !surveyAllowed(name)) {
+			return nil
+		}
+		file, err := os.Stat(real)
+		if err != nil || !file.IsDir() {
+			return nil
+		}
+		step.Path, step.Directory, step.Action = name, true, "exec_command"
 	case "project_map":
 		var a navigationRequest
 		var result struct {
-			Error   string
-			OK      *bool
-			Stale   bool
-			Matches []struct {
+			Error     string
+			OK        *bool
+			Stale     bool
+			Verified  bool
+			Project   string
+			Reference string
+			Source    struct {
+				SHA string `json:"sha256"`
+			}
+			Focus    string
+			Path     string
+			Line     int
+			State    string
+			Saved    *bool
+			Proposal string `json:"proposal_id"`
+			Matches  []struct {
 				Path string
 				Line int
 			}
@@ -468,7 +520,38 @@ func mapReceipt(g navigationGrant, role string, call ToolCall, r ToolReceipt) []
 			return nil
 		}
 		switch a.Action {
-		case "verify", "note", "survey", "find", "impact", "probe", "expand", "ledger":
+		case "board":
+			// A plain board read can echo an old focus. Only a confirmed,
+			// explicit selection is a new location on the shared timeline.
+			if a.Operation != "focus" || result.Stale || result.Focus == "" || result.Focus != a.Path || !surveyAllowed(result.Focus) || !surveySource(result.Focus) {
+				return nil
+			}
+			step.Action, step.Path = "focus", result.Focus
+			return []mapStep{step}
+		case "proposal":
+			// A review request is not a file edit. Copy only the location
+			// confirmed by the paired executor's receipt, never its patch.
+			if role != "executor" || !g.ReadContent || result.Stale || result.State != "pending_review" ||
+				result.Proposal == "" || result.Saved == nil || *result.Saved || result.Line < 1 ||
+				result.Path != a.Path || !codeDocumentAllowed(result.Path) {
+				return nil
+			}
+			step.Action, step.Path, step.Line = "proposal", result.Path, result.Line
+			return []mapStep{step}
+		case "verify":
+			step.Action = "verify"
+			if !result.Stale {
+				source := codingSource{Path: result.Path, SHA: result.Source.SHA}
+				index := surveyIndex{Project: g.Project, Token: g.Token}
+				if !result.Verified || result.Project != g.Project || result.Path != a.Path || !source.valid() ||
+					result.Reference != index.sourceReference(source.Path, source.SHA) ||
+					a.Reference != "" && a.Reference != result.Reference || a.SHA != "" && a.SHA != source.SHA {
+					return nil
+				}
+				step.Path, step.After = source.Path, source.SHA
+				return []mapStep{step}
+			}
+		case "note", "survey", "find", "impact", "probe", "expand", "ledger":
 			step.Action = a.Action
 		default:
 			return nil
@@ -513,9 +596,9 @@ func mapReceipt(g navigationGrant, role string, call ToolCall, r ToolReceipt) []
 	}
 	return []mapStep{step}
 }
-func recordMapReceipt(ctx context.Context, call ToolCall, r ToolReceipt) {
+func recordMapReceipt(ctx context.Context, call ToolCall, r *ToolReceipt, digest string) {
 	switch call.Function.Name {
-	case "apply_patch", "edit_file", "read_file", "project_map", "glob_files", "grep_search", "toolbox":
+	case "apply_patch", "edit_file", "read_file", "project_map", "glob_files", "grep_search", "exec_command", "terminal", "toolbox":
 	default:
 		return
 	}
@@ -526,7 +609,7 @@ func recordMapReceipt(ctx context.Context, call ToolCall, r ToolReceipt) {
 	if !ok {
 		return
 	}
-	steps := mapReceipt(g, p.program, call, r)
+	steps := mapReceipt(g, p.program, call, *r)
 	if len(steps) == 0 {
 		return
 	}
@@ -535,26 +618,58 @@ func recordMapReceipt(ctx context.Context, call ToolCall, r ToolReceipt) {
 	if _, _, ok := activeNavigation(ctx); !ok {
 		return
 	}
-	saveMapSteps(dir, g, steps)
-}
-func saveMapSteps(dir string, g navigationGrant, steps []mapStep) {
-	if len(steps) == 0 {
+	if (digest != "" || steps[0].Action == "verify") && !toolAllowed(ctx, "project_map") {
+		digest = ""
+		steps[0].After = ""
+	}
+	if !commitMapSteps(dir, g, steps, &p.record, digest) || digest == "" || len(steps) != 1 || ctx.Err() != nil {
 		return
+	}
+	attachMapFileVersion(dir, g, steps[0], digest, r)
+}
+
+// Match the exact I/O bytes to the current index, even for a one-line read
+// or when another writer raced the edit. Only verify reopens the file and
+// issues a verified reference. Never refresh a stale index on a read.
+func attachMapFileVersion(dir string, g navigationGrant, step mapStep, digest string, r *ToolReceipt) {
+	switch step.Action {
+	case "read_file":
+		s, err := navigationIndex(dir, g)
+		if err != nil || !s.current(step.Path) || s.Files[step.Path].SHA != digest {
+			return
+		}
+	case "edit_file":
+		if step.After != digest {
+			return
+		}
+	default:
+		return
+	}
+	var output map[string]json.RawMessage
+	if json.Unmarshal([]byte(r.Output), &output) == nil && output != nil {
+		output["project_map"] = rawJSON(map[string]string{"path": step.Path, "sha256": digest, "receipt": step.Receipt})
+		r.Output = string(rawJSON(output))
+	}
+}
+
+func commitMapSteps(dir string, g navigationGrant, steps []mapStep, actor *AgentRecord, digest string) bool {
+	if len(steps) == 0 {
+		return false
 	}
 	log := boardLog(dir, g.Token)
 	for _, v := range log.Steps {
 		if v.Receipt == steps[0].Receipt {
-			return
+			return false
 		}
 	}
 	if steps[0].Action == "patch" || steps[0].Action == "edit_file" {
 		s, e := navigationIndex(dir, g)
 		if e != nil {
-			return
+			return false
 		}
 		root, e := s.openRoot()
 		if e != nil {
-			return
+			return false
 		}
 		defer root.Close()
 		if s.Files == nil {
@@ -575,7 +690,12 @@ func saveMapSteps(dir string, g navigationGrant, steps []mapStep) {
 		}
 		s.Revision++
 		if navigationSave(dir, s) != nil {
-			return
+			return false
+		}
+	}
+	if actor != nil {
+		for _, step := range steps {
+			recordCodingStep(&log, g, *actor, step, digest)
 		}
 	}
 	log.Steps = append(log.Steps, steps...)
@@ -583,5 +703,5 @@ func saveMapSteps(dir string, g navigationGrant, steps []mapStep) {
 		log.Steps = recentMapSteps(log.Steps, 48)
 		slices.Reverse(log.Steps)
 	}
-	_ = privatefile.WriteSnapshot(filepath.Join(dir, "map-events.json"), rawJSON(log))
+	return privatefile.WriteSnapshot(filepath.Join(dir, "map-events.json"), rawJSON(log)) == nil
 }

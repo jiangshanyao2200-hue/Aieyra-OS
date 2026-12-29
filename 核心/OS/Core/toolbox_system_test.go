@@ -62,6 +62,66 @@ func TestSystemToolboxCredentialArchiveAndIdentity(t *testing.T) {
 	}
 }
 
+func TestArchiveToolCallRedactsCaseInsensitiveKeys(t *testing.T) {
+	cases := []struct {
+		name   string
+		args   string
+		secret string
+	}{
+		{
+			name:   "mixed-case settings envelope and API_Key",
+			args:   `{"Action":"call","Name":"settings","Arguments":{"action":"connection_update","patch":{"API_Key":"sk-case-secret-1","Api_Key_History":["sk-case-old-1"]}}}`,
+			secret: "sk-case-",
+		},
+		{
+			name:   "mixed-case browser servers section and SSH secrets",
+			args:   `{"action":"call","NAME":"browser","Section":"servers","ARGUMENTS":{"Password":"ssh-case-pass","PassPhrase":"ssh-case-phrase","Private_Key":"-----BEGIN OPENSSH PRIVATE KEY-----ssh-case-key"}}`,
+			secret: "ssh-case-",
+		},
+		{
+			name:   "duplicate case-variant arguments objects both redacted",
+			args:   `{"action":"call","Name":"server","arguments":{"password":"dup-secret-a"},"Arguments":{"PRIVATE_KEY":"dup-secret-b"}}`,
+			secret: "dup-secret-",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			call := ToolCall{
+				ID:           "tc-case",
+				Type:         "function",
+				Function:     FunctionCall{Name: "toolbox", Arguments: tc.args},
+				ExtraContent: rawJSON(map[string]any{"raw": tc.secret}),
+			}
+			cleanCall := archiveToolCall(call)
+			if strings.Contains(cleanCall.Function.Arguments, tc.secret) {
+				t.Fatalf("plaintext secret leaked in archiveToolCall: %s", cleanCall.Function.Arguments)
+			}
+			if !strings.Contains(cleanCall.Function.Arguments, "[credential-sha256:") {
+				t.Fatalf("expected hashed credential marker, got: %s", cleanCall.Function.Arguments)
+			}
+			if archiveToolCall(cleanCall).Function.Arguments != cleanCall.Function.Arguments {
+				t.Fatalf("archiveToolCall not idempotent on case-variant keys")
+			}
+
+			msg := Message{
+				Role:             RoleAssistant,
+				ToolCalls:        []ToolCall{call},
+				ResponseItems:    []json.RawMessage{rawJSON(map[string]any{"leak": tc.secret})},
+				NativeContent:    rawJSON([]any{map[string]any{"leak": tc.secret}}),
+				ReasoningDetails: rawJSON([]any{map[string]any{"leak": tc.secret}}),
+				ExtraContent:     rawJSON(map[string]any{"leak": tc.secret}),
+			}
+			cleanMsg := archiveToolMessage(msg)
+			if cleanMsg.ResponseItems != nil || cleanMsg.NativeContent != nil || cleanMsg.ReasoningDetails != nil || cleanMsg.ExtraContent != nil || cleanMsg.ToolCalls[0].ExtraContent != nil {
+				t.Fatalf("archiveToolMessage retained protocol payloads containing plaintext secret")
+			}
+			if strings.Contains(cleanMsg.ToolCalls[0].Function.Arguments, tc.secret) {
+				t.Fatalf("archiveToolMessage leaked secret: %s", cleanMsg.ToolCalls[0].Function.Arguments)
+			}
+		})
+	}
+}
+
 func TestProgramToolboxKeepsIndependentGrantsAndLegacyManuals(t *testing.T) {
 	useTestStage(t, ReleaseStage{Toolbox: true})
 	ctx := WithToolPermissions(context.Background(), []string{"browser"})

@@ -8,8 +8,22 @@ const titles={self:'人格',work:'工作',boundary:'安全'};
 const ids=Object.keys(titles),limit=2<<20,cap=16<<20;
 const hash=x=>crypto.createHash('sha256').update(x).digest('hex');
 const clean=x=>x.replace(/^\uFEFF/,'').replace(/\r\n?/g,'\n').trim().replace(/^(?:<!--[\s\S]*?-->\s*)+/,'').trim();
+const isPlainObject=x=>!!x&&typeof x==='object'&&!Array.isArray(x);
+const hasOwn=(obj,key)=>Object.prototype.hasOwnProperty.call(obj,key);
 function check(text){
  if(typeof text!=='string'||Buffer.byteLength(text)>limit||!text.isWellFormed())throw Error('每区最多 2 MiB 有效 UTF-8 文本');
+}
+function readSectionsFile(file){
+ const st=fs.lstatSync(file,{bigint:true});
+ if(!st.isFile()||st.isSymbolicLink()||st.size>BigInt(cap))throw Error('提示词文件无效');
+ const fd=fs.openSync(file,fs.constants.O_RDONLY|(fs.constants.O_NOFOLLOW||0));
+ try{
+  const fst=fs.fstatSync(fd,{bigint:true});
+  if(!fst.isFile()||fst.dev!==st.dev||fst.ino!==st.ino||fst.size>BigInt(cap))throw Error('提示词文件无效');
+  const raw=fs.readFileSync(fd);
+  if(raw.length>cap||!isUtf8(raw))throw Error('提示词编码无效');
+  return raw;
+ }finally{fs.closeSync(fd);}
 }
 function library(dir,{protectDefaults,read,readDefault,agreement,write}){
  const file=path.join(dir,'Eyra.sections.json');
@@ -18,12 +32,9 @@ function library(dir,{protectDefaults,read,readDefault,agreement,write}){
   const inline=legacy();
   let raw,doc;
   try{
-   const st=fs.lstatSync(file);
-   if(!st.isFile()||st.isSymbolicLink()||st.size>cap)throw Error('提示词文件无效');
-   raw=fs.readFileSync(file);
-   if(raw.length>cap||!isUtf8(raw))throw Error('提示词编码无效');
+   raw=readSectionsFile(file);
    doc=JSON.parse(raw);
-   if(doc?.schema!==1||!doc.sections)throw Error('提示词版本无法识别');
+   if(!isPlainObject(doc)||doc.schema!==1||!isPlainObject(doc.sections)||(doc.archive!==undefined&&typeof doc.archive!=='string'))throw Error('提示词版本无法识别');
   }catch(e){if(e.code!=='ENOENT')throw e;}
   let original,parts,source;
   if(!doc){
@@ -36,14 +47,16 @@ function library(dir,{protectDefaults,read,readDefault,agreement,write}){
   }
   const rows=ids.map(id=>{
    const def=readDefault(id),initial=clean(def.text);
+   const sec=doc&&hasOwn(doc.sections,id)&&isPlainObject(doc.sections[id])?doc.sections[id]:null;
    const prior=doc?null:parts?parts.find(p=>p.id===id):read(id);
-   const text=doc?doc.sections[id]?.text:parts?prior.text:clean(prior.text);
+   const text=doc?sec?.text:parts?prior.text:clean(prior.text);
    check(text);
-   const revision=doc?.sections[id]?.revision||'';
+   if(sec&&sec.revision!==undefined&&typeof sec.revision!=='string')throw Error('提示词版本无法识别');
+   const revision=sec?.revision||'';
    const version=hash(JSON.stringify([dir,id,revision,text]));
    const row={id,title:titles[id],version,text,default_text:initial,defaultVersion:def.version,
     source:doc?'custom':source||prior.source,migration:!doc};
-   if(doc?.sections[id]?.previous!==undefined){check(doc.sections[id].previous);row.previous=doc.sections[id].previous;}
+   if(sec&&sec.previous!==undefined){check(sec.previous);row.previous=sec.previous;}
    if(id==='self'&&parts)row.original=original;
    return row;
   });
@@ -51,11 +64,16 @@ function library(dir,{protectDefaults,read,readDefault,agreement,write}){
  }
  function save(changes,legacy){
   protectDefaults();
+  if(!Array.isArray(changes))throw Error('提示词变更列表无效');
+  for(const change of changes){
+   if(!isPlainObject(change))throw Error('提示词变更项无效');
+  }
   return cfg.withWriteLock(file,undefined,()=>{
    const before=snapshot(legacy);
-   const sections=Object.fromEntries(before.rows.map(row=>[row.id,before.doc?.sections[row.id]||{text:row.text}]));
+   const sections=Object.fromEntries(before.rows.map(row=>[row.id,before.doc&&hasOwn(before.doc.sections,row.id)?{...before.doc.sections[row.id]}:{text:row.text}]));
    const seen=new Set();
    for(const change of changes){
+    if(typeof change.id!=='string'||typeof change.version!=='string')throw Error('提示词已变化，请重新读取');
     const row=before.rows.find(x=>x.id===change.id);
     if(!row||seen.has(row.id)||row.version!==change.version)throw Error('提示词已变化，请重新读取');
     seen.add(row.id);check(change.text);
@@ -69,7 +87,11 @@ function library(dir,{protectDefaults,read,readDefault,agreement,write}){
    if(Buffer.byteLength(output)>cap)throw Error('提示词及恢复点合计超过 16 MiB');
    write(file,output);
    return {rollback:()=>cfg.withWriteLock(file,hash(output),()=>{
-    if(before.raw)write(file,before.raw);else fs.unlinkSync(file);
+    if(before.raw)write(file,before.raw);
+    else{
+     try{fs.unlinkSync(file);}
+     catch(e){if(e.code!=='ENOENT')throw e;}
+    }
    })};
   });
  }

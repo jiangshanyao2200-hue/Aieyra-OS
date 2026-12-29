@@ -15,6 +15,12 @@ const SENSITIVE_HEADERS = new Set([
   'authorization',
   'x-api-key',
   'x-goog-api-key',
+  'x-auth-token',
+  'x-access-token',
+  'x-session-token',
+  'api-key',
+  'openai-api-key',
+  'anthropic-api-key',
   'proxy-authorization',
   'cookie',
   'set-cookie',
@@ -41,17 +47,26 @@ export function sha256(value) {
   return createHash('sha256').update(text, 'utf8').digest('hex');
 }
 
+const SENSITIVE_QUERY_PARAM = /^(?:key|api[_-]?key|x-(?:goog-)?api-key|token|access[_-]?token|refresh[_-]?token|id[_-]?token|secret|client[_-]?secret|password|auth)$/i;
+
+const SENSITIVE_HEADER_PATTERN = /(?:^|[-_])(?:auth|authorization|api[-_]?key|key|secret|token|cookie|password|passwd|credential)(?:$|[-_])/i;
+
 export function sanitizeUrl(rawUrl) {
   try {
     const parsed = new URL(rawUrl, 'http://127.0.0.1');
-    for (const key of ['key', 'api_key', 'token', 'access_token']) {
-      if (parsed.searchParams.has(key)) {
+    for (const key of new Set(parsed.searchParams.keys())) {
+      if (SENSITIVE_QUERY_PARAM.test(key)) {
         parsed.searchParams.set(key, '[REDACTED]');
       }
     }
     return parsed.pathname + (parsed.search ? parsed.search : '');
   } catch {
-    return String(rawUrl || '').replace(/([?&](?:key|api_key|token|access_token)=)[^&]+/gi, '$1[REDACTED]');
+    return String(rawUrl || '')
+      .replace(/([a-z][a-z0-9+.-]*:\/\/)([^/@\s]+)@/gi, '$1[REDACTED]@')
+      .replace(
+        /([?&](?:key|api[_-]?key|x-(?:goog-)?api-key|token|access[_-]?token|refresh[_-]?token|id[_-]?token|secret|client[_-]?secret|password|auth)=)[^&#]*/gi,
+        '$1[REDACTED]'
+      );
   }
 }
 
@@ -60,7 +75,7 @@ export function sanitizeHeaders(headers = {}) {
   for (const [rawKey, rawVal] of Object.entries(headers || {})) {
     const key = rawKey.toLowerCase();
     const val = Array.isArray(rawVal) ? rawVal.join(', ') : String(rawVal ?? '');
-    if (SENSITIVE_HEADERS.has(key)) {
+    if (SENSITIVE_HEADERS.has(key) || SENSITIVE_HEADER_PATTERN.test(key)) {
       out[key] = val ? `[REDACTED:${val.length}]` : '';
     } else {
       out[key] = val;
@@ -89,11 +104,17 @@ export function detectRoute(method, rawUrl) {
   const googleMatch = /^\/(?:v1beta|v1)\/models\/([^/:]+):(generateContent|streamGenerateContent)\/?$/i.exec(pathname);
   if (method === 'POST' && googleMatch) {
     const action = googleMatch[2];
+    let decodedModel = googleMatch[1];
+    try {
+      decodedModel = decodeURIComponent(googleMatch[1]);
+    } catch {
+      decodedModel = googleMatch[1];
+    }
     return {
       kind: 'model_turn',
       protocol: 'google_generate',
-      model: decodeURIComponent(googleMatch[1]),
-      stream: action === 'streamGenerateContent' || params.get('alt') === 'sse',
+      model: decodedModel,
+      stream: action.toLowerCase() === 'streamgeneratecontent' || params.get('alt') === 'sse',
     };
   }
   return { kind: 'unknown', protocol: null, model: null, stream: false };
@@ -148,21 +169,23 @@ function extractAieyraSections(messages) {
   return sections;
 }
 
-function findSchemaKey(obj, targetKey, trail = '$', hits = []) {
-  if (!obj || typeof obj !== 'object') return hits;
+function findSchemaKey(obj, targetKey, trail = '$', hits = [], depth = 0, seen = new WeakSet()) {
+  if (!obj || typeof obj !== 'object' || depth > 32 || seen.has(obj)) return hits;
+  seen.add(obj);
   if (Array.isArray(obj)) {
-    obj.forEach((item, idx) => findSchemaKey(item, targetKey, `${trail}[${idx}]`, hits));
+    obj.forEach((item, idx) => findSchemaKey(item, targetKey, `${trail}[${idx}]`, hits, depth + 1, seen));
     return hits;
   }
   for (const [k, v] of Object.entries(obj)) {
     const next = `${trail}.${k}`;
     if (k === targetKey) hits.push(next);
-    if (v && typeof v === 'object') findSchemaKey(v, targetKey, next, hits);
+    if (v && typeof v === 'object') findSchemaKey(v, targetKey, next, hits, depth + 1, seen);
   }
   return hits;
 }
 
-export function parseWireRequest({ method, url, headers = {}, body = {} }) {
+export function parseWireRequest({ method, url, headers = {}, body: rawBody = {} } = {}) {
+  const body = rawBody && typeof rawBody === 'object' && !Array.isArray(rawBody) ? rawBody : {};
   const route = detectRoute(method, url);
   const protocol = route.protocol || 'unknown';
   const sanitizedHeaders = sanitizeHeaders(headers);
@@ -177,7 +200,7 @@ export function parseWireRequest({ method, url, headers = {}, body = {} }) {
   let toolChoice = body?.tool_choice ?? null;
 
   if (protocol === 'chat_completions') {
-    for (const msg of body.messages || []) {
+    for (const msg of Array.isArray(body.messages) ? body.messages : []) {
       const text = textFromParts(msg?.content);
       if (msg?.role === 'system' || msg?.role === 'developer') {
         systemParts.push(text);
@@ -197,7 +220,7 @@ export function parseWireRequest({ method, url, headers = {}, body = {} }) {
           : [],
       });
     }
-    for (const t of body.tools || []) {
+    for (const t of Array.isArray(body.tools) ? body.tools : []) {
       tools.push({
         type: t?.type || 'function',
         name: t?.function?.name || t?.name || '',
@@ -259,7 +282,7 @@ export function parseWireRequest({ method, url, headers = {}, body = {} }) {
         });
       }
     }
-    for (const t of body.tools || []) {
+    for (const t of Array.isArray(body.tools) ? body.tools : []) {
       tools.push({
         type: t?.type || 'function',
         name: t?.name || t?.function?.name || '',
@@ -277,7 +300,7 @@ export function parseWireRequest({ method, url, headers = {}, body = {} }) {
     const sysParts = body?.systemInstruction?.parts || body?.system_instruction?.parts || [];
     const sysText = textFromParts(sysParts);
     if (sysText) systemParts.push(sysText);
-    for (const turn of body.contents || []) {
+    for (const turn of Array.isArray(body.contents) ? body.contents : []) {
       const role = turn?.role === 'model' ? 'assistant' : turn?.role || 'user';
       const parts = Array.isArray(turn?.parts) ? turn.parts : [];
       const textChunks = [];
@@ -325,8 +348,9 @@ export function parseWireRequest({ method, url, headers = {}, body = {} }) {
         }, textChunks));
       }
     }
-    for (const tGroup of body.tools || []) {
-      const decls = tGroup?.functionDeclarations || tGroup?.function_declarations || [];
+    for (const tGroup of Array.isArray(body.tools) ? body.tools : []) {
+      const rawDecls = tGroup?.functionDeclarations || tGroup?.function_declarations;
+      const decls = Array.isArray(rawDecls) ? rawDecls : [];
       for (const fn of decls) {
         tools.push({
           type: 'function',
@@ -348,7 +372,7 @@ export function parseWireRequest({ method, url, headers = {}, body = {} }) {
       systemParts.push(textFromParts(body.system));
       cacheHints.system_cache_control = body.system.filter(b => b?.cache_control).length;
     }
-    for (const msg of body.messages || []) {
+    for (const msg of Array.isArray(body.messages) ? body.messages : []) {
       const blocks = Array.isArray(msg?.content) ? msg.content : [{ type: 'text', text: String(msg?.content ?? '') }];
       const textChunks = [];
       const reasoningChunks = [];
@@ -382,7 +406,8 @@ export function parseWireRequest({ method, url, headers = {}, body = {} }) {
         }, textChunks));
       }
     }
-    for (const t of body.tools || []) {
+    const anthTools = Array.isArray(body.tools) ? body.tools : [];
+    for (const t of anthTools) {
       tools.push({
         type: t?.type || 'function',
         name: t?.name || '',
@@ -390,7 +415,7 @@ export function parseWireRequest({ method, url, headers = {}, body = {} }) {
         parameters: t?.input_schema || null,
       });
     }
-    cacheHints.tool_cache_control = (body.tools || []).filter(t => t?.cache_control).length;
+    cacheHints.tool_cache_control = anthTools.filter(t => t?.cache_control).length;
     if (body?.thinking) Object.assign(reasoningConfig, body.thinking);
   }
 
@@ -486,6 +511,23 @@ function startsNextTask(previous, current, index) {
     input?.role === 'user' && plain(input);
 }
 
+// A Responses reply can contain a progress sentence, then a tool call.
+// Correlate the exact emitted triplet before permitting a dynamic tail to
+// move. The usual raw shared prefix calculation remains independent.
+export function announcedCallDigest(text,call){
+  if(!text?.trim()||!call?.id||!call.name||typeof call.arguments!=='string')return null;
+  return sha256([text,call.id,call.name,call.arguments]);
+}
+
+function startsAnnouncedCall(previous,current,i){
+  if(!previous.announcedCall||previous.protocol!=='responses'||current.protocol!=='responses'||!i)return false;
+  const [line,action,receipt]=current.messages.slice(i,i+3);
+  if(line?.role!=='assistant'||line.tool_calls?.length||line.reasoning||line.name||line.tool_call_id||
+     action?.role!=='assistant'||action.text||action.tool_calls?.length!==1||receipt?.role!=='tool')return false;
+  const call=action.tool_calls[0];
+  return receipt.tool_call_id===call.id&&announcedCallDigest(line.text,call)===previous.announcedCall;
+}
+
 function startsToolExchange(messages, index) {
   const call = messages[index], result = messages[index + 1];
   return call?.role === 'assistant' && !call.text && result?.role === 'tool' &&
@@ -575,13 +617,15 @@ export function auditWireRequest(parsed, rawBody, previousTurn = null) {
       for (const tc of m.tool_calls || []) {
         if (tc.id) declaredIds.add(tc.id);
       }
-      if (m.role === 'tool' && m.tool_call_id && !declaredIds.has(m.tool_call_id)) {
+      if (m.role === 'tool' && (!m.tool_call_id || !declaredIds.has(m.tool_call_id))) {
         checks.toolPairingValid = false;
         issues.push({
           severity: 'high',
           code: 'responses_orphan_tool_output',
-          call_id: m.tool_call_id,
-          detail: `function_call_output 的 call_id (${m.tool_call_id}) 未匹配到前文 function_call`,
+          call_id: m.tool_call_id || null,
+          detail: m.tool_call_id
+            ? `function_call_output 的 call_id (${m.tool_call_id}) 未匹配到前文 function_call`
+            : 'function_call_output 缺少 call_id',
         });
       }
     }
@@ -593,13 +637,15 @@ export function auditWireRequest(parsed, rawBody, previousTurn = null) {
       for (const tc of m.tool_calls || []) {
         if (tc.id) declaredIds.add(tc.id);
       }
-      if (m.role === 'tool' && m.tool_call_id && !declaredIds.has(m.tool_call_id)) {
+      if (m.role === 'tool' && (!m.tool_call_id || !declaredIds.has(m.tool_call_id))) {
         checks.toolPairingValid = false;
         issues.push({
           severity: 'high',
           code: 'orphan_tool_result_id',
-          tool_call_id: m.tool_call_id,
-          detail: `工具回执 ID (${m.tool_call_id}) 未匹配到前文工具调用`,
+          tool_call_id: m.tool_call_id || null,
+          detail: m.tool_call_id
+            ? `工具回执 ID (${m.tool_call_id}) 未匹配到前文工具调用`
+            : '工具回执缺少 tool_call_id / tool_use_id',
         });
       }
     }
@@ -655,7 +701,8 @@ export function auditWireRequest(parsed, rawBody, previousTurn = null) {
         if (!b || (same && stableRuntimePrefix(b) === null)) continue;
         // The remainder of the previous request was entirely dynamic.
         if (startsToolExchange(parsed.messages, i)) break;
-        if (i === tail && startsNextTask(previousTurn, parsed, i)) break;
+        if (i === tail && (startsNextTask(previousTurn, parsed, i) ||
+            startsAnnouncedCall(previousTurn, parsed, i))) break;
       }
       firstDiff = { index: i, previousRole: a.role, currentRole: b?.role ?? null };
       break;
@@ -711,8 +758,9 @@ function normalizeReplySpec(parsed, audit, reply = {}) {
   const toolCalls = Array.isArray(reply.tool_calls)
     ? reply.tool_calls.map((tc, idx) => {
         const rawArgs = tc.arguments ?? tc.args ?? tc.input ?? {};
-        const argsObj = typeof rawArgs === 'string' ? (() => { try { return JSON.parse(rawArgs); } catch { return {}; } })() : rawArgs;
-        const argsStr = typeof rawArgs === 'string' ? rawArgs : JSON.stringify(rawArgs);
+        const parsedArgs = typeof rawArgs === 'string' ? (() => { try { return JSON.parse(rawArgs); } catch { return {}; } })() : rawArgs;
+        const argsObj = parsedArgs && typeof parsedArgs === 'object' && !Array.isArray(parsedArgs) ? parsedArgs : {};
+        const argsStr = typeof rawArgs === 'string' ? rawArgs : JSON.stringify(argsObj);
         return {
           id: tc.id || `call_${id.slice(-8)}_${idx}`,
           name: tc.name || '',
@@ -725,13 +773,22 @@ function normalizeReplySpec(parsed, audit, reply = {}) {
       })
     : [];
   const hasTools = toolCalls.length > 0;
-  const promptTokens = reply.usage?.prompt_tokens ?? parsed.estimatedPromptTokens;
-  const cachedTokens = reply.usage?.cached_tokens ?? audit?.cache?.estimatedCachedTokens ?? 0;
+  const finiteNonNegInt = (v, fallback) => {
+    if (v === undefined || v === null || v === '') return fallback;
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.max(0, Math.floor(n)) : fallback;
+  };
+  const promptTokens = finiteNonNegInt(reply.usage?.prompt_tokens, parsed.estimatedPromptTokens);
+  const cachedTokens = finiteNonNegInt(reply.usage?.cached_tokens, audit?.cache?.estimatedCachedTokens ?? 0);
   const clampedCached = Math.max(0, Math.min(promptTokens, cachedTokens));
-  const completionTokens =
-    reply.usage?.completion_tokens ??
-    Math.max(4, Math.ceil((text.length + reasoning.length + JSON.stringify(toolCalls).length) / 3.5));
-  const reasoningTokens = reply.usage?.reasoning_tokens ?? (reasoning ? Math.max(4, Math.ceil(reasoning.length / 3.5)) : 0);
+  const fallbackCompletion = Math.max(4, Math.ceil((text.length + reasoning.length + JSON.stringify(toolCalls).length) / 3.5));
+  const completionTokens = finiteNonNegInt(reply.usage?.completion_tokens, fallbackCompletion);
+  const fallbackReasoning = reasoning ? Math.max(4, Math.ceil(reasoning.length / 3.5)) : 0;
+  const reasoningTokens = finiteNonNegInt(reply.usage?.reasoning_tokens, fallbackReasoning);
+  const rawChunks = Number(reply.stream_chunks ?? 3);
+  const streamChunks = Number.isFinite(rawChunks) ? Math.max(1, Math.min(100, Math.floor(rawChunks))) : 3;
+  const rawDelay = Number(reply.delay_ms ?? 0);
+  const delayMs = Number.isFinite(rawDelay) ? Math.max(0, Math.min(30_000, rawDelay)) : 0;
 
   return {
     id,
@@ -744,8 +801,8 @@ function normalizeReplySpec(parsed, audit, reply = {}) {
     thoughtSignature: reply.thought_signature || null,
     reasoningDetails: Array.isArray(reply.reasoning_details) ? reply.reasoning_details : null,
     encryptedContent: typeof reply.encrypted_content === 'string' ? reply.encrypted_content : '',
-    streamChunks: reply.stream_chunks ?? 3,
-    delayMs: Math.max(0, Number(reply.delay_ms || 0)),
+    streamChunks,
+    delayMs,
     fault: reply.fault || null,
     usage: {
       prompt_tokens: promptTokens,
@@ -764,7 +821,8 @@ export async function writeWireResponse(res, parsed, audit, replySpec = {}) {
 
   // 故障注入模式（用于混沌测试：HTTP 429/500/HTML 网关页/无效 JSON/截断流）
   if (spec.fault) {
-    const status = Number(spec.fault.status || 500);
+    const rawStatus = Number(spec.fault.status ?? 500);
+    const status = Number.isFinite(rawStatus) && rawStatus >= 100 && rawStatus <= 599 ? Math.floor(rawStatus) : 500;
     if (parsed.protocol === 'google_generate' && parsed.stream && spec.fault.sse) {
       res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache' });
       res.end('data: ' + JSON.stringify({ error: { code: status, status: status === 503 ? 'UNAVAILABLE' : 'INTERNAL', message: 'local test fixture' } }) + '\n\n');
@@ -842,6 +900,10 @@ export async function writeWireResponse(res, parsed, audit, replySpec = {}) {
     await writeSSE(null, { ...base, choices: [{ index: 0, delta: { role: 'assistant', ...(spec.reasoningDetails ? { reasoning_details: spec.reasoningDetails } : {}) }, finish_reason: null }] });
     for (const piece of splitTextChunks(spec.reasoning, spec.streamChunks)) {
       await writeSSE(null, { ...base, choices: [{ index: 0, delta: { reasoning_content: piece }, finish_reason: null }] });
+      if (spec.fault?.truncate_sse) {
+        res.destroy();
+        return spec;
+      }
     }
     for (const piece of splitTextChunks(spec.text, spec.streamChunks)) {
       await writeSSE(null, { ...base, choices: [{ index: 0, delta: { content: piece }, finish_reason: null }] });
@@ -856,12 +918,20 @@ export async function writeWireResponse(res, parsed, audit, replySpec = {}) {
         ...base,
         choices: [{ index: 0, delta: { tool_calls: [{ index: idx, id: tc.id, type: 'function', ...(tc.extraContent ? { extra_content: tc.extraContent } : {}), function: { name: tc.name, arguments: '' } }] }, finish_reason: null }],
       });
+      if (spec.fault?.truncate_sse) {
+        res.destroy();
+        return spec;
+      }
       for (const piece of splitTextChunks(tc.argsStr, 2)) {
         await writeSSE(null, {
           ...base,
           choices: [{ index: 0, delta: { tool_calls: [{ index: idx, function: { arguments: piece } }] }, finish_reason: null }],
         });
       }
+    }
+    if (spec.fault?.truncate_sse) {
+      res.destroy();
+      return spec;
     }
     await writeSSE(null, { ...base, choices: [{ index: 0, delta: {}, finish_reason: spec.finishReason }] });
     await writeSSE(null, { ...base, choices: [], usage });
@@ -932,6 +1002,10 @@ export async function writeWireResponse(res, parsed, audit, replySpec = {}) {
         await emit('response.output_item.added', { output_index: outputIndex, item: { type: 'reasoning', id: item.id, status: 'in_progress', summary: [] } });
         for (const piece of splitTextChunks(spec.reasoning, spec.streamChunks)) {
           await emit('response.reasoning_summary_text.delta', { item_id: item.id, output_index: outputIndex, summary_index: 0, delta: piece });
+          if (spec.fault?.truncate_sse) {
+            res.destroy();
+            return spec;
+          }
         }
         await emit('response.reasoning_summary_text.done', { item_id: item.id, output_index: outputIndex, summary_index: 0, text: spec.reasoning });
         await emit('response.output_item.done', { output_index: outputIndex, item });
@@ -953,12 +1027,20 @@ export async function writeWireResponse(res, parsed, audit, replySpec = {}) {
           output_index: outputIndex,
           item: { type: 'function_call', id: item.id, status: 'in_progress', call_id: item.call_id, name: item.name, arguments: '' },
         });
+        if (spec.fault?.truncate_sse) {
+          res.destroy();
+          return spec;
+        }
         for (const piece of splitTextChunks(item.arguments, 2)) {
           await emit('response.function_call_arguments.delta', { item_id: item.id, output_index: outputIndex, call_id: item.call_id, delta: piece });
         }
         await emit('response.function_call_arguments.done', { item_id: item.id, output_index: outputIndex, call_id: item.call_id, arguments: item.arguments });
         await emit('response.output_item.done', { output_index: outputIndex, item });
       }
+    }
+    if (spec.fault?.truncate_sse) {
+      res.destroy();
+      return spec;
     }
     await emit('response.completed', { response: envelope });
     res.end();
@@ -1010,9 +1092,14 @@ export async function writeWireResponse(res, parsed, audit, replySpec = {}) {
     res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache' });
     const streamParts = [];
     if (spec.reasoning) {
-      for (const piece of splitTextChunks(spec.reasoning, spec.streamChunks)) {
-        streamParts.push({ thought: true, text: piece });
-      }
+      const thoughtChunks = splitTextChunks(spec.reasoning, spec.streamChunks);
+      thoughtChunks.forEach((piece, idx) => {
+        streamParts.push({
+          thought: true,
+          text: piece,
+          ...(idx === thoughtChunks.length - 1 && spec.thoughtSignature ? { thoughtSignature: spec.thoughtSignature } : {}),
+        });
+      });
     }
     if (spec.text) {
       for (const piece of splitTextChunks(spec.text, spec.streamChunks)) {
@@ -1029,6 +1116,7 @@ export async function writeWireResponse(res, parsed, audit, replySpec = {}) {
 
     for (let i = 0; i < streamParts.length; i++) {
       const isLast = i === streamParts.length - 1;
+      const emitTerminal = isLast && !spec.fault?.truncate_sse;
       await writeSSE(null, {
         responseId: `gem_${spec.id}`,
         modelVersion: spec.model,
@@ -1036,12 +1124,12 @@ export async function writeWireResponse(res, parsed, audit, replySpec = {}) {
           {
             index: 0,
             content: { role: 'model', parts: [streamParts[i]] },
-            ...(isLast ? { finishReason } : {}),
+            ...(emitTerminal ? { finishReason } : {}),
           },
         ],
-        ...(isLast ? { usageMetadata } : {}),
+        ...(emitTerminal ? { usageMetadata } : {}),
       });
-      if (!isLast && spec.fault?.truncate_sse) {
+      if (spec.fault?.truncate_sse) {
         res.destroy();
         return spec;
       }
@@ -1096,6 +1184,10 @@ export async function writeWireResponse(res, parsed, audit, replySpec = {}) {
         await writeSSE('content_block_start', { type: 'content_block_start', index: idx, content_block: { type: 'thinking', thinking: '' } });
         for (const piece of splitTextChunks(block.thinking, spec.streamChunks)) {
           await writeSSE('content_block_delta', { type: 'content_block_delta', index: idx, delta: { type: 'thinking_delta', thinking: piece } });
+          if (spec.fault?.truncate_sse) {
+            res.destroy();
+            return spec;
+          }
         }
         await writeSSE('content_block_delta', { type: 'content_block_delta', index: idx, delta: { type: 'signature_delta', signature: block.signature } });
         await writeSSE('content_block_stop', { type: 'content_block_stop', index: idx });
@@ -1111,12 +1203,20 @@ export async function writeWireResponse(res, parsed, audit, replySpec = {}) {
         await writeSSE('content_block_stop', { type: 'content_block_stop', index: idx });
       } else if (block.type === 'tool_use') {
         await writeSSE('content_block_start', { type: 'content_block_start', index: idx, content_block: { type: 'tool_use', id: block.id, name: block.name, input: {} } });
+        if (spec.fault?.truncate_sse) {
+          res.destroy();
+          return spec;
+        }
         const inputJson = JSON.stringify(block.input);
         for (const piece of splitTextChunks(inputJson, 2)) {
           await writeSSE('content_block_delta', { type: 'content_block_delta', index: idx, delta: { type: 'input_json_delta', partial_json: piece } });
         }
         await writeSSE('content_block_stop', { type: 'content_block_stop', index: idx });
       }
+    }
+    if (spec.fault?.truncate_sse) {
+      res.destroy();
+      return spec;
     }
     await writeSSE('message_delta', { type: 'message_delta', delta: { stop_reason: stopReason }, usage: { output_tokens: usage.output_tokens } });
     await writeSSE('message_stop', { type: 'message_stop' });

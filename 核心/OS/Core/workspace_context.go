@@ -14,9 +14,12 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"github.com/aieyra/aieyra-os/CORE/internal/privatefile"
 	"github.com/aieyra/aieyra-os/CORE/sessionservice"
 	contextprovider "github.com/aieyra/aieyra-os/agent/context/contract"
 	contextport "github.com/aieyra/aieyra-os/contracts/context"
+	"github.com/aieyra/aieyra-os/contracts/storage"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -68,7 +71,7 @@ func (w *Workspace) contextDirectory() string {
 	if w.contextRoot != "" {
 		return w.contextRoot
 	}
-	sum := sha256.Sum256([]byte(filepath.Clean(w.state.Workdir)))
+	sum := sha256.Sum256([]byte(contextDirectoryHashKey(w.state.Workdir)))
 	return filepath.Join(PrivatePaths(w.config).Context, "eyra", fmt.Sprintf("%x", sum[:12]))
 }
 func (w *Workspace) contextSessionLocked() *eyraContextSession {
@@ -392,6 +395,7 @@ func (w *Workspace) beginContextBookLocked() error {
 	}
 	w.contextBook, w.contextUnlock = book, unlock
 	w.initialContextID = id
+	w.state.HistorySegment, w.state.HistoryAfter = id, ""
 	// Existing execution is idle; subsequent appends use the durable archive.
 	w.manager.mu.Lock()
 	if job := w.manager.jobs[w.state.Roles[WorkspaceMatrix]]; job != nil {
@@ -486,9 +490,21 @@ func (w *Workspace) contextMutateLocked(action, source, text, title, id string, 
 			}
 		}
 		if action == "memory" {
-			prior, e := os.ReadFile(w.contextArchivePath(target.Archive))
-			if e != nil {
-				return nil, e
+			archivePath := w.contextArchivePath(target.Archive)
+			if e := storage.CheckProfilePath(archivePath); e != nil {
+				return nil, fmt.Errorf("上下文归档路径无效或存在重定向：%w", e)
+			}
+			af, openErr := privatefile.OpenSnapshot(archivePath)
+			if openErr != nil {
+				return nil, openErr
+			}
+			prior, readErr := io.ReadAll(io.LimitReader(af, (64<<20)+1))
+			_ = af.Close()
+			if readErr != nil {
+				return nil, readErr
+			}
+			if len(prior) > 64<<20 {
+				return nil, fmt.Errorf("上下文归档超过大小上限")
 			}
 			a.memory = prior
 		}
@@ -663,6 +679,7 @@ func (w *Workspace) startContextCleaningLocked(source, instructions string) (any
 		var answer Message
 		var usage *Usage
 		var e error
+		var trace *modelRequestTrace
 		started := time.Now()
 		requested := false
 		if includeMemory {
@@ -677,12 +694,15 @@ func (w *Workspace) startContextCleaningLocked(source, instructions string) (any
 		}
 		if e == nil {
 			requested = true
-			answer, usage, e = completeAgent(ctx, newModelClient(snapshot, w.manager.providerHTTP), snapshot, input, nil)
+			started = time.Now()
+			var tracedCtx context.Context
+			tracedCtx, trace = startModelRequestTrace(ctx, started)
+			answer, usage, e = completeAgentObserved(tracedCtx, newModelClient(snapshot, w.manager.providerHTTP), snapshot, input, nil, trace.observe)
 		}
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		if requested {
-			w.recordBackgroundUsageLocked(usageScope, snapshot, estimateUsage(agentUsage(len(w.greetingUsage)+1, "context_clean", time.Since(started), usage), input, answer))
+			w.recordBackgroundUsageLocked(usageScope, snapshot, finalizeModelUsage(ctx, agentUsage(len(w.greetingUsage)+1, "context_clean", time.Since(started), usage), snapshot, trace.snapshot(), trace.attempt(), e, trace.sawPartial(), input, nil, answer, usage))
 		}
 		clean.Usage = usage
 		if w.contextClean != clean || clean.State != "running" || w.closed {
@@ -819,16 +839,14 @@ func (w *Workspace) startManualCompactLocked() (any, error) {
 		defer w.greetingWG.Done()
 		defer cancel()
 		ctx = WithProviderSession(ctx, workspaceID())
-		started := time.Now()
-		var lastUsage *Usage
 		complete := func(cctx context.Context, input []Message) (Message, string, error) {
 			if EstimateMessages(input) > snapshot.ContextBudget().InputLimit() {
 				return Message{}, "", fmt.Errorf("压缩输入超出模型窗口，原上下文已保留")
 			}
-			ans, u, e := completeAgent(cctx, newModelClient(snapshot, w.manager.providerHTTP), snapshot, input, nil)
-			if u != nil {
-				lastUsage = u
-			}
+			callStarted := time.Now()
+			tracedCtx, trace := startModelRequestTrace(cctx, callStarted)
+			ans, u, e := completeAgentObserved(tracedCtx, newModelClient(snapshot, w.manager.providerHTTP), snapshot, input, nil, trace.observe)
+			w.recordStartupUsage(cctx, usageScope, snapshot, "compact", time.Since(callStarted), trace, e, u, input, ans)
 			return ans, ans.FinishReason, e
 		}
 		cp, compErr := w.manualCheckpoint(ctx, strategy, agent, r, start, start+cut, complete)
@@ -842,9 +860,6 @@ func (w *Workspace) startManualCompactLocked() (any, error) {
 		if w.closed {
 			_ = w.compaction.record(a, "cancelled", "WORKSPACE_CLOSED")
 			return
-		}
-		if lastUsage != nil {
-			w.recordBackgroundUsageLocked(usageScope, snapshot, agentUsage(len(w.greetingUsage)+1, "compact", time.Since(started), lastUsage))
 		}
 		if compErr == nil {
 			compErr = ctx.Err()
@@ -916,13 +931,18 @@ func (w *Workspace) manualCheckpoint(ctx context.Context, strategy contextprovid
 	}
 	// Use the same conservative reference size as automatic PAC maintenance.
 	body := candidate.PacketText
+	before := compactSourceTokens(r.Checkpoint, batch)
 	cost := pacCheckpoint(r.Checkpoint, r.Messages, start, end, strings.Repeat("p", 80), body, r.Plan.State).Compression
-	if cost.AfterTokens >= cost.BeforeTokens {
+	if cost.AfterTokens >= before {
 		return nil, nil
 	}
 	id, err := w.sealPAC(ctx, agent, r.Messages, start, end, "工作上下文检查点", body, "工作进度 决策 文件 未完成事项")
 	if err != nil {
 		return nil, err
 	}
-	return pacCheckpoint(r.Checkpoint, r.Messages, start, end, id, body, r.Plan.State), nil
+	cp = pacCheckpoint(r.Checkpoint, r.Messages, start, end, id, body, r.Plan.State)
+	if cp != nil && cp.Compression != nil {
+		cp.Compression.BeforeTokens = before
+	}
+	return cp, nil
 }

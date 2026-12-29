@@ -327,3 +327,38 @@ func TestMatrixWorkOrinIdentityAndLibraryGrant(t *testing.T) {
 		t.Fatalf("expected interrupt with actor=%q to advance workEpoch (%d -> %d)", actor, before, after)
 	}
 }
+
+func TestMatrixPreviewCloseBeforeTimerAndRejectsOversizedOutput(t *testing.T) {
+	// Closing a matrixPreview before timer initialization must not nil-dereference.
+	(&matrixPreview{server: &http.Server{}}).close()
+
+	m, err := newMatrixComputer("", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.close()
+	p := m.state.Projects["默认项目"]
+	dir := filepath.Join(m.projectPath(p), "output")
+	if err = os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, "index.html")
+	if err = os.WriteFile(file, make([]byte, (2<<20)+16), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = m.sharePreview(context.Background(), p); err == nil {
+		t.Fatal("oversized index.html preview should be rejected by matrixReadFile")
+	}
+	if err = os.WriteFile(file, []byte("<!doctype html><title>ok</title>"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	v, err := m.sharePreview(context.Background(), p)
+	if err != nil || v == nil {
+		t.Fatalf("valid index.html preview failed: %v", err)
+	}
+	// Immediate replacement and teardown must not race with TTL timer.
+	if _, err = m.sharePreview(context.Background(), p); err != nil {
+		t.Fatalf("replacing preview failed: %v", err)
+	}
+	m.close()
+}

@@ -98,6 +98,7 @@ type Workspace struct {
 	priorGeneration        int
 	runtimeUnlock          func()
 	reportsReadAt          time.Time
+	reportsIncomplete      bool // Shared desktop report index couldn't be read in full.
 	reportFileCache        map[string]cachedOSReportStamp
 	streamBodyFloor        map[string]int
 	legacyNoticeCategories map[string]string
@@ -276,7 +277,7 @@ func newWorkspaceWithSplit(config, id, workdir, prompt string, service *Settings
 		w.manager.taskWindow = func(string, string) error { return nil }
 		w.manager.taskWindowHide = func(string) error { return nil }
 	}
-	if err = w.refreshReportsLocked(); err != nil {
+	if err = w.refreshSnapshotReportsLocked(time.Now()); err != nil {
 		w.manager.Close()
 		return nil, err
 	}
@@ -317,6 +318,17 @@ func newWorkspaceWithSplit(config, id, workdir, prompt string, service *Settings
 	if err = w.loadContextBookLocked(); err != nil {
 		w.manager.Close()
 		return nil, err
+	}
+	if w.Mode().unified() && w.split == nil {
+		// In unified OS/CLI mode, managed context archives own conversation history
+		// and workspaceFeed's ephemeral archive is never read; skip creating it
+		// so long-lived sessions never accumulate up to 256 MiB of unread JSONL.
+		w.feed.mu.Lock()
+		w.feed.skipEphemeralArchive = true
+		if w.feed.archive != nil && w.feed.archive.ephemeral {
+			w.feed.archive = nil
+		}
+		w.feed.mu.Unlock()
 	}
 	if err = w.saveLocked(); err != nil {
 		if w.contextUnlock != nil {
@@ -520,6 +532,11 @@ func (w *Workspace) enqueueMessageWithRepairLocked(from, to, id, text, state, me
 			return m, fmt.Errorf("请求标识冲突")
 		}
 		return m, nil
+	}
+	// The host survives a conversation switch. A late retry must not bind
+	// the previous agent to this conversation or start a second execution.
+	if from == "user" && to == WorkspaceMatrix && w.otherContextHasInputLocked(id) {
+		return workspaceMessage{}, fmt.Errorf("此请求编号已在其他会话使用，请回原会话核对发送结果")
 	}
 	// Only a fresh request beyond deduplication can be rejected as not admitted.
 	// Errors after appending/saving still require the ordinary receipt check.

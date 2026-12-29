@@ -29,18 +29,23 @@ async function appearanceCSS(value){
  return [...new Set([region.font_latin,region.font_cjk])].map(fontCSS).join('')+`:root{${variables}}body,button,input,textarea,select{font-family:var(--os-interface-font)!important}body{font-size:var(--os-interface-size)!important;font-weight:var(--os-interface-weight)!important;line-height:var(--os-interface-line)!important;letter-spacing:var(--os-interface-letter)!important;-webkit-text-stroke:var(--os-interface-stroke) var(--os-interface-strokeColor);text-shadow:var(--os-interface-shadow)}`;
 }
 function followViewAppearance(contents,config){
+ if(!contents||contents.isDestroyed())return {refresh:async()=>{},close(){}};
  const store=createAppearanceStore(config),file=path.join(path.dirname(config),'os-appearance.json');
  let closed=false,key='',version='',chain=Promise.resolve();
  function refresh(reset=false){
   chain=chain.catch(()=>{}).then(async()=>{
    if(closed||contents.isDestroyed())return;
+   if(reset)key='';
    const value=store.read();if(value.ok===false||!reset&&value.version===version)return;
    const css=await appearanceCSS(value);if(closed||contents.isDestroyed())return;
+   const previous=key;
    const next=await contents.insertCSS(css);
-   if(key&&!reset)await contents.removeInsertedCSS(key);key=next;version=value.version;
+   if(closed||contents.isDestroyed())return;
+   if(previous&&!reset)await contents.removeInsertedCSS(previous);
+   key=next;version=value.version;
   });return chain;
  }
- const loaded=()=>{key='';void refresh(true).catch(()=>{});},changed=()=>{void refresh().catch(()=>{});};
+ const loaded=()=>{void refresh(true).catch(()=>{});},changed=()=>{void refresh().catch(()=>{});};
  contents.on('did-finish-load',loaded);fs.watchFile(file,{interval:500,persistent:false},changed);
  const close=()=>{if(closed)return;closed=true;fs.unwatchFile(file,changed);contents.removeListener('did-finish-load',loaded);};
  contents.once('destroyed',close);return {refresh,close};

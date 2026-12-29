@@ -17,6 +17,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/aieyra/aieyra-os/contracts/storage"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -117,11 +118,14 @@ func boundedShellText(s string, tokens int) string {
 }
 
 func readShellRange(path string, offset int64, size int) ([]byte, error) {
+	if storage.IsUnsafeLocalPath(path) {
+		return nil, fmt.Errorf("shell log path is unsafe")
+	}
 	st, err := os.Lstat(path)
 	if err != nil {
 		return nil, err
 	}
-	if !st.Mode().IsRegular() {
+	if !st.Mode().IsRegular() || storage.IsRedirectedEntry(path, st) {
 		return nil, fmt.Errorf("shell log is not a regular file")
 	}
 	f, err := os.Open(path)
@@ -129,6 +133,13 @@ func readShellRange(path string, offset int64, size int) ([]byte, error) {
 		return nil, err
 	}
 	defer f.Close()
+	fst, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !fst.Mode().IsRegular() || !os.SameFile(st, fst) {
+		return nil, fmt.Errorf("shell log changed during read")
+	}
 	b := make([]byte, size)
 	n, err := f.ReadAt(b, offset)
 	if err == io.EOF {
@@ -143,8 +154,12 @@ func readShellRange(path string, offset int64, size int) ([]byte, error) {
 func restoreShellOutput(r *ShellResult) ([]byte, int64) {
 	r.LogIncomplete = true
 	knownOutput := max(r.OutputBytes, r.LoggedBytes)
+	if storage.IsUnsafeLocalPath(r.OutputRef) {
+		r.LoggedBytes = 0
+		return nil, 0
+	}
 	st, err := os.Lstat(r.OutputRef)
-	if err != nil || !st.Mode().IsRegular() {
+	if err != nil || !st.Mode().IsRegular() || storage.IsRedirectedEntry(r.OutputRef, st) {
 		r.LoggedBytes = 0
 		return nil, 0
 	}
@@ -155,6 +170,12 @@ func restoreShellOutput(r *ShellResult) ([]byte, int64) {
 		return nil, stored
 	}
 	defer f.Close()
+	fst, err := f.Stat()
+	if err != nil || !fst.Mode().IsRegular() || !os.SameFile(st, fst) {
+		r.LoggedBytes = 0
+		return nil, 0
+	}
+	stored = fst.Size()
 	readable := stored
 	if r.PrivateOutput {
 		readable = min(readable, max(int64(0), r.LoggedBytes))
@@ -203,6 +224,8 @@ func (j *shellJob) snapshot(tokens int, advance bool) ShellResult {
 	available := max(int64(0), r.LoggedBytes-start)
 	budget := max(1, tokens*3-160)
 	var output string
+	nextOffset := r.LoggedBytes
+	nextCursor := r.OutputBytes
 	if available > int64(budget) {
 		first := budget / 4
 		last := budget - first
@@ -222,6 +245,18 @@ func (j *shellJob) snapshot(tokens int, advance bool) ShellResult {
 		if err != nil {
 			r.LogIncomplete = true
 		}
+		// While the command is still running, never split a trailing incomplete
+		// multibyte UTF-8 rune across streaming poll boundaries.
+		if r.Pending() && len(b) > 0 {
+			trimmed := completeShellPrefix(b)
+			if len(trimmed) < len(b) {
+				b = trimmed
+				nextOffset = start + int64(len(b))
+				if !r.LogIncomplete && r.OutputBytes == r.LoggedBytes {
+					nextCursor = nextOffset
+				}
+			}
+		}
 		output = string(b)
 	}
 	if r.LogIncomplete && r.OutputBytes > r.LoggedBytes && r.OutputBytes > start {
@@ -230,9 +265,9 @@ func (j *shellJob) snapshot(tokens int, advance bool) ShellResult {
 		r.Truncated = true
 	}
 	r.Output = boundedShellText(output, tokens)
-	r.NextOffset = r.LoggedBytes
+	r.NextOffset = nextOffset
 	if advance {
-		j.cursor = r.OutputBytes
+		j.cursor = nextCursor
 	}
 	populateShellOutcome(&r)
 	return r

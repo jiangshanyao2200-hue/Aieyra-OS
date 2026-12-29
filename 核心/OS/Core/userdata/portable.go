@@ -28,8 +28,11 @@ func PreparePortable(installation string) (storage.Profile, error) {
 }
 
 func preparePortable(installation string, userDir func() (string, error), probe func(string) error) (storage.Profile, error) {
+	if err := rejectUnsafeRawPath(installation); err != nil {
+		return storage.Profile{}, fmt.Errorf("installation directory is required")
+	}
 	root, err := filepath.Abs(installation)
-	if err != nil || strings.TrimSpace(installation) == "" {
+	if err != nil {
 		return storage.Profile{}, fmt.Errorf("installation directory is required")
 	}
 	if err = ordinary(root); err != nil {
@@ -66,7 +69,7 @@ func preparePortable(installation string, userDir func() (string, error), probe 
 			return storage.Profile{}, err
 		}
 		if st, e := os.Lstat(file); e == nil {
-			if !st.Mode().IsRegular() {
+			if storage.IsRedirectedEntry(file, st) || !st.Mode().IsRegular() {
 				return storage.Profile{}, fmt.Errorf("local configuration is not a regular file")
 			}
 			resolved, e := storage.ResolveConfig(file)
@@ -85,6 +88,14 @@ func preparePortable(installation string, userDir func() (string, error), probe 
 		return storage.Profile{}, e
 	}
 	base, baseErr := userDir()
+	if baseErr == nil {
+		trimmedBase := strings.TrimSpace(base)
+		if rejectUnsafeRawPath(trimmedBase) != nil || !filepath.IsAbs(trimmedBase) {
+			baseErr = fmt.Errorf("invalid user config directory")
+		} else {
+			base = trimmedBase
+		}
+	}
 	key := filepath.Clean(root)
 	if runtime.GOOS == "windows" {
 		key = strings.ToLower(key)
@@ -93,7 +104,24 @@ func preparePortable(installation string, userDir func() (string, error), probe 
 	if baseErr == nil {
 		// Once used, the fallback remains authoritative even if the program
 		// directory later becomes writable. Switching requires explicit migration.
+		if err = ordinary(fallback); err != nil {
+			return storage.Profile{}, err
+		}
 		if _, e := os.Lstat(fallback); e == nil {
+			marker, me := storage.ReadMarker(fallback)
+			if me != nil {
+				return storage.Profile{}, me
+			}
+			if marker != nil && marker.State == "ready" {
+				config, re := storage.ResolveConfig(filepath.Join(fallback, marker.Config))
+				if re != nil {
+					return storage.Profile{}, re
+				}
+				if ve := validateConfig(config); ve != nil {
+					return storage.Profile{}, ve
+				}
+				return storage.Bind(config)
+			}
 			p, e := Init(fallback)
 			if e == nil {
 				e = validateConfig(p.Config)

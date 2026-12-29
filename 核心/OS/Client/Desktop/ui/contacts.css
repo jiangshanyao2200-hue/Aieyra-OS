@@ -2,7 +2,7 @@
 @import url('../../../Program/contacts/growth-room.css');
 .sd-context{z-index:90}
 .sd-list [data-pinned=true]{box-shadow:inset 2.5px 0 0 var(--ui-accent)}
-body dialog.sd-name-dialog{width:min(360px,calc(100vw - 32px));max-width:none;height:fit-content;padding:0;overflow:hidden;border:0;border-radius:var(--ui-radius);background:var(--s-glass-popup,var(--ui-glass));backdrop-filter:var(--glass-filter,var(--ui-blur));box-shadow:var(--glass-edge,var(--ui-edge-hi)),var(--glass-shadow,var(--ui-shadow));color:var(--ui-text)}
+body dialog.sd-name-dialog{box-sizing:border-box;width:min(360px,calc(100vw - 32px));max-width:none;max-height:calc(100vh - 16px);height:fit-content;padding:0;overflow:auto;border:0;border-radius:var(--ui-radius);background:var(--s-glass-popup,var(--ui-glass));backdrop-filter:var(--glass-filter,var(--ui-blur));box-shadow:var(--glass-edge,var(--ui-edge-hi)),var(--glass-shadow,var(--ui-shadow));color:var(--ui-text)}
 body dialog.sd-name-dialog::backdrop{background:var(--glass-veil,rgba(5,6,10,.36));backdrop-filter:blur(6px)}
 .sd-name-form{display:flex;flex-direction:column;gap:14px;padding:18px 20px 18px}
 .sd-name-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
@@ -12,6 +12,13 @@ body dialog.sd-name-dialog .sd-name-close:hover{background:color-mix(in srgb,var
 .sd-name-input{box-sizing:border-box;width:100%;min-height:38px;padding:8px 12px;border:1px solid color-mix(in srgb,var(--ui-text) 18%,transparent);border-radius:var(--ui-radius-control);background:color-mix(in srgb,var(--ui-text) 5%,transparent);color:var(--ui-text);font:inherit;font-size:13.5px;outline:none;transition:border-color var(--ui-fast) var(--ui-ease),background-color var(--ui-fast) var(--ui-ease),box-shadow var(--ui-fast) var(--ui-ease)}
 .sd-name-input:focus{border-color:var(--ui-accent);background:color-mix(in srgb,var(--ui-text) 8%,transparent);box-shadow:0 0 0 2px color-mix(in srgb,var(--ui-accent) 22%,transparent)}
 .sd-name-input::placeholder{color:var(--ui-text-3)}
-.sd-name-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px;padding-top:2px}
+.sd-name-actions{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px;padding-top:2px}
+@media(max-width:480px),(max-height:260px){
+ body dialog.sd-name-dialog{width:min(360px,calc(100vw - 16px))}
+ .sd-name-form{gap:8px;padding:10px 12px}
+ .sd-name-head h3{font-size:13.5px}
+ .sd-name-input{min-height:30px;padding:4px 8px;font-size:12.5px}
+ .sd-name-actions button{height:28px;padding:0 12px;font-size:12px}
+}
 
 

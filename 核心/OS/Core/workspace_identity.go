@@ -216,6 +216,9 @@ func (c *motherIdentity) target(id string) (conversationContact, string, string,
 	if contact.Builtin == "cota" || contact.Builtin == "vaya" {
 		return contact, "", "", nil, fmt.Errorf("Cota 与 Vaya 在 Coding 程序里工作，母体不再切换成他们的身份；编程任务请用 agents(action=\"program_send\", program=\"coding\") 委派给 Coding")
 	}
+	if contact.Program != "" {
+		return contact, "", "", nil, fmt.Errorf("程序专员身份由所属程序管理，母体不能切换为程序身份")
+	}
 	s, err := Load(c.w.config)
 	if err != nil {
 		return contact, "", "", nil, err
@@ -232,7 +235,10 @@ func (c *motherIdentity) target(id string) (conversationContact, string, string,
 			return contact, "", "", nil, fmt.Errorf("目标联系人缺少有效定义")
 		}
 		r = sessions[len(sessions)-1]
-		name, tools = r.Spec.Title, slices.Clone(r.Spec.Tools)
+		name = r.Spec.Title
+		if contact.ToolsMode != "none" {
+			tools = slices.Clone(r.Spec.Tools)
+		}
 	}
 	prompt, err := cm.conversationPrompt(r)
 	// The always-available agents entry is exit/status only in professional mode.

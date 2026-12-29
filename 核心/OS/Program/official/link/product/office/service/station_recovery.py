@@ -1,10 +1,14 @@
 """Confirm the current binding when a station has no fresh work report."""
 
 import ast
-from station_channel import MAIL_REPORT_TTL, channel_status, observed_time, paired_work_report
+import logging
+import sqlite3
+from station_channel import MAIL_REPORT_TTL, channel_status, observed_time, paired_work_report, station_runtime
+from station_archive import waiting_for_review
 from pathlib import Path
 import time
 
+from agent_access import AgentError
 from local_switch import binding_stamp
 from native_host import NativeHostObserver, PROBE_TIMEOUT, read_codex_state
 from native_wakeup import WakeError
@@ -56,6 +60,8 @@ class StationRecovery:
         self.attempts = {}
         self.last_check = None
         self.next_sample = 0
+        self.inbox_probes = app.config.get("station_inbox_probes") is True
+        self.recycle_since = {}
         self.executable = codex_executable({"executable": app.config.get("codex_executable")})
         self.native = NativeHostObserver(self.executable, app.stop, interval=15, binding_probe=self.probe_codex)
 
@@ -122,6 +128,15 @@ class StationRecovery:
                         runtime.get("native_session_id") not in (None, key[1])):
                     return {**(probe or {}), "source": "native_host", "state": "stale",
                             "binding_invalid": True}
+                # A listener outage cannot confirm that a previous turn is still
+                # the last one. Keep explicit stops and a fresh paired work report.
+                if (reason == "codex_window_listener_unavailable"
+                        and runtime.get("last_reported_state") == "idle"
+                        and runtime.get("session_state") in ("connected", "expired")
+                        and observed_time(runtime.get("runtime_reported_at")) < observed_time(probe.get("at"))):
+                    return {"source": "station_channel", "at": probe["at"],
+                            "state": "deferred" if runtime.get("session_state") == "connected" else "expired",
+                            "reason": reason}
                 # An obsolete wake adapter is not the current station. Never
                 # use its route. Check the current transport independently.
                 if reason == "native_binding_configuration_changed":
@@ -149,6 +164,12 @@ class StationRecovery:
                     return {"source": "station_channel", "state": "deferred",
                             "at": runtime["observed_at"], "reason": "execution_unconfirmed"}
             return probe
+        if not self.inbox_probes:
+            # A missing adapter is not permission to inject a turn into its host.
+            checked, mismatch = station_runtime(seat, runtime)
+            if mismatch or seat.get("binding_invalid"):
+                return {"source": "station_channel", "state": "stale", "binding_invalid": True}
+            return channel_status(checked, now)
         attempt = self.attempts.get(key, UNCHECKED)
         if attempt is UNCHECKED:
             return {"source": "station_inbox", "state": "checking"}
@@ -167,8 +188,8 @@ class StationRecovery:
             try:
                 self.check_stations()
                 self.last_check = time.time()
-            except Problem:
-                pass
+            except (Problem, AgentError, sqlite3.Error, OSError, ValueError) as error:
+                logging.getLogger(__name__).warning("Station recovery tick failed (%s)", type(error).__name__)
             self.app.stop.wait(5)
 
     def check_stations(self):
@@ -190,6 +211,8 @@ class StationRecovery:
             current.add(key)
             if self.is_codex(identities.get(key[0])):
                 self.native.observe(key[1], key[0], key[2])
+                continue
+            if not self.inbox_probes:
                 continue
             runtime = runtimes.get(key[0], {}).get("runtime", {})
             if runtime.get("seat_id") != seat["id"] or runtime.get("native_session_id") != key[1]:
@@ -220,23 +243,30 @@ class StationRecovery:
         from project_board import observe
         from shared_office import project_folder
         projects = {}
+        pending = {}
+        now = time.time()
         for seat in seats:
             key = observation_key(seat)
-            if not key:
-                continue
-            actor, native, _ = key
-            runtime = runtimes.get(actor,{}).get("runtime",{})
-            if runtime.get("seat_id")!=seat["id"] or runtime.get("native_session_id")!=native:
-                runtime = {}
-            evidence = self.status({**seat,"identity":identities.get(actor),"channel":channels.get(key)},runtime)
-            projects.setdefault(seat["project"],[]).append({"actor_id":actor,"runtime_state":evidence["state"]})
+            actor = seat.get("actor_id")
+            runtime, mismatch = station_runtime(seat,runtimes.get(actor,{}).get("runtime",{}))
+            evidence = None
+            if key:
+                evidence = self.status({**seat,"identity":identities.get(actor),"channel":channels.get(key)},runtime)
+                projects.setdefault(seat["project"],[]).append({"actor_id":actor,"runtime_state":evidence["state"]})
+            if (seat.get("project") == "os" and seat["id"].startswith("ext-seat-")
+                    and seat.get("membership_state") in ("active","standby") and not mismatch
+                    and seat.get("desired_state") not in ("removed","retired","archived")
+                    and waiting_for_review({**seat,"runtime":runtime,"presence":evidence})):
+                pending[seat["id"]] = self.recycle_since.get(seat["id"], now)
+        # Only an in-memory sort key. Roster reads always recheck current leases and duties.
+        self.recycle_since = pending
         if projects:
             recent = self.app.office.switch.canvas_deliveries()
             for project, group in projects.items():
                 try:
                     folder = project_folder(self.app.office.shared_root,project)
                     observe(folder,group,recent["deliveries"],recent["as_of"])
-                except Problem:
+                except (Problem, AgentError, sqlite3.Error, OSError, ValueError):
                     continue  # Observations must never block status recovery.
 
     def request_status(self, seat, key):

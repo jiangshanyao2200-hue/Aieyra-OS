@@ -24,7 +24,9 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/aieyra/aieyra-os/CORE/internal/privatefile"
 	"github.com/aieyra/aieyra-os/CORE/platform"
+	"github.com/aieyra/aieyra-os/contracts/storage"
 )
 
 func workspaceHash(b []byte) string { sum := sha256.Sum256(b); return hex.EncodeToString(sum[:]) }
@@ -123,8 +125,11 @@ func (w *Workspace) project(ctx context.Context, role string, raw json.RawMessag
 	if p.Action == "memory_read" || p.Action == "memory_write" {
 		w.mu.Lock()
 		defer w.mu.Unlock()
+		if !ordinaryRuntimeDirectory(w.dir) {
+			return nil, fmt.Errorf("workspace directory is redirected or unavailable")
+		}
 		file := filepath.Join(w.dir, "project-memory.md")
-		data, err := os.ReadFile(file)
+		data, err := readBoundedWorkspaceFile(file, 256<<10)
 		if err != nil && !os.IsNotExist(err) {
 			return nil, err
 		}
@@ -141,24 +146,7 @@ func (w *Workspace) project(ctx context.Context, role string, raw json.RawMessag
 		if len(p.Text) > 256<<10 {
 			return nil, fmt.Errorf("memory exceeds 256 KiB; condense the map")
 		}
-		tmp, err := os.CreateTemp(w.dir, ".memory-*.tmp")
-		if err != nil {
-			return nil, err
-		}
-		name := tmp.Name()
-		defer os.Remove(name)
-		_, err = tmp.WriteString(p.Text)
-		if err == nil {
-			err = tmp.Sync()
-		}
-		ce := tmp.Close()
-		if err == nil {
-			err = ce
-		}
-		if err != nil {
-			return nil, err
-		}
-		if err = os.Rename(name, file); err != nil {
+		if err = privatefile.WriteSnapshot(file, []byte(p.Text)); err != nil {
 			return nil, err
 		}
 		return map[string]any{"ok": true, "version": workspaceHash([]byte(p.Text))}, nil
@@ -337,18 +325,58 @@ func (w *Workspace) project(ctx context.Context, role string, raw json.RawMessag
 	return nil, fmt.Errorf("unknown project action")
 }
 
+func readBoundedWorkspaceFile(file string, maxBytes int64) ([]byte, error) {
+	st, err := os.Lstat(file)
+	if err != nil {
+		return nil, err
+	}
+	if storage.IsRedirectedEntry(file, st) || !st.Mode().IsRegular() || st.Size() > maxBytes {
+		return nil, fmt.Errorf("workspace file is redirected, non-regular, or exceeds limit")
+	}
+	f, err := privatefile.OpenSnapshot(file)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil || !opened.Mode().IsRegular() || !os.SameFile(st, opened) || opened.Size() > maxBytes {
+		return nil, fmt.Errorf("workspace file changed during read")
+	}
+	b, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(b)) > maxBytes {
+		return nil, fmt.Errorf("workspace file exceeds limit")
+	}
+	return b, nil
+}
+
 func ListWorkspaces(config string) (any, error) {
 	return listWorkspaceDirectory(PrivatePaths(config).Workspaces)
 }
 
 func listWorkspaceDirectory(dir string) (any, error) {
-	paths, err := filepath.Glob(filepath.Join(dir, "*", "workspace.json"))
+	if err := storage.CheckProfilePath(dir); err != nil {
+		return nil, err
+	}
+	entries, err := os.ReadDir(dir)
+	if os.IsNotExist(err) {
+		return []any{}, nil
+	}
 	if err != nil {
 		return nil, err
 	}
 	result := []any{}
-	for _, path := range paths {
-		b, e := os.ReadFile(path)
+	for _, entry := range entries {
+		if !entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
+			continue
+		}
+		subDir := filepath.Join(dir, entry.Name())
+		if !ordinaryRuntimeDirectory(subDir) {
+			continue
+		}
+		b, e := readBoundedWorkspaceFile(filepath.Join(subDir, "workspace.json"), 8<<20)
 		var state workspaceState
 		if e != nil || json.Unmarshal(b, &state) != nil {
 			continue

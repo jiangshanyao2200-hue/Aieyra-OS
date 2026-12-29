@@ -14,6 +14,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -21,6 +22,9 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	programagent "github.com/aieyra/aieyra-os/agent/program"
+	"github.com/aieyra/aieyra-os/contracts/storage"
 )
 
 // Conversations use the existing child runtime and archive, with one durable
@@ -184,7 +188,7 @@ func (h *WorkspaceHost) conversationCall(ctx context.Context, raw json.RawMessag
 		}
 	}
 	switch p.Action {
-	case "send", "cancel", "retry_chat", "compact", "session_model":
+	case "send", "cancel", "retry_chat", "compact", "session_model", "configure":
 		if err = h.checkPartnerAction(ctx, r, p.partnerScope); err != nil {
 			return nil, err
 		}
@@ -231,18 +235,27 @@ func (h *WorkspaceHost) conversationCall(ctx context.Context, raw json.RawMessag
 		c, _ := m.readContact(conversationPromptID(r))
 		return map[string]any{"contact": m.contactView(c, []AgentRecord{r}), "agent": agentSummary(r), "prompt": prompt, "prompt_hash": conversationPromptHash(prompt), "models": models, "capabilities": map[string]bool{"view_image": m.imageToolAvailable(settings), "web_search": SupportsWebSearch(m.conversationSearchSettings(settings))}}, nil
 	case "session_model":
+		if r.Link != nil || r.Spec.GroupID != "" {
+			return nil, fmt.Errorf("协作成员或群聊会话不能直接修改模型，请从原私聊修改")
+		}
 		return m.configureSessionModel(r.ID, p.Revision, p.ModelID)
 	case "configure":
+		if r.Link != nil || r.Spec.GroupID != "" {
+			return nil, fmt.Errorf("协作成员或群聊会话不能直接修改共享联系人设置，请从原私聊修改")
+		}
+		conversationContactsMu.Lock()
+		defer conversationContactsMu.Unlock()
 		result, err := m.configureConversation(r.ID, p.Revision, p.ModelID, p.Title, p.PromptText, p.PromptHash)
-		if err != nil || strings.TrimSpace(p.Title) == "" {
+		if err != nil || p.Title == "" {
 			return result, err
 		}
 		// A session rename renames its contact, keeping every session title in step.
 		title := strings.TrimSpace(p.Title)
-		conversationContactsMu.Lock()
-		defer conversationContactsMu.Unlock()
 		if _, err = m.updateContact(contactPatch{ID: conversationPromptID(r), Name: &title}); err != nil {
 			return nil, err
+		}
+		if updated, err := m.Status(m.owner, r.ID); err == nil {
+			return agentSummary(updated), nil
 		}
 		return result, nil
 	case "human_reply":
@@ -297,20 +310,24 @@ func (h *WorkspaceHost) conversationCall(ctx context.Context, raw json.RawMessag
 func (m *AgentManager) conversationToolImage(r AgentRecord, imageID string) (any, error) {
 	m.mu.Lock()
 	job := m.jobs[r.ID]
-	if job == nil {
-		m.mu.Unlock()
-		return nil, fmt.Errorf("会话不存在")
-	}
-	shell := job.shell
+	err := m.shellOwnerLocked(job, r)
 	m.mu.Unlock()
-	if shell == nil {
-		var err error
-		shell, err = m.shellForRun(job, r)
-		if err != nil {
-			return nil, err
-		}
+	if err != nil {
+		return nil, err
 	}
-	return shell.toolImage(imageID)
+	// A historical snapshot only needs its immutable directory and hash.
+	// Reading one must not restore a terminal or recreate a deleted tree.
+	reader := ShellManager{dir: filepath.Join(m.dir, r.ID+".shell")}
+	image, err := reader.toolImage(imageID)
+	if err != nil {
+		return nil, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err = m.shellOwnerLocked(job, r); err != nil {
+		return nil, err
+	}
+	return image, nil
 }
 
 // conversationCreate creates one idle conversation session. profile_id is only
@@ -383,25 +400,69 @@ func loadConversationPrompt(config, id, original string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if _, err = os.Stat(file); os.IsNotExist(err) {
+	if err := storage.CheckProfilePath(file); err != nil {
+		return "", fmt.Errorf("会话提示词路径无效或存在重定向：%w", err)
+	}
+	st, err := os.Lstat(file)
+	if err == nil {
+		if storage.IsRedirectedEntry(file, st) || !st.Mode().IsRegular() {
+			return "", fmt.Errorf("会话提示词文件无效或存在重定向")
+		}
+	} else if !os.IsNotExist(err) {
+		return "", err
+	} else {
 		if strings.TrimSpace(original) == "" {
 			original = runtimePrompt("子代/模板/对话.txt")
 		}
-		if err = os.MkdirAll(filepath.Dir(file), 0700); err != nil {
+		dir := filepath.Dir(file)
+		if err = storage.CheckProfilePath(dir); err != nil {
+			return "", fmt.Errorf("会话提示词目录无效或存在重定向：%w", err)
+		}
+		if err = os.MkdirAll(dir, 0700); err != nil {
 			return "", err
 		}
-		f, e := os.OpenFile(file, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-		if e != nil && !os.IsExist(e) {
+		if err = storage.CheckProfilePath(dir); err != nil {
+			return "", fmt.Errorf("会话提示词目录无效或存在重定向：%w", err)
+		}
+		// Stage in a temporary file and publish atomically via hardlink so
+		// concurrent readers never observe a 0-byte or partially written prompt.
+		tmp, e := os.CreateTemp(dir, ".prompt-init-*")
+		if e != nil {
 			return "", e
 		}
-		if e == nil {
-			_, writeErr := f.WriteString(original)
-			closeErr := f.Close()
-			if writeErr != nil {
-				return "", writeErr
+		tmpName := tmp.Name()
+		defer os.Remove(tmpName)
+		_, writeErr := tmp.WriteString(original)
+		syncErr := tmp.Sync()
+		closeErr := tmp.Close()
+		if writeErr != nil {
+			return "", writeErr
+		}
+		if syncErr != nil {
+			return "", syncErr
+		}
+		if closeErr != nil {
+			return "", closeErr
+		}
+		if linkErr := os.Link(tmpName, file); linkErr != nil && !os.IsExist(linkErr) {
+			f, exclErr := os.OpenFile(file, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+			if exclErr != nil && !os.IsExist(exclErr) {
+				return "", exclErr
 			}
-			if closeErr != nil {
-				return "", closeErr
+			if exclErr == nil {
+				_, wErr := f.WriteString(original)
+				sErr := f.Sync()
+				cErr := f.Close()
+				if wErr != nil || sErr != nil || cErr != nil {
+					_ = os.Remove(file)
+					if wErr != nil {
+						return "", wErr
+					}
+					if sErr != nil {
+						return "", sErr
+					}
+					return "", cErr
+				}
 			}
 		}
 	}
@@ -424,11 +485,24 @@ func (m *AgentManager) configureConversation(id string, revision int, model, tit
 	if len(title) > 256 || prompt != nil && (len(*prompt) > 256<<10 || !utf8.ValidString(*prompt)) {
 		return nil, fmt.Errorf("名称或提示词过长")
 	}
+	trimmedTitle := ""
+	if title != "" {
+		trimmedTitle = strings.TrimSpace(title)
+		if trimmedTitle == "" {
+			return nil, fmt.Errorf("名称不能为空")
+		}
+		if err := validContactText(trimmedTitle, ""); err != nil {
+			return nil, err
+		}
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	j := m.jobs[id]
 	if j == nil || j.record.Spec.Kind != "conversation" || j.record.ConversationRevision != revision {
 		return nil, fmt.Errorf("设置已更新，请重新读取后保存")
+	}
+	if j.record.Link != nil || j.record.Spec.GroupID != "" {
+		return nil, fmt.Errorf("协作成员或群聊会话不能直接修改共享联系人设置，请从原私聊修改")
 	}
 	if j.record.DeletionPending {
 		return nil, fmt.Errorf("会话清理尚未完成，请先重试删除")
@@ -437,7 +511,10 @@ func (m *AgentManager) configureConversation(id string, revision int, model, tit
 	if err != nil {
 		return nil, err
 	}
-	if builtinConversationRole(c.Builtin) != "" && (model != "" || title != "" || prompt != nil) {
+	if trimmedTitle != "" && programagent.Owner(c.Program) != c.Program {
+		return nil, fmt.Errorf("此程序联系人已归档，原资料仅供查阅")
+	}
+	if builtinConversationRole(c.Builtin) != "" && (model != "" || trimmedTitle != "" || prompt != nil) {
 		return nil, fmt.Errorf("内置主体的模型请在模型连接中配置")
 	}
 	old := copyRecord(j.record)
@@ -462,8 +539,8 @@ func (m *AgentManager) configureConversation(id string, revision int, model, tit
 		}
 		j.record.Spec.ModelID = model
 	}
-	if title != "" {
-		j.record.Spec.Title = title
+	if trimmedTitle != "" {
+		j.record.Spec.Title = trimmedTitle
 	}
 	j.record.ConversationRevision++
 	if err := m.saveLocked(j); err != nil {
@@ -556,9 +633,9 @@ func (m *AgentManager) conversationSnapshot(r AgentRecord, since int64, before i
 	if err != nil {
 		return nil, err
 	}
-	documents, err := m.conversationReports(r.ID)
-	if err != nil {
-		return nil, err
+	documents, reportErr := m.conversationReports(r.ID)
+	if reportErr != nil && !errors.Is(reportErr, errCorruptReportMetadata) {
+		return nil, reportErr
 	}
 	agent := agentSummary(r)
 	agent["chat_retry_attempt"] = r.ChatRetryAttempt
@@ -568,7 +645,19 @@ func (m *AgentManager) conversationSnapshot(r AgentRecord, since int64, before i
 		failure.Title = m.redact(failure.Title)
 		agent["failure"] = &failure
 	}
-	return map[string]any{"core_epoch": w.epoch, "documents": documents, "greeting": r.Greeting, "usage": workspaceUsage(r.Usage), "read_only": r.Link != nil || r.Spec.GroupID != "", "agent": agent, "human_requests": r.HumanRequests, "messages": messages, "has_older": start > 1, "before": start, "live": live, "activity": activity, "context": r.Context, "link": link, "error": agent["error"]}, nil
+	snapshot := map[string]any{
+		"core_epoch": w.epoch, "documents": documents, "greeting": r.Greeting, "usage": workspaceUsage(r.Usage),
+		"read_only": r.Link != nil || r.Spec.GroupID != "", "agent": agent, "human_requests": r.HumanRequests,
+		"messages": messages, "has_older": start > 1, "before": start, "live": live, "activity": activity,
+		"context": r.Context, "link": link, "error": agent["error"],
+	}
+	if reportErr != nil {
+		// A damaged entry may be the newest delivery. Keep the conversation
+		// available without promoting an older report from a partial list.
+		snapshot["documents"] = []WorkspaceDocument{}
+		snapshot["documents_error"] = errCorruptReportMetadata.Error()
+	}
+	return snapshot, nil
 }
 
 // Share durable message identities with full history before display redaction.

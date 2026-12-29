@@ -11,16 +11,32 @@ package codec
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"github.com/aieyra/aieyra-os/api/transport"
 	"io"
 	"math"
 	"strconv"
 	"strings"
 )
+
+func unmarshalPreserveNumbers(data []byte, dst any) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
+		if err == nil {
+			return fmt.Errorf("unexpected trailing JSON token")
+		}
+		return err
+	}
+	return nil
+}
 
 // compatResponseID generates a unique synthetic response ID for relays that omit
 // response.id or message.id so multi-round tool receipts never collide.
@@ -90,16 +106,49 @@ func nativeEvents(parts []map[string]any, google bool, send func(Event) error) e
 	return nil
 }
 func StringValue(v any) string { s, _ := v.(string); return s }
+func parseNativeFloat(v any) (float64, bool) {
+	switch n := v.(type) {
+	case float64:
+		return n, true
+	case json.Number:
+		f, err := n.Float64()
+		return f, err == nil
+	default:
+		return 0, false
+	}
+}
 func nativeIndex(v any) (int, bool) {
-	n, ok := v.(float64)
+	if num, ok := v.(json.Number); ok {
+		if i, err := num.Int64(); err == nil {
+			return int(i), i >= 0 && i < 256
+		}
+	}
+	n, ok := parseNativeFloat(v)
 	return int(n), ok && n >= 0 && n < 256 && float64(int(n)) == n
 }
-func Numeric(v any) int { n, _ := v.(float64); return int(n) }
+func Numeric(v any) int {
+	if num, ok := v.(json.Number); ok {
+		if i, err := num.Int64(); err == nil {
+			return int(i)
+		}
+	}
+	n, _ := parseNativeFloat(v)
+	return int(n)
+}
 
-// Native maps come from encoding/json. A present key is only a reported token
-// count when its value is a finite, nonnegative integer representable as int.
+// Native maps come from encoding/json (with UseNumber for exact >53-bit tool IDs).
+// A present key is only a reported token count when its value is a finite,
+// nonnegative integer representable as int.
 func nativeTokenCount(v any) (int, bool) {
-	n, ok := v.(float64)
+	if num, ok := v.(json.Number); ok {
+		if i, err := num.Int64(); err == nil {
+			if i < 0 || i > int64(math.MaxInt) {
+				return 0, false
+			}
+			return int(i), true
+		}
+	}
+	n, ok := parseNativeFloat(v)
 	if !ok || math.IsNaN(n) || math.IsInf(n, 0) || n < 0 || math.Trunc(n) != n || n >= math.Ldexp(1, strconv.IntSize-1) {
 		return 0, false
 	}
@@ -266,7 +315,7 @@ func ParseAnthropic(data []byte, send func(Event) error) (Message, *Usage, error
 		Usage   map[string]any   `json:"usage"`
 		Error   json.RawMessage  `json:"error"`
 	}
-	if err := json.Unmarshal(data, &env); err != nil {
+	if err := unmarshalPreserveNumbers(data, &env); err != nil {
 		return Message{}, nil, err
 	}
 	if err := anthropicAPIError(env.Error); err != nil {
@@ -283,10 +332,13 @@ func AnthropicUsage(u map[string]any) *Usage {
 		return nil
 	}
 	hit, hitKnown := nativeTokenCount(u["cache_read_input_tokens"])
-	miss := Numeric(u["input_tokens"]) + Numeric(u["cache_creation_input_tokens"])
-	output := Numeric(u["output_tokens"])
+	input, _ := nativeTokenCount(u["input_tokens"])
+	cacheCreate, _ := nativeTokenCount(u["cache_creation_input_tokens"])
+	output, _ := nativeTokenCount(u["output_tokens"])
+	miss := input + cacheCreate
 	result := &Usage{PromptTokens: hit + miss, CompletionTokens: output, TotalTokens: hit + miss + output, PromptCacheHitTokens: hit, PromptCacheMissTokens: miss}
 	result.CacheHitKnown = hitKnown
+	result.CacheMissKnown = hitKnown
 	if detail, ok := u["output_tokens_details"].(map[string]any); ok {
 		value, known := nativeTokenCount(detail["thinking_tokens"])
 		if !known {
@@ -301,8 +353,7 @@ func AnthropicUsage(u map[string]any) *Usage {
 	return result
 }
 func ReadSSE(reader io.Reader, dispatch func([]byte) error) error {
-	scanner := bufio.NewScanner(reader)
-	scanner.Buffer(make([]byte, 4096), 4<<20)
+	br := bufio.NewReaderSize(reader, 64<<10)
 	var data []string
 	var rawNonSSE strings.Builder
 	sawData := false
@@ -316,11 +367,21 @@ func ReadSSE(reader io.Reader, dispatch func([]byte) error) error {
 		dataBytes = 0
 		return dispatch([]byte(payload))
 	}
-	for scanner.Scan() {
-		line := strings.TrimSuffix(scanner.Text(), "\r")
+	for {
+		line, tooLong, err := readBoundedLine(br, maxSSELineBytes)
+		if tooLong {
+			return fmt.Errorf("SSE 事件超过 16 MiB")
+		}
+		if err != nil && err != io.EOF {
+			return err
+		}
+		line = strings.TrimRight(line, "\r\n")
 		if line == "" {
-			if err := flush(); err != nil {
-				return err
+			if err == io.EOF {
+				break
+			}
+			if flushErr := flush(); flushErr != nil {
+				return flushErr
 			}
 		} else if strings.HasPrefix(line, "data:") {
 			sawData = true
@@ -334,16 +395,16 @@ func ReadSSE(reader io.Reader, dispatch func([]byte) error) error {
 			rawNonSSE.WriteString(line)
 			rawNonSSE.WriteByte('\n')
 		}
-	}
-	if err := scanner.Err(); err != nil {
-		return err
+		if err == io.EOF {
+			break
+		}
 	}
 	if err := flush(); err != nil {
 		return err
 	}
 	if !sawData {
-		if summary, ok := transport.SummarizeHTMLError(rawNonSSE.String(), "", 502); ok {
-			return &transport.APIError{StatusCode: 502, Code: "gateway_html_error", Type: "gateway_html", Message: summary, Raw: summary}
+		if err := inspectNonSSEPayload(rawNonSSE.String()); err != nil {
+			return err
 		}
 		if strings.TrimSpace(rawNonSSE.String()) == "" {
 			return fmt.Errorf("事件流返回空响应，工具未执行：%w", io.ErrUnexpectedEOF)
@@ -356,7 +417,19 @@ func ReadAnthropic(reader io.Reader, send func(Event) error) (Message, *Usage, e
 	parts := []map[string]any{}
 	args := map[int]*strings.Builder{}
 	blockFields := map[int]map[string]*strings.Builder{}
-	appendBlockField := func(i int, field, text string) {
+	totalTextBytes := 0
+	totalArgBytes := 0
+	accountText := func(n int) error {
+		if n <= 0 {
+			return nil
+		}
+		totalTextBytes += n
+		if totalTextBytes > maxResponseDecodedTextBytes {
+			return fmt.Errorf("Messages 流式文本累计超过 32 MiB")
+		}
+		return nil
+	}
+	appendBlockField := func(i int, field, text string) error {
 		bm := blockFields[i]
 		if bm == nil {
 			bm = map[string]*strings.Builder{}
@@ -370,14 +443,24 @@ func ReadAnthropic(reader io.Reader, send func(Event) error) (Message, *Usage, e
 			}
 			bm[field] = b
 		}
+		if err := accountText(len(text)); err != nil {
+			return err
+		}
 		b.WriteString(text)
+		return nil
 	}
 	closed := map[int]bool{}
-	usage := map[string]any{}
+	var usage map[string]any
+	emit := func(ev Event) error {
+		if send == nil {
+			return nil
+		}
+		return send(ev)
+	}
 	started, ended, delta := false, false, false
 	err := ReadSSE(reader, func(data []byte) error {
 		var e map[string]any
-		if json.Unmarshal(data, &e) != nil {
+		if unmarshalPreserveNumbers(data, &e) != nil {
 			return fmt.Errorf("Messages 流分片无效")
 		}
 		kind := StringValue(e["type"])
@@ -399,7 +482,10 @@ func ReadAnthropic(reader io.Reader, send func(Event) error) (Message, *Usage, e
 			}
 			id = StringValue(m["id"])
 			if u, ok := m["usage"].(map[string]any); ok {
-				usage = u
+				usage = make(map[string]any, len(u))
+				for k, v := range u {
+					usage[k] = v
+				}
 			}
 		case "content_block_start":
 			i, validIndex := nativeIndex(e["index"])
@@ -409,6 +495,9 @@ func ReadAnthropic(reader io.Reader, send func(Event) error) (Message, *Usage, e
 			p, ok := e["content_block"].(map[string]any)
 			if !started || delta || i != len(parts) || !ok || len(parts) >= 256 {
 				return fmt.Errorf("Messages 块顺序无效")
+			}
+			if err := accountText(len(StringValue(p["text"])) + len(StringValue(p["thinking"])) + len(StringValue(p["signature"]))); err != nil {
+				return err
 			}
 			parts = append(parts, p)
 			return nativeEvents([]map[string]any{p}, false, send)
@@ -429,20 +518,26 @@ func ReadAnthropic(reader io.Reader, send func(Event) error) (Message, *Usage, e
 					return fmt.Errorf("Messages 块类型不匹配")
 				}
 				t := StringValue(d["text"])
-				appendBlockField(i, "text", t)
+				if err := appendBlockField(i, "text", t); err != nil {
+					return err
+				}
 				event = Event{Kind: EventDelta, Text: t}
 			case "thinking_delta":
 				if p["type"] != "thinking" {
 					return fmt.Errorf("Messages 块类型不匹配")
 				}
 				t := StringValue(d["thinking"])
-				appendBlockField(i, "thinking", t)
+				if err := appendBlockField(i, "thinking", t); err != nil {
+					return err
+				}
 				event = Event{Kind: EventReasoning, Text: t}
 			case "signature_delta":
 				if p["type"] != "thinking" {
 					return fmt.Errorf("Messages 块类型不匹配")
 				}
-				appendBlockField(i, "signature", StringValue(d["signature"]))
+				if err := appendBlockField(i, "signature", StringValue(d["signature"])); err != nil {
+					return err
+				}
 				return nil
 			case "input_json_delta":
 				if p["type"] != "tool_use" {
@@ -453,15 +548,19 @@ func ReadAnthropic(reader io.Reader, send func(Event) error) (Message, *Usage, e
 					b = &strings.Builder{}
 					args[i] = b
 				}
-				b.WriteString(StringValue(d["partial_json"]))
-				if b.Len() > 2<<20 {
+				partial := StringValue(d["partial_json"])
+				b.WriteString(partial)
+				totalArgBytes += len(partial)
+				if b.Len() > 2<<20 || totalArgBytes > 16<<20 {
 					return fmt.Errorf("工具参数过长")
 				}
 				event.Kind = EventToolPreparing
+			case "citations_delta":
+				return nil
 			default:
 				return fmt.Errorf("不支持的 Messages 增量")
 			}
-			return send(event)
+			return emit(event)
 		case "content_block_stop":
 			i, validIndex := nativeIndex(e["index"])
 			if !validIndex {
@@ -479,31 +578,56 @@ func ReadAnthropic(reader io.Reader, send func(Event) error) (Message, *Usage, e
 			}
 			if b := args[i]; b != nil && b.Len() > 0 {
 				rawArgs := b.String()
-				// Preserve exact >53-bit integer IDs in streamed tool_use arguments instead of rounding through float64.
-				decoded, ok := decodeJSONPreserveNumbers(rawArgs)
-				input, isObj := decoded.(map[string]any)
-				if !ok || !isObj {
-					// The terminal reason arrives after block_stop. Retain the raw
-					// argument until we know whether this was an output limit.
-					parts[i]["partial_json"] = rawArgs
-					parts[i]["input"] = nil
-				} else {
-					parts[i]["input"] = input
+				// Ignore whitespace-only partial_json deltas so a valid zero-arg
+				// tool_use input from content_block_start is never clobbered to nil.
+				if strings.TrimSpace(rawArgs) != "" {
+					// Preserve exact >53-bit integer IDs in streamed tool_use arguments instead of rounding through float64.
+					decoded, ok := decodeJSONPreserveNumbers(rawArgs)
+					input, isObj := decoded.(map[string]any)
+					if !ok || !isObj {
+						// The terminal reason arrives after block_stop. Retain the raw
+						// argument until we know whether this was an output limit.
+						parts[i]["partial_json"] = rawArgs
+						parts[i]["input"] = nil
+					} else {
+						parts[i]["input"] = input
+					}
 				}
 				delete(args, i)
 			}
 			if parts[i]["type"] == "thinking" {
-				return send(Event{Kind: EventReasoningDone})
+				return emit(Event{Kind: EventReasoningDone})
 			}
 		case "message_delta":
-			if delta || !started || len(closed) != len(parts) {
+			if !started || len(closed) != len(parts) {
 				return fmt.Errorf("Messages 尚有未结束的块")
 			}
-			delta = true
 			d, _ := e["delta"].(map[string]any)
-			finish = StringValue(d["stop_reason"])
+			nextFinish := StringValue(d["stop_reason"])
+			if delta && nextFinish != "" && finish != "" && nextFinish != finish {
+				return fmt.Errorf("Messages 终止状态冲突")
+			}
+			delta = true
+			if nextFinish != "" {
+				finish = nextFinish
+			}
 			if u, ok := e["usage"].(map[string]any); ok {
+				if usage == nil {
+					usage = make(map[string]any, len(u))
+				}
 				for k, v := range u {
+					if v == nil {
+						if _, exists := usage[k]; exists {
+							continue
+						}
+					}
+					if k == "input_tokens" || k == "cache_creation_input_tokens" || k == "cache_read_input_tokens" {
+						if prev, prevOK := nativeTokenCount(usage[k]); prevOK && prev > 0 {
+							if cur, curOK := nativeTokenCount(v); !curOK || cur == 0 {
+								continue
+							}
+						}
+					}
 					usage[k] = v
 				}
 			}
@@ -558,9 +682,10 @@ func GoogleUsage(u map[string]any) *Usage {
 	if u == nil {
 		return nil
 	}
-	input := Numeric(u["promptTokenCount"])
+	input, _ := nativeTokenCount(u["promptTokenCount"])
 	thoughts, thoughtsKnown := nativeTokenCount(u["thoughtsTokenCount"])
-	output := Numeric(u["candidatesTokenCount"]) + thoughts
+	candidates, _ := nativeTokenCount(u["candidatesTokenCount"])
+	output := candidates + thoughts
 	hit, hitKnown := nativeTokenCount(u["cachedContentTokenCount"])
 	result := &Usage{PromptTokens: input, CompletionTokens: output, TotalTokens: input + output, PromptCacheHitTokens: hit, PromptCacheMissTokens: max(0, input-hit)}
 	// Google 没命中缓存时常常不给 cachedContentTokenCount：缺字段是未知，不记成 0 命中。
@@ -645,7 +770,7 @@ func ParseGoogle(data []byte, send func(Event) error) (Message, *Usage, error) {
 		return Message{}, nil, err
 	}
 	var env googleEnvelope
-	if err := json.Unmarshal(data, &env); err != nil {
+	if err := unmarshalPreserveNumbers(data, &env); err != nil {
 		return Message{}, nil, err
 	}
 	if err := googleAPIError(env.Error); err != nil {
@@ -666,6 +791,18 @@ func ReadGoogle(reader io.Reader, send func(Event) error) (Message, *Usage, erro
 	var activeText strings.Builder
 	activeTextThought := false
 	hasActiveText := false
+	totalTextBytes := 0
+	totalPayloadBytes := 0
+	accountGoogleText := func(n int) error {
+		if n <= 0 {
+			return nil
+		}
+		totalTextBytes += n
+		if totalTextBytes > maxResponseDecodedTextBytes {
+			return fmt.Errorf("Google 流式文本累计超过 32 MiB")
+		}
+		return nil
+	}
 	flushActiveText := func() {
 		if !hasActiveText {
 			return
@@ -689,8 +826,12 @@ func ReadGoogle(reader io.Reader, send func(Event) error) (Message, *Usage, erro
 		return send(Event{Kind: EventReasoningDone})
 	}
 	err := ReadSSE(reader, func(data []byte) error {
+		totalPayloadBytes += len(data)
+		if totalPayloadBytes > 64<<20 {
+			return fmt.Errorf("Google 流式载荷累计超过 64 MiB")
+		}
 		var env googleEnvelope
-		if json.Unmarshal(data, &env) != nil {
+		if unmarshalPreserveNumbers(data, &env) != nil {
 			return fmt.Errorf("Google 流分片无效")
 		}
 		if err := googleAPIError(env.Error); err != nil {
@@ -716,7 +857,9 @@ func ReadGoogle(reader io.Reader, send func(Event) error) (Message, *Usage, erro
 					return fmt.Errorf("Google 流身份变化")
 				}
 				if send != nil {
-					_ = send(Event{Kind: EventWarn, Err: fmt.Errorf("Google 兼容网关尾帧响应 ID 变更：%s -> %s", id, env.ResponseID)})
+					if err := send(Event{Kind: EventWarn, Err: fmt.Errorf("Google 兼容网关尾帧响应 ID 变更：%s -> %s", id, env.ResponseID)}); err != nil {
+						return err
+					}
 				}
 			} else {
 				id = env.ResponseID
@@ -743,6 +886,9 @@ func ReadGoogle(reader io.Reader, send func(Event) error) (Message, *Usage, erro
 					continue
 				}
 				if text, thought, ok := isPlainGoogleTextPart(p); ok {
+					if err := accountGoogleText(len(text)); err != nil {
+						return err
+					}
 					if hasActiveText && activeTextThought == thought {
 						activeText.WriteString(text)
 					} else {
@@ -752,6 +898,16 @@ func ReadGoogle(reader io.Reader, send func(Event) error) (Message, *Usage, erro
 						activeText.WriteString(text)
 					}
 				} else {
+					if s, ok := p["text"].(string); ok {
+						if err := accountGoogleText(len(s)); err != nil {
+							return err
+						}
+					}
+					if sig, ok := p["thoughtSignature"].(string); ok {
+						if err := accountGoogleText(len(sig)); err != nil {
+							return err
+						}
+					}
 					flushActiveText()
 					parts = appendGooglePart(parts, p)
 				}
@@ -774,7 +930,9 @@ func ReadGoogle(reader io.Reader, send func(Event) error) (Message, *Usage, erro
 				}
 			}
 			if c.Finish != "" {
-				finish = c.Finish
+				if finish == "" || strings.EqualFold(finish, "STOP") {
+					finish = c.Finish
+				}
 			}
 		}
 		if env.Usage != nil {

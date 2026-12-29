@@ -25,8 +25,8 @@ function harness(){
   setBounds(value){this.bounds=value;}
  }
  const ipcMain={handle:(k,fn)=>handlers.set(k,fn),removeHandler:k=>handlers.delete(k)};
- const open=()=>{
-  const overlay=createFoldedOverlay({win,electron:{ipcMain,WebContentsView:View}});
+ const open=(options={})=>{
+  const overlay=createFoldedOverlay({win,electron:{ipcMain,WebContentsView:View},...options});
   overlay.surface({visible:true,bounds:{x:0,y:300,width:190,height:190},content:{program:'hub',layered:true}});
   return {overlay,view:views.at(-1)};
  };
@@ -63,13 +63,44 @@ test('late load from a destroyed renderer is ignored even before owner teardown'
  assert.equal(view.mode,undefined);
  assert.deepEqual(seen,[]);overlay.close();
 });
-test('live renderer failure is still reported, and its reload paints the frame',()=>{
- const {open,seen}=harness(),{overlay,view}=open();
+test('live renderer failure is reported and the replacement paints the frame',t=>{
+ const {open,seen,win}=harness(),{overlay,view}=open();
+ t.after(()=>overlay.close());
  view.webContents.emit('render-process-gone');
  assert.deepEqual(seen.at(-1),['workspace:foldedReady',{ready:false,reason:'unavailable'}]);
+ assert.equal(view.disposed,true);
+ assert.equal(win.contentView.children.length,0);
  view.webContents.emit('did-finish-load');
- assert.equal(view.frames.at(-1)[0],'folded:frame');
- overlay.close();
+ assert.equal(view.frames.length,0);
+ overlay.surface({visible:true,bounds:{x:0,y:300,width:190,height:190},content:{program:'hub',layered:true}});
+ assert.equal(win.contentView.children.length,1);
+ const next=win.contentView.children[0];
+ assert.notEqual(next,view);
+ next.webContents.emit('did-finish-load');
+ assert.equal(next.frames.at(-1)[0],'folded:frame');
+ assert.equal(next.frames.filter(frame=>frame[0]==='folded:frame').length,1);
+});
+
+test('native material uses only the active expanded agent, never the caller-supplied identity',async t=>{
+ const {open,handlers}=harness(),requests=[];
+ const {overlay,view}=open({onRead:()=>assert.fail('unexpected session read'),
+  onChatMaterial:q=>{requests.push(q);return {ok:true,values:{}};}});
+ t.after(()=>overlay.close());
+ const wc=view.webContents;
+ wc.mainFrame={url:require('node:url').pathToFileURL(require('node:path').resolve(__dirname,'../ui/folded-overlay.html')).href};
+ const event={sender:wc,senderFrame:wc.mainFrame};
+ const content={program:'workspace',task_id:'s',core_epoch:'one',layered:true,expanded:true};
+ const update=patch=>overlay.surface({visible:true,bounds:{x:0,y:30,width:480,height:460},content:{...content,...patch}});
+ update({});wc.emit('did-finish-load');
+ const read=()=>handlers.get('folded:read')(event,{action:'chat_material',program:'center',key:'material:home',
+   task_id:'s',core_epoch:'one',channel:'veil',value:0});
+ assert.equal((await read()).ok,true);
+ assert.equal(requests[0].key,'material:program:workspace');
+ assert.equal(requests[0].value,0);
+ for(const state of [{expanded:false},{sidebar:true},{history_open:true},{layer_closing:true},{program:'iris'},{task_id:'later'}]){
+  update(state);assert.equal((await read()).ok,false);
+ }
+ assert.equal(requests.length,1);
 });
 
 test('draft choice reaches only the matching open program editor and never acts as a send',async t=>{

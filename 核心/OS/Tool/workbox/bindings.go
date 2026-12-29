@@ -79,8 +79,8 @@ func reference(v map[string]any) (kind, source, pointer string, err error) {
 	}
 	if step, ok := v["$step"]; ok {
 		source, ok = step.(string)
-		pointer, _ = v["path"].(string)
-		if !ok || !identifier.MatchString(source) || len(v) != 2 || v["path"] != pointer {
+		pointer, pathOK := v["path"].(string)
+		if !ok || !pathOK || !identifier.MatchString(source) || len(v) != 2 {
 			err = fmt.Errorf("$step binding requires a step identity and path")
 		}
 		return "step", source, pointer, err

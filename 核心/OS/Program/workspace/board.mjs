@@ -67,8 +67,13 @@ export function createBoard(env){
   async function request(action,p={}){
     let result;
     requests++;
-    try{result=await api.workspaceCanvas({projectId:scene?.projectId,...p,action});}
-    finally{requests--;}
+    const projectId=scene?.projectId;
+    try{result=await api.workspaceCanvas({projectId,...p,action});}
+    finally{
+      requests--;
+      if(projectId&&['iris_turn','iris_submit','iris_review','recover','cancel'].includes(action))
+        doc.dispatchEvent(new win.CustomEvent('iris-usage-change',{detail:{projectId}}));
+    }
     if(!result?.ok)throw Error(result?.error?.message||result?.error||'工作区暂不可用');
     if(action==='save'){
       if(result.value.backupPending&&!backupPending)tell('画布已保存，未能更新恢复记录。请检查可用空间');
@@ -82,7 +87,7 @@ export function createBoard(env){
   }
   async function flush(){
     clearTimeout(saveTimer);
-    if(writing)await writing;
+    if(writing){try{await writing;}catch{}}
     if(!scene||saved===dirty)return;
     if(writing)return flush();
     writing=(async()=>{
@@ -111,7 +116,8 @@ export function createBoard(env){
     if(restore&&active())(target?.isConnected?target:viewport).focus({preventScroll:true});
     return true;
   }
-  function popup(where,content,cls=''){
+  function popup(where,content,cls='',bindMenu){
+    if(bindMenu&&menu?.trigger===where){dismiss(true);return;}
     dismiss();
     const box=el('div','ws-menu ws-glass '+cls);menu=box;
     const canvasMenu=cls.includes('ws-context')||cls.includes('ws-card-menu');
@@ -158,7 +164,7 @@ export function createBoard(env){
         }
         panel.append(b);
       }
-      const items=()=>[...panel.querySelectorAll('button:not(:disabled)')];
+      const items=()=>[...panel.querySelectorAll('button:not(:disabled):not([hidden])')];
       panel.addEventListener('keydown',e=>{
         if(e.isComposing||e.target.closest('input,textarea')||e.altKey||e.ctrlKey||e.metaKey)return;
         if(panel.getAttribute('role')==='dialog')return;
@@ -173,6 +179,14 @@ export function createBoard(env){
     }
     populate(box,content);
     overlay.append(box);queueNotice();
+    if(bindMenu){
+      box.trigger=where;
+      where.setAttribute('aria-expanded','true');
+      const unbind=bindMenu(box);
+      box.onDismiss=()=>{unbind();where.setAttribute('aria-expanded','false');};
+      focusItem(box.querySelector('button[aria-checked="true"]:enabled')||box.querySelector('button:enabled'));
+      return box;
+    }
     if(cls==='ws-recycle-pop'&&a){
       point.x=a.right-r.left-box.offsetWidth;point.y=a.top-r.top-box.offsetHeight-10;
     }else if(a&&point.y+box.offsetHeight>r.height-10&&a.top-r.top>box.offsetHeight)point.y=a.top-r.top-box.offsetHeight-6;
@@ -194,7 +208,7 @@ export function createBoard(env){
       for(const folder of scene.folders)if(!folder.domainId)folder.domainId=domainId;
     }
     scene.selected=scene.selected.filter(id=>!!getCard(scene,id));
-    artist.render();gallery.render();viewer.update();
+    artist.render();gallery.render();library.layout();viewer.update();
   }
   function change(fn){
     if(!scene||loading)return;
@@ -203,15 +217,12 @@ export function createBoard(env){
     // their own debounce without postponing a move, rename or version change.
     run(flush)();return result;
   }
-  function chatInset(){
-    return artist.canvasArea().shift;
-  }
   function locate(ref,{withSource=false,reveal=false}={}){
     const p=resolveReference(scene,ref);
     if(!p){tell('该作品已移出画布，原引用仍在记录里');return;}
     // Only a deliberate jump may fold chat to reveal the work on narrow
     // screens. A late receipt or an agent action must never take focus.
-    if(reveal&&artist.chat&&!artist.canvasArea().shift)artist.collapse();
+    if(reveal&&artist.chat&&artist.canvasArea().width<220)artist.collapse();
     const f=getGroup(scene,p.containerId);
     if(f)f.open=true;
     scene.selected=[p.placementId];mark();redraw();
@@ -260,8 +271,9 @@ export function createBoard(env){
   const received=new Map();
   function resumeUpdates(){
     loading=false;root.removeAttribute('aria-busy');
-    for(const job of received.values())receive({projectId:job.projectId,job});
+    const queued=[...received.values()];
     received.clear();
+    for(const job of queued)receive({projectId:job.projectId,job});
   }
   // The desktop owns file disposal. Only replace the affected parts of this
   // same scene after a committed reply. Orders arriving meanwhile are queued.
@@ -322,10 +334,12 @@ export function createBoard(env){
     const i=scene.jobs.findIndex(j=>j.id===job.id),old=scene.jobs[i];
     if(old&&(old.changed>job.changed||old.output&&!job.output))return;
     if(i<0)scene.jobs.push(job);else scene.jobs[i]=job;
-    if(!job.reference&&!scene.placed[job.id]&&!scene.reservedNumbers?.[job.id]&&ensureNumbers(scene))mark();
+    if(job.usage?.length&&(!old||old.state!==job.state||old.changed!==job.changed))
+      doc.dispatchEvent(new win.CustomEvent('iris-usage-change',{detail:{projectId}}));
+    if((!job.reference||job.independent)&&!scene.placed?.[job.id]&&!scene.reservedNumbers?.[job.id]&&ensureNumbers(scene))mark();
     const p=acceptResult(scene,job);
     if(p){
-      if(suspended||!artist.chat)scene.unseen=scene.placed[job.id].versionId;
+      if(suspended||!artist.chat)scene.unseen=scene.placed?.[job.id]?.versionId;
       mark();placementRevision=dirty;
     }
     redraw();
@@ -351,7 +365,7 @@ export function createBoard(env){
   }
   const ctx={...env,lens,get scene(){return scene;},get suspended(){return suspended;},get busy(){return loading;},
     mark,change,feedback,trash,fit,moveCut,request,flush,tell,undoHint,wireRemoved,queueNotice,run,dismiss,popup,editName,redraw,locate,exportImage,receive,
-    middle:()=>unproject({x:viewport.clientWidth/2,y:viewport.clientHeight/2},camera.state),
+    middle:()=>unproject(env.middlePoint(),camera.state),
     get library(){return library;},get artist(){return artist;},get gallery(){return gallery;},get viewer(){return viewer;},get transfer(){return transfer;}};
   const library=createCharacters(ctx);
   const artist=createArtist(ctx),gallery=createGallery(ctx),viewer=createViewer(ctx),transfer=createTransfer(ctx);
@@ -386,15 +400,15 @@ export function createBoard(env){
       for(const job of scene.jobs)if(acceptResult(scene,job)){modified=true;placementRevision=dirty+1;}
       if(modified)mark();
       selectProject(data.current);
-      camera.cancel();camera.set(scene.camera);
-      if(!suspended){artist.resume();redraw();}
+      camera.cancel();camera.set(env.screenCamera(scene.camera));
+      if(!suspended){artist.resume();redraw();run(library.open)();}
     }finally{resumeUpdates();}
   }
   function fit(){
     if(!scene)return;
     resetLocal();
     const {placements,folders}=scene;
-    if(!placements.length&&!folders.length){camera.go({x:0,y:0,scale:1},180);return;}
+    if(!placements.length&&!folders.length){camera.go(env.screenCamera({x:0,y:0,scale:1}),180);return;}
     const box={left:Infinity,top:Infinity,right:-Infinity,bottom:-Infinity};
     for(const p of [...placements,...folders]){
       const shift=gallery.offsetFor(p),x=p.x+shift.x,y=p.y+shift.y;
@@ -438,12 +452,12 @@ export function createBoard(env){
     if(!suspended)return;
     suspended=false;
     if(!scene){run(start)();return;}
-    artist.resume();viewer.resume();redraw();run(transfer.check)();
+    artist.resume();viewer.resume();redraw();run(library.open)();run(transfer.check)();
   }
   function paint(state){
     if(!scene||suspended)return;
-    const last=scene.camera;
-    if(state.x!==last.x||state.y!==last.y||state.scale!==last.scale){transfer.cameraMoved();scene.camera={...state};mark();}
+    const last=scene.camera,view=env.storedCamera(state);
+    if(Math.abs(view.x-last.x)>1e-9||view.y!==last.y||view.scale!==last.scale){transfer.cameraMoved();scene.camera=view;mark();}
     gallery.paint(state);queueNotice();
   }
   function restoreEdit(undo){
@@ -471,10 +485,11 @@ export function createBoard(env){
   doc.addEventListener('keydown',e=>{
     if(!active()||e.isComposing||e.defaultPrevented)return;
     // A modal owns Escape before the underlying selection, zoom and artist.
-    if(e.target?.closest?.('dialog[open]')||doc.querySelector?.('dialog:modal'))return;
+    if(doc.body?.dataset?.usageOpen==='true'||e.target?.closest?.('dialog[open]')||doc.querySelector?.('dialog:modal'))return;
     if(e.key==='Escape'){
+      if(menu?.contains(e.target)&&e.target.matches?.('input[type=search]')&&e.target.value)return;
       if(e.target?.closest?.('.ws-goto')){e.preventDefault();e.stopPropagation();viewport.focus({preventScroll:true});return;}
-      if(gallery.cancelLink()||fold(true)||dismiss(true)||viewer.escape()||library.escape()||env.releaseZoom()||transfer.clearCut()||artist.escape()||gallery.clear()){
+      if(gallery.cancelLink()||fold(true)||dismiss(true)||viewer.escape()||env.releaseZoom()||transfer.clearCut()||artist.escape()||gallery.clear()){
         e.preventDefault();e.stopPropagation();
       }
     }else if(viewer.visible&&viewer.key(e)){
@@ -485,14 +500,17 @@ export function createBoard(env){
     if(!active()||suspended||loading||!scene||scene.projectId!==e.detail?.projectId)return;
     if(e.detail.artist)artist.open(true,true,!!e.detail.member);else locate(e.detail);
   },{signal});
-  doc.addEventListener('pointerdown',e=>{if(!menu?.contains(e.target)&&!submenu?.contains(e.target)&&!menu?.trigger?.contains(e.target))dismiss();},{signal,capture:true});
-  win.addEventListener('resize',()=>dismiss(true),{signal});
+  doc.addEventListener('pointerdown',e=>{
+    if(menu?.followSidebar&&e.target.closest?.('.agent-sidebar-resize'))return;
+    if(!menu?.contains(e.target)&&!submenu?.contains(e.target)&&!menu?.trigger?.contains(e.target))dismiss();
+  },{signal,capture:true});
+  win.addEventListener('resize',()=>{if(!menu?.followSidebar)dismiss(true);},{signal});
   win.addEventListener('focus',()=>{if(active())run(transfer.check)();},{signal});
   win.addEventListener('pagehide',run(flush),{signal});
   root.addEventListener('pointerdown',e=>{
     if(!scene||e.shiftKey||e.ctrlKey||e.metaKey||ownsInput(e)||e.target.closest('button,[data-canvas-object]'))return;
     if(e.button===0)gallery.clear();
   },{signal,capture:true});
-  return {chatInset,frameContainer:gallery.frameContainer,get scene(){return scene;},focusScale,zoomLocal,resetLocal,refreshIdentity:artist.render,refreshArtist:artist.refresh,toggleChat:()=>artist.toggleChat(!artist.chat),openChat:artist.open,locateArtist,fit,resize:()=>{library.place();artist.position();gallery.paint(camera.state);},locate,dismiss,tell,paint,mark,key,drop:transfer.drop,suspend,resume,flush,release,
+  return {locateLibrary:library.locate,frameContainer:gallery.frameContainer,get scene(){return scene;},focusScale,zoomLocal,resetLocal,refreshIdentity:artist.render,refreshArtist:artist.refresh,toggleChat:()=>artist.toggleChat(!artist.chat),openChat:artist.open,locateArtist,fit,resize:()=>{library.layout();artist.position();gallery.paint(camera.state);},locate,dismiss,tell,paint,mark,key,drop:transfer.drop,suspend,resume,flush,release,
     close(){suspend();unsubscribe?.();clearTimeout(timer);artist.reset();gallery.reset();viewer.close(false);transfer.reset();}};
 }

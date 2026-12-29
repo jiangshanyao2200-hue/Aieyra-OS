@@ -11,6 +11,6 @@
 window.aieyraDialog.data().then(data=>{
  if(!data)return;document.documentElement.lang=data.language||'zh-CN';document.title=data.title;
  document.getElementById('heading').textContent=data.title;document.getElementById('message').textContent=data.message;
- data.buttons.forEach((text,index)=>{const button=document.createElement('button');button.textContent=text;button.disabled=data.presentation==='display';if(index===data.defaultId)button.className='primary';button.onclick=()=>window.aieyraDialog.answer(index);document.getElementById('actions').append(button);if(index===data.defaultId&&!button.disabled)button.focus();});
- document.addEventListener('keydown',event=>{if(event.key==='Escape'){event.preventDefault();window.aieyraDialog.answer(data.cancelId);}});
-});
+ data.buttons.forEach((text,index)=>{const button=document.createElement('button');button.textContent=text;button.disabled=data.presentation==='display';if(index===data.defaultId)button.className='primary';button.onclick=()=>void window.aieyraDialog.answer(index).catch(()=>{});document.getElementById('actions').append(button);if(index===data.defaultId&&!button.disabled)button.focus();});
+ document.addEventListener('keydown',event=>{if(event.key==='Escape'&&data.presentation!=='display'){event.preventDefault();void window.aieyraDialog.answer(data.cancelId).catch(()=>{});}});
+}).catch(()=>{});

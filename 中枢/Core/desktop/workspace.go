@@ -131,12 +131,9 @@ func RunWorkspace(s *agent.Settings, resume, workdir string, headless bool) erro
 	if root == "" {
 		root = filepath.Dir(installExe)
 	}
-	electron := platform.ElectronPath(root)
-	entry := filepath.Join(root, "Client/Desktop", "host", "main.cjs")
-	for _, file := range []string{electron, entry} {
-		if _, err = os.Stat(file); err != nil {
-			return fmt.Errorf("桌面运行文件缺失：%s；请执行 Desktop 的依赖准备与 CORE 构建", file)
-		}
+	electron, entry, err := validateWorkspaceRuntimePaths(root)
+	if err != nil {
+		return err
 	}
 	descriptor["root"], descriptor["config"], descriptor["executable"] = root, s.Path(), installExe
 	descriptor["worker_executable"] = exe
@@ -159,19 +156,45 @@ func RunWorkspace(s *agent.Settings, resume, workdir string, headless bool) erro
 	// AI-CHAIN: core.desktop -> desktop.ipc | Client/Desktop/host/main.cjs | topbar, eyra
 	command := exec.CommandContext(ctx, electron, entry)
 	command.Dir = root
-	for _, value := range os.Environ() {
-		name, _, _ := strings.Cut(value, "=")
-		switch strings.ToUpper(name) {
-		case "ELECTRON_RUN_AS_NODE", "AIEYRA_WORKSPACE_BRIDGE", "AIEYRA_WORKSPACE_OFFSCREEN", "AIEYRA_WORKSPACE_TEST_CDP_PORT", "AIEYRA_MODULE_OFFSCREEN", "AIEYRA_MODULE_TEST_CDP_PORT", "AIEYRA_OS_RESTART", "AIEYRA_OS_HANDOFF_WAIT":
-		default:
-			command.Env = append(command.Env, value)
-		}
-	}
-	command.Env = append(command.Env, "AIEYRA_ROOT="+root, "AIEYRA_WORKSPACE_BRIDGE="+string(data))
+	command.Env = buildWorkspaceEnv(os.Environ(), root, string(data))
 	hideWorkspaceProcess(command)
 	command.Stderr = os.Stderr
 	if err = command.Start(); err != nil {
 		return fmt.Errorf("Electron 主界面启动失败：%w", err)
 	}
 	return command.Wait()
+}
+
+func validateWorkspaceRuntimePaths(root string) (string, string, error) {
+	if err := storage.CheckProfilePath(root); err != nil {
+		return "", "", fmt.Errorf("桌面运行目录无效：%w", err)
+	}
+	electron := platform.ElectronPath(root)
+	entry := filepath.Join(root, "Client/Desktop", "host", "main.cjs")
+	if err := storage.CheckProfilePath(electron); err != nil {
+		return "", "", fmt.Errorf("桌面运行文件无效：%s；%w", electron, err)
+	}
+	if info, err := os.Lstat(electron); err != nil || !info.Mode().IsRegular() || storage.IsRedirectedEntry(electron, info) {
+		return "", "", fmt.Errorf("桌面运行文件缺失：%s；请执行 Desktop 的依赖准备与 CORE 构建", electron)
+	}
+	if err := storage.CheckProfilePath(entry); err != nil {
+		return "", "", fmt.Errorf("桌面运行文件无效：%s；%w", entry, err)
+	}
+	if entryInfo, err := os.Lstat(entry); err != nil || !entryInfo.Mode().IsRegular() || storage.IsRedirectedEntry(entry, entryInfo) {
+		return "", "", fmt.Errorf("桌面运行文件缺失：%s；请执行 Desktop 的依赖准备与 CORE 构建", entry)
+	}
+	return electron, entry, nil
+}
+
+func buildWorkspaceEnv(base []string, root, bridge string) []string {
+	env := make([]string, 0, len(base)+2)
+	for _, value := range base {
+		name, _, _ := strings.Cut(value, "=")
+		switch strings.ToUpper(name) {
+		case "ELECTRON_RUN_AS_NODE", "ELECTRON_NO_ASAR", "ELECTRON_FORCE_IS_PACKAGED", "ELECTRON_OVERRIDE_DIST_PATH", "ELECTRON_ENABLE_LOGGING", "NODE_OPTIONS", "NODE_EXTRA_CA_CERTS", "NODE_TLS_REJECT_UNAUTHORIZED", "NODE_PATH", "NODE_V8_COVERAGE", "NODE_DEBUG", "NODE_REDIRECT_WARNINGS", "AIEYRA_ROOT", "AIEYRA_WORKSPACE_BRIDGE", "AIEYRA_WORKSPACE_OFFSCREEN", "AIEYRA_WORKSPACE_TEST_CDP_PORT", "AIEYRA_MODULE_OFFSCREEN", "AIEYRA_MODULE_TEST_CDP_PORT", "AIEYRA_OS_RESTART", "AIEYRA_OS_HANDOFF_WAIT":
+		default:
+			env = append(env, value)
+		}
+	}
+	return append(env, "AIEYRA_ROOT="+root, "AIEYRA_WORKSPACE_BRIDGE="+bridge)
 }

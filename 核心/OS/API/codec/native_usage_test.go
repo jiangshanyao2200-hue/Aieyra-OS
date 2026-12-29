@@ -118,3 +118,74 @@ func TestAnthropicThinkingUsageAliasUsesValidValue(t *testing.T) {
 		}
 	}
 }
+
+func TestReadAnthropicHandlesCitationsDeltaAndSplitMessageDelta(t *testing.T) {
+	wire := strings.Join([]string{
+		`data: {"type":"message_start","message":{"id":"msg-cite-1","usage":{"input_tokens":40}}}`,
+		`data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
+		`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"引用结果"}}`,
+		`data: {"type":"content_block_delta","index":0,"delta":{"type":"citations_delta","citation":{"type":"char_location","cited_text":"doc"}}}`,
+		`data: {"type":"content_block_stop","index":0}`,
+		`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}`,
+		`data: {"type":"message_delta","delta":{},"usage":{"output_tokens":19}}`,
+		`data: {"type":"message_stop"}`,
+	}, "\n\n") + "\n\n"
+	msg, u, err := ReadAnthropic(strings.NewReader(wire), func(Event) error { return nil })
+	if err != nil {
+		t.Fatalf("ReadAnthropic failed on citations_delta + split message_delta: %v", err)
+	}
+	if msg.Content != "引用结果" || u == nil || u.PromptTokens != 40 || u.CompletionTokens != 19 {
+		t.Fatalf("unexpected decoded message/usage: msg=%+v usage=%+v", msg, u)
+	}
+
+	conflict := strings.Join([]string{
+		`data: {"type":"message_start","message":{"id":"msg-conflict","usage":{"input_tokens":10}}}`,
+		`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}`,
+		`data: {"type":"message_delta","delta":{"stop_reason":"max_tokens"}}`,
+		`data: {"type":"message_stop"}`,
+	}, "\n\n") + "\n\n"
+	if _, _, err := ReadAnthropic(strings.NewReader(conflict), func(Event) error { return nil }); err == nil {
+		t.Fatal("conflicting stop_reason across message_delta frames must fail")
+	}
+}
+
+func TestReadAnthropicPreservesStartUsageAndRejectsNegativeOrFabricatedZero(t *testing.T) {
+	// 1. message_delta sending null/zero input & cache tokens must NOT wipe message_start counts.
+	wire := strings.Join([]string{
+		`data: {"type":"message_start","message":{"id":"msg_u1","usage":{"input_tokens":1200,"cache_creation_input_tokens":300,"cache_read_input_tokens":50000,"output_tokens":1}}}`,
+		`data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
+		`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}`,
+		`data: {"type":"content_block_stop","index":0}`,
+		`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"input_tokens":null,"cache_creation_input_tokens":0,"cache_read_input_tokens":null,"output_tokens":450}}`,
+		`data: {"type":"message_stop"}`,
+	}, "\n\n") + "\n\n"
+	_, u, err := ReadAnthropic(strings.NewReader(wire), nil)
+	if err != nil || u == nil {
+		t.Fatalf("ReadAnthropic failed: err=%v usage=%+v", err, u)
+	}
+	if u.PromptTokens != 51500 || u.PromptCacheHitTokens != 50000 || !u.CacheHitKnown || !u.CacheMissKnown || u.CompletionTokens != 450 {
+		t.Fatalf("message_delta wiped start usage: %+v", u)
+	}
+
+	// 2. Stream with NO usage object anywhere must return nil instead of fabricated zero usage.
+	noUsage := strings.Join([]string{
+		`data: {"type":"message_start","message":{"id":"msg_u2"}}`,
+		`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}`,
+		`data: {"type":"message_stop"}`,
+	}, "\n\n") + "\n\n"
+	_, nilUsage, err := ReadAnthropic(strings.NewReader(noUsage), nil)
+	if err != nil || nilUsage != nil {
+		t.Fatalf("missing usage must stay nil, got err=%v usage=%+v", err, nilUsage)
+	}
+
+	// 3. Negative counts clamp safely to 0 and 100% cache hit retains CacheMissKnown across JSON roundtrip.
+	neg := AnthropicUsage(map[string]any{"input_tokens": json.Number("-50"), "output_tokens": json.Number("-10"), "cache_read_input_tokens": json.Number("100")})
+	if neg.PromptTokens != 100 || neg.CompletionTokens != 0 || neg.PromptCacheMissTokens != 0 || !neg.CacheMissKnown {
+		t.Fatalf("negative/cache-miss AnthropicUsage broken: %+v", neg)
+	}
+	raw, _ := json.Marshal(neg)
+	var restored Usage
+	if err := json.Unmarshal(raw, &restored); err != nil || !restored.CacheMissKnown {
+		t.Fatalf("CacheMissKnown lost across JSON roundtrip: %s err=%v restored=%+v", raw, err, restored)
+	}
+}

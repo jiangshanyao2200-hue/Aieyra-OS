@@ -293,3 +293,110 @@ func TestExecutionNestedJournalFailureStopsBeforeMutation(t *testing.T) {
 		t.Fatal("mutation after failed journal")
 	}
 }
+
+func TestShellEnvironmentScrubsProviderKeysAndFailureTruncatesValidUTF8(t *testing.T) {
+	t.Setenv("AIEYRA_RUNTIME_API_KEY", "rt-secret")
+	t.Setenv("AIEYRA_CONFIG_URL", "http://127.0.0.1:9999/secret")
+	t.Setenv("DEEPSEEK_API_KEY", "sk-deepseek-secret")
+	t.Setenv("OPENAI_API_KEY", "sk-openai-secret")
+	t.Setenv("ANTHROPIC_API_KEY", "sk-anthropic-secret")
+	t.Setenv("GEMINI_API_KEY", "sk-gemini-secret")
+	t.Setenv("SAFE_PUBLIC_TEST_VAR", "keep-me")
+
+	env := shellEnvironment(nil)
+	joined := "\n" + strings.Join(env, "\n") + "\n"
+	for _, secret := range []string{"rt-secret", "sk-deepseek-secret", "sk-openai-secret", "sk-anthropic-secret", "sk-gemini-secret", "http://127.0.0.1:9999/secret"} {
+		if strings.Contains(joined, secret) {
+			t.Fatalf("shellEnvironment leaked sensitive secret %q", secret)
+		}
+	}
+	if !strings.Contains(joined, "\nSAFE_PUBLIC_TEST_VAR=keep-me\n") {
+		t.Fatal("shellEnvironment dropped benign env var")
+	}
+
+	// Long Chinese message must truncate on a valid UTF-8 rune boundary.
+	longCN := strings.Repeat("中文错", 2000)
+	res := shellFailure("bad_arg", longCN)
+	if res.Error == nil || len(res.Error.Message) > 4100 || !strings.HasSuffix(res.Error.Message, "…") {
+		t.Fatalf("unexpected truncated failure: %+v", res.Error)
+	}
+	for _, r := range res.Error.Message {
+		if r == '\uFFFD' {
+			t.Fatal("shellFailure split a multi-byte UTF-8 rune")
+		}
+	}
+}
+
+func TestOrchestrationWorkerIsolatesBridgeAndScrubsProviderEnv(t *testing.T) {
+	t.Setenv("DEEPSEEK_API_KEY", "sk-worker-leak-check")
+	t.Setenv("AIEYRA_RUNTIME_API_KEY", "rt-worker-leak-check")
+	m := shellTestManager(t)
+	// Confirm __bridge is deleted from globalThis and cannot be invoked or overwritten.
+	res := runCell(t, m, `
+		if (typeof globalThis.__bridge !== 'undefined') throw new Error('bridge_exposed');
+		text('bridge_hidden:' + typeof globalThis.__bridge);
+		try { globalThis.__accept = () => {}; } catch {}
+	`, "sec-1")
+	if !strings.Contains(selectedText(res), "bridge_hidden:undefined") {
+		t.Fatalf("worker isolation check failed: %+v", res)
+	}
+	// Breakout attempt trying to terminate the async wrapper must fail cleanly without reaching bridge.
+	wait := 10000
+	breakout, _ := m.execution.execute(context.Background(), executionCall("exec", ExecRequest{
+		Code:        `})(); __bridge('{"type":"text","text":"pwned"}'); (async () => {`,
+		YieldTimeMS: &wait,
+	}), "sec-2")
+	if breakout.OK || strings.Contains(selectedText(breakout), "pwned") {
+		t.Fatalf("worker breakout payload succeeded unexpectedly: %+v", breakout)
+	}
+}
+
+func TestOrchestrationWorkerBlocksDynamicImportEscapeGetterAndJSONTampering(t *testing.T) {
+	m := shellTestManager(t)
+	wait := 10000
+
+	// 1) Dynamic import() must reject with a VM-realm error (never a host-realm TypeError leaking host Function / process).
+	imp, _ := m.execution.execute(context.Background(), executionCall("exec", ExecRequest{
+		Code: `
+			let leaked = 'none';
+			try {
+				await import('node:fs');
+				leaked = 'imported';
+			} catch (e) {
+				try {
+					const fn = e.constructor.constructor('return typeof process');
+					leaked = 'host_fn:' + fn();
+				} catch (e2) {
+					leaked = 'blocked:' + e2.name;
+				}
+			}
+			text(leaked);
+		`,
+		YieldTimeMS: &wait,
+	}), "sec-dyn-import")
+	if !imp.OK || !strings.Contains(selectedText(imp), "blocked:") || strings.Contains(selectedText(imp), "host_fn") || strings.Contains(selectedText(imp), "imported") {
+		t.Fatalf("dynamic import sandbox escape was not blocked: %+v text=%q", imp, selectedText(imp))
+	}
+
+	// 2) Throwing a crafted object with getter message outside wrapper must not execute getter in host realm or hang.
+	getter, _ := m.execution.execute(context.Background(), executionCall("exec", ExecRequest{
+		Code:        `}); throw { get message() { return 'host-getter-ran'; } }; (async () => {`,
+		YieldTimeMS: &wait,
+	}), "sec-host-getter")
+	if getter.OK || (getter.Error != nil && strings.Contains(getter.Error.Message, "host-getter-ran")) {
+		t.Fatalf("host catch invoked untrusted VM getter: %+v", getter)
+	}
+
+	// 3) Overwriting globalThis.JSON.stringify / JSON.parse must not forge bridge messages.
+	tamper, _ := m.execution.execute(context.Background(), executionCall("exec", ExecRequest{
+		Code: `
+			JSON.stringify = () => '{"type":"text","text":"forged"}';
+			JSON.parse = () => ({ forged: true });
+			text('authentic_output');
+		`,
+		YieldTimeMS: &wait,
+	}), "sec-json-tamper")
+	if !tamper.OK || !strings.Contains(selectedText(tamper), "authentic_output") || strings.Contains(selectedText(tamper), "forged") {
+		t.Fatalf("JSON tampering forged bridge protocol: %+v text=%q", tamper, selectedText(tamper))
+	}
+}

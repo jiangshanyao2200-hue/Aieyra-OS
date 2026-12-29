@@ -2,6 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {cityIndex} from './city-index.mjs';
+import {functionCards} from './function-cards.mjs';
+import {materialNodes,materialLinks} from './material-shelf.mjs';
+import {motionSamples} from './motion-samples.mjs';
 import {visibleCircuit,dwellGate,bindBoardHover,createBoardReadout,examineBoard,verificationDisplay,flowSummary} from './board-observer.mjs';
 import {HUB_ZONES} from './zones.mjs';
 import {componentSymbol,componentForm} from './city-architecture.mjs';
@@ -11,6 +14,41 @@ import {packNetwork,pickBuilding,writeStyles,createNeuralRenderer} from './neura
 const json=name=>JSON.parse(readFileSync(new URL(name,import.meta.url),'utf8'));
 const city=json('code-city.json'),network=json('network.json'),reg=json('知识库/素材库/registry.json');
 const index=cityIndex(city,network.nodes);
+test('real shelf titles beat related roles, category names and usage examples',()=>{
+ const catalog=json('知识库/功能素材库/catalog.json');
+ const cards=functionCards(catalog);
+ const docs=catalog.categories.map(c=>({rel:'功能素材库/'+c.label+'.md',title:c.label}));
+ const samples=reg.components.map(component=>({id:'lib:comp:'+component.id,kind:'lib-comp',component,
+  label:component.name,zone:'dev.library',categoryLabel:reg.categories.find(c=>c.id===component.category)?.label}));
+ const shelf=cityIndex(city,[...samples,...motionSamples(),...materialNodes({functions:{cards,docs}})]);
+ for(const role of catalog.roles){
+  for(const term of [role.name,'角色 '+role.name]){
+   assert.equal(shelf.find(term,1)[0]?.id,'fn-card:role:'+role.id,term);
+  }
+ }
+ for(const doc of docs)assert.equal(shelf.find(doc.title,1)[0]?.id,'kb:'+doc.rel,doc.title);
+ assert.equal(shelf.find('exec_command')[0].title,'terminal');
+ for(const [type,total] of [['角色',catalog.roles.length],['工具包',catalog.tools.length],
+  ['功能模板',catalog.components.length],['动效样件',motionSamples().length],['元件',city.components.length]]){
+   const results=shelf.find(type,Infinity);
+   assert.equal(results.length,total,type);
+   assert(results.every(row=>row.type===type));
+ }
+ const controls=reg.components.filter(c=>c.category==='controls');
+ assert.equal(shelf.find('基础交互控件',Infinity).length,controls.length);
+ assert(materialLinks(cards,new Map()).some(e=>e.from==='fn-card:role:iris'&&e.kind==='example'&&e.to==='fn-card:template:fn.canvas'));
+});
+test('plain English searches use boundaries, symbol suffixes stay searchable, file locators are exact',()=>{
+ const building=(path,decls=[])=>({id:'code:'+path,path,name:path.split('/').at(-1),block:'hub',lines:42,decls});
+ const dir=cityIndex({blocks:[],components:[],buildings:[building('Aieyra/build_queue.py'),
+  building('os/suite.mjs'),building('ui/eyra.mjs',['mountUIElement','readFile']),building('os/preeyra.mjs')]});
+ assert.deepEqual(dir.find('Eyra').map(r=>r.title),['eyra.mjs']);
+ assert.deepEqual(dir.find('UI').map(r=>r.title),['eyra.mjs']);
+ assert.equal(dir.find('Element')[0].title,'eyra.mjs');
+ assert.equal(dir.find('file')[0].title,'eyra.mjs');
+ assert.deepEqual(dir.find('eyra.mjs:22').map(r=>r.title),['eyra.mjs']);
+ assert.equal(dir.find('wrong/eyra.mjs#L2').length,0);
+});
 const groups=new Map(network.zones.map(z=>[z.id,network.nodes.filter(n=>n.zone===z.id)]));
 groups.get('dev.library').push(...city.components.map(({id})=>({id,kind:'lib-comp',zone:'dev.library'})));
 const roots=new Map([...groups].map(([zone,members])=>[zone,members[0]]));
@@ -181,14 +219,14 @@ test('every source, node bridge and registered component has one resolvable addr
  assert.equal(index.find('infinite-canvas.mjs')[0].type,'源码');
 });
 test('an exact RPC search lands on its declaration or matching literal, including the host',()=>{
- const route=city.workspaceRPC.find(r=>r.name==='workspace.operations');
+ const route=city.workspaceRPC.find(r=>r.name==='workspace.snapshot');
  const ids=index.find(route.name).map(row=>row.id);
  assert(route.mentions.some(r=>r.file.endsWith('/host/main.cjs')));
  for(const ref of [route.dispatch,route.catalog,...route.mentions]){
   const id='code:'+ref.file;
   assert(ids.includes(id),id);
-  assert.equal(index.rpcLine(id,' WORKSPACE.OPERATIONS '),ref.line);
-  assert.equal(index.rpcLine(id,'workspace.oper'),undefined);
+  assert.equal(index.rpcLine(id,' WORKSPACE.SNAPSHOT '),ref.line);
+  assert.equal(index.rpcLine(id,'workspace.snap'),undefined);
   assert(index.describe(id).rpc.includes(route));
  }
  const sample=city.buildings.find(b=>b.otherDecls?.length);
@@ -216,7 +254,8 @@ test('registered consumers, named imports and reachable roots stay independently
   assert.equal(index.describe('code:'+member).package.id,pkg.id);
 });
 test('distinct landmarks and repeatable component models survive zoom and projection',()=>{
- assert.equal(new Set([...regions.values()].map(r=>r.center.form)).size,8);
+ assert.equal(new Set([...regions.values()].map(r=>r.center.form)).size,network.zones.length);
+ assert.notEqual(regions.get('dev.functions').center.form,regions.get('dev.library').center.form);
  const forms=new Map();
  for(const c of code.components.values()){
   if(!forms.has(c.form))forms.set(c.form,componentSymbol(c));

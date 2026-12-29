@@ -7,8 +7,10 @@
 // Rules: follow the linked map and nearest AGENTS; retain semantic/why comments.
 // </AI-CHAIN>
 
+import {createModelFilter,normalizeModelQuery} from './model-filter.mjs';
 import {menuKey,bindMenuPointerFocus,setMenuAction} from './interaction.mjs';
 import {programIconShapes} from './program-icons.mjs';
+import {paintAccountAvatar} from './account-avatar.mjs';
 import {renderMarkdown} from './markdown.mjs';
 import {setupMotion,animateUI,cancelMotion} from './motion.mjs';
 setupMotion();
@@ -41,9 +43,8 @@ function accountCard(account,fresh){
   const values=['账户余额','累计花费','调用次数'].map(label=>{const cell=document.createElement('div'),dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=label;cell.append(dt,dd);stats.append(cell);return dd;});
   menu.append(header,stats,updated);accountFields={avatar,name,meta,values,updated};
  }
- const {avatar,name,meta,values,updated}=accountFields;name.textContent=account.name;meta.textContent=account.meta;
- if(avatar.dataset.image!==account.avatar){avatar.replaceChildren();avatar.dataset.image=account.avatar||'';if(account.avatar?.startsWith('data:image/png;base64,')){const img=document.createElement('img');img.src=account.avatar;img.alt='';avatar.append(img);}}
- if(!avatar.firstElementChild)avatar.textContent=[...account.name][0]||'A';
+ const {avatar,name,meta,values,updated}=accountFields;name.textContent=account.name;name.setAttribute('aria-label',account.name);meta.textContent=account.meta;
+ paintAccountAvatar(avatar,account.name,account.avatar);
  [account.balance,account.used,account.requests].forEach((v,i)=>values[i].textContent=v);updated.textContent=account.updated;
 }
 const APP_ICON={
@@ -112,24 +113,46 @@ function notice(row,index,id){
 }
 const PROTO_NAMES={responses:'Responses',chat_completions:'Chat',anthropic_messages:'Anthropic',google_generate:'Gemini'};
 function renderModelsMenu(frame){
- const title=document.createElement('p');
+ const header=document.createElement('div'),title=document.createElement('div'),label=document.createElement('span'),value=document.createElement('strong');
+ header.className='surface-model-head';
  title.className='surface-model-title';
- title.textContent=frame.models.title;
- const list=document.createElement('div');
+ const selected=frame.items.find(item=>item.selected);
+ label.textContent=selected?'当前模型':frame.models.title;
+ title.append(label);
+ if(selected){
+  value.textContent=selected.label;
+  value.title=selected.label;
+  title.append(value);
+  if(selected.model)setModelTooltip(value,selected.model);
+ }
+ header.append(title);
+ const list=document.createElement('div'),empty=document.createElement('p');
  list.className='surface-model-list';
- let searchBox=null;
+ list.id='surface-model-choices';
+ empty.className='surface-model-empty';
+ empty.hidden=true;
+ empty.setAttribute('role','status');
+ empty.textContent='没有匹配的模型';
  const rows=[];
- if(frame.items.length>8){
-  searchBox=document.createElement('input');
-  searchBox.type='search';
-  searchBox.className='surface-model-search';
-  searchBox.placeholder='筛选模型…';
-  searchBox.setAttribute('aria-label','筛选模型');
+ if(frame.items.length>1||selected){
+  const {field,searchBox}=createModelFilter(document,list.id);
   searchBox.oninput=()=>{
-   const q=searchBox.value.trim().toLowerCase();
-   for(const r of rows){r.wrap.hidden=!!q&&!r.searchText.includes(q);}
+   const q=normalizeModelQuery(searchBox.value);
+   for(const r of rows)r.wrap.hidden=!!q&&!r.searchText.includes(q);
+   empty.hidden=rows.some(r=>!r.wrap.hidden);
+   list.scrollTop=0;
    resize();
   };
+  searchBox.onkeydown=event=>{
+   if(event.isComposing)return;
+   if(event.key==='Escape'&&!searchBox.value){event.preventDefault();void api.action({id:frame.id,action:'dismiss'});}
+   if(event.key==='ArrowDown'||event.key==='Enter'){
+    event.preventDefault();
+    const first=list.querySelector('.surface-model-item:not([hidden]) > button');
+    if(first){first.focus();if(event.key==='Enter')first.click();}
+   }
+  };
+  header.append(field);
  }
  let expandedRow=null,expandedId=null;
  const collapseExpanded=()=>{
@@ -138,7 +161,7 @@ function renderModelsMenu(frame){
  for(const item of frame.items){
   const wrap=document.createElement('div');
   wrap.className='surface-model-item';
-  rows.push({wrap,searchText:(item.label+' '+(item.params?.protocol||'')).toLowerCase()});
+  rows.push({wrap,searchText:normalizeModelQuery(item.label+' '+(item.params?.protocol||''))});
   const button=document.createElement('button');
   button.type='button';
   button.role='menuitemradio';
@@ -320,7 +343,8 @@ function renderModelsMenu(frame){
   wrap.append(button,drawer);
   list.append(wrap);
  }
- menu.replaceChildren(...(searchBox?[title,searchBox,list]:[title,list]));
+ list.append(empty);
+ menu.replaceChildren(header,list);
 }
 api.onFrame(frame=>{
  if(frame.phase==='prepare'){
@@ -348,21 +372,20 @@ api.onFrame(frame=>{
  revision=frame.revision;visible=frame.visible===true;passive=frame.passive===true;
  if(frame.limits){menu.style.maxWidth=frame.limits.width+'px';menu.style.maxHeight=frame.limits.height+'px';}
  applyAppearanceFrame(document.body,frame.theme);
- const attached=frame.attachment?.kind==='topbar';menu.classList.toggle('ui-topbar-menu',attached);document.body.dataset.topbar=String(attached);menu.style.width=attached?frame.attachment.width+'px':'';
+ const caption=!!frame.preview&&passive,attached=frame.attachment?.kind==='topbar';menu.classList.toggle('notice-caption',caption);menu.classList.toggle('ui-topbar-menu',attached&&!caption);document.body.dataset.topbar=String(attached);menu.style.width=attached?frame.attachment.width+'px':'';
  // Single-layer topbar surface: crisp bottom radius + inset hairline seam only (no outer shadow clipped at HWND edges, no DWM acrylic double-layer).
  for(const [property,value]of Object.entries({background:'var(--ui-topbar-surface)',border:'0','border-radius':'0 0 var(--ui-radius-menu) var(--ui-radius-menu)','backdrop-filter':'var(--ui-topbar-filter)','box-shadow':'inset 1px 0 0 #ffffff14, inset -1px 0 0 #ffffff14, inset 0 -1px 0 #ffffff14'})){
-  if(attached)menu.style.setProperty(property,value,'important');else menu.style.removeProperty(property);
+  if(attached&&!caption)menu.style.setProperty(property,value,'important');else menu.style.removeProperty(property);
  }
  menu.classList.toggle('usage-panel',!!frame.usage);
  menu.classList.toggle('notice-panel',!!frame.rows||!!frame.preview);menu.classList.toggle('account-panel',!!frame.account);menu.classList.toggle('models-panel',!!frame.models);menu.classList.toggle('apps-panel',!!frame.apps);menu.setAttribute('role',frame.preview?'status':frame.rows||frame.account||frame.usage?'region':'menu');
  if(frame.preview){
-  const row=document.createElement('div'),dot=document.createElement('span'),summary=document.createElement('p'),details=document.createElement('button');
+  const row=document.createElement('div'),summary=document.createElement('p'),details=document.createElement('button');
   row.className='notice-preview-row';
-  dot.className='notice-sev-dot';dot.style.setProperty('--sev-color',frame.previewColor||'#ff766b');
   summary.className='notice-preview-text';summary.textContent=frame.preview;
   details.textContent='查看详情';details.onclick=()=>api.action({id:frame.id,action:'choose',value:'details'});
   row.onclick=ev=>{if(!ev.target.closest('button'))api.action({id:frame.id,action:'choose',value:'details'});};
-  row.append(dot,summary,details);
+  row.append(summary,details);
   menu.replaceChildren(row);
  }else if(frame.apps){const next=JSON.stringify(frame.apps);if(!fresh&&next===appsKey){resize();return;}appsKey=next;const focus=document.activeElement?.getAttribute?.('aria-label')?.replace(/^\S+ /,'');appRows(frame.apps,frame.id);if(focus&&!fresh)[...menu.querySelectorAll('.apps-pin')].find(b=>b.getAttribute('aria-label').endsWith(' '+focus))?.focus({preventScroll:true});}
  else if(frame.account)accountCard(frame.account,fresh);
@@ -403,5 +426,5 @@ document.fonts.ready.then(resize);
 document.addEventListener('keydown',event=>{
  if(event.target?.matches?.('input,textarea'))return;
  if(event.key!=='Escape'&&menu.classList.contains('notice-panel'))return;
- menuKey(event,{items:()=>menu.querySelectorAll('button[role=menuitemradio],button[role=menuitem],summary'),tab:true,onEscape:()=>{if(current)void api.action({id:current,action:'dismiss'});}});
+ menuKey(event,{items:()=>menu.querySelectorAll('.surface-model-search,.surface-model-item:not([hidden]) > button[role=menuitemradio],button[role=menuitem],summary'),tab:true,onEscape:()=>{if(current)void api.action({id:current,action:'dismiss'});}});
 });

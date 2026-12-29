@@ -19,7 +19,9 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -271,6 +273,53 @@ func TestOptionalDisabledDependencyAndCorruptRollback(t *testing.T) {
 	}
 }
 
+func TestRollbackPrunesExcessGrantsAndGuardsMissingPreviousPermission(t *testing.T) {
+	host := testHost()
+	host.Capabilities = []string{"network.https"}
+	m := New(t.TempDir(), host)
+	permA := Permission{Capability: "network.https", Scope: "https://example.com", Reason: "Fetch data"}
+	permB := Permission{Capability: "network.https", Scope: "https://api.example.com", Reason: "Sync records"}
+
+	// Install & enable v1.0.0 with [permA]
+	v1 := install(t, m, fixture(t, "test.perm", "1.0.0", func(man *Manifest) {
+		man.Permissions = []Permission{permA}
+	}))
+	s := checked(t, m, Request{Action: "list"})
+	en1 := checked(t, m, Request{
+		Action: "enable", ID: "test.perm", ExpectedDigest: v1.Digest,
+		ExpectedRevision: &s.Revision, RequestID: "enable-v1-test", Grants: []Permission{permA},
+	})
+	mutate(t, m, "disable", *en1.Item)
+
+	// Upgrade to v1.1.0 requesting [permA, permB], enable with both grants
+	v2 := install(t, m, fixture(t, "test.perm", "1.1.0", func(man *Manifest) {
+		man.Permissions = []Permission{permA, permB}
+	}))
+	s = checked(t, m, Request{Action: "list"})
+	en2 := checked(t, m, Request{
+		Action: "enable", ID: "test.perm", ExpectedDigest: v2.Digest,
+		ExpectedRevision: &s.Revision, RequestID: "enable-v2-test", Grants: []Permission{permA, permB},
+	})
+
+	// Roll back while enabled to less-privileged v1.0.0 -> must succeed and prune permB!
+	rolled := mutate(t, m, "rollback", *en2.Item)
+	if rolled.Digest != v1.Digest || !rolled.Item.Enabled {
+		t.Fatalf("rollback to less-privileged version failed: %+v", rolled)
+	}
+	if len(rolled.Item.Grants) != 1 || rolled.Item.Grants[0].Capability != permA.Capability {
+		t.Fatalf("rollback did not prune excess grant permB: %+v", rolled.Item.Grants)
+	}
+
+	// Rolling forward again to v1.1.0 (which needs permB, no longer granted) while enabled must still fail!
+	s = checked(t, m, Request{Action: "list"})
+	if _, err := m.Call(context.Background(), Request{
+		Action: "rollback", ID: "test.perm", ExpectedDigest: rolled.Digest,
+		ExpectedRevision: &s.Revision, RequestID: "rollback-needs-ungranted",
+	}); err == nil {
+		t.Fatal("rollback while enabled silently restored ungranted permission permB")
+	}
+}
+
 func BenchmarkManifestValidate(b *testing.B) {
 	m := Manifest{Schema: Schema, ID: "test.sample", Kind: "program", Name: "sample", Summary: "validation benchmark", Version: "1.0.0", Publisher: "test", License: "MIT", Contracts: map[string]string{"core": "^1.0.0"}, Clients: []string{"desktop"}, Platforms: []string{"windows/amd64", "linux/amd64", "darwin/arm64"}, Entrypoints: map[string]string{"program": "index.html"}, Data: DataContract{Schema: 1, Uninstall: "retain"}, Files: map[string]File{"index.html": {SHA256: sum(nil)}}}
 	b.ReportAllocs()
@@ -278,6 +327,113 @@ func BenchmarkManifestValidate(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		if err := m.Validate(); err != nil {
 			b.Fatal(err)
+		}
+	}
+}
+
+func TestManifestRejectsDirectoryCaseAndPrefixCollisions(t *testing.T) {
+	base := func(files map[string]File) Manifest {
+		return Manifest{
+			Schema: Schema, ID: "test.collide", Kind: "program", Name: "collide",
+			Summary: "collision check", Version: "1.0.0", Publisher: "test", License: "MIT",
+			Contracts: map[string]string{"core": "^1.0.0"}, Clients: []string{"desktop"},
+			Platforms: []string{"any"}, Entrypoints: map[string]string{"program": "index.html"},
+			Data: DataContract{Schema: 1, Uninstall: "retain"}, Files: files,
+		}
+	}
+	f := File{SHA256: sum([]byte("x")), Size: 1}
+	// Directory case collision ("Assets/a.txt" vs "assets/b.txt") corrupts NTFS objects.
+	if err := base(map[string]File{"index.html": f, "Assets/a.txt": f, "assets/b.txt": f}).Validate(); err == nil {
+		t.Fatal("accepted directory case collision")
+	}
+	// File vs directory prefix collision ("sub" vs "sub/a.txt" and "Sub" vs "sub/a.txt").
+	if err := base(map[string]File{"index.html": f, "sub": f, "sub/a.txt": f}).Validate(); err == nil {
+		t.Fatal("accepted file/directory prefix collision")
+	}
+	if err := base(map[string]File{"index.html": f, "Sub": f, "sub/a.txt": f}).Validate(); err == nil {
+		t.Fatal("accepted case-insensitive file/directory prefix collision")
+	}
+	// Counterexample: consistent casing under same directory succeeds.
+	if err := base(map[string]File{"index.html": f, "assets/a.txt": f, "assets/b.txt": f}).Validate(); err != nil {
+		t.Fatalf("rejected valid manifest: %v", err)
+	}
+}
+
+func TestEnableRejectsOptionalDependencyCycle(t *testing.T) {
+	m := New(t.TempDir(), testHost())
+	a := install(t, m, fixture(t, "test.cycle_a", "1.0.0", func(man *Manifest) {
+		man.Dependencies = []Dependency{{ID: "test.cycle_b", Version: "^1.0.0", Optional: true}}
+	}))
+	mutate(t, m, "enable", *a.Item)
+	b := install(t, m, fixture(t, "test.cycle_b", "1.0.0", func(man *Manifest) {
+		man.Dependencies = []Dependency{{ID: "test.cycle_a", Version: "^1.0.0"}}
+	}))
+	s := checked(t, m, Request{Action: "list"})
+	res, err := m.Call(context.Background(), Request{
+		Action: "enable", ID: "test.cycle_b", ExpectedDigest: b.Digest,
+		ExpectedRevision: &s.Revision, RequestID: "enable-cycle-b",
+	})
+	if err == nil && res.OK {
+		t.Fatal("enable committed an optional-dependency cycle")
+	}
+	// Existing enabled package test.cycle_a must remain cleanly resolvable.
+	if _, err := m.Call(context.Background(), Request{Action: "resolve", ID: "test.cycle_a"}); err != nil {
+		t.Fatalf("resolve(test.cycle_a) broken after rejected cycle enable: %v", err)
+	}
+}
+
+func TestLoadRejectsHardlinkedArchive(t *testing.T) {
+	dir := fixture(t, "test.ziphardlink", "1.0.0", nil)
+	zipPath := filepath.Join(t.TempDir(), "pkg.zip")
+	f, err := os.Create(zipPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(f)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		data, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		w, err := zw.Create(e.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write(data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// Counterexample: normal single-link ZIP loads cleanly.
+	if _, err := Load(context.Background(), zipPath); err != nil {
+		t.Fatalf("normal zip rejected: %v", err)
+	}
+	linkedZip := filepath.Join(t.TempDir(), "hardlink.zip")
+	if err := os.Link(zipPath, linkedZip); err != nil {
+		t.Skip(err)
+	}
+	if _, err := Load(context.Background(), linkedZip); err == nil {
+		t.Fatal("Load accepted hardlinked ZIP archive")
+	}
+	// Windows NTFS directory junction as an ancestor must be rejected top-down before descending.
+	if runtime.GOOS == "windows" {
+		junction := filepath.Join(t.TempDir(), "junc-pkg")
+		if out, err := exec.Command("cmd.exe", "/c", "mklink", "/J", junction, dir).CombinedOutput(); err == nil {
+			t.Cleanup(func() { _ = os.Remove(junction) })
+			if _, err := Load(context.Background(), junction); err == nil {
+				t.Fatal("Load accepted Windows NTFS directory junction")
+			}
+		} else {
+			t.Logf("mklink /J unavailable: %v (%s)", err, out)
 		}
 	}
 }

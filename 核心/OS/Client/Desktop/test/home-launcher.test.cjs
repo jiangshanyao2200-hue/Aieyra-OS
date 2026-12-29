@@ -35,7 +35,7 @@ test('the navigation and the movable time have separate hit targets',()=>{
  assert.doesNotMatch(launcherCss,/\.task-switch|\.launcher-slot/);
 });
 test('shared glass keeps a clean cutout and respects reduced motion',()=>{
- // MSG-72: outer non-maximized spatial-card MUST clear backdrop-filter so no square halo appears outside quarter-circle cutout
+ // outer non-maximized spatial-card MUST clear backdrop-filter so no square halo appears outside quarter-circle cutout
  assert.match(launcherCss,/\.os-float\[data-spatial-card\]:not\(\[data-maximized=true\]\)\{[\s\S]*backdrop-filter:none/);
 
  // #3: shared program shell translucent frosted glass, single-layer thin white border, reduced-motion pause
@@ -50,39 +50,41 @@ test('shared glass keeps a clean cutout and respects reduced motion',()=>{
  assert.match(launcherCss,/\.os-card-surface\{[^}]*background:var\(--os-window-glass\)/);
 });
 
-test('首页滚轮悬停操作画布，点击才缩放程序，控件和拖动不抢焦点',async t=>{
+test('首页滚轮在空白桌面缩放画布，在程序窗口和下拉菜单内保留自然滚动，无焦点冲突',async t=>{
  const {bindDesktopZoom}=await tools,doc=Object.assign(new EventTarget(),{querySelector:()=>null});
  function node(tag,parent){
   const attrs=new Set();
-  return Object.assign(new EventTarget(),{ownerDocument:doc,parent,
-   closest(s){return s.split(',').includes(tag)?this:parent?.closest(s);},
+  return Object.assign(new EventTarget(),{ownerDocument:doc,parent,parentElement:parent,nodeType:1,
+   closest(s){return s.split(',').some(sel=>sel.trim()===tag)?this:parent?.closest(s)||null;},
    contains(n){return n===this||!!n?.parent&&this.contains(n.parent);},
    setAttribute:k=>attrs.add(k),removeAttribute:k=>attrs.delete(k),hasAttribute:k=>attrs.has(k)
   });
  }
- const root=node('main'),frame=node('.os-float[data-window]',root),title=node('strong',frame),input=node('input',frame);
- const events=new AbortController(),world=[],local=[];
+ const root=node('main'),frame=node('.os-float',root),title=node('strong',frame),dropdown=node('.glass-select-list',root);
+ const events=new AbortController(),world=[];
  const camera={state:{x:12,y:18,scale:.5},cancel(){},zoom:(...args)=>world.push(args)};
- frame.zoomCard=(...args)=>local.push(args);
  const focus=bindDesktopZoom(root,{camera,point:({x,y})=>({x:x-20,y:y-70}),signal:events.signal});
  t.after(()=>events.abort());
  function emit(type,target,options={}){
   const e=Object.assign(new Event(type,{cancelable:true}),{button:0,pointerId:1,clientX:132,clientY:138,deltaY:-80},options);
   Object.defineProperty(e,'target',{value:target});root.dispatchEvent(e);return e.defaultPrevented;
  }
- function click(target,drag=0){
-  emit('pointerdown',target);emit('pointerup',target,{clientX:132+drag});emit('click',target,{detail:1});
- }
- click(input);click(title,25);assert.equal(focus.target,null);
- assert(emit('wheel',input));assert(emit('wheel',title,{deltaY:0,deltaX:30}));
- assert.equal(world.length,2);assert.equal(local.length,0);
- click(title);assert(frame.hasAttribute('data-canvas-focus'));
- assert(emit('wheel',input));assert.equal(world.length,2);assert(local[0][0]>1);
- assert.deepEqual(local[0][1],{x:200,y:100});
- click(input);assert.equal(focus.target,frame);click(title);assert.equal(focus.target,null);
- click(title);click(root);assert.equal(focus.target,null);
- click(title);frame.setAttribute('data-folding','');assert(emit('wheel',title));assert.equal(focus.target,null);
- assert.equal(world.length,3);events.abort();assert(!emit('wheel',input));
+ // Clicking inside a window never sets canvas focus.
+ emit('click',title,{detail:1});
+ assert.equal(focus.target,null);
+ assert(!frame.hasAttribute('data-canvas-focus'));
+ // Normal wheel inside floating app window or dropdown must NOT be intercepted.
+ assert.equal(emit('wheel',title),false);
+ assert.equal(emit('wheel',dropdown),false);
+ assert.equal(world.length,0);
+ // Wheel on blank desktop background zooms the canvas smoothly.
+ assert.equal(emit('wheel',root),true);
+ assert.equal(world.length,1);
+ // Explicit Ctrl+wheel zooms the canvas even over a floating window.
+ assert.equal(emit('wheel',title,{ctrlKey:true}),true);
+ assert.equal(world.length,2);
+ events.abort();
+ assert.equal(emit('wheel',root),false);
 });
 
 test('相册保留主动入口与附件预览，不挂载浮动圆或轮询生成状态',()=>{

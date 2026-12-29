@@ -5,12 +5,88 @@ import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {fileURLToPath} from 'node:url';
 import {profileDir} from './desktop-status.mjs';
-import {samePath,sameBuild,validBuild} from './launch-status.mjs';
+import {samePath,sameBuild,validBuild,reloadReady,settledHandoff} from './launch-status.mjs';
 import {inspectConfigHealth,inspectRuntimeLogs} from './runtime-health.mjs';
 import registry from '../../核心/OS/Client/Desktop/host/modules/registry.cjs';
 import storage from '../../核心/OS/Contracts/storage/profile.cjs';
 
-export async function liveSession(exe,osRoot,{operation,expected,lightweight=false,signal}={}){
+export function summarizeLiveRuntimeHealth(logs,cfg){
+ const findings=[];
+ for(const c of (logs?.systemClusters||[]).slice(0,5)){
+  const preBuild=Number.isFinite(c.priorCount)&&c.priorCount>0&&c.currentCount===0?' · 早于当前构建':'';
+  findings.push({code:'runtime-system-error',level:'告警',label:`${c.headline}（未关闭 ${c.count} 条 / 未读 ${c.unread} 条${preBuild}）`,page:c.nodeId,id:0});
+ }
+ let priorHostErrors=0,currentHostErrors=0,cancelledHostErrors=0;
+ for(const h of logs?.hostErrors||[]){
+  const prior=Number.isFinite(h.priorCount)?h.priorCount:0;
+  const current=Number.isFinite(h.currentCount)?h.currentCount:Math.max(0,(h.count||0)-prior);
+  priorHostErrors+=prior;
+  if(h.benignCancel)cancelledHostErrors+=current;
+  else currentHostErrors+=current;
+ }
+ for(const h of (logs?.hostErrors||[]).filter(e=>!e.benignCancel&&(Number.isFinite(e.currentCount)?e.currentCount:e.count)>0).slice(0,3)){
+  const count=Number.isFinite(h.currentCount)?h.currentCount:h.count;
+  findings.push({code:'host-error',level:'告警',label:`宿主异常 ${h.phase}${h.detail?' · '+h.detail:''} (${count} 次)`,page:h.nodeId,id:0});
+ }
+ for(const issue of (cfg?.issues||[]).filter(i=>i.severity==='error').slice(0,3)){
+  findings.push({code:'config-error',level:'告警',label:issue.detail,page:issue.nodeId,id:0});
+ }
+ return {
+  findings,
+  runtimeHealth:{
+   activeSystemErrors:logs?.activeSystemErrors||0,
+   unreadSystemErrors:logs?.unreadSystemErrors||0,
+   recentFailureDumps:logs?.recentFailureDumps||0,
+   hostErrorCount:logs?.hostErrorCount||0,
+   currentHostErrors,
+   cancelledHostErrors,
+   priorHostErrors,
+   configErrors:cfg?.stats?.errorIssues||0,
+   configWarnings:cfg?.stats?.warningIssues||0,
+  },
+ };
+}
+// A local office and its cloud agenda can have different availability.
+// Keep only known failure categories observed during identity lookup.
+export function agendaFailure(growth,at){
+ const c=growth?.connection;
+ if(growth?.account!==true||growth.service!=='offline')return null;
+ if(c?.reason==='cloud_unavailable'||c?.reason==='cloud_response_invalid')return {reason:c.reason,at};
+ if(c?.reason!=='cloud_http'||!Number.isSafeInteger(c.http)||c.http<400||c.http>599)return null;
+ return {http:c.http,at};
+}
+// Account availability and the latest publication are independent. The host's
+// "confirmed" is a consent flag. Only a successful reply advances "published".
+export function agendaObservation(growth,at){
+ if(!Number.isSafeInteger(at)||at<=0||!growth)return null;
+ const a=growth.agenda,phase=a?.phase;
+ const recent=(value,age)=>Number.isSafeInteger(value)&&value>0&&value<=at&&at-value<age;
+ // Local board reads can continue while signed out. Discard prior account
+ // publications, HTTP failures and consent data at this boundary.
+ if(growth.account===false&&growth.service==='signedOut'){
+  const local=phase==='login'&&recent(a.attempt,20000)&&recent(a.lastRead,35000)&&a.lastRead>=a.attempt;
+  return {at,stage:'signedOut',...(local?{lastRead:a.lastRead}:{})};
+ }
+ if(growth.account!==true)return null;
+ if(typeof phase==='string'&&recent(a.attempt,20000)&&/^(login|binding|catalog|publishing)-(failed|offline)$/.test(phase)){
+  const stage=phase.split('-')[0];
+  if(Number.isSafeInteger(a.http)&&a.http>=400&&a.http<=599)return {stage,http:a.http,at:a.attempt};
+  if(phase.endsWith('-offline'))return {stage,reason:'cloud_unavailable',at:a.attempt};
+ }
+ const outage=agendaFailure(growth,at);
+ if(outage)return outage;
+ if(growth.service!=='live')return null;
+ const read=a?.http===0&&recent(a.attempt,20000)&&recent(a.lastRead,35000);
+ // A current receipt may be the empty snapshot sent on withdrawal. Preserve
+ // that timestamp, but let a fresh OS board establish whether work is blocked.
+ const missing=read&&a.leaderConnected===false&&['current','local','leader_required'].includes(phase)
+  ?{leaderConnected:false,lastRead:a.lastRead}:{};
+ if(read&&a.lastRead>=a.attempt&&phase==='current'&&recent(a.published,80000)){
+  return {at,stage:'current',published:a.published,lastRead:a.lastRead,...missing};
+ }
+ return {at,stage:'connected',...missing};
+}
+export async function liveSession(exe,osRoot,{operation,expected,lightweight=false,signal,includeAgenda=false}={}){
  const unavailable=(state,code,reason)=>({online:false,state,code,reason,source:'desktop-instance-registry',observedAt:new Date().toISOString()});
  let client;
  const close=()=>{client?.close();client=null;};
@@ -37,7 +113,21 @@ export async function liveSession(exe,osRoot,{operation,expected,lightweight=fal
   if(operation==='sense'){
    const report=await client.request('ui_sense',{},{timeout:3500});
    if(report?.schema!=='aieyra.hub.sense/1')throw Error('未提供实时态势');
-   return {online:true,observedAt:base.observedAt,build:base.build,report};
+   // The start time comes from the verified instance on this connection.
+   // Never substitute the executable build time or the sampling callback.
+   // For a bound daily sample, recheck on the same connection after reading the renderer.
+   if(expected){
+    const after=await client.request('identity');
+    if(after.hostPid!==identity.hostPid||after.corePid!==identity.corePid||after.startedAt!==identity.startedAt||
+       !sameBuild(after.build,identity.build)||!samePath(after.core?.path,exe)||!samePath(after.root,osRoot)||
+       !settledHandoff(after.handoff)||after.handoff!==identity.handoff||after.handoff!==expected.identity.handoff||
+       after.corePid!==expected.identity.corePid||!reloadReady(after.reload)||after.reload.sequence!==expected.identity.reload?.sequence)
+     throw Error('采集期间实例或资源已切换');
+   }
+   const started=typeof identity.startedAt==='string'?Date.parse(identity.startedAt):NaN;
+   return {online:true,observedAt:new Date().toISOString(),build:base.build,hostPid:base.pid,report,
+    ...(started>0&&started<=Date.parse(base.observedAt)?{hostStartedAt:started}:{}),
+    ...(includeAgenda?{agenda:agendaObservation(identity.growth,Date.parse(base.observedAt))}:{})};
   }
   if(operation){
    const report=operation==='sol-response'?await client.request('program_check',{module:'settings',operation},{timeout:75000}):await client.request('ui_walk',{action:operation},{timeout:35000});
@@ -52,25 +142,11 @@ export async function liveSession(exe,osRoot,{operation,expected,lightweight=fal
   const state=findings.some(f=>f.code==='crashed')?'fail':surfaces.some(s=>s.visible&&!s.loading&&!s.unavailable&&!s.shellPending)?'pass':'unknown';
   // Continuous observation samples only the registered instance. Avoid rescanning historical logs per frame.
   if(lightweight)return {...base,state,findings,surfaces};
-  const logs=inspectRuntimeLogs(dir);
+  const builtAt=Date.parse(identity.build?.built_at||'');
+  const logs=inspectRuntimeLogs(dir,{builtAt});
   const cfg=inspectConfigHealth(dir);
-  for(const c of logs.systemClusters.slice(0,5)){
-   findings.push({code:'runtime-system-error',level:'告警',label:`${c.headline}（未关闭 ${c.count} 条 / 未读 ${c.unread} 条）`,page:c.nodeId,id:0});
-  }
-  for(const h of logs.hostErrors.slice(0,3)){
-   findings.push({code:'host-error',level:'告警',label:`宿主异常 ${h.phase}${h.detail?' · '+h.detail:''} (${h.count} 次)`,page:h.nodeId,id:0});
-  }
-  for(const issue of (cfg.issues||[]).filter(i=>i.severity==='error').slice(0,3)){
-   findings.push({code:'config-error',level:'告警',label:issue.detail,page:issue.nodeId,id:0});
-  }
-  const runtimeHealth={
-   activeSystemErrors:logs.activeSystemErrors,
-   unreadSystemErrors:logs.unreadSystemErrors,
-   recentFailureDumps:logs.recentFailureDumps,
-   hostErrorCount:logs.hostErrorCount,
-   configErrors:cfg.stats?.errorIssues||0,
-   configWarnings:cfg.stats?.warningIssues||0,
-  };
+  const {findings:logFindings,runtimeHealth}=summarizeLiveRuntimeHealth(logs,cfg);
+  findings.push(...logFindings);
   return {...base,state,findings,surfaces,runtimeHealth};
  }catch(error){
   if(operation==='sense')return unavailable('blocked','sense-unavailable','当前实例未提供态势或未就绪');

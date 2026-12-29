@@ -331,3 +331,32 @@ test('floatingWindow preserves saved bounds across 0x0 host collapse and guards 
  doc.root.closest=origClosest;
  hostC.destroy();
 });
+
+test('OSWindowShell Tab trap recovers focus from outside frame and moveWindow scales maximized drag threshold by canvas zoom',()=>{
+ const {doc}=createWindowDom();
+ const outside=doc.createElement('button');
+ doc.root.append(outside);
+ const modal=OSWindowShell({parent:doc.root,label:'确认',modal:true});
+ const btnA=doc.createElement('button');btnA.tabIndex=0;
+ const btnB=doc.createElement('button');btnB.tabIndex=0;
+ modal.frame.append(btnA,btnB);
+
+ // Active element outside modal frame must still be captured back into modal on Tab / Shift+Tab.
+ doc.activeElement=outside;
+ let prevented=false;
+ modal.frame.emit('keydown',{key:'Tab',shiftKey:false,preventDefault(){prevented=true;}});
+ assert.equal(prevented,true);
+ assert.equal(doc.activeElement,btnA);
+
+ doc.activeElement=outside;
+ prevented=false;
+ modal.frame.emit('keydown',{key:'Tab',shiftKey:true,preventDefault(){prevented=true;}});
+ assert.equal(prevented,true);
+ assert.equal(doc.activeElement,btnB);
+ modal.destroy(false);
+
+ // At canvas scale=2, 6 screen px (dx=3 canvas px) exceeds the 4 screen px drag threshold while 2 screen px (dx=1) stays null.
+ const zoomed={start:free,edge:'',maximized:true,scale:2,anchorX:900,ratio:.75,anchorY:15,grabY:15};
+ assert.equal(moveWindow(zoomed,1,0,area),null,'2 screen px under 2x zoom must stay below threshold');
+ assert.ok(moveWindow(zoomed,3,0,area)!==null,'6 screen px under 2x zoom must exceed 4 screen px threshold');
+});

@@ -30,22 +30,25 @@ body #os-home .os-world{position:absolute;inset:0;transform-origin:0 0;color:var
 }
 #os-time span+span{font-size:12px;line-height:1.25;letter-spacing:.04em;color:var(--ui-text-2,#eff7ff)}
 #os-launcher{display:flex;gap:clamp(5px,1.1cqw,15px);align-items:center}
-/* A single feathered rim keeps the glass and its edge concentric at fractional zoom. */
+/* A single feathered optical rim keeps the glass and its edge concentric at fractional zoom. */
 #os-launcher button span,#system-windows .os-caption-icon{
  display:grid;place-items:center;box-sizing:border-box;
  width:var(--launch-size);height:var(--launch-size);border-radius:50%;color:var(--ui-text);
- background:var(--os-window-glass);backdrop-filter:var(--glass-filter,blur(20px) saturate(1.5));
- --icon-rim:rgb(255 255 255 / .4);
+ background:var(--os-window-glass);backdrop-filter:var(--glass-filter,blur(22px) saturate(1.55));
+ --icon-rim:rgb(255 255 255 / .36);
  box-shadow:none;outline:none
 }
 #os-launcher button span{position:relative}
-/* Leave one pixel outside the glass for antialiasing. A second mask on
-   the filtered layer clips the far side when the camera scales the card. */
+/* Leave one pixel outside the glass for antialiasing. A smooth feathered radial rim
+   gives clean circular halo precision at 100%/125%/150% DPI without clipping artifacts. */
 #os-launcher button span::after,#system-windows .os-caption-icon::after{
  content:"";position:absolute;inset:-1px;pointer-events:none;
  background:radial-gradient(circle closest-side,
-   transparent calc(100% - 2.6px),var(--icon-rim) calc(100% - 1.6px),
-   var(--icon-rim) calc(100% - 1.25px),transparent calc(100% - .15px))
+   transparent calc(100% - 2.9px),
+   color-mix(in srgb,var(--icon-rim) 55%,transparent) calc(100% - 2.1px),
+   var(--icon-rim) calc(100% - 1.45px),
+   color-mix(in srgb,var(--icon-rim) 42%,transparent) calc(100% - .75px),
+   transparent calc(100% - .1px))
 }
 #os-tasks #os-launcher button{
  --launch-size:clamp(42px,5cqw,50px);
@@ -116,7 +119,7 @@ body #os-home .os-world{position:absolute;inset:0;transform-origin:0 0;color:var
  body[data-session-overlay=true] #view-surface{right:var(--workspace-x,0px)!important;max-width:none!important;width:auto!important;justify-self:stretch!important}
 }
 
-.task-confirm{max-width:min(420px,86vw);border:1px solid var(--ui-edge);border-radius:var(--ui-radius,9px);background:#192234;color:var(--ui-text);padding:24px;box-shadow:0 14px 46px #03091646}
+.task-confirm{box-sizing:border-box;max-width:min(420px,86vw);max-height:calc(100dvh - 16px);overflow:auto;border:1px solid var(--ui-edge);border-radius:var(--ui-radius,9px);background:#192234;color:var(--ui-text);padding:24px;box-shadow:0 14px 46px #03091646}
 .task-confirm::backdrop{background:#03081568;backdrop-filter:blur(7px)}
 .task-confirm h2{font-size:18px;font-weight:560;margin:0}
 .task-confirm p{color:var(--ui-text-2);font-size:14px;line-height:1.65;margin:12px 0 23px}
@@ -124,13 +127,20 @@ body #os-home .os-world{position:absolute;inset:0;transform-origin:0 0;color:var
 .task-options button{padding:8px 14px;font:inherit;font-size:13px;border:1px solid var(--ui-edge);color:inherit;background:var(--ui-glass-soft);border-radius:var(--ui-radius-control,5px);cursor:pointer}
 .task-options button:last-child{color:#ffafad}
 .task-options button:hover{background:var(--ui-control-hover)}
+@media (max-width:440px),(max-height:260px){
+ .task-confirm{width:min(420px,calc(100vw - 16px));max-width:calc(100vw - 16px);max-height:calc(100dvh - 12px);padding:8px 10px}
+ .task-confirm h2{font-size:13.5px;line-height:1.3}
+ .task-confirm p{font-size:11.5px;line-height:1.35;margin:4px 0 8px}
+ .task-options{gap:4px}
+ .task-options button{padding:3px 7px;font-size:11.5px;min-height:24px}
+}
 #system-windows{position:absolute;inset:0;z-index:13;pointer-events:none;isolation:isolate}
 /* Top-left circular icon + quarter-circle cutout card (Sample A) with thin 36px titlebar.
    Outer frame stays transparent, hit-transparent AND filter-free so .os-card-surface
    owns the single glass backdrop-filter without any rectangular halo outside the cutout. */
 #system-windows .os-float[data-spatial-card]:not([data-maximized=true]){
  --cut-offset:calc(var(--launch-size) / 2);
- --cut-r:calc(var(--launch-size) / 2 + 4px);
+ --cut-r:calc(var(--launch-size) / 2 + 5px);
  background:transparent;border:0;box-shadow:none;overflow:visible;pointer-events:none;
  backdrop-filter:none;-webkit-backdrop-filter:none;
  border-radius:0;
@@ -141,13 +151,13 @@ body #os-home .os-world{position:absolute;inset:0;transform-origin:0 0;color:var
 #system-windows .os-float[data-spatial-card]:not([data-maximized=true])>.os-card-surface{
  position:absolute;inset:var(--cut-offset) 0 0 var(--cut-offset);
  pointer-events:auto;box-sizing:border-box;
- border-radius:var(--canvas-radius,var(--ui-radius,10px));
+ border-radius:var(--canvas-radius,var(--ui-radius,13px));
  color:var(--ui-text);
  background:var(--os-window-glass);
  background-clip:padding-box;
- backdrop-filter:var(--glass-filter,blur(24px) saturate(135%));
+ backdrop-filter:var(--glass-filter,blur(26px) saturate(142%));
  border:1px solid rgba(255,255,255,.18);
- box-shadow:inset 0 1px 0 rgba(255,255,255,.14),var(--canvas-depth,0 14px 36px rgba(3,9,22,.34));
+ box-shadow:inset 0 1px 0 rgba(255,255,255,.16),inset 0 0 0 .5px rgba(255,255,255,.06),var(--canvas-depth,0 18px 44px rgba(3,9,22,.42));
  /* Real geometric quarter-circle cutout at top-left: both painting and hit-testing
     clip cleanly along the concave arc so the transparent gap hits the canvas behind. */
  clip-path:polygon(
@@ -165,30 +175,28 @@ body #os-home .os-world{position:absolute;inset:0;transform-origin:0 0;color:var
   calc(var(--cut-r) * 0.9397) calc(var(--cut-r) * 0.3420),
   calc(var(--cut-r) * 0.9848) calc(var(--cut-r) * 0.1736)
  );
- /* Tangent joins soften both tips. Older renderers retain the polygon. */
- --shoulder:calc(var(--cut-r) + 7px);
- --tangent:calc(var(--cut-r) * .982);
+ /* Smooth tangent shoulders soften both concave arc joins. */
+ --shoulder:calc(var(--cut-r) + 9px);
+ --tangent:calc(var(--cut-r) * .984);
  clip-path:shape(from var(--shoulder) 0, hline to 100%, vline to 100%, hline to 0,
-  vline to var(--shoulder), curve to 5px var(--tangent) with 0 calc(var(--cut-r) + 2px),
-  arc to var(--tangent) 5px of var(--cut-r) ccw,
-  curve to var(--shoulder) 0 with calc(var(--cut-r) + 2px) 0, close);
+  vline to var(--shoulder), curve to 4px var(--tangent) with 0 calc(var(--cut-r) + 2.5px),
+  arc to var(--tangent) 4px of var(--cut-r) ccw,
+  curve to var(--shoulder) 0 with calc(var(--cut-r) + 2.5px) 0, close);
 }
 #system-windows .os-float[data-spatial-card]:not([data-maximized=true],[data-card-variant=half-embed])>.os-card-surface::after{
  content:"";position:absolute;inset:-1px auto auto -1px;pointer-events:none;z-index:2;
  width:var(--shoulder);height:var(--shoulder);
- background:radial-gradient(circle at 0 0,transparent calc(var(--cut-r) - 1px),#ffffff54 var(--cut-r),transparent calc(var(--cut-r) + 1.5px));
+ background:radial-gradient(circle at 0 0,transparent calc(var(--cut-r) - 1px),color-mix(in srgb,var(--task-tint,#ffffff) 32%,#ffffff4a) var(--cut-r),transparent calc(var(--cut-r) + 1.4px));
 }
 #system-windows .os-float[data-spatial-card][data-active]:not([data-maximized=true])>.os-caption-icon{
- --icon-rim:color-mix(in srgb,var(--task-tint,#99d8ff) 62%,white);
+ --icon-rim:color-mix(in srgb,var(--task-tint,#99d8ff) 72%,white);
+ color:color-mix(in srgb,var(--task-tint,#ffffff) 48%,white);
 }
 #system-windows .os-float[data-spatial-card][data-active]:not([data-maximized=true])>.os-card-surface{
- border-color:rgba(255,255,255,.32);
- box-shadow:inset 0 1px 0 rgba(255,255,255,.20),0 18px 44px rgba(2,8,20,.42);
+ border-color:color-mix(in srgb,var(--task-tint,#ffffff) 26%,rgba(255,255,255,.26));
+ box-shadow:inset 0 1px 0 rgba(255,255,255,.22),inset 0 0 0 .5px color-mix(in srgb,var(--task-tint,#ffffff) 16%,transparent),0 22px 54px rgba(2,7,18,.5);
 }
-#system-windows .os-float[data-spatial-card]>.os-card-surface{text-shadow:0 1px 2px #08102080}
-#system-windows .os-float[data-spatial-card][data-canvas-focus]>.os-card-surface{
- outline:2px solid var(--task-tint,var(--ui-accent,#8edfff));outline-offset:-2px
-}
+#system-windows .os-float[data-spatial-card]>.os-card-surface{text-shadow:0 1px 2px #08102070}
 /* Sample B (half-embed) option keeps the circle straddling the top edge without corner cutout. */
 #system-windows .os-float[data-spatial-card][data-card-variant=half-embed]:not([data-maximized=true])>.os-card-surface{
  inset:var(--cut-offset) 0 0 0;clip-path:none;

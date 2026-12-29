@@ -50,3 +50,15 @@ test('relocation completion includes the last particle and releases layers on fi
  const custom=fixture({custom:true}),quiet=custom.run();quiet();await quiet.finished;assert.equal(custom.nodes.length,0);
  const reduced=fixture({allowed:false});await reduced.run().finished;assert.equal(reduced.animations.length,0);
 });
+
+test('relocateHalo treats data-halo-custom on the surface element itself as custom',()=>{
+ const nodes=[],animations=[];
+ const doc={body:{animate(){},append(node){nodes.push(node);}},createElement(){return {style:{},setAttribute(){},append(){},remove(){}};}};
+ const surface={ownerDocument:doc,dataset:{haloCustom:''},matches:sel=>sel==='[data-halo-custom]',querySelector:()=>null};
+ const motion={motionAllowed:()=>true,motionDuration:()=>360,animateUI(node,frames,options){const a={node,frames,options,cancelled:false,finished:Promise.resolve(),cancel(){this.cancelled=true;}};animations.push(a);return a;}};
+ const from={left:10,top:20,width:100,height:100},to={left:200,top:300,width:100,height:100};
+ const stop=relocateHalo(surface,from,to,{motion});
+ assert.equal(nodes.length,0,'classic pulsar particles fired over custom halo surface');
+ assert.equal(animations.length,1);
+ stop();
+});

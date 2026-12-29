@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
 	"os/exec"
 	"time"
 )
@@ -15,6 +16,8 @@ import (
 type matrixLifetime struct {
 	input io.WriteCloser
 	done  chan struct{}
+	kill  func()
+	grace time.Duration
 }
 
 func (l *matrixLifetime) alive() bool {
@@ -34,10 +37,24 @@ func (m *matrixComputer) releaseGuest() {
 		return
 	}
 	m.guest = nil
-	_ = l.input.Close()
+	if l.input != nil {
+		_ = l.input.Close()
+	}
+	grace := l.grace
+	if grace <= 0 {
+		grace = 3 * time.Second
+	}
 	select {
 	case <-l.done:
-	case <-time.After(3 * time.Second):
+		return
+	case <-time.After(grace):
+	}
+	if l.kill != nil {
+		l.kill()
+		select {
+		case <-l.done:
+		case <-time.After(2 * time.Second):
+		}
 	}
 }
 func (m *matrixComputer) needsGuest() bool {
@@ -73,25 +90,38 @@ func (m *matrixComputer) retainGuest(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	out, err := cmd.StdoutPipe()
+	outR, outW, err := os.Pipe()
 	if err != nil {
 		pipe.Close()
 		return err
 	}
+	cmd.Stdout = outW
 	if err = cmd.Start(); err != nil {
 		pipe.Close()
-		out.Close()
+		_ = outW.Close()
+		_ = outR.Close()
 		return err
 	}
-	lease := &matrixLifetime{input: pipe, done: make(chan struct{})}
+	_ = outW.Close()
+	lease := &matrixLifetime{
+		input: pipe,
+		done:  make(chan struct{}),
+		kill: func() {
+			if cmd.Process != nil {
+				_ = cmd.Process.Kill()
+			}
+			_ = outR.Close()
+		},
+	}
 	m.guest = lease
 	ready := make(chan bool, 1)
 	go func() {
 		defer close(lease.done)
+		defer outR.Close()
 		var buf [5]byte
-		_, err := io.ReadFull(out, buf[:])
+		_, err := io.ReadFull(outR, buf[:])
 		ready <- err == nil && string(buf[:]) == "ready"
-		_, _ = io.Copy(io.Discard, out)
+		_, _ = io.Copy(io.Discard, outR)
 		_ = cmd.Wait()
 	}()
 	select {

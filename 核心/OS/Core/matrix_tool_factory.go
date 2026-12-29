@@ -13,6 +13,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/aieyra/aieyra-os/contracts/storage"
 	toolcontract "github.com/aieyra/aieyra-os/tool/contract"
 	"os"
 	"path/filepath"
@@ -31,6 +32,13 @@ func (m *AgentManager) customTool(id string) (CustomTool, error) {
 	p, err := m.toolPath(id)
 	if err != nil {
 		return CustomTool{}, err
+	}
+	info, err := os.Lstat(p)
+	if err != nil {
+		return CustomTool{}, fmt.Errorf("custom tool version unavailable")
+	}
+	if storage.IsRedirectedEntry(p, info) || !info.Mode().IsRegular() || info.Size() > 128<<10 {
+		return CustomTool{}, fmt.Errorf("custom tool manifest integrity check failed")
 	}
 	b, err := os.ReadFile(p)
 	if err != nil {
@@ -113,7 +121,10 @@ func (m *AgentManager) toolFactory(ctx context.Context, data json.RawMessage) (a
 		if err := os.MkdirAll(dir, 0700); err != nil {
 			return nil, err
 		}
-		if _, err := os.Stat(path); err == nil {
+		if _, err := os.Lstat(path); err == nil {
+			if _, err := m.customTool(v.ID); err != nil {
+				return nil, err
+			}
 			return map[string]any{"id": v.ID, "registered": true, "tested": false}, nil
 		}
 		files, _ := filepath.Glob(filepath.Join(dir, "*.json"))
@@ -129,8 +140,20 @@ func (m *AgentManager) toolFactory(ctx context.Context, data json.RawMessage) (a
 		if err != nil {
 			return nil, err
 		}
+		if !toolAllowed(ctx, p.ID) {
+			return nil, fmt.Errorf("custom tool %s is not assigned to caller", p.ID)
+		}
 		m.mu.Lock()
 		defer m.mu.Unlock()
+		existing, err := m.customTool(p.ID)
+		if err != nil {
+			return nil, err
+		}
+		for _, name := range existing.Capabilities {
+			if !toolAllowed(ctx, name) {
+				return nil, fmt.Errorf("custom tool requires unassigned capability %s", name)
+			}
+		}
 		for _, job := range m.jobs {
 			for _, id := range job.record.Spec.Tools {
 				if id == p.ID {

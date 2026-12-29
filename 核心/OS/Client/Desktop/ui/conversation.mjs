@@ -9,6 +9,7 @@
 
 import {setupAgentHistoryPage} from './agent-history-page.mjs';
 import {setupChatLayer} from './layered-chat.mjs';
+import {mountChatMaterial} from './chat-material.mjs';
 import {chatFailureEntry,chatStatus} from './chat-status.mjs';
 import {workPhase} from './work-selection.mjs';
 import {toolHaloEffect,haloReceipt} from './model.mjs';
@@ -89,6 +90,11 @@ const historyPage=setupAgentHistoryPage({
 const openHistory=()=>historyPage.open({id:descriptor?.agent_id||'',epoch:snapshot?.core_epoch||'',name:identity().name});
 // A session opened from the list owns the page until navigation returns it.
 const chatLayer=setupChatLayer({content:scroll,portraitRoot:scroll,onHistory:openHistory,nodes:[scroll,$('bottom-bar'),$('conversation-bar'),$('conversation-error')],collapsible:false});
+const material=mountChatMaterial(document,document.querySelector('.chat-layer-veil'),q=>call({...q,action:'chat_material'}));
+function refreshMaterial(){
+ if(settings&&descriptor)material.paint({program:'conversation',owner:settings.contact?.id||descriptor.agent_id,
+  layered:true,profile,identity:identity()});
+}
 bindChatBottomRoom(document);
 let chatStructure='',lastUser='';
 const presentation=new ConversationPresentation();
@@ -104,14 +110,18 @@ function resumeDraft(id){
 }
 const stopDrafts=api.onDrafts(async event=>{
  if(event.type==='resume-drafts'){resumeDraft(event.id);return;}
- if(event.type!=='prepare-drafts')return;
- closingDraft={id:event.id,wasInert:document.body.inert};document.body.inert=true;
+ if(event.type!=='prepare-drafts'||closingDraft)return;
+ const wasInert=document.body.inert;
+ closingDraft={id:event.id,wasInert};document.body.inert=true;
  let ok=false;
  try{
   if(attachments.pending)throw Error('附件仍在准备，请稍后关闭。');
   await durableDraft.drain();ok=true;
- }catch(e){error(e.message);resumeDraft(event.id);}
- try{check(await api.conversation({action:'draft_prepared',id:event.id,ok}));}catch{resumeDraft(event.id);}
+ }catch(e){error(e.message);}
+ if(closingDraft?.id!==event.id)return;
+ try{check(await api.conversation({action:'draft_prepared',id:event.id,ok}));}
+ catch{resumeDraft(event.id);return;}
+ if(!ok)resumeDraft(event.id);
 });
 window.addEventListener('beforeunload',stopDrafts,{once:true});
 function saveDraft(){
@@ -161,16 +171,16 @@ decisions=setupAskUser({humanReply:p=>call({...p,action:'human_reply'})},{check,
  readText:()=>$('message').value,isComposing:()=>composing,onChange:()=>layout()});
 const imageViewer=setupImageViewer({call:p=>api.imageLibrary(p).then(check),attachItems:async items=>{const result=await attachments.addResult(()=>({attachments:items}));if(result?.accepted){imageViewer.close();$('message').focus();}},onError:error});
 const mediaViewer=setupMediaViewer({read:attachment=>api.attachmentMedia({attachment}),subscribeVisibility:api.onVisibility});
-document.addEventListener('eyra-media',event=>void mediaViewer.show(event.detail.attachment));
+document.addEventListener('eyra-media',event=>void Promise.resolve(mediaViewer.show(event.detail.attachment)).catch(e=>error(e?.message||String(e))));
 function previewAttachments(a,all){if(canPreviewMedia(a))return mediaViewer.show(a);const images=all.filter(x=>x.kind==='image');return imageViewer.show(images,Math.max(0,images.findIndex(x=>x.sha256===a.sha256)));}
-document.addEventListener('eyra-attachment',e=>previewAttachments(e.detail.attachment,e.detail.attachments||[e.detail.attachment]));
+document.addEventListener('eyra-attachment',e=>void Promise.resolve(previewAttachments(e.detail.attachment,e.detail.attachments||[e.detail.attachment])).catch(err=>error(err?.message||String(err))));
 setupAttachmentIntake($('message'),{api,attachments,open:()=>{},onError:error,paste:{insert(text){const input=$('message');input.setRangeText(text,input.selectionStart,input.selectionEnd,'end');input.dispatchEvent(new Event('input',{bubbles:true}));}}});
 bindDoubleClickCopy(document,{copy:clipboardWriter(api)});
 // R64：与首页同一套消息复制与“编辑后重新发送”。
 
 document.addEventListener('aieyra:message-resend',event=>{event.detail.submit=()=>send({text:event.detail.text,request_id:event.detail.request_id});});
 document.addEventListener('aieyra:chat-retry',event=>{const {id,generation,attempt}=event.detail;event.detail.submit=async()=>{if(id!==snapshot?.agent?.id)throw Error('会话已切换');await call({action:'retry_chat',id,generation,attempt});await poll();};});
-const theme=subscribeWindowTheme(api,document.body,{chat:contactChatLayout,onProfile:value=>{profile=value;chatSurface.refresh();paint();}});
+const theme=subscribeWindowTheme(api,document.body,{chat:contactChatLayout,onProfile:value=>{profile=value;refreshMaterial();chatSurface.refresh();paint();}});
 function layout(){composerLayout(document,{folded:false});document.body.style.setProperty('--conversation-composer-height',$('bottom-bar').offsetHeight+'px');}
 function busy(){return ['queued','running','cancelling'].includes(snapshot?.agent?.state);}
 function paint(){
@@ -216,9 +226,27 @@ function paint(){
   if(!$('message').disabled&&readingIntent.following&&[document.body,scroll].includes(document.activeElement))$('message').focus({preventScroll:true});
  }
 }
+let settingsEpoch=0;
 async function refreshSettings(){
- settings=await call({action:'settings'});if(closed)return;
- const rev=settings.contact?.avatar_rev||0;if(rev!==avatarRev){avatarRev=rev;try{contactAvatar=rev?(await call({action:'contact_avatar'})).avatar||'':'';}catch{contactAvatar='';}}
+ const ticket=++settingsEpoch;
+ const nextSettings=await call({action:'settings'});if(closed||ticket!==settingsEpoch)return;
+ settings=nextSettings;
+ refreshMaterial();
+ const rev=settings.contact?.avatar_rev||0;
+ if(rev!==avatarRev){
+  if(!rev){contactAvatar='';avatarRev=0;}
+  else{
+   try{
+    const res=await call({action:'contact_avatar'});
+    if(closed||ticket!==settingsEpoch)return;
+    contactAvatar=res.avatar||'';avatarRev=rev;
+   }catch{
+    if(closed||ticket!==settingsEpoch)return;
+    contactAvatar='';
+   }
+  }
+ }
+ if(closed||ticket!==settingsEpoch)return;
  const selected=settings.models.find(m=>m.id===settings.agent.model_id);
  $('conversation-model').textContent=selected?.name||selected?.model||'模型';
  $('conversation-model').disabled=snapshot?.read_only===true;
@@ -240,7 +268,7 @@ async function poll(){clearTimeout(timer);if(closed||!visible)return;if(polling)
 }
 async function send(options={}){
  const inline=typeof options.text==='string';
- if(!inline&&decisions.active)return decisions.submit();
+ if(!inline&&decisions.active)return Promise.resolve(decisions.submit()).catch(e=>error(e?.message||String(e)));
  if(sending||busy()||composing||attachments.pending||snapshot?.read_only){if(inline)throw Error('当前暂不能发送，编辑内容已保留。');return;}const text=inline?options.text:$('message').value,files=inline?[]:attachments.values();if(!text.trim()&&!files.length)return;
  // Only the current edit can retry its request. Typing or changing attachments
  // breaks ownership, even when the new text matches an older outbox entry.
@@ -250,10 +278,11 @@ async function send(options={}){
   attempt={signature,id:retry&&submitted.has(retry)?retry:crypto.randomUUID()};
  }
  const own=inline?{signature,id:options.request_id}:attempt;
- submitted.set(own.id,{id:own.id,from:'user',text,attachments:files,at:new Date().toISOString(),state:'queued',delivery:'pending'});saveDraft();
+ const prior=submitted.get(own.id);
+ submitted.set(own.id,{id:own.id,from:'user',text,attachments:files,at:prior?.at||new Date().toISOString(),state:'queued',delivery:'pending'});saveDraft();
  sending=true;readingIntent.reset();error('');paint();let dispatched=false;
  try{await durableDraft.drain();dispatched=true;const accepted=await call({action:'send',request_id:own.id,message:text,attachments:files,generation:snapshot?.agent?.generation||0});if(submitted.has(own.id))submitted.get(own.id).delivery='accepted';if(snapshot)snapshot.agent={...snapshot.agent,...accepted};if(!inline)settleEditor(own.id);saveDraft();await poll();}
- catch(e){if(!dispatched||e.rejected)submitted.delete(own.id);else if(submitted.has(own.id))submitted.get(own.id).delivery='unknown';saveDraft();error(e.message);if(inline&&(!dispatched||e.rejected))throw e;}finally{sending=false;paint();layout();}
+ catch(e){if((!dispatched&&!prior)||e.rejected)submitted.delete(own.id);else if(submitted.has(own.id))submitted.get(own.id).delivery=prior?.delivery||'unknown';saveDraft();error(e.message);if(inline&&((!dispatched&&!prior)||e.rejected))throw e;}finally{sending=false;paint();layout();}
 }
 $('send').onclick=send;$('stop').onclick=async()=>{try{await call({action:'cancel',generation:snapshot.agent.generation});await poll();}catch(e){error(e.message);}};
 function composerInput(change){
@@ -309,7 +338,7 @@ const scheduleResize=()=>{
  resizeFrame=requestAnimationFrame(()=>{resizeFrame=0;if(!closed){layout();follow();}});
 };
 const resize=new ResizeObserver(scheduleResize);resize.observe(document.body);resize.observe(scroll);resize.observe(root);
-window.addEventListener('beforeunload',()=>{closed=true;readingIntent.reset();agentToolStream.close();projection.close();reports.close();clearTimeout(timer);cancelAnimationFrame(tailFrame);cancelAnimationFrame(resizeFrame);theme.close();stopState();stopVisible();stopSettings();stopKeys();stopHistory();stopScrollEdges();resize.disconnect();column.close();chatSurface.close();historyPage.close();chatLayer.close();participants.close();chatMotion.close();decisions.close();avatars.close();},{once:true});
+window.addEventListener('beforeunload',()=>{closed=true;readingIntent.reset();agentToolStream.close();projection.close();reports.close();clearTimeout(timer);cancelAnimationFrame(tailFrame);cancelAnimationFrame(resizeFrame);theme.close();stopState();stopVisible();stopSettings();stopKeys();stopHistory();stopScrollEdges();resize.disconnect();column.close();chatSurface.close();historyPage.close();material.close();chatLayer.close();participants.close();chatMotion.close();decisions.close();avatars.close();},{once:true});
 try{
  descriptor=check(await api.describe());visible=descriptor.visible;if(!visible)chatMotion.suspend();document.body.dataset.placement=descriptor.placement;document.body.dataset.visible=String(visible);referenceToken=check(await api.attachmentState()).token;
  let saved;try{saved=await call({action:'draft_load'});durableDraft.initialize(saved);}catch(e){durableDraft.initialize(null,e.message);error('草稿无法读取：'+e.message);}

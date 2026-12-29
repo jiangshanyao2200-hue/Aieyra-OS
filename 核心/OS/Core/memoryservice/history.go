@@ -17,9 +17,35 @@ import (
 	"strings"
 )
 
+func transcriptHistoryCursorClause(before string) (string, []any) {
+	if len(before) > 21 && before[20] == ':' {
+		if atMicros, err := strconv.ParseInt(before[:20], 10, 64); err == nil && atMicros >= 0 {
+			sec, rem := atMicros/1000000, atMicros%1000000
+			if rem > 0 {
+				return " AND t.at<=?", []any{sec}
+			}
+			rest := before[21:]
+			if strings.HasPrefix(rest, "memory:") {
+				tail := rest[len("memory:"):]
+				if sep := strings.LastIndex(tail, ":"); sep > 0 && len(tail)-sep-1 == 12 {
+					if pos, posErr := strconv.ParseInt(tail[sep+1:], 10, 64); posErr == nil && pos >= 0 {
+						sess := tail[:sep]
+						return " AND (t.at<? OR (t.at=? AND (t.session<? OR (t.session=? AND t.pos<?))))", []any{sec, sec, sess, sess, pos}
+					}
+				}
+			} else if rest < "memory:" {
+				return " AND t.at<?", []any{sec}
+			} else {
+				return " AND t.at<=?", []any{sec}
+			}
+		}
+	}
+	return ` AND (printf('%020d',t.at*1000000)||':memory:'||t.session||':'||printf('%012d',t.pos))<?`, []any{before}
+}
+
 // The UI reads the existing memory transcript through its owner. There is no
 // second chat database and these operations are not exposed as model tools.
-func (s *Store) transcriptHistory(ctx context.Context, db memorySQL, a memoryRow) (any, error) {
+func (s *Store) transcriptHistory(ctx context.Context, db memorySQL, a memoryRow, project string) (any, error) {
 	limit := int(memInt(a["limit"]))
 	if limit < 1 || limit > 51 {
 		return nil, fmt.Errorf("invalid history limit")
@@ -32,13 +58,23 @@ func (s *Store) transcriptHistory(ctx context.Context, db memorySQL, a memoryRow
 	if len(before) > 512 {
 		return nil, fmt.Errorf("invalid history cursor")
 	}
-	query := `SELECT session,pos,at,role,name,content,truncated FROM transcript WHERE substr(session,1,length(?))<>? AND role IN ('user','assistant') AND trim(content)<>'' AND NOT(role='assistant' AND ltrim(content) LIKE '→ 调用 %')`
-	args := []any{prefix, prefix}
-	if before != "" {
-		query += ` AND (printf('%020d',at*1000000)||':memory:'||session||':'||printf('%012d',pos))<?`
-		args = append(args, before)
+	scoped := project != "" && project != "global"
+	query := `SELECT t.session,t.pos,t.at,t.role,t.name,t.content,t.truncated FROM transcript t`
+	args := []any{}
+	if scoped {
+		query += ` LEFT JOIN transcript_scopes o ON o.session=t.session WHERE (o.scope IN ('global',?) OR o.scope IS NULL) AND `
+		args = append(args, project)
+	} else {
+		query += ` WHERE `
 	}
-	query += ` ORDER BY at DESC,session DESC,pos DESC LIMIT ?`
+	query += `substr(t.session,1,length(?))<>? AND t.role IN ('user','assistant') AND trim(t.content)<>'' AND NOT(t.role='assistant' AND ltrim(t.content) LIKE '→ 调用 %')`
+	args = append(args, prefix, prefix)
+	if before != "" {
+		clause, clauseArgs := transcriptHistoryCursorClause(before)
+		query += clause
+		args = append(args, clauseArgs...)
+	}
+	query += ` ORDER BY t.at DESC,t.session DESC,t.pos DESC LIMIT ?`
 	args = append(args, limit)
 	rows, err := memoryRows(ctx, db, query, args...)
 	if err != nil {
@@ -46,7 +82,7 @@ func (s *Store) transcriptHistory(ctx context.Context, db memorySQL, a memoryRow
 	}
 	return memoryRow{"ok": true, "rows": rows}, nil
 }
-func (s *Store) transcriptHistoryOriginal(ctx context.Context, db memorySQL, a memoryRow) (any, error) {
+func (s *Store) transcriptHistoryOriginal(ctx context.Context, db memorySQL, a memoryRow, project string) (any, error) {
 	id := memString(a["entry_id"])
 	if !strings.HasPrefix(id, "memory:") || len(id) > 512 {
 		return nil, fmt.Errorf("invalid history entry")
@@ -60,7 +96,12 @@ func (s *Store) transcriptHistoryOriginal(ctx context.Context, db memorySQL, a m
 	if err != nil || pos < 0 {
 		return nil, fmt.Errorf("invalid history position")
 	}
-	row, err := memoryOne(ctx, db, `SELECT t.content,t.truncated,p.payload FROM transcript t LEFT JOIN transcript_payloads p ON p.session=t.session AND p.pos=t.pos WHERE t.session=? AND t.pos=? AND t.role IN ('user','assistant')`, key, pos)
+	var row memoryRow
+	if project != "" && project != "global" {
+		row, err = memoryOne(ctx, db, `SELECT t.content,t.truncated,p.payload FROM transcript t LEFT JOIN transcript_scopes o ON o.session=t.session LEFT JOIN transcript_payloads p ON p.session=t.session AND p.pos=t.pos WHERE t.session=? AND t.pos=? AND t.role IN ('user','assistant') AND (o.scope IN ('global',?) OR o.scope IS NULL)`, key, pos, project)
+	} else {
+		row, err = memoryOne(ctx, db, `SELECT t.content,t.truncated,p.payload FROM transcript t LEFT JOIN transcript_payloads p ON p.session=t.session AND p.pos=t.pos WHERE t.session=? AND t.pos=? AND t.role IN ('user','assistant')`, key, pos)
+	}
 	if err != nil {
 		return nil, err
 	}

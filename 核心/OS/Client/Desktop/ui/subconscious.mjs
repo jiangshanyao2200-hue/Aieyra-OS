@@ -97,7 +97,7 @@ export function setupSubconscious(api,{check=r=>r,notice=()=>{},doc=document}={}
   scheduleLayout();
  }
  async function openDiary(){
-  if(!diary||loading)return;
+  if(!diary||loading||closing)return;
   if(opened){closeDiary();return;}
   const target=diary,session=taskId,revision=++readRevision;
   const current=()=>taskId===session&&diary?.id===target.id&&readRevision===revision;
@@ -132,6 +132,7 @@ export function setupSubconscious(api,{check=r=>r,notice=()=>{},doc=document}={}
   const current=()=>taskId===session&&readRevision===revision&&(!diary||diary.id===target.id);
   try{const response=await api.diary({task_id:session,action:'done',id:target.id});if(!current())return;check(response);}
   catch(error){if(current()){closing=null;notice(error.message,true);}return;}
+  finally{if(closing?.revision===revision)closing=null;}
   closing=null;
   dismissed.add(target.id);
   if(diary?.id===target.id)diary=null;

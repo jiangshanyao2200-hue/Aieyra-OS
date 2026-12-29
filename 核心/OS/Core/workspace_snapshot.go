@@ -57,6 +57,7 @@ func (w *Workspace) snapshot(after uint64, cursors WorkspaceCursor) (any, error)
 	background := workspaceUsage(currentBackground)
 	foreground := w.contextUsageBase
 	documents := append([]WorkspaceDocument(nil), w.state.Documents...)
+	reportsIncomplete := w.reportsIncomplete
 	systemErrors := w.systemErrorsLocked()
 	asks := w.pendingAsksLocked()
 	talk := w.teamTalkLocked(80)
@@ -213,7 +214,12 @@ func (w *Workspace) snapshot(after uint64, cursors WorkspaceCursor) (any, error)
 	if plan != nil && len(redactionKeys) > 0 {
 		_ = json.Unmarshal([]byte(redact(string(rawJSON(plan)))), &plan)
 	}
-	return map[string]any{"started_at": launchAt.UnixMilli(), "system_errors": systemErrors, "eyra_situation": eyraSituation, "identity": identity, "link": link, "ask_requests": asks, "subconscious": subconscious, "collaboration": w.collaborationSnapshot(), "tasks": w.taskList(), "root_id": id, "history_segment": segment, "history_after": historyAfter, "plan": plan, "plan_scope": planScope, "model_id": model, "model_name": redact(modelName), "greeting": greeting, "startup": startup, "greeting_usage": greetingUsage, "conversation_usage": mergeWorkspaceUsage(foreground, background), "documents": documents, "version": 1, "core_epoch": epoch, "session_id": id, "workdir": workdir, "ready": ready, "roles": roles, "messages": messages, "messages_unchanged": cursors.Revision == revision, "message_total": total, "revision": revision, "theme": theme, "team_talk": talk, "events": events, "cursor": cursor, "reset": reset, "live": live}, nil
+	snapshot := map[string]any{"started_at": launchAt.UnixMilli(), "system_errors": systemErrors, "eyra_situation": eyraSituation, "identity": identity, "link": link, "ask_requests": asks, "subconscious": subconscious, "collaboration": w.collaborationSnapshot(), "tasks": w.taskList(), "root_id": id, "history_segment": segment, "history_after": historyAfter, "plan": plan, "plan_scope": planScope, "model_id": model, "model_name": redact(modelName), "greeting": greeting, "startup": startup, "greeting_usage": greetingUsage, "conversation_usage": mergeWorkspaceUsage(foreground, background), "documents": documents, "version": 1, "core_epoch": epoch, "session_id": id, "workdir": workdir, "ready": ready, "roles": roles, "messages": messages, "messages_unchanged": cursors.Revision == revision, "message_total": total, "revision": revision, "theme": theme, "team_talk": talk, "events": events, "cursor": cursor, "reset": reset, "live": live}
+	if reportsIncomplete {
+		snapshot["documents"] = []WorkspaceDocument{}
+		snapshot["documents_error"] = errCorruptReportMetadata.Error()
+	}
+	return snapshot, nil
 }
 
 // 高频界面查询只复制显示字段；历史正文、提示词与幂等记录仍由完整 Status 按需读取。
@@ -338,18 +344,21 @@ func workspaceUsage(rows []AgentUsage) map[string]any {
 			continue
 		}
 		samples++
-		if row.Reported || row.Estimated {
+		status := normalizeTurnUsageStatus(row)
+		isReported := status == "reported"
+		isEstimated := status == "estimated"
+		if isReported || isEstimated {
 			input += row.Input
 			output += row.Output
 		}
-		if row.Reported {
+		if isReported {
 			reported++
-		} else if row.Estimated {
+		} else if isEstimated {
 			estimated++
 		}
 		if row.Kind == "image_gen" {
 			imageSamples++
-			if row.Reported {
+			if isReported {
 				imageReported++
 				imageInput += row.Input
 				imageOutput += row.Output
@@ -357,11 +366,11 @@ func workspaceUsage(rows []AgentUsage) map[string]any {
 			continue
 		}
 		chatSamples++
-		if row.Reported && row.Safety != nil {
+		if isReported && row.Safety != nil && *row.Safety >= 0 {
 			safety += *row.Safety
 			safetyReported++
 		}
-		if tools := row.ServerTools; row.Reported && tools != nil {
+		if tools := row.ServerTools; isReported && tools != nil {
 			webSearch += tools.Search
 			webFetch += tools.Fetch
 			imageSearch += tools.ImageSearch
@@ -369,14 +378,14 @@ func workspaceUsage(rows []AgentUsage) map[string]any {
 			searchRequests += tools.WebSearchRequests
 			fetchRequests += tools.WebFetchRequests
 		}
-		if row.Cached == nil || !row.Reported || *row.Cached < 0 || *row.Cached > row.Input {
+		if row.Cached == nil || !isReported || *row.Cached < 0 || *row.Cached > row.Input {
 			cacheKnown = false
 		} else {
 			cached += *row.Cached
 			cacheInput += row.Input
 			cacheReported++
 		}
-		if row.Reported && row.Reasoning != nil {
+		if isReported && row.Reasoning != nil && *row.Reasoning >= 0 {
 			reasoning += *row.Reasoning
 			reasoningReported++
 		}

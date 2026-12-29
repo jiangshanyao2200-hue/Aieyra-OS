@@ -37,7 +37,7 @@ export async function mountContainer(api){
  const navigate=async({page})=>{if(!active)return;if(page==='home'){navigation.home();}else if(page==='contacts')await contactsPage.open();else if(appPages.has(page))await appPages.open(page);else if(page==='settings')await settings.open();};
  api.onNavigate(p=>void navigate(p).catch(e=>notice(e.message)));
  api.onModuleState(s=>{active=s.modules?.home?.detached===true;if(!active)navigation.home();});
- $('dock-home').onclick=()=>focus.click();$('dock-contacts').onclick=()=>void contactsPage.open();$('api-bubble').onclick=()=>void settings.open();
+ $('dock-home').onclick=()=>focus.click();$('dock-contacts').onclick=()=>void contactsPage.open().catch(e=>notice(e.message));$('api-bubble').onclick=()=>void settings.open().catch(e=>notice(e.message));
  setupModuleDock(api,{tabs:{home:$('dock-home'),contacts:$('dock-contacts'),settings:$('api-bubble'),...appPages.tabs},current:()=>document.body.dataset.desktopPage,goHome:()=>navigation.home(),onError:notice});
  setupExitAsk(api);
  for(const [id,method]of [['minimize-window','minimizeWindow'],['maximize-window','toggleMaximize'],['close-window','closeWindow']])$(id).onclick=()=>void api[method]().then(check).catch(e=>notice(e.message));

@@ -153,3 +153,70 @@ test('only the current product can start, even with a stale launcher', () => {
   assert(!active.modules.includes('updates'));
   assert(active.modules.includes('official-programs') && active.modules.includes('hub-dev'));
 });
+
+test('verifyOfficialPayloads isolates per-package failures so later tampered packages are still reported', t => {
+  const { root, write } = fixture(t);
+  writeAgentFixture(write);
+  write('核心/OS/Program/official/catalog.json', '[]');
+  const base = '核心/OS/Tool/';
+  const first = 'base/official/broken_first', second = 'base/official/tampered_second';
+  write(base + 'catalog.json', JSON.stringify([
+    { folder: first, id: 'aieyra.tool.broken_first' },
+    { folder: second, id: 'aieyra.tool.tampered_second' },
+  ]));
+  // First package is missing its declared file; second package has a hash mismatch.
+  write(base + first + '/manifest.json', JSON.stringify({
+    id: 'aieyra.tool.broken_first',
+    files: { 'missing.js': { size: 4, sha256: '0'.repeat(64) } },
+  }));
+  write(base + second + '/manifest.json', JSON.stringify({
+    id: 'aieyra.tool.tampered_second',
+    files: { 'ok.js': { size: 4, sha256: '1'.repeat(64) } },
+  }));
+  write(base + second + '/ok.js', 'test');
+  const issues = verifyOfficialPayloads(root);
+  assert.ok(issues.some(msg => msg.includes(first) && msg.includes('missing.js')), JSON.stringify(issues));
+  assert.ok(issues.some(msg => msg.includes(second) && msg.includes('ok.js')), JSON.stringify(issues));
+});
+
+test('verifyOfficialPayloads rejects redirected ancestor directory and verifyStagedTree rejects dock page traversal', async t => {
+  const { execFileSync } = await import('node:child_process');
+  const { root, write } = fixture(t);
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'aieyra-ed-out-'));
+  t.after(() => fs.rmSync(outside, { recursive: true, force: true }));
+  writeAgentFixture(write);
+  write('核心/OS/Program/official/catalog.json', '[]');
+  const base = '核心/OS/Tool/', folder = 'base/official/redirected_pkg', id = 'aieyra.tool.redirected_pkg';
+  const payload = 'redirected payload';
+  fs.writeFileSync(path.join(outside, 'f.js'), payload);
+  write(base + 'catalog.json', JSON.stringify([{ folder, id }]));
+  write(base + folder + '/manifest.json', JSON.stringify({
+    id,
+    files: { 'sub/f.js': { size: Buffer.byteLength(payload), sha256: createHash('sha256').update(payload).digest('hex') } },
+  }));
+  const linkSub = path.join(root, base + folder, 'sub');
+  if (process.platform === 'win32') {
+    execFileSync('cmd.exe', ['/C', 'mklink', '/J', linkSub, outside], { stdio: 'ignore' });
+  } else {
+    fs.symlinkSync(outside, linkSub, 'dir');
+  }
+  const issues = verifyOfficialPayloads(root);
+  assert.ok(issues.some(msg => msg.includes('sub/f.js')), JSON.stringify(issues));
+
+  // Dock page traversal outside Desktop/ui must fail verifyStagedTree.
+  const research = api.resolveEdition('research', recipes);
+  const files = {
+    [desktop + 'host/edition.json']: JSON.stringify(api.toRuntimeManifest(research), null, 2) + '\n',
+    [desktop + 'host/module-catalog.json']: JSON.stringify(research.dockCatalog, null, 2) + '\n',
+    [desktop + 'ui/index.html']: transformIndexHtml('<body></body>', research),
+    '核心/OS/Config/运行参数.json': JSON.stringify(research.config),
+    '核心/OS/Client/Desktop/escape.html': 'outside ui',
+  };
+  for (const [name, content] of Object.entries(files)) write(name, content);
+  for (const row of research.dockCatalog) if (row.page) write(desktop + 'ui/' + row.page, '');
+  const tamperedDock = research.dockCatalog.map((row, idx) => (idx === 0 ? { ...row, page: '../escape.html' } : row));
+  assert.throws(
+    () => verifyStagedTree(root, { ...research, dockCatalog: tamperedDock }),
+    /不存在或越界/,
+  );
+});

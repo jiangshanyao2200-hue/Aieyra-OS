@@ -1,5 +1,7 @@
 """Project communication facts derived from actual ledger entries and recipient receipts."""
+from contextlib import closing
 import re
+import sqlite3
 import time
 from service_common import Problem
 
@@ -99,6 +101,41 @@ def advance(store, actor, ref, action, proof=None):
                 db.execute("UPDATE station_followups SET finished=coalesce(finished,?),proof=?"+where,
                            (now,proof.strip(),*keys))
         return progress(item(db,actor,ref))
+
+
+def canvas_clearance(store, seats, root):
+    """Only mark expired seats with no outstanding receipts or reserved files."""
+    from shared_office import project_folder
+    groups = {}
+    for seat in seats:
+        if (seat.get("actor_id") and seat.get("project") and not seat.get("connected")
+                and (seat.get("runtime") or {}).get("session_state") == "expired"):
+            groups.setdefault(seat["project"], []).append(seat)
+    if not groups:
+        return
+    # Read in bulk. A failed or incomplete check must leave the desk visible.
+    try:
+        with store() as db:
+            query = ("SELECT DISTINCT mail.recipient FROM (" + MESSAGES + " UNION ALL " + DIRECT
+                     + ") mail" + JOIN + """ WHERE c.recalled IS NULL
+                        AND (mail.read_at IS NULL OR (f.requested IS NOT NULL AND f.finished IS NULL))""")
+            pending = {row[0] for row in db.execute(query)}
+    except (sqlite3.Error, OSError, Problem):
+        return
+    for project, members in groups.items():
+        try:
+            folder = project_folder(root, project, create=False)
+            path = folder / "station-board.sqlite3"
+            if path.resolve() != path or not path.is_file() or path.stat().st_nlink != 1:
+                continue
+            with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0)) as db:
+                busy = {row[0] for row in db.execute("""SELECT DISTINCT e.actor FROM events e
+                    WHERE e.action='begin' AND NOT EXISTS
+                    (SELECT 1 FROM events WHERE ref=e.seq AND action='finish')""")}
+        except (sqlite3.Error, OSError, Problem):
+            continue
+        for seat in members:
+            seat["canvas_clear"] = seat["actor_id"] not in pending and seat["actor_id"] not in busy
 
 
 def summarize(store,view,result,*,binding=None):

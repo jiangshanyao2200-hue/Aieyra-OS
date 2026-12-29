@@ -18,7 +18,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 func imageFixture(t *testing.T, m *ShellManager) string {
@@ -111,5 +113,70 @@ func TestImageInterpreterReturnsObservationAndHonestCancellation(t *testing.T) {
 	r, images = m.viewImage(ctx, executionCall("view_image", ImageRequest{Path: path}))
 	if r.OK || r.State != "failed" || r.Error.Code != "image_observation_failed" || len(images) != 0 {
 		t.Fatal("helper failure disguised", r)
+	}
+}
+
+func TestViewImageReleasesMutexDuringInterpretationAndAtomicSnapshot(t *testing.T) {
+	m := shellTestManager(t)
+	path := imageFixture(t, m)
+
+	entered := make(chan struct{}, 2)
+	release := make(chan struct{})
+	ctx := context.WithValue(WithToolImages(context.Background(), true), toolImageInterpreterKey{}, toolImageInterpreter(func(ctx context.Context, image ImageAttachment, purpose string) (toolImageObservation, error) {
+		entered <- struct{}{}
+		select {
+		case <-release:
+			return toolImageObservation{Text: "ok-" + purpose, Source: "vision_model", Model: "v"}, nil
+		case <-ctx.Done():
+			return toolImageObservation{}, ctx.Err()
+		}
+	}))
+
+	var wg sync.WaitGroup
+	var r1, r2 ImageResult
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		r1, _ = m.viewImage(ctx, executionCall("view_image", ImageRequest{Path: path, Description: "one"}))
+	}()
+	go func() {
+		defer wg.Done()
+		r2, _ = m.viewImage(ctx, executionCall("view_image", ImageRequest{Path: path, Description: "two"}))
+	}()
+
+	// Both callers MUST reach interpret() concurrently (proving imageMu is NOT held over remote I/O).
+	for i := 0; i < 2; i++ {
+		select {
+		case <-entered:
+		case <-time.After(3 * time.Second):
+			close(release)
+			t.Fatalf("concurrent viewImage call %d was serialized behind imageMu during remote interpretation", i+1)
+		}
+	}
+	close(release)
+	wg.Wait()
+	if !r1.OK || !r2.OK || r1.ImageID == "" || r1.ImageID != r2.ImageID {
+		t.Fatalf("concurrent viewImage failed: r1=%+v r2=%+v", r1, r2)
+	}
+
+	// Ensure no leftover .img-*.tmp staging files remain in images directory.
+	entries, err := os.ReadDir(filepath.Join(m.dir, "images"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".img-") {
+			t.Fatalf("leftover temporary image staging file: %s", entry.Name())
+		}
+	}
+
+	// Corrupted cached snapshot must still fail with asset_conflict.
+	cached := filepath.Join(m.dir, "images", r1.ImageID+".png")
+	if err := os.WriteFile(cached, []byte("corrupted"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	corruptRes, _ := m.viewImage(ctx, executionCall("view_image", ImageRequest{Path: path}))
+	if corruptRes.OK || corruptRes.Error == nil || corruptRes.Error.Code != "asset_conflict" {
+		t.Fatalf("corrupted cached snapshot was not rejected: %+v", corruptRes)
 	}
 }

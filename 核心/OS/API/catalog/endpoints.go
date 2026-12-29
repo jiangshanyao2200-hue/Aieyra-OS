@@ -37,10 +37,26 @@ func (c Catalog) GatewayGPTResponses(base, model string) bool {
 	return VerifiedGateway(base) && c.gatewayProtocols[strings.TrimPrefix(model, "openai/")] == "responses"
 }
 
+func hasUnsafeURLChars(raw string) bool {
+	if strings.ContainsAny(raw, "#\\") {
+		return true
+	}
+	for _, r := range raw {
+		if r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
 func VerifiedGateway(raw string) bool {
-	u, err := url.Parse(strings.TrimSpace(raw))
+	trimmed := strings.TrimSpace(raw)
+	if hasUnsafeURLChars(trimmed) {
+		return false
+	}
+	u, err := url.Parse(trimmed)
 	return err == nil && u.Scheme == "https" && u.User == nil && u.Opaque == "" &&
-		(u.Port() == "" || u.Port() == "443") && u.RawQuery == "" && u.Fragment == "" &&
+		(u.Port() == "" || u.Port() == "443") && u.RawQuery == "" && !u.ForceQuery && u.Fragment == "" &&
 		strings.EqualFold(u.Hostname(), gatewayHost) && strings.TrimRight(u.EscapedPath(), "/") == strings.TrimRight(gatewayPath, "/")
 }
 
@@ -49,8 +65,12 @@ var bailianWorkspaceHost = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\
 // Keep the endpoint boundary aligned with Client/Desktop/src/bailian.cjs. Only the
 // exact model/protocol combination above has passed actual image recognition.
 func VerifiedBailianEndpoint(raw string) bool {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || u.Scheme != "https" || u.User != nil || u.Opaque != "" || (u.Port() != "" && u.Port() != "443") || u.RawQuery != "" || u.Fragment != "" || strings.TrimRight(u.EscapedPath(), "/") != "/compatible-mode/v1" {
+	trimmed := strings.TrimSpace(raw)
+	if hasUnsafeURLChars(trimmed) {
+		return false
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Scheme != "https" || u.User != nil || u.Opaque != "" || (u.Port() != "" && u.Port() != "443") || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.TrimRight(u.EscapedPath(), "/") != "/compatible-mode/v1" {
 		return false
 	}
 	host := strings.ToLower(u.Hostname())

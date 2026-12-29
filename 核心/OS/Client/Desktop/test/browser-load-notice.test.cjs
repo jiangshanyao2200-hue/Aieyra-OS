@@ -40,7 +40,7 @@ test('a user replacing the initial homepage retains the new tab without a stale 
  async function opening(actor,error){
   const completions=[];let closed=false;
   const group={ready:Promise.resolve(),control:'human'},tab={id:'first',group,wc:{},ready:null};
-  const context={presentation:{mode:()=> 'interactive'},selectInstance:()=>null,serial:(_group,fn)=>fn(),progress(){},url:x=>x,identities:{ensure:()=>({id:'default',fingerprint:{}})},tabs:new Map(),sessionFor:()=>({setUserAgent(){}}),configureSession(){},makeTab:()=>tab,beginOperation:()=>({action:'open'}),requireLiveTab(){},control:{assert(){},actor:()=>actor},publish(){},initialize:async()=>{},navigate:async()=>{throw error;},finishOperation:(_tab,_op,e)=>completions.push(e),isLiveTab:()=>!closed,closeTab:()=>{closed=true;}};
+  const context={assertAccountAccessAllowed:profile=>assert.equal(profile,'default'),presentation:{mode:()=> 'interactive'},selectInstance:()=>null,serial:(_group,fn)=>fn(),progress(){},url:x=>x,identities:{ensure:()=>({id:'default',fingerprint:{}})},tabs:new Map(),sessionFor:()=>({setUserAgent(){}}),configureSession(){},makeTab:()=>tab,beginOperation:()=>({action:'open'}),requireLiveTab(){},control:{assert(){},actor:()=>actor},publish(){},initialize:async()=>{},navigate:async()=>{throw error;},finishOperation:(_tab,_op,e)=>completions.push(e),isLiveTab:()=>!closed,closeTab:()=>{closed=true;}};
   vm.runInNewContext(source.slice(source.indexOf('async function open('),source.indexOf('async function waitFor(')),context);
   const pending=context.open('owner',{url:'about:blank'});
   if(actor==='human'&&error.code==='ERR_ABORTED'){

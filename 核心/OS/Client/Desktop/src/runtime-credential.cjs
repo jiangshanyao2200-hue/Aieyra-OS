@@ -17,10 +17,11 @@ function identity(settings){
  return normalizeBaseUrl(settings.base_url)+'|'+settings.api_protocol+'|'+settings.model+(path?'|path:'+path:'')+(selected?'|adapter:'+selected.id+'@'+selected.digest:'')+scope;
 }
 function keyFor(settings,env=process.env){
- const profile=settings.api_profiles?.find(p=>p.id===settings.active_profile);
- if(profile&&profile.enabled!==false&&profile.model===settings.model&&profile.base_url===settings.base_url&&profile.api_protocol===settings.api_protocol&&env.AIEYRA_RUNTIME_PROFILE===settings.active_profile&&env.AIEYRA_RUNTIME_PROVIDER_IDENTITY===identity(settings)){
+ const active=typeof settings?.active_profile==='string'?settings.active_profile:'';
+ const profile=active?settings.api_profiles?.find(p=>p.id===active):null;
+ if(profile&&profile.enabled!==false&&profile.model===settings.model&&normalizeBaseUrl(profile.base_url)===normalizeBaseUrl(settings.base_url)&&profile.api_protocol===settings.api_protocol&&(profile.adapter||'')===(settings.adapter||'')&&env.AIEYRA_RUNTIME_PROFILE===active&&env.AIEYRA_RUNTIME_PROVIDER_IDENTITY===identity(settings)){
   const key=String(env.AIEYRA_RUNTIME_API_KEY||'').trim();
-  if(key&&key.length<=4096&&!/[\r\n]/.test(key))return key;
+  if(key&&key.length<=4096&&!/[\x00-\x1f\x7f]/.test(key))return key;
  }
  return settings.api_key;
 }

@@ -126,6 +126,11 @@ func (m *AgentManager) workflowCall(ctx context.Context, actor, identity string,
 	if a.Action != "status" && (strings.TrimSpace(a.RequestID) == "" || len(a.RequestID) > 128) {
 		return empty, fmt.Errorf("bounded request_id is required")
 	}
+	if a.Action == "create" || a.Action == "run" || a.Action == "resume" {
+		if m.admissionFrozen() {
+			return empty, fmt.Errorf("系统正在准备更新，暂时暂停新建或启动工作流")
+		}
+	}
 	var admission, serviceStop uint64
 	if a.Action == "run" || a.Action == "resume" {
 		m.mu.Lock()
@@ -178,7 +183,10 @@ func (m *AgentManager) workflowCall(ctx context.Context, actor, identity string,
 			return d.Instance, fmt.Errorf("request_id conflict")
 		}
 		if a.Action == "cancel" {
-			return d.Instance, m.cancelWorkflowSpecialist(d.Instance)
+			if d.Instance.State == "cancelled" || d.Instance.State == "cancel_requested" {
+				return d.Instance, m.cancelWorkflowSpecialist(d.Instance)
+			}
+			return d.Instance, nil
 		}
 		return d.Instance, nil
 	}
@@ -299,6 +307,9 @@ func (m *AgentManager) workflowCall(ctx context.Context, actor, identity string,
 		}
 		m.mu.Lock()
 		admissionErr := ctx.Err()
+		if admissionErr == nil && m.updateFrozen {
+			admissionErr = fmt.Errorf("系统正在准备更新，暂时暂停启动工作流")
+		}
 		if admissionErr == nil && (admission != m.workflowAdmissions[actor] || serviceStop != m.workflowStop) {
 			admissionErr = context.Canceled
 		}

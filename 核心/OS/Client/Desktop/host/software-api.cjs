@@ -20,13 +20,25 @@ function createSoftwareAPI({sessionId,file,runtime,observe,order,navigate,author
   if(typeof scope!=='string'||!/^[A-Za-z0-9_-]{1,128}$/.test(scope))fail('INVALID_OPERATION_SESSION','操作来源会话无效。');
   if(scope===sessionId)return receipts;
   if(stores.has(scope))return stores.get(scope);
-  const prior=path.join(path.dirname(file),scope+'.json');if(!allowCreate&&!fs.existsSync(prior))fail('UNKNOWN_OPERATION_SESSION','未找到此来源会话的回执。');
+  const prior=path.join(path.dirname(file),scope+'.json');
+  let st=null;try{st=fs.lstatSync(prior);}catch(e){if(e.code!=='ENOENT')fail('UNKNOWN_OPERATION_SESSION','无法读取此来源会话的回执。');}
+  if(!st){if(!allowCreate)fail('UNKNOWN_OPERATION_SESSION','未找到此来源会话的回执。');}
+  else if(st.isSymbolicLink()||!st.isFile())fail('INVALID_OPERATION_SESSION','操作来源会话回执文件无效。');
   const store=createToolOperations({file:prior,scope});stores.set(scope,store);knownSessions=null;return store;
  }
  function receiptSessions(){
   if(knownSessions)return [...knownSessions];
   const dir=path.dirname(file);if(!fs.existsSync(dir))return [sessionId];
-  knownSessions=[...new Set([sessionId,...fs.readdirSync(dir).filter(n=>/^[A-Za-z0-9_-]{1,128}\.json$/.test(n)).map(n=>({id:n.slice(0,-5),at:fs.statSync(path.join(dir,n)).mtimeMs})).sort((a,b)=>b.at-a.at).slice(0,31).map(r=>r.id)])];return [...knownSessions];
+  const rows=[];
+  for(const n of fs.readdirSync(dir)){
+   if(!/^[A-Za-z0-9_-]{1,128}\.json$/.test(n))continue;
+   try{
+    const st=fs.lstatSync(path.join(dir,n));
+    if(st.isSymbolicLink()||!st.isFile())continue;
+    rows.push({id:n.slice(0,-5),at:st.mtimeMs});
+   }catch{}
+  }
+  knownSessions=[...new Set([sessionId,...rows.sort((a,b)=>b.at-a.at).slice(0,31).map(r=>r.id)])];return [...knownSessions];
  }
  function request(p,keys){if(!p||typeof p!=='object'||Array.isArray(p)||Object.keys(p).some(k=>!keys.includes(k)))fail('INVALID_REQUEST','软件操作参数无效或含未知字段。');}
  async function snapshot(scope=sessionId){
@@ -39,7 +51,7 @@ function createSoftwareAPI({sessionId,file,runtime,observe,order,navigate,author
  async function settle(test,scope=sessionId){const end=Date.now()+timeout;let value;do{value=await snapshot(scope);if(test(value))return value;await new Promise(r=>setTimeout(r,pollMs));}while(Date.now()<end);return {ok:false,state:'unknown',code:'STATE_UNCONFIRMED',error:'操作已发出，但未在期限内观察到目标状态；请查询回执和模块状态。',current:value};}
  function serialize(fn){const next=chain.catch(()=>{}).then(fn);chain=next.catch(()=>{});return next;}
  async function call(p,caller,signal){
-  if(caller!==sessionId&&!await authorizeSession(caller))fail('SESSION_CONFLICT','软件操作需要当前 OS 或已绑定的程序会话。');
+  if(caller!==sessionId&&!await authorizeSession(caller,p))fail('SESSION_CONFLICT','软件操作需要当前 OS 或已绑定的程序会话。');
   if(!p||typeof p!=='object'||Array.isArray(p)||typeof p.action!=='string')fail('INVALID_REQUEST','软件操作需要 action。');
   if(p.action==='describe'){
    request(p,['action']);

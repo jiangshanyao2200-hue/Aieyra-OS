@@ -13,7 +13,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 )
@@ -31,25 +30,38 @@ func hostPluginTool(ctx context.Context, name string, raw json.RawMessage) (json
 	if !program && (!ok || c.workspace == nil || c.workspace.service == nil || c.workspace.Mode() != HostOS || c.workspace.isTerminal()) {
 		return nil, fmt.Errorf("%s 只在 Aieyra OS 桌面可用", name)
 	}
+	forward := raw
 	if name == "server" {
-		var p struct {
-			Action    string `json:"action"`
-			Confirmed bool   `json:"confirmed"`
-		}
-		if json.Unmarshal(raw, &p) != nil {
+		obj, parseErr := decodeStrictJSONObject(raw)
+		if parseErr != nil {
 			return nil, fmt.Errorf("arguments 必须为对象")
 		}
-		if (p.Action == "add" || p.Action == "probe" || p.Action == "remove") && !p.Confirmed {
+		action, hasAction, actErr := strictCanonicalString(obj, "action")
+		if actErr != nil {
+			return nil, fmt.Errorf("arguments 必须为对象")
+		}
+		confirmed, hasConfirmed, confErr := strictCanonicalBool(obj, "confirmed")
+		if confErr != nil {
+			return nil, fmt.Errorf("arguments 必须为对象")
+		}
+		if (action == "add" || action == "probe" || action == "remove") && !confirmed {
 			return nil, fmt.Errorf("请先取得用户同意，再带 confirmed=true 调用服务器工具")
 		}
+		if hasAction {
+			obj["action"] = rawJSON(action)
+		}
+		if hasConfirmed {
+			obj["confirmed"] = rawJSON(confirmed)
+		}
+		forward = rawJSON(obj)
 	}
 
 	var data json.RawMessage
 	var err error
 	if program {
-		data, err = bound.serviceCall(ctx, name, raw)
+		data, err = bound.serviceCall(ctx, name, forward)
 	} else {
-		data, err = c.workspace.service.CallTool(ctx, name, c.workspace.state.ID, raw)
+		data, err = c.workspace.service.CallTool(ctx, name, c.workspace.state.ID, forward)
 	}
 	if err == nil {
 		var reply struct {
@@ -81,8 +93,8 @@ func (w *Workspace) capabilityReference() string {
 	if w.host == nil {
 		return ""
 	}
-	data, err := os.ReadFile(filepath.Join(PrivatePaths(w.host.config).Runtime, "capabilities.json"))
-	if err != nil || len(data) > 1<<18 {
+	data, err := readBoundedGCFile(filepath.Join(PrivatePaths(w.host.config).Runtime, "capabilities.json"), 1<<18)
+	if err != nil {
 		return ""
 	}
 	var doc struct {

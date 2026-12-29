@@ -16,6 +16,20 @@
 
 const { contextBridge, ipcRenderer } = require('electron');
 
+const PROVIDER_ACTIONS = Object.freeze(Object.assign(Object.create(null), {
+  select: 'provider:select',
+  discover: 'provider:discover',
+  choose: 'provider:choose',
+  add: 'provider:add',
+  filter: 'provider:filter',
+}));
+const POOL_ACTIONS = Object.freeze(Object.assign(Object.create(null), {
+  select: 'pool:select',
+  toggle: 'pool:toggle',
+  remove: 'pool:remove',
+  test: 'pool:test',
+}));
+
 contextBridge.exposeInMainWorld('aieyra', {
   /** 启动数据：字段规范、当前配置、提示词状态、官方限制值。 */
   bootstrap: () => ipcRenderer.invoke('config:bootstrap'),
@@ -25,9 +39,9 @@ contextBridge.exposeInMainWorld('aieyra', {
   draftState:(settings,baseline)=>ipcRenderer.invoke('config:draft-state',{settings,baseline}),
   confirmDiscard:language=>ipcRenderer.invoke('win:confirm-discard',language),
   closeWindow:()=>ipcRenderer.invoke('win:close-confirmed'),
-  onCloseRequested:cb=>{const h=()=>cb();ipcRenderer.on('win:request-close',h);return()=>ipcRenderer.removeListener('win:request-close',h);},
-  providerAction:(action,settings,id)=>ipcRenderer.invoke(({select:'provider:select',discover:'provider:discover',choose:'provider:choose',add:'provider:add',filter:'provider:filter'})[action],{settings,id}),
-  poolAction:(action,settings,id)=>ipcRenderer.invoke(({select:'pool:select',toggle:'pool:toggle',remove:'pool:remove',test:'pool:test'})[action],{settings,id}),
+  onCloseRequested:cb=>{if(typeof cb!=='function')throw TypeError('callback must be a function');const h=()=>cb();ipcRenderer.on('win:request-close',h);return()=>ipcRenderer.removeListener('win:request-close',h);},
+  providerAction:(action,settings,id)=>{const ch=typeof action==='string'&&Object.hasOwn(PROVIDER_ACTIONS,action)?PROVIDER_ACTIONS[action]:null;if(!ch)return Promise.reject(new Error('Unsupported provider action'));return ipcRenderer.invoke(ch,{settings,id});},
+  poolAction:(action,settings,id)=>{const ch=typeof action==='string'&&Object.hasOwn(POOL_ACTIONS,action)?POOL_ACTIONS[action]:null;if(!ch)return Promise.reject(new Error('Unsupported pool action'));return ipcRenderer.invoke(ch,{settings,id});},
   draftProfile: (settings,id) => ipcRenderer.invoke('config:draft-profile',{settings,id}),
 
   /** 实时校验，不落盘。 */
@@ -55,6 +69,7 @@ contextBridge.exposeInMainWorld('aieyra', {
 
   /** 外部改动通知：主程序或别的工具改了 config.json。 */
   onExternalChange: (cb) => {
+    if (typeof cb !== 'function') throw TypeError('callback must be a function');
     const h = () => cb();
     ipcRenderer.on('config:changed-externally', h);
     return () => ipcRenderer.removeListener('config:changed-externally', h);

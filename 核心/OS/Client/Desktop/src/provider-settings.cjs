@@ -53,11 +53,43 @@ function normalizeCustomCatalog(data){
  });
 }
 async function textRequest(url,key,fetcher=fetch,limit=8*1024*1024){
- // Anthropic 官方目录只认 x-api-key（服务商页「官方 Anthropic」）；其余接口用 Bearer。
- const anthropic=(()=>{try{return new URL(url).hostname==='api.anthropic.com';}catch{return false;}})();
- const r=await fetcher(url,{redirect:'error',signal:AbortSignal.timeout(25000),headers:{'User-Agent':'AieyraOS/0.1.24',...(key?{Authorization:`Bearer ${key}`}:{}),...(key&&anthropic?{'x-api-key':key,'anthropic-version':'2023-06-01'}:{})}});
- if(!r.ok){const e=Error('HTTP '+r.status);e.status=r.status;throw e;}
- let size=0;const chunks=[];for await(const chunk of r.body){size+=chunk.length;if(size>limit)throw Error('Model catalog exceeds size limit');chunks.push(chunk);}return Buffer.concat(chunks).toString('utf8');
+ const rawUrl=String(url||'').trim();
+ if(!/^https?:\/\//i.test(rawUrl)||/[\\\s\x00-\x1f\x7f]/.test(rawUrl)||/^https?:\/\/[^/?#]*@/i.test(rawUrl))throw Error('接口地址无效');
+ let parsed;
+ try{parsed=new URL(rawUrl);}catch{throw Error('接口地址无效');}
+ if(!['https:','http:'].includes(parsed.protocol)||!parsed.hostname||parsed.username||parsed.password||parsed.hash)throw Error('接口地址无效');
+ if(parsed.protocol==='http:'&&!['localhost','127.0.0.1','[::1]'].includes(parsed.hostname.toLowerCase()))throw Error('HTTP 仅允许本地回环地址');
+ const rawKey=key==null?'':String(key);
+ if(/[\x00-\x1f\x7f]/.test(rawKey))throw Error('接口密钥格式无效');
+ const trimmedKey=rawKey.trim();
+ if(trimmedKey.length>4096)throw Error('接口密钥格式无效');
+ // Anthropic 官方目录认 x-api-key；Google AI Studio 认 x-goog-api-key（传 Bearer 会 401）；其余用 Bearer。
+ const host=parsed.hostname.toLowerCase();
+ const anthropic=host==='api.anthropic.com';
+ const google=host==='generativelanguage.googleapis.com'&&!trimmedKey.startsWith('ya29.');
+ const headers={'User-Agent':'AieyraOS/0.1.24'};
+ if(trimmedKey){
+  if(google)headers['x-goog-api-key']=trimmedKey;
+  else headers.Authorization=`Bearer ${trimmedKey}`;
+  if(anthropic){headers['x-api-key']=trimmedKey;headers['anthropic-version']='2023-06-01';}
+ }
+ const r=await fetcher(parsed.href,{redirect:'error',signal:AbortSignal.timeout(25000),headers});
+ if(!r.ok){r.body?.cancel?.().catch(()=>{});const e=Error('HTTP '+r.status);e.status=r.status;throw e;}
+ if(!r.body){
+  const text=typeof r.text==='function'?await r.text():'';
+  if(Buffer.byteLength(text,'utf8')>limit)throw Error('Model catalog exceeds size limit');
+  return text;
+ }
+ let size=0;const chunks=[];
+ try{
+  for await(const chunk of r.body){
+   const buf=Buffer.isBuffer(chunk)?chunk:Buffer.from(chunk);
+   size+=buf.length;
+   if(size>limit){r.body?.cancel?.().catch(()=>{});throw Error('Model catalog exceeds size limit');}
+   chunks.push(buf);
+  }
+ }catch(e){r.body?.cancel?.().catch(()=>{});throw e;}
+ return Buffer.concat(chunks).toString('utf8');
 }
 async function jsonRequest(url,key,fetcher=fetch,limit){const text=await textRequest(url,key,fetcher,limit);try{return JSON.parse(text);}catch{throw Error('Invalid model catalog');}}
 function convertMetadata(data){
@@ -113,7 +145,7 @@ function deepSeekCatalogEntry(raw){
  return model;
 }
 function normalizeCatalog(id,data,metadata=convertMetadata({}),ranks=metadataBundle().rankings){
- if(!Array.isArray(data?.data))throw Error('Invalid model catalog');const seen=new Set();
+ if(!Array.isArray(data?.data)||data.data.length>5000)throw Error('Invalid model catalog');const seen=new Set();
  return data.data.filter(m=>typeof m?.id==='string'&&m.id.length<=200&&!/[\x00-\x1f]/.test(m.id)&&!seen.has(m.id)&&seen.add(m.id)).map(m=>{
   let model,meta=metadata[id]?.[m.id]?.meta||metadataBundle().providers[id]?.[m.id]||{};
   if(id==='openrouter')model={id:m.id,name:m.name||m.id,context_window:m.context_length,output_limit:m.top_provider?.max_completion_tokens||meta.limit?.output||0,tool_calls:m.supported_parameters?.includes('tools')===true&&m.architecture?.output_modalities?.includes('text')===true,api_protocol:'chat_completions',reasoning_field:'reasoning_details',supported_parameters:m.supported_parameters||[],reasoning:meta.reasoning===true};
@@ -190,8 +222,12 @@ function createProviderSettings(fetcher=fetch,configFile){
   if(id==='bailian')bailian.assertEndpoint(base);
   if(existing&&existing.base_url!==base)throw Error('此连接地址已保存；请新建连接并填写对应密钥');
   if(!base||s.base_url!==base)throw Error('服务商地址已改变，请重新载入');
-  const key=String(s.api_key||'').trim();
-  const c={...existing,id:connectionID,provider:id,base_url:base,api_key:key,api_key_history:[...new Set([key,...s.api_key_history||[]].filter(Boolean))].slice(0,8),request_timeout_seconds:Number(s.request_timeout_seconds)};
+  const rawKey=s.api_key==null?'':String(s.api_key);
+  if(/[\x00-\x1f\x7f]/.test(rawKey))throw Error('接口密钥格式无效');
+  const key=rawKey.trim();
+  if(key.length>4096)throw Error('接口密钥格式无效');
+  const history=[...new Set([key,...(Array.isArray(s.api_key_history)?s.api_key_history:[])].filter(k=>typeof k==='string'&&k&&k.length<=4096&&!/[\x00-\x1f\x7f]/.test(k)))].slice(0,8);
+  const c={...existing,id:connectionID,provider:id,base_url:base,api_key:key,api_key_history:history,request_timeout_seconds:Number(s.request_timeout_seconds)};
   if(index<0)s.provider_connections.push(c);else s.provider_connections[index]=c;s.__connection_id=connectionID;
   return s;
  }
@@ -229,7 +265,7 @@ function createProviderSettings(fetcher=fetch,configFile){
  async function fetchCatalog(input){
   const s=capture(input),p=PROVIDERS.find(p=>p.id===provider(s))||{id:'custom',base_url:s.base_url};
   const key=String(s.api_key||'').trim(),local=isLoopbackURL(s.base_url);
-  if((!key&&!local)||key.length>4096||/[\r\n]/.test(key))throw Error(tr(s,'请先输入此服务商的接口密钥','Enter this provider’s API key first'));
+  if((!key&&!local)||key.length>4096||/[\x00-\x1f\x7f]/.test(key))throw Error(tr(s,'请先输入此服务商的接口密钥','Enter this provider’s API key first'));
   const data=await jsonRequest(s.base_url+(p.id==='openrouter'?'/models/user':'/models'),key,fetcher);
   let fallback=p.id==='bailian'?false:publicFallback;
   if(!['deepseek','custom','bailian'].includes(p.id)&&publicExpires<Date.now()){
@@ -297,7 +333,7 @@ function createProviderSettings(fetcher=fetch,configFile){
   if(mode==='refresh'){
    if(p.provider==='custom')throw Error('自定义接口没有官方目录，请使用参数探测');
    publicExpires=0;
-   const draft=select(s,s,p.provider),r=await discover(draft,{refresh:true}),m=r.settings.__models.find(m=>m.id===p.model);
+   const draft=select(s,s,p.provider,p.connection_id),r=await discover(draft,{refresh:true}),m=r.settings.__models.find(m=>m.id===p.model);
    if(!m)throw Error('官方目录未返回此模型；原参数已保留');
    if(m.api_protocol!==p.api_protocol)throw Error('官方协议已变化，当前模型身份保持不变，请重新添加并验证');
    record={...record,at:new Date().toISOString(),source:'official_catalog_and_bundled_metadata',specs:m.parameter_specs};
@@ -318,12 +354,17 @@ function createProviderSettings(fetcher=fetch,configFile){
   if(!refresh&&sharedMetadata&&Date.now()<metadataExpires)return sharedMetadata;
   metadataExpires=Date.now()+3600000;
   const url=require('../../../Contracts/official-services.json').account+'/api/pricing';
-  sharedMetadata=jsonRequest(url,'',fetcher).then(data=>{
+  let current;
+  current=jsonRequest(url,'',fetcher).then(data=>{
    const directory={source:'newapi',at:new Date().toISOString(),records:require('./gateway-reference.cjs').normalizeGateway(data)};
    store.put(gatewayCacheKey,directory);
    return directory;
-  }).catch(error=>{sharedMetadata=null;throw error;});
-  return sharedMetadata;
+  }).catch(error=>{
+   if(sharedMetadata===current){sharedMetadata=null;metadataExpires=0;}
+   throw error;
+  });
+  sharedMetadata=current;
+  return current;
  }
  return {decorate,capture,select,discover,choose,add,prepare,poolAction,catalog,hydrate,learn,gatewayMetadata,cachedGateway};
 }

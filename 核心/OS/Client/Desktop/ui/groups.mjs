@@ -20,9 +20,7 @@ import {setupChoicePopover,positionMenu} from './interaction.mjs';
 // Group chats ride an OS-internal Link channel in Core. This page shows the
 // discussion and member work in the same scroller, and opens the group station.
 const SVG={
- back:'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14.5 6-6 6 6 6"/></svg>',
- station:'<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7.5"/><circle cx="12" cy="12" r="2.6"/></svg>',
- members:'<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9.5" cy="8.5" r="3.2"/><path d="M3.8 19.2a5.7 5.7 0 0 1 11.4 0"/><path d="M17 8v6M14 11h6"/></svg>',
+ members:'<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.1"/><path d="M2.8 19v-1a6.2 5 0 0 1 12.4 0v1M15 5a3 3 0 0 1 0 6m2 2.3c3 .6 4.2 2.5 4.2 5.7"/></svg>',
  send:'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>',
  close:'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>',
 };
@@ -57,15 +55,12 @@ export function setupGroups(api,navigation,{doc=document,store,profile=()=>({}),
  const $=id=>doc.getElementById(id),report=e=>onError(String(e?.message||e).replace(/^Error invoking remote method '[^']+': (Error: )?/,''));
  const call=p=>api.conversation(p).then(check);
  const page=el(doc,'section','group-page embedded-panel');page.id='group-view';page.setAttribute('aria-label','群聊');
- page.innerHTML=`<header class="gv-head"><button type="button" class="gv-icon gv-back" aria-label="返回联系人" title="返回联系人">${SVG.back}</button><span class="gv-face"></span><div class="gv-title"><h2></h2><small></small></div><button type="button" class="gv-station-button" aria-label="打开群工位" title="群工位"><span class="gv-station-ring"></span><span class="gv-station-count"></span></button><button type="button" class="gv-icon gv-members-button" aria-label="成员管理" title="成员管理">${SVG.members}</button></header>
+ page.innerHTML=`<div class="gv-head"><button type="button" class="gv-icon gv-members-button gv-station-button" aria-controls="group-members" aria-haspopup="dialog" aria-expanded="false" aria-label="群成员" title="群成员">${SVG.members}<span class="gv-station-count"></span></button></div>
  <main class="gv-scroll chat-viewport soft-scroll" tabindex="0" aria-label="群聊记录"><div class="gv-messages shared-chat-messages" role="log" aria-live="polite"></div><section class="gv-working" aria-label="正在工作的成员" hidden></section></main>
  <footer class="gv-composer"><div class="gv-mention" role="listbox" aria-label="点名成员" hidden></div><textarea rows="1" aria-label="发到群里" placeholder="发到群里，@ 点名"></textarea><button type="button" class="gv-send" aria-label="发送" title="发送 (Enter)">${SVG.send}</button></footer>
- <aside class="gv-station" aria-label="群工位" hidden><header><h3>群工位</h3><button type="button" class="gv-icon gv-station-close" aria-label="收起群工位">${SVG.close}</button></header><div class="gv-station-body soft-scroll"></div></aside>`;
- $('view-content').append(page);navigation.register('group-view');
- const back=page.querySelector('.gv-back');
- if(onBack){back.title='返回群聊列表';back.setAttribute('aria-label',back.title);}
+ <aside id="group-members" class="gv-station" role="dialog" aria-label="群成员" hidden><div class="gv-menu-tools"><span class="gv-face"></span><h3></h3><button type="button" class="gv-manage">编辑群聊</button><button type="button" class="gv-icon gv-station-close" aria-label="收起群成员">${SVG.close}</button></div><div class="gv-station-body soft-scroll"></div></aside>`;
  const leaveGroup=onBack||(()=>navigation.open('contacts-view','联系人'));
- back.onclick=leaveGroup;
+ $('view-content').append(page);navigation.register('group-view',{onBack:leaveGroup});
  const q=s=>page.querySelector(s),input=q('textarea'),list=q('.gv-messages'),scroll=q('.gv-scroll'),working=q('.gv-working'),station=q('.gv-station'),mention=q('.gv-mention');
  const mentionGlide=hoverGlide(mention,'.gv-pick',{doc});
  let current='',view=null,timer=0,closed=false,paused=false,epoch=0,composing=false,polling=null,follow=true,seq=0,messages=[],stationSig='',older=false,loadingOlder=null;
@@ -281,15 +276,16 @@ export function setupGroups(api,navigation,{doc=document,store,profile=()=>({}),
   if(follow)scroll.scrollTop=scroll.scrollHeight;
  }
  function paintHead(){
-  const g=view;if(!g)return;q('.gv-title h2').textContent=g.name;const members=g.members.filter(m=>m.key!=='host'||g.initial_host_contact),names=members.filter(m=>!m.host).map(m=>m.name);
-  q('.gv-title small').textContent=(g.host_name||'Eyra')+' 主持'+(names.length?' · '+names.join('、'):'');
+  const g=view;if(!g)return;
+  page.setAttribute('aria-label',g.name||'群聊');
+  q('.gv-menu-tools h3').textContent=g.name;
   paintCurrentFace();
   const busy=g.members.filter(m=>workingState(m.state)).length;q('.gv-station-button').dataset.busy=String(busy>0);q('.gv-station-count').textContent=busy?String(busy):'';
-  q('.gv-station-button').setAttribute('aria-label',busy?'群工位 · '+busy+' 位成员在工作':'打开群工位');
+  q('.gv-station-button').setAttribute('aria-label',busy?'群成员 · '+busy+' 位成员在工作':'群成员');
   navigation.title(g.name);
  }
  function paintCurrentFace(){
-  if(!view||!navigation.is('group-view'))return;
+  if(!view||station.hidden||!navigation.is('group-view'))return;
   const host=q('.gv-face'),group={name:view.name,members:view.members.filter(m=>m.key!=='host'||view.initial_host_contact)},photo=store.groupAvatar(view);
   if(host.firstElementChild)paintGroupFace(host.firstElementChild,group,avatar,photo);else host.append(groupFace(doc,group,avatar,40,photo));
  }
@@ -298,18 +294,19 @@ export function setupGroups(api,navigation,{doc=document,store,profile=()=>({}),
   const notes=messages.filter(m=>m.kind==='note'||m.kind==='result'||m.kind==='system').slice(-30);
   const sig=JSON.stringify([current,view.members.map(m=>[m.key,m.name,m.state,m.task,m.session,m.error]),notes.map(n=>n.seq)]);if(sig===stationSig)return;stationSig=sig;
   const focusKey=doc.activeElement?.closest?.('.gs-member')?.dataset.key,focusAction=doc.activeElement?.dataset?.action;body.replaceChildren();
-  body.append(el(doc,'h4','','成员'));
   for(const m of view.members){
    const row=el(doc,'div','gs-member');row.dataset.state=m.state;row.dataset.key=m.key;const face=createRoleRing(identity(m),{doc,state:workPhase(m)});
    const text=el(doc,'div','gs-text'),head=el(doc,'div','gs-head');head.append(el(doc,'b','',m.host?m.name+' · 主持':m.name),el(doc,'span','gv-chip',agentStateLabel(m.state)));
-   text.append(head,el(doc,'small','',workNeedsAttention(m)?workText(m):m.task?'任务：'+m.task:m.state==='idle'?'等待点名':''));
+   head.firstElementChild.title=head.firstElementChild.textContent;
+   text.append(head);
+   if(workNeedsAttention(m)||m.task)text.append(el(doc,'small','',workNeedsAttention(m)?workText(m):m.task));
    const actions=el(doc,'div','gs-actions');
    if(['working','replying','queued','waiting_user'].includes(m.state)){const stop=el(doc,'button','gs-action','停止');stop.type='button';stop.dataset.action='stop';stop.onclick=async()=>{stop.disabled=true;try{await call({action:'group_stop',id:current,member:m.key});await poll();}catch(e){stop.disabled=false;report(e);}};actions.append(stop);}
    if(m.session){const open=el(doc,'button','gs-action','查看');open.type='button';open.dataset.action='open';open.onclick=()=>void store.open(m.session).catch(report);actions.append(open);}
-   if(m.key!=='host'||view.initial_host_contact){const assign=el(doc,'button','gs-action','派活');assign.type='button';assign.dataset.action='assign';assign.onclick=()=>{insertMention(m.name);station.hidden=true;};actions.append(assign);}
+   if(m.key!=='host'||view.initial_host_contact){const assign=el(doc,'button','gs-action','派活');assign.type='button';assign.dataset.action='assign';assign.onclick=()=>{showMembers(false);insertMention(m.name);};actions.append(assign);}
    row.append(face,text,actions);body.append(row);
   }
-  body.append(el(doc,'h4','','协作记录'));
+  if(notes.length)body.append(el(doc,'h4','','协作记录'));
   for(const msg of notes){const row=el(doc,'div','gs-note');row.dataset.kind=msg.kind;row.append(el(doc,'time','',clock(msg.at)),el(doc,'b','',msg.name),el(doc,'span','',msg.text.length>160?msg.text.slice(0,160)+'…':msg.text));body.append(row);}
   if(focusKey)body.querySelector('.gs-member[data-key="'+CSS.escape(focusKey)+'"] [data-action="'+focusAction+'"]')?.focus({preventScroll:true});
  }
@@ -372,7 +369,7 @@ export function setupGroups(api,navigation,{doc=document,store,profile=()=>({}),
   }
   if(switching){
    rememberPosition();
-   current=id;seq=0;messages=[];older=false;view=null;stationSig='';column.clear();participants.paint([],{key:id});working.hidden=true;station.hidden=true;
+   current=id;seq=0;messages=[];older=false;view=null;stationSig='';column.clear();participants.paint([],{key:id});working.hidden=true;showMembers(false);
    mention.hidden=true;picks=[];pickIndex=0;
    restorePosition=readingPositions.get(id)||null;follow=!restorePosition;
   }else if(!navigation.is('group-view')){restorePosition=readingPositions.get(id)||null;follow=!restorePosition;}
@@ -386,7 +383,7 @@ export function setupGroups(api,navigation,{doc=document,store,profile=()=>({}),
  const viewChanged=()=>{
   if(navigation.is('group-view')){doc.body.dataset.groupId=current;void poll();return;}
   invalidateReads();delete doc.body.dataset.groupId;
-  station.hidden=mention.hidden=true;q('.gv-station-button').setAttribute('aria-expanded','false');
+  showMembers(false);mention.hidden=true;
  };
  const beforeViewChange=event=>{if(event.detail?.from==='group-view'&&event.detail.to!=='group-view')rememberPosition();};
  doc.addEventListener('workspace-view-before-change',beforeViewChange);
@@ -469,8 +466,22 @@ export function setupGroups(api,navigation,{doc=document,store,profile=()=>({}),
   if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();void send();}
  });
  q('.gv-send').onclick=()=>void send();
- q('.gv-station-button').onclick=()=>{station.hidden=!station.hidden;q('.gv-station-button').setAttribute('aria-expanded',String(!station.hidden));paintStation();};
- q('.gv-station-close').onclick=()=>{station.hidden=true;q('.gv-station-button').setAttribute('aria-expanded','false');q('.gv-station-button').focus();};
+ const membersButton=q('.gv-station-button');
+ function showMembers(open,restore=false){
+  station.hidden=!open;
+  membersButton.setAttribute('aria-expanded',String(open));
+  if(open){
+   mention.hidden=true;paintCurrentFace();paintStation();
+   q('.gv-station-close').focus({preventScroll:true});
+  }else if(restore)membersButton.focus({preventScroll:true});
+ }
+ membersButton.onclick=()=>showMembers(station.hidden);
+ q('.gv-station-close').onclick=()=>showMembers(false,true);
+ const dismissMembers=event=>{
+  if(!station.hidden&&!station.contains(event.target)&&!membersButton.contains(event.target))showMembers(false);
+ };
+ page.addEventListener('pointerdown',dismissMembers);
+ page.addEventListener('focusin',dismissMembers);
  // Esc closes the station first; only a second Esc leaves the page.
  page.addEventListener('keydown',event=>{if(event.key!=='Escape'||event.defaultPrevented||event.isComposing||station.hidden)return;event.preventDefault();event.stopPropagation();q('.gv-station-close').click();});
  function edit(original){
@@ -480,7 +491,7 @@ export function setupGroups(api,navigation,{doc=document,store,profile=()=>({}),
    await call({action:'group_update',id:gid,...patch});await store.refresh();if(current===gid)await poll();
   },report,confirm,remove:async()=>{await call({action:'group_delete',id:gid});if(current===gid){current='';if(navigation.is('group-view'))leaveGroup();}await store.refresh();}});
  }
- q('.gv-members-button').onclick=()=>edit(view);
+ q('.gv-manage').onclick=()=>{showMembers(false,true);edit(view);};
  function create(){
   const request_id=crypto.randomUUID();
   return groupDialog({doc,store,confirm,report,save:async patch=>{
@@ -587,7 +598,8 @@ export function groupDialog({doc=document,store,group,save,report=()=>{},confirm
   all[Math.max(0,Math.min(i+delta,all.length-1))].focus();
  });
  const foot=el(doc,'footer','ce-foot'),footActions=el(doc,'div','ce-foot-actions');foot.append(error);
- if(remove){const del=el(doc,'button','ce-delete','删除群聊');del.type='button';del.onclick=async()=>{if(await confirm({doc,title:'删除「'+group.name+'」？',body:'正在工作的成员会停下，群聊记录归档保留。',action:'删除'})){try{await remove();dialog.close();}catch(e){fail(String(e?.message||e));}}};foot.append(del);}
+ let deleting=false;
+ if(remove){const del=el(doc,'button','ce-delete','删除群聊');del.type='button';del.onclick=async()=>{if(deleting||ok.disabled||!dialog.open)return;deleting=true;del.disabled=ok.disabled=true;try{if(await confirm({doc,title:'删除「'+group.name+'」？',body:'正在工作的成员会停下，群聊记录归档保留。',action:'删除'})){await remove();dialog.close();}}catch(e){if(dialog.open)fail(String(e?.message||e));}finally{deleting=false;if(dialog.open){del.disabled=false;ok.disabled=false;}}};foot.append(del);}
  else foot.append(el(doc,'span','ge-foot-hint','至少选择 1 位成员'));
  const cancel=el(doc,'button','ce-secondary ce-cancel','取消');cancel.type='button';cancel.dataset.aidebug='group.cancel';const ok=el(doc,'button','ce-primary',creating?'创建':'保存');ok.type='button';footActions.append(cancel,ok);foot.append(footActions);
  shell.append(head,hostLabel,wrap,foot);dialog.append(shell,hostMenu);doc.body.append(dialog);
@@ -601,8 +613,14 @@ export function groupDialog({doc=document,store,group,save,report=()=>{},confirm
  name.addEventListener('keydown',event=>{if(event.isComposing)return;if(event.key==='Enter'){event.preventDefault();event.stopPropagation();shell.focus();}else if(event.key==='Escape'){event.preventDefault();event.stopPropagation();name.value=name.dataset.before??name.value;shell.focus();}});
  let leaving=false;
  async function leave(){
-  if(leaving||ok.disabled)return;
-  if(draftPhoto!==undefined||JSON.stringify([name.value.trim(),[...chosen].sort(),hostContact])!==initial){leaving=true;const sure=await confirm({doc,title:'放弃未保存的修改？',body:'关闭后，这次的修改不会保留。',action:'放弃'});leaving=false;if(!sure)return;}
+  if(leaving||deleting||ok.disabled)return;
+  if(draftPhoto!==undefined||JSON.stringify([name.value.trim(),[...chosen].sort(),hostContact])!==initial){
+   leaving=true;
+   let sure=false;
+   try{sure=await confirm({doc,title:'放弃未保存的修改？',body:'关闭后，这次的修改不会保留。',action:'放弃'});}
+   finally{leaving=false;}
+   if(!sure)return;
+  }
   dialog.close();
  }
  close.onclick=cancel.onclick=()=>void leave();

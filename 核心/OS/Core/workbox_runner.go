@@ -186,7 +186,7 @@ func (m *AgentManager) workflowExecute(ctx context.Context, shell *ShellManager,
 	ref := i.Tools[i.Definition.Steps[n].Tool]
 	if ref.Identity == "image_gen" {
 		var input map[string]any
-		if json.Unmarshal(args, &input) != nil {
+		if json.Unmarshal(args, &input) != nil || input == nil {
 			return nil, "failed", step.Receipt, "image input must be an object"
 		}
 		if input["action"] != nil || input["request_id"] != nil || input["batch_id"] != nil {
@@ -291,6 +291,12 @@ func (m *AgentManager) workflowRecover(ctx context.Context, store workboxStore, 
 			return err
 		}
 		defer shell.Close()
+		wasCancelRequested := i.State == "cancel_requested"
+		var baseline workboxDocument
+		if err := json.Unmarshal(rawJSON(*d), &baseline); err != nil {
+			return err
+		}
+		baseRev := i.Revision
 		i.Interrupted(workflowNow())
 		recoveryCtx := context.WithValue(ctx, imageGenTaskKey{}, i.ID)
 		recoveryCtx = context.WithValue(recoveryCtx, imageUsageRecoveryKey{}, func(owner string, u AgentUsage) error {
@@ -300,10 +306,14 @@ func (m *AgentManager) workflowRecover(ctx context.Context, store workboxStore, 
 			for n, row := range i.Usage {
 				if row.Kind == "image_gen" && row.SourceID == u.SourceID {
 					i.Usage[n] = u
-					// The state lease is already held. Commit accounting before
-					// image recovery is allowed to discard the paid response.
-					if err := store.write(*d); err != nil {
+					prevBase := baseline.Instance.Usage[n]
+					baseline.Instance.Usage[n] = u
+					// The state lease is already held. Commit accounting against
+					// the unmutated baseline so a mid-recovery crash never leaves
+					// a half-mutated revision without its command receipt.
+					if err := store.write(baseline); err != nil {
 						i.Usage[n] = row
+						baseline.Instance.Usage[n] = prevBase
 						return err
 					}
 					return nil
@@ -334,8 +344,12 @@ func (m *AgentManager) workflowRecover(ctx context.Context, store workboxStore, 
 						i.Usage = append(i.Usage, u)
 					}
 				}
+			} else if s.State == "failed" && s.Invocation == "" {
+				// Pre-dispatch deterministic failure has no cell receipt; preserve its original error.
 			} else if r, ok := shell.executionByKey(s.Invocation); ok {
 				s.Result, s.State, s.Receipt, s.Error = workflowCellResult(r)
+			} else if s.State == "failed" && s.Error != "" {
+				// Preserve recorded deterministic failure instead of overwriting with unknown.
 			} else {
 				s.State = "unknown"
 				s.Error = "original execution receipt unavailable; no dispatch was replayed"
@@ -344,6 +358,9 @@ func (m *AgentManager) workflowRecover(ctx context.Context, store workboxStore, 
 		}
 		if unresolved {
 			i.State = "unknown"
+		} else if wasCancelRequested {
+			i.State = "cancelled"
+			i.Error = ""
 		} else {
 			i.State = "paused"
 			i.Error = ""
@@ -353,6 +370,7 @@ func (m *AgentManager) workflowRecover(ctx context.Context, store workboxStore, 
 				}
 			}
 		}
+		i.Revision = baseRev
 		workflowCommit(d, a, signature)
 		return nil
 	})

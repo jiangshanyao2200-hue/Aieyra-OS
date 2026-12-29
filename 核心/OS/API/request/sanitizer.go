@@ -25,7 +25,7 @@ import (
 // (ResponseItems, NativeContent, ReasoningDetails, ExtraContent) must never cross the boundary.
 func sameOrigin(msgProvider, targetProvider string, targetGeneric bool) bool {
 	if msgProvider == "" {
-		return !targetGeneric && !strings.Contains(targetProvider, "|scope:")
+		return targetProvider == "" && !targetGeneric
 	}
 	return targetProvider != "" && msgProvider == targetProvider
 }
@@ -106,24 +106,26 @@ func sanitizeCrossProtocolToolIDs(messages []Message, s Profile) []Message {
 			(len(m.ResponseItems) > 0 || len(m.NativeContent) > 0 || len(m.ReasoningDetails) > 0 || len(m.ExtraContent) > 0 || m.ReasoningContent != "" || m.RouterReasoning != "" || len(m.IncompleteTools) > 0) &&
 			m.Content == "" && len(m.ToolCalls) == 0 && len(m.Images) == 0
 	})
-	pending := map[string]string{}
+	pending := map[string][]string{}
 	for i := range out {
 		m := &out[i]
 		if m.Role == RoleTool {
-			if id, ok := pending[m.ToolCallID]; ok {
-				delete(pending, m.ToolCallID)
-				m.ToolCallID = id
-			}
-			continue
-		}
-		if m.Role != RoleAssistant || sameOrigin(m.Provider, s.Provider, s.Generic) {
-			if m.Role == RoleAssistant {
-				for _, c := range m.ToolCalls {
-					delete(pending, c.ID)
+			rawID := m.ToolCallID
+			if queue := pending[rawID]; len(queue) > 0 {
+				m.ToolCallID = queue[0]
+				if len(queue) == 1 {
+					delete(pending, rawID)
+				} else {
+					pending[rawID] = queue[1:]
 				}
 			}
 			continue
 		}
+		if m.Role != RoleAssistant || sameOrigin(m.Provider, s.Provider, s.Generic) {
+			clear(pending)
+			continue
+		}
+		clear(pending)
 		// The portable text and normalized function/result pair survive.
 		// Neither a provider's private reconstruction nor its signatures do.
 		m.ResponseItems, m.NativeContent, m.ReasoningDetails, m.ExtraContent, m.SignedToolNames, m.IncompleteTools = nil, nil, nil, nil, nil, nil
@@ -142,7 +144,7 @@ func sanitizeCrossProtocolToolIDs(messages []Message, s Profile) []Message {
 				sum := sha256.Sum256([]byte(m.Provider + "\x00" + raw + "\x00" + strconv.Itoa(suffix)))
 				norm = "call_" + hex.EncodeToString(sum[:12])
 			}
-			pending[raw] = norm
+			pending[raw] = append(pending[raw], norm)
 			reserved[norm] = true
 			call.ID = norm
 		}

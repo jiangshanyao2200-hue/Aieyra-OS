@@ -14,7 +14,8 @@ const fields = {
 };
 
 function saved(profile, kind) {
- const settings = profile.media_parameters?.[kind];
+ if (!Object.hasOwn(fields, kind)) throw Error('不支持的媒体参数类型');
+ const settings = profile.media_parameters && Object.hasOwn(profile.media_parameters, kind) ? profile.media_parameters[kind] : null;
  if (settings) return settings;
  // Existing installations may already have a same-kind model snapshot.
  if (profile.parameter_template && profile.template_parameters?.model &&
@@ -26,6 +27,7 @@ function saved(profile, kind) {
 }
 
 function projection(profile, kind) {
+ if (!Object.hasOwn(fields, kind)) throw Error('不支持的媒体参数类型');
  const settings = saved(profile, kind);
  const values = {...settings.template?.values, ...settings.values};
  const ownProtocol = catalog.museKind(profile);

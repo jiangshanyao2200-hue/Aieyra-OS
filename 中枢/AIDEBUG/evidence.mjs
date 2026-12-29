@@ -8,12 +8,18 @@ const json=file=>JSON.parse(fs.readFileSync(file,'utf8'));
 const record=value=>value&&typeof value==='object'&&!Array.isArray(value);
 const checkStates=new Set(['pass','fail','blocked','na']);
 
+const regularFile=file=>{try{const st=fs.lstatSync(file);return st.isFile()&&!st.isSymbolicLink();}catch{return false;}};
+const regularDir=dir=>{try{const st=fs.lstatSync(dir);return st.isDirectory()&&!st.isSymbolicLink();}catch{return false;}};
+
 // AI-SPEC: audit.replay-provenance | 实窗收据与 EXE、资产、源码和采集文件同批才可判为通过 | 知识库/共识/模块/M08-中枢双区与AIDEBUG治理.md
 function readSealed(file,current,disk,resources){
  const observation=path.basename(file)==='observation.json'?file:path.join(file,'observation.json');
- const dir=path.dirname(observation),meta=json(path.join(dir,'identity.json')),data=json(observation);
+ const dir=path.dirname(observation),identityFile=path.join(dir,'identity.json'),traceFile=path.join(dir,'trace.jsonl');
+ if(!regularFile(observation)||!regularFile(identityFile)||!regularFile(traceFile))
+  throw Error('回放收据未封存或包含非普通文件：'+observation);
+ const meta=json(identityFile),data=json(observation);
  if(meta?.schema!==observationVersion||meta.receiptSHA!==hash(observation))throw Error('回放收据未封存或已变更：'+observation);
- if(data?.traceSHA256!==hash(path.join(dir,'trace.jsonl')))throw Error('场景命令日志已变更：'+dir);
+ if(data?.traceSHA256!==hash(traceFile))throw Error('场景命令日志已变更：'+dir);
  if(!validBuild(meta.build)||!digestPattern.test(meta.binarySHA??'')||!digestPattern.test(meta.runtime??'')||!digestPattern.test(meta.scenario??'')||
     typeof meta.frozen!=='boolean'||!Number.isFinite(Date.parse(meta.finished))||typeof meta.scene!=='string'||
     data.part!=='ui-probe'||typeof data.passed!=='boolean'||!record(data.report)||!record(data.files))
@@ -44,17 +50,21 @@ function readSealed(file,current,disk,resources){
  if(!record(actualFiles))throw Error('实际资源清单格式不完整：'+dir);
  if(!Object.keys(actualFiles).some(file=>file.endsWith('/Client/Desktop/ui/index.html')))reasons.push('没有实际桌面页面记录');
  if(!reasons.length)for(const [name,digest] of Object.entries(actualFiles)){
-  const full=project(name);
-  if(rel(full)!==name||name.startsWith('../')||!fs.existsSync(full)||hash(full)!==digest){reasons.push('实际加载文件变化：'+name);break;}
+  const badName=typeof name!=='string'||!name||name.includes('\0')||name.includes('\\')||/^[a-z]:|^\/\//i.test(name)||path.isAbsolute(name)||name==='..'||name.startsWith('../')||name.split('/').includes('..');
+  const full=badName?'':project(name);
+  if(badName||rel(full)!==name||!regularFile(full)||hash(full)!==digest){reasons.push('实际加载文件变化：'+name);break;}
  }
  return {dir,data,meta,reasons};
 }
 
 function verifyCaptures(proof){
  const {dir,data}=proof;
- for(const [name,digest] of Object.entries(data.files)){
-  const capture=path.join(dir,'captures',name);
-  if(path.basename(name)!==name||!fs.existsSync(capture)||hash(capture)!==digest)throw Error('采集文件缺失或已变更：'+capture);
+ const entries=Object.entries(data.files);
+ const capturesDir=path.join(dir,'captures');
+ if(entries.length&&!regularDir(capturesDir))throw Error('采集文件缺失或已变更：'+capturesDir);
+ for(const [name,digest] of entries){
+  const capture=path.join(capturesDir,name);
+  if(name==='.'||name==='..'||path.basename(name)!==name||!regularFile(capture)||hash(capture)!==digest)throw Error('采集文件缺失或已变更：'+capture);
  }
  return proof;
 }
@@ -77,7 +87,7 @@ export function snapshotEvidence(paths,current,disk,resources){
   const {scene,fault,finished}=proof.meta,key=JSON.stringify([scene,fault||null]);
   const previous=fallback.get(key);
   if(previous)archived++;
-  if(!previous||previous.meta.finished.localeCompare(finished)<=0)fallback.set(key,proof);
+  if(!previous||Date.parse(previous.meta.finished)<=Date.parse(finished))fallback.set(key,proof);
  }catch(error){recordError(file,error);}
  for(const proof of fallback.values())try{evidence.push(verifyCaptures(proof));}
  catch(error){recordError(proof.dir,error);}

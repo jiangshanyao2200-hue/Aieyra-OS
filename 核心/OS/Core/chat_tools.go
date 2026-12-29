@@ -41,12 +41,26 @@ func (c *Client) StreamChatTools(ctx context.Context, s *Settings, messages []Me
 	if req.TextOnly() {
 		tools = nil
 	}
+	// Use the bound connection, never a model-name substring. Other gateways
+	// can expose the same model names with different Chat dialects.
+	deepSeek := !s.GenericAdapter() && c.protocol == ProtocolChat && c.baseURL == DefaultBaseURL
+	validate, readStream := codec.ChatIdentity, codec.ReadChatTools
+	if deepSeek {
+		req.UseDeepSeekChat()
+		validate, readStream = codec.DeepSeekChatIdentity, codec.ReadDeepSeekChatTools
+	}
 	if len(tools) > 0 {
 		req.Tools = request.PrepareChatTools(tools)
 		req.ToolChoice = "auto"
 		if requiresSingleFunction(ctx, tools) {
-			req.ToolChoice = "required"
-			req.SetParallelToolCalls(false)
+			// DeepSeek rejects required/named choices in thinking mode (HTTP
+			// 400). Keep the single allowed schema and the caller's result gate.
+			if !deepSeek || !s.ThinkingEnabled() {
+				req.ToolChoice = "required"
+			}
+			if !deepSeek {
+				req.SetParallelToolCalls(false)
+			}
 		} else if s.GenericAdapter() && request.IsGPTFamilyModel(s.Model) && s.ResponseFormat != "json_object" {
 			req.SetParallelToolCalls(true)
 		}
@@ -76,7 +90,7 @@ func (c *Client) StreamChatTools(ctx context.Context, s *Settings, messages []Me
 				if err != nil {
 					return markGeminiTransient(s, err)
 				}
-				if err = codec.ChatIdentity(&m); err != nil {
+				if err = validate(&m); err != nil {
 					// Billing and observed finish metadata remain valid even when
 					// the tool payload fails validation. Emit no usable response.
 					for _, ev := range []Event{{Kind: EventUsage, Usage: u}, {Kind: EventFinish, Finish: m.FinishReason}} {
@@ -108,7 +122,7 @@ func (c *Client) StreamChatTools(ctx context.Context, s *Settings, messages []Me
 			if resp.StatusCode != 200 {
 				return markGeminiTransient(s, parseAPIError(resp))
 			}
-			if err := codec.ReadChatTools(resp.Body, send); err != nil {
+			if err := readStream(resp.Body, send); err != nil {
 				return err
 			}
 			transport.FinishEventStream(resp)

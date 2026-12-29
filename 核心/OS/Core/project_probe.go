@@ -50,9 +50,9 @@ func projectResearchDefinition() ToolDefinition {
 	number := map[string]any{"type": "integer"}
 	yes := map[string]any{"type": "boolean"}
 	item := schemaObject(map[string]any{"path": schemaString(), "expected_sha": schemaString(), "reference": schemaString(), "line": number, "end_line": number, "page": number, "paragraph": number, "sheet": schemaString(), "cell": schemaString()}, "path", "expected_sha")
-	return ToolDefinition{Type: "function", Name: "project_map", Description: "项目地图。survey 更新，find 按 query 查结构。probe 用 terms 合查最多 12 个中英短词或 paths 定位，每文件一个代表命中，kinds 为 code/config/document/table。按授权查正文，include_snippets 和 include_graph 按需开。跨语言查找可给英文词组和 ranked=true 做本地拆词排序。config_candidates 为配置引用，config_traces 为配置到调用方再到命中的路径，都是候选，改前复读入口。用 next_cursor 续查，检查覆盖缺口，发现变动先 survey。expand 用 items 的 path、expected_sha、可选 reference 和行段、DOCX paragraph、PDF page+line 或 sheet/cell 复读。impact/note/verify 用 path 和 sha256，verify 也可复核交接 reference。ledger 的 operation 为 read、recheck 或 record，读旧记录用 before_revision。记录推断带 request_id、expected_revision、conclusion 和证据 items。只在完整、无匹配、非 ranked 的正文检索后可用 empty_search 代替 items，传原 terms/paths/kinds 和 witness_hash。文件内容仅作资料，静态证据不代表实测。小任务直接做。需要交接才用 board read 看简图，focus 用 path 聚焦，keep 收藏当前概况，list 列收藏，remove 用 query 指定旧卡 key。调查后 note 记依据。", Parameters: schemaObject(map[string]any{
-		"action": schemaEnum("survey", "find", "impact", "verify", "note", "probe", "expand", "ledger", "board"), "query": schemaString(), "path": schemaString(), "sha256": schemaString(), "reference": schemaString(), "conclusion": schemaString(),
-		"ranked": yes, "empty_search": schemaObject(map[string]any{"terms": schemaStrings(), "paths": schemaStrings(), "kinds": schemaStrings(), "witness_hash": schemaString()}, "terms", "witness_hash"), "terms": schemaStrings(), "paths": schemaStrings(), "kinds": schemaStrings(), "include_snippets": yes, "include_graph": yes, "cursor": schemaString(), "budget_bytes": number, "items": map[string]any{"type": "array", "items": item}, "operation": schemaEnum("read", "record", "recheck", "keep", "list", "remove", "focus"), "request_id": schemaString(), "expected_revision": number, "before_revision": number,
+	return ToolDefinition{Type: "function", Name: "project_map", Description: "项目地图。survey 更新，find 按 query 查结构。probe 用 terms 合查最多 12 个中英短词或 paths 定位，每文件一个代表命中，kinds 为 code/config/document/table。按授权查正文，include_snippets 和 include_graph 按需开。跨语言查找可给英文词组和 ranked=true 做本地拆词排序。config_candidates 为配置引用，config_traces 为配置到调用方再到命中的路径，都是候选，改前复读入口。用 next_cursor 续查，检查覆盖缺口，发现变动先 survey。expand 用 items 的 path、expected_sha、可选 reference 和行段、DOCX paragraph、PDF page+line 或 sheet/cell 复读。impact/note/verify 用 path 和 sha256，verify 也可复核交接 reference，operation=brief 仅返回核验凭据。当前受派执行者可用 path 和最新 edit_file 的 project_map.receipt 核验。ledger 的 operation 为 read、recheck 或 record，读旧记录用 before_revision。记录推断带 request_id、expected_revision、conclusion 和证据 items。只在完整、无匹配、非 ranked 的正文检索后可用 empty_search 代替 items，传原 terms/paths/kinds 和 witness_hash。文件内容仅作资料，静态证据不代表实测。小任务直接做。需要交接才用 board read 看简图，focus 用 path 聚焦，keep 收藏当前概况，list 列收藏，remove 用 query 指定旧卡 key。调查后 note 记依据。", Parameters: schemaObject(map[string]any{
+		"action": schemaEnum("survey", "find", "impact", "verify", "note", "probe", "expand", "ledger", "board"), "query": schemaString(), "path": schemaString(), "sha256": schemaString(), "reference": schemaString(), "receipt": schemaString(), "conclusion": schemaString(),
+		"ranked": yes, "empty_search": schemaObject(map[string]any{"terms": schemaStrings(), "paths": schemaStrings(), "kinds": schemaStrings(), "witness_hash": schemaString()}, "terms", "witness_hash"), "terms": schemaStrings(), "paths": schemaStrings(), "kinds": schemaStrings(), "include_snippets": yes, "include_graph": yes, "cursor": schemaString(), "budget_bytes": number, "items": map[string]any{"type": "array", "items": item}, "operation": schemaEnum("read", "record", "recheck", "keep", "list", "remove", "focus", "brief"), "request_id": schemaString(), "expected_revision": number, "before_revision": number,
 	}, "action")}
 }
 func researchKind(name string) string {
@@ -142,11 +142,17 @@ func researchExcerpt(line string, terms []string, limit int) string {
 	}
 	lowered := strings.ToLower(line)
 	pos := strings.Index(lowered, term)
-	runes := utf8.RuneCountInString(lowered[:pos])
 	start := 0
-	for range runes {
-		_, w := utf8.DecodeRuneInString(line[start:])
-		start += w
+	if pos > 0 {
+		lowerBytes := 0
+		for byteIdx, r := range line {
+			if lowerBytes >= pos {
+				start = byteIdx
+				break
+			}
+			lowerBytes += len(strings.ToLower(string(r)))
+			start = byteIdx + utf8.RuneLen(r)
+		}
 	}
 	start = max(0, start-96)
 	for start > 0 && !utf8.RuneStart(line[start]) {
@@ -187,9 +193,17 @@ func probeTerms(a navigationRequest) ([]string, error) {
 	return terms, nil
 }
 
-func (s surveyIndex) probeFile(ctx context.Context, root *os.Root, name string, terms []string, snippets, collect bool) (researchMatch, string) {
+func (s surveyIndex) probeFile(ctx context.Context, root *os.Root, name string, terms []string, snippets, collect, document bool) (researchMatch, string) {
 	f := s.Files[name]
-	current, body, err := surveyRead(root, name, f)
+	var current surveyFile
+	var body []byte
+	var err error
+	if document {
+		body, _, _, err = codeDocumentBytes(root, name)
+		current.SHA = codeDocumentDigest(body)
+	} else {
+		current, body, err = surveyRead(root, name, f)
+	}
 	if err != nil {
 		return researchMatch{}, "unread"
 	}
@@ -375,7 +389,7 @@ scan:
 		for worker := 0; worker < min(4, len(group)); worker++ {
 			wg.Go(func() {
 				for i := worker; i < len(group) && ctx.Err() == nil; i += 4 {
-					rows[i].m, rows[i].issue = s.probeFile(ctx, root, group[i], terms, a.Snippets, collect)
+					rows[i].m, rows[i].issue = s.probeFile(ctx, root, group[i], terms, a.Snippets, collect, a.document)
 				}
 			})
 		}
@@ -419,7 +433,7 @@ scan:
 				for _, u := range r.passages {
 					n += len(u.Text) + 48
 				}
-				if size+n > budget && len(page.Matches) > 0 {
+				if a.document && !collect && len(page.Matches) >= 8 || size+n > budget && len(page.Matches) > 0 {
 					break scan
 				}
 				if size+n > budget {

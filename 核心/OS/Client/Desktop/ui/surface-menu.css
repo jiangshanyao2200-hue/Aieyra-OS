@@ -9,6 +9,7 @@
  */
 
 @import url('./ui-foundation.css');
+@import url('./model-picker.css');
 html,body{margin:0;background:transparent;overflow:hidden;app-region:no-drag}
 body{width:max-content;padding:2px}
 .module-dock-menu{min-width:190px}
@@ -51,18 +52,18 @@ body .module-dock-menu.ui-topbar-menu{padding:12px;min-width:0;border-radius:0 0
 .usage-panel dd{margin:0;text-align:right;font-variant-numeric:tabular-nums;font-weight:550}
 .usage-panel dd:first-of-type{font-size:16px}
 .module-dock-menu.account-panel{width:330px;padding:20px;background:linear-gradient(160deg,#ffffff08,transparent 140px),var(--ui-glass);border-radius:var(--ui-radius)}
-.account-panel header{display:flex;gap:12px;align-items:center}.account-panel header strong{font-size:15px;font-weight:550;overflow-wrap:anywhere}
-.account-avatar{display:grid;place-items:center;flex:none;width:36px;height:36px;border-radius:50%;overflow:hidden;background:#ffffff0c;color:var(--ui-accent)}.account-avatar img{width:100%;height:100%;object-fit:cover}
+.account-panel header{display:flex;gap:12px;align-items:center;padding:4px}
+.account-panel header strong{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-size:15px;font-weight:600;overflow-wrap:anywhere}
+.account-avatar{display:grid;place-items:center;grid-template:100% / 100%;flex:none;width:40px;height:40px;border-radius:50%;overflow:hidden;color:var(--ui-text-2);font-size:17px;font-weight:600;line-height:1}.account-avatar img{display:block;width:100%;height:100%;object-fit:cover}
 .account-meta,.account-updated{font-size:11px;color:var(--ui-text-3);line-height:1.6;overflow-wrap:anywhere}
 .account-meta:empty{display:none}
-.account-panel dl{display:grid;gap:9px;}
+.account-panel dl{display:grid;gap:9px;padding:12px 4px;margin:10px 0 8px;border-block:1px solid var(--glass-line,#ffffff18)}
 .account-panel dl > div{display:grid;grid-template-columns:max-content minmax(0,1fr);align-items:baseline;gap:14px}
 .account-panel dt{font-size:12px;color:var(--ui-text-2)}
 .account-panel dd{margin:0;text-align:right;white-space:nowrap;font-size:14px;line-height:1.4;font-weight:550;font-variant-numeric:tabular-nums}
 .account-panel header>div{min-width:0}.account-panel .account-meta{margin:2px 0 0}
-.account-panel dl{padding:12px 0;margin:12px 0 6px;border-block:1px solid var(--glass-line,#ffffff18)}
 .account-panel dl>div:first-child dd{font-weight:650;color:var(--ui-accent)}
-.account-updated{margin:0}
+.account-updated{margin:0 4px 2px}
 
 .module-dock-menu.apps-panel { display:grid; gap:2px; width:360px; padding:8px; overflow:auto; scrollbar-width:thin; scrollbar-color:#ffffff28 transparent; }
 .apps-row { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:4px; border-radius:var(--ui-radius-control); transition:background-color var(--ui-fast) var(--ui-ease); }
@@ -82,18 +83,12 @@ body .module-dock-menu.ui-topbar-menu{padding:12px;min-width:0;border-radius:0 0
 .module-dock-menu .apps-pin[aria-checked=true]::after { background:#eef1f7; transform:translateX(14px); }
 @media (prefers-reduced-motion:reduce) { .apps-row,.apps-icon,.module-dock-menu .apps-pin,.module-dock-menu .apps-pin::after { transition:none; } }
 /* Model choices share the titlebar material and keep native pages visible. */
-.module-dock-menu.models-panel{overflow:auto;overscroll-behavior:contain;scrollbar-width:none}
-.surface-model-title{margin:0 0 6px;padding:4px 9px 8px;border-bottom:1px solid var(--glass-line,#ffffff18);color:var(--ui-text-2);font-size:12px;line-height:1.5}
-.surface-model-search{width:100%;height:28px;margin:0 0 6px;padding:0 10px;box-sizing:border-box;border:0;border-radius:8px;background:rgba(255,255,255,.07);box-shadow:inset 0 0 0 1px rgba(255,255,255,.10);color:var(--ui-text,#f2f6ff);font:inherit;font-size:12px;outline:none}
-.surface-model-search:focus{box-shadow:inset 0 0 0 1px rgba(190,212,255,.45);background:rgba(255,255,255,.10)}
-.surface-model-list{display:flex;flex-direction:column;gap:2px}
+.module-dock-menu.models-panel{display:flex;flex-direction:column;overflow:hidden}
+@media(max-width:350px){.surface-model-title:has(strong) span{display:none}.surface-model-head{gap:6px}}
 .surface-model-item[hidden]{display:none!important}
 .surface-model-item{display:flex;flex-direction:column;border-radius:var(--ui-radius-control);transition:background-color 140ms ease}
 .surface-model-item:has(> button[data-expanded=true]){background:rgba(255,255,255,.045);box-shadow:inset 0 0 0 1px rgba(255,255,255,.10)}
 button[role=menuitemradio]{display:flex;align-items:center;gap:8px;min-width:0}
-.surface-model-name{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left}
-.surface-model-meta>span+span{padding-left:7px;border-left:1px solid currentColor;color:var(--ui-text-2)}
-.surface-model-meta{display:inline-flex;align-items:center;gap:7px;flex:none;font-size:10.5px;color:var(--ui-text-3,rgba(218,228,246,.62));font-variant-numeric:tabular-nums;white-space:nowrap}
 button[role=menuitemradio]::after{content:'';flex:none;width:14px;height:14px;display:inline-grid;place-items:center}
 button[role=menuitemradio][aria-checked=true]::after{content:'✓';color:var(--ui-accent)}
 .surface-model-drawer{display:flex;flex-direction:column;gap:8px;padding:8px 10px 10px;border-top:1px solid rgba(255,255,255,.08);container-type:inline-size}
@@ -130,5 +125,18 @@ body .models-panel :is(.sm-seg-btn,.sm-ctx-val,.sm-btn-quiet,.sm-btn-confirm) {
 }
 .module-dock-menu[data-menu-input=pointer] button:focus-visible{outline:none}
 .module-dock-menu[data-menu-input=keyboard] button:hover:not(:focus-visible){background:transparent}
-.notice-panel .notice-preview-row { display:grid; grid-template-columns:10px minmax(0,1fr) auto; align-items:center; gap:10px; padding:4px 2px; }
+.notice-panel .notice-preview-row { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:10px; padding:4px 2px; }
 .notice-panel .notice-preview-text { margin:0; color:var(--ui-text); font-size:13px; font-weight:500; line-height:1.45; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+
+/* Only the passive preview is a caption. The opened notice list remains a menu. */
+body .module-dock-menu.notice-panel.notice-caption {
+ box-sizing:border-box; min-width:0; padding:4px 10px; background:none; border:0; border-radius:0;
+ box-shadow:none; backdrop-filter:none; color:var(--ui-text,#f7f9ff);
+ text-shadow:var(--caption-shadow,0 1px 2px #050a13,0 0 5px #060a12cd,0 1px 14px #020713ac);
+}
+.notice-panel.notice-caption .notice-preview-row { display:flex; justify-content:center; cursor:pointer; }
+.notice-panel.notice-caption .notice-preview-text { min-width:0; white-space:normal; overflow-wrap:anywhere; text-align:center; text-shadow:inherit; }
+body .module-dock-menu.notice-panel.notice-caption button:not(.ui-icon-button) {
+ flex:none; padding:0 2px; margin:0; background:none; border:0; border-radius:0; box-shadow:none;
+ color:inherit; text-shadow:inherit; text-decoration:underline; text-underline-offset:3px;
+}

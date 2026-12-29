@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"github.com/aieyra/aieyra-os/contracts/protocol"
 	"regexp"
+	"unicode/utf8"
 )
 
 // Declarative views select trusted renderer components; they carry no HTML,
@@ -29,13 +30,15 @@ func ValidatePresentation(p *protocol.ToolPresentation) error {
 	default:
 		return fmt.Errorf("unknown declarative view kind")
 	}
-	if len(p.Title) > 180 || len(p.Columns) > 12 {
+	if len(p.Title) > 180 || !utf8.ValidString(p.Title) || hasControlChar(p.Title) || len(p.Columns) > 12 {
 		return fmt.Errorf("presentation exceeds limits")
 	}
+	seenCols := make(map[string]bool, len(p.Columns))
 	for _, column := range p.Columns {
-		if !presentationKey.MatchString(column.Key) || len(column.Label) > 100 {
+		if !presentationKey.MatchString(column.Key) || seenCols[column.Key] || len(column.Label) > 100 || !utf8.ValidString(column.Label) || hasControlChar(column.Label) {
 			return fmt.Errorf("invalid presentation column")
 		}
+		seenCols[column.Key] = true
 	}
 	return nil
 }

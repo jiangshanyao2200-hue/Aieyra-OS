@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {cardToolScale} from '../Program/workspace/workspace.mjs';
 import {project} from '../../../中枢/UI/infinite-canvas.mjs';
 import {copyFrame,createWorkspaceLens,studioFrame,studioView,workBounds} from '../Program/workspace/work-area.mjs';
 import {createGallery,resizeScale} from '../Program/workspace/gallery.mjs';
@@ -9,6 +10,28 @@ import {acceptResult,addImage,cardSize,createScene,domainId,getCard,getVersion,m
 const media=(width,height)=>({width,height,name:'示例',file:width+'x'+height+'.png'});
 const close=(value,expected)=>assert.ok(Math.abs(value-expected)<1e-7,value+' != '+expected);
 const point={x:324,y:222};
+
+test('workspace tool layout is bounded during zoom and exact on settle, interruption and direct changes',()=>{
+  const values=[],timers=new Set(),world={style:{setProperty(k,v){assert.equal(k,'--ws-camera');values.push(+v);}},removeAttribute(){}};
+  const clock={setTimeout(fn){timers.add(fn);return fn;},clearTimeout(fn){timers.delete(fn);}};
+  const tools=cardToolScale(world,clock),camera={state:{scale:1},moving:false};
+  const paint=(scale,moving=true)=>{camera.moving=moving;camera.state={scale};tools.paint(camera);};
+  paint(1,false);
+  for(let i=1;i<=12;i++)paint(1+i/100);
+  assert.deepEqual(values,[1]);assert.equal(timers.size,1);
+  paint(1.16);paint(1.19);paint(1.19,false);
+  assert.deepEqual(values,[1,1.16,1.19]);assert.equal(timers.size,0);
+  paint(1.15);camera.moving=false;
+  const [finish]=timers;timers.delete(finish);finish();
+  assert.equal(values.at(-1),1.15);assert.equal(timers.size,0);
+  paint(1.12);const [early]=timers;timers.delete(early);early();
+  assert.equal(timers.size,1);
+  camera.moving=false;
+  const [later]=timers;timers.delete(later);later();
+  assert.equal(values.at(-1),1.12);assert.equal(timers.size,0);
+  paint(.25,false);paint(.26);tools.clear();
+  assert.equal(timers.size,0);assert.equal(values.at(-1),.25);
+});
 
 test('restoring a nearby copy keeps both cards beside the conversation without following a distant copy',()=>{
   const s=createScene('proj-reveal'),lens=createWorkspaceLens();
@@ -127,7 +150,7 @@ function harness(t,media){
   const s=createScene('proj-gesture'),p=addImage(s,media,point),history=sceneHistory(s);
   s.camera.scale=.5;
   const ctx={scene:s,lens:createWorkspaceLens(),doc:document,root:new Node(),world:new Node(),overlay:new Node(),viewport:new Node(),
-    bounds:{width:1024,height:720},camera:{state:s.camera,cancel(){}},mark(){},queueNotice(){},ruler:{track(){}},
+    bounds:{width:1024,height:720,left:0},camera:{state:s.camera,cancel(){}},mark(){},queueNotice(){},ruler:{track(){}},
     eventPoint:e=>({x:e.clientX,y:e.clientY}),change:fn=>{history.edit(fn);gallery.render();},
     artist:{},transfer:{pending(){}},run:fn=>fn};
   const gallery=createGallery(ctx);gallery.render();
@@ -165,4 +188,43 @@ test('marquee hits only the visible strip even after scaling; old empty corners 
   assert.equal(hit(6,130),1);assert.equal(hit(26,70),0);assert.equal(hit(6,245),0);
   p.imageScale=3;gallery.render();
   assert.equal(hit(42,455),1);assert.equal(hit(74,455),0);
+});
+test('marquee updates selection live and lays out the actions just once at release or cancel',t=>{
+  const {s,p,viewport,gallery,toolbar}=harness(t,media(1,1));
+  const second=addImage(s,media(1,1),{x:p.x+240,y:p.y});
+  gallery.render();
+  let reads=0,builds=0;
+  const rect=toolbar.getBoundingClientRect,replace=toolbar.replaceChildren;
+  toolbar.getBoundingClientRect=()=>{reads++;return rect();};
+  toolbar.replaceChildren=(...items)=>{builds++;replace.call(toolbar,...items);};
+  viewport.fire('pointerdown',0,0,{shiftKey:true});
+  for(let x=510;x<=620;x+=10)viewport.fire('pointermove',x,440);
+  assert.deepEqual(s.selected,[p.placementId,second.placementId]);
+  assert.deepEqual([toolbar.hidden,reads,builds],[true,0,0]);
+  viewport.fire('pointerup',620,440);
+  assert.deepEqual([toolbar.hidden,reads,builds],[false,1,1]);
+  viewport.fire('pointerdown',0,0,{shiftKey:true});
+  viewport.fire('pointermove',20,20);
+  assert.deepEqual(s.selected,[]);assert.equal(toolbar.hidden,true);
+  viewport.fire('pointercancel',20,20);
+  assert.deepEqual(s.selected,[p.placementId,second.placementId]);
+  assert.deepEqual([toolbar.hidden,reads],[false,2]);
+});
+test('card drag samples stationary targets before applying movement and uses the release point',t=>{
+  const {s,p,card,gallery}=harness(t,media(1,1));
+  const second=addImage(s,media(1,1),{x:p.x+300,y:p.y});
+  gallery.render();
+  const seen=[];
+  gallery.item(second.placementId).getBoundingClientRect=()=>{
+    seen.push(card.style.transform||'');
+    return {left:310,right:410,top:110,bottom:210};
+  };
+  card.onpointerdown({target:card,currentTarget:card,pointerId:42,button:0,clientX:170,clientY:125});
+  card.fire('pointermove',210,125);
+  card.fire('pointermove',260,125);
+  assert.deepEqual(seen,['','translate(80px,0px)']);
+  assert.equal(card.style.transform,'translate(180px,0px)');
+  card.fire('pointerup',325,125);
+  assert.equal(s.folders.length,1);
+  assert.deepEqual(s.folders[0].ids,[second.placementId,p.placementId]);
 });

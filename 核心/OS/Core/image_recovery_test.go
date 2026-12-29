@@ -241,3 +241,25 @@ func TestImageLegacyReceiptRecoveryKeepsCreationDigestAndExplicitZeroUsage(t *te
 		t.Fatal("legacy receipt or explicitly reported zero was lost", r, err)
 	}
 }
+
+func TestImageRecoveryRejectsOversizedOrNonRegularPaidResponseAndLock(t *testing.T) {
+	config := imageGenTestConfig(t, "https://provider.invalid/v1", true)
+	b, receipt := retainedImageFixture(t, config, []byte(`{}`))
+	// Replace retained response with a directory (non-regular) — must fail closed and never mark completed.
+	_ = os.Remove(receipt)
+	if err := os.MkdirAll(receipt, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := runImageGen(context.Background(), config, rawJSON(map[string]any{"action": "recover", "batch_id": b.ID})); err == nil || r.State == "completed" {
+		t.Fatalf("non-regular paid response was accepted: r=%+v err=%v", r, err)
+	}
+	// Plant a directory at <batch_id>.lock — runImageGen must fail closed before opening.
+	lockPath := filepath.Join(PrivatePaths(config).ImageBatches, b.ID+".lock")
+	_ = os.Remove(lockPath)
+	if err := os.MkdirAll(lockPath, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runImageGen(context.Background(), config, rawJSON(map[string]any{"action": "status", "batch_id": b.ID})); err == nil {
+		t.Fatal("non-regular batch lock was accepted")
+	}
+}

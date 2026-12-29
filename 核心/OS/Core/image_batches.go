@@ -18,9 +18,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"github.com/aieyra/aieyra-os/api/catalog"
 	"github.com/aieyra/aieyra-os/contracts/storage"
-	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -89,20 +89,40 @@ func saveImageBatch(file string, batch *imageBatch) error {
 	if err != nil {
 		return err
 	}
-	return privatefile.Write(file, data)
+	return privatefile.WriteSnapshot(file, data)
 }
-func loadImageBatch(file string) (*imageBatch, error) {
-	f, err := os.Open(file)
+func readBoundedSnapshotFile(file string, maxBytes int64) ([]byte, error) {
+	f, err := privatefile.OpenSnapshot(file)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, (16<<20)+1))
+	info, err := f.Stat()
 	if err != nil {
 		return nil, err
 	}
+	if !info.Mode().IsRegular() || info.Size() > maxBytes {
+		return nil, fmt.Errorf("file is not a bounded regular file")
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(raw)) > maxBytes {
+		return nil, fmt.Errorf("file exceeds size limit")
+	}
+	return raw, nil
+}
+func loadImageBatch(file string) (*imageBatch, error) {
+	data, err := readBoundedSnapshotFile(file, 16<<20)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+		return nil, fmt.Errorf("图片批次记录损坏，保留原件，禁止重新提交")
+	}
 	var b imageBatch
-	if len(data) > 16<<20 || json.Unmarshal(data, &b) != nil || b.Version != 1 || !imageBatchID.MatchString(b.ID) || len(b.Items) < 1 || len(b.Items) > 100 {
+	if json.Unmarshal(data, &b) != nil || b.Version != 1 || !imageBatchID.MatchString(b.ID) || len(b.Items) < 1 || len(b.Items) > 100 {
 		return nil, fmt.Errorf("图片批次记录损坏，保留原件，禁止重新提交")
 	}
 	for i, item := range b.Items {
@@ -230,8 +250,14 @@ func runImageGen(ctx context.Context, config string, raw json.RawMessage) (image
 		return empty, ctx.Err()
 	}
 	dir := PrivatePaths(config).ImageBatches
+	if err := storage.CheckProfilePath(dir); err != nil {
+		return empty, err
+	}
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return empty, err
+	}
+	if !ordinaryRuntimeDirectory(dir) {
+		return empty, fmt.Errorf("生图批次目录异常或被重定向")
 	}
 	if a.Action == "list" {
 		return listImageBatches(dir, a.Offset, a.Limit)
@@ -258,7 +284,13 @@ func runImageGen(ctx context.Context, config string, raw json.RawMessage) (image
 	}
 	empty.BatchID = id
 	file := filepath.Join(dir, id+".json")
-	lock, err := os.OpenFile(filepath.Join(dir, id+".lock"), os.O_CREATE|os.O_RDWR, 0600)
+	lockPath := filepath.Join(dir, id+".lock")
+	if st, lerr := os.Lstat(lockPath); lerr == nil && (!st.Mode().IsRegular() || storage.IsRedirectedEntry(lockPath, st)) {
+		return empty, fmt.Errorf("图片批次锁路径异常")
+	} else if lerr != nil && !os.IsNotExist(lerr) {
+		return empty, lerr
+	}
+	lock, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return empty, err
 	}
@@ -460,11 +492,17 @@ func runImageGen(ctx context.Context, config string, raw json.RawMessage) (image
 				one = context.WithValue(one, imageRequestIdentityKey{}, item.RequestID)
 				one = context.WithValue(one, imageExpectedRouteKey{}, item.Input.RouteFingerprint)
 				one = context.WithValue(one, imagePaidResponseKey{}, func(data []byte) error {
-					dest := filepath.Join(dir, id, item.RequestID+".response.json")
-					if err := os.MkdirAll(filepath.Dir(dest), 0700); err != nil {
+					destDir := filepath.Join(dir, id)
+					if err := storage.CheckProfilePath(destDir); err != nil {
 						return err
 					}
-					return privatefile.Write(dest, data)
+					if err := os.MkdirAll(destDir, 0700); err != nil {
+						return err
+					}
+					if !ordinaryRuntimeDirectory(destDir) {
+						return fmt.Errorf("生图回执目录异常或被重定向")
+					}
+					return privatefile.WriteSnapshot(filepath.Join(destDir, item.RequestID+".response.json"), data)
 				})
 				one = context.WithValue(one, imageUsageWriterKey{}, func(u AgentUsage) error {
 					mu.Lock()
@@ -472,7 +510,19 @@ func runImageGen(ctx context.Context, config string, raw json.RawMessage) (image
 					if batch.Canvas != nil && batch.Items[index].Usage == nil && canvasCancelled(dir, id) {
 						return context.Canceled
 					}
-					if owner, _ := ctx.Value(imageUsageOwnerKey{}).(string); owner != "" {
+					target := &batch.Items[index]
+					prevState := target.State
+					prevUsage := target.Usage
+					// A submission and its later receipt are one request in the
+					// original time range, even after a restart or recovery.
+					u.Model = item.Input.Model
+					u.At = time.Now().UTC().Format(time.RFC3339Nano)
+					if prevUsage != nil && prevUsage.At != "" {
+						u.At = prevUsage.At
+					}
+					prevOwner, hadOwner := batch.AccountingOwners[item.RequestID]
+					owner, _ := ctx.Value(imageUsageOwnerKey{}).(string)
+					if owner != "" {
 						if batch.AccountingOwners == nil {
 							batch.AccountingOwners = map[string]string{}
 						}
@@ -480,14 +530,32 @@ func runImageGen(ctx context.Context, config string, raw json.RawMessage) (image
 					}
 					if writer, ok := ctx.Value(imageUsageWriterKey{}).(func(AgentUsage) error); ok {
 						if e := writer(u); e != nil {
+							if owner != "" {
+								if hadOwner {
+									batch.AccountingOwners[item.RequestID] = prevOwner
+								} else {
+									delete(batch.AccountingOwners, item.RequestID)
+								}
+							}
 							return e
 						}
 					}
-					target := &batch.Items[index]
 					target.State = "in_flight"
 					copy := u
 					target.Usage = &copy
 					if e := saveImageBatch(file, batch); e != nil {
+						// Roll back pre-submit phantom usage so unsubmitted items never inflate Submitted++.
+						if prevUsage == nil {
+							target.State = prevState
+							target.Usage = nil
+							if owner != "" {
+								if hadOwner {
+									batch.AccountingOwners[item.RequestID] = prevOwner
+								} else {
+									delete(batch.AccountingOwners, item.RequestID)
+								}
+							}
+						}
 						halted = true
 						persistErr = e
 						return e
@@ -515,6 +583,10 @@ func runImageGen(ctx context.Context, config string, raw json.RawMessage) (image
 				}
 				// Usage received even when the task accounting writer fails remains in the batch.
 				if len(result.Usage) > 0 {
+					result.Usage[0].Model = item.Input.Model
+					if target.Usage != nil {
+						result.Usage[0].At = target.Usage.At
+					}
 					copy := result.Usage[0]
 					target.Usage = &copy
 				}

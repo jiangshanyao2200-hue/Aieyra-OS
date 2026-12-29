@@ -49,8 +49,28 @@ export const uncertain=j=>!j.output&&['unknown','persistence_failed','accounting
 export const visibleJob=(s,j)=>!j.recordUnavailable&&!j.output&&(underway(j)||uncertain(j)&&!s.ignored?.[j.id]);
 // Keep the original receipt in the coordinate it was issued in. Only the
 // display/placement slot follows the artist, including after a restart.
+export function drawingFrame(size){
+  const parsed=/^(\d{3,4})x(\d{3,4})$/.exec(size);
+  if(!parsed)return {width:186,height:192};
+  const width=Number(parsed[1]),height=Number(parsed[2]);
+  return pictureSize({width,height});
+}
+// Never alter the paid request or its stored world position. A pointer
+// release can arrive just after the order has become a real placement.
+export function moveDrawing(s,id,{x,y}){
+  if(!Number.isFinite(x)||!Number.isFinite(y))return false;
+  const card=getCard(s,s.placed?.[id]?.placementId);
+  if(card){
+    if(card.containerId)return false;
+    Object.assign(card,{x,y,coordRef:gridAt({x,y})});return true;
+  }
+  const job=s.jobs.find(row=>row.id===id);
+  if(!job||job.reference&&!job.independent||!visibleJob(s,job))return false;
+  (s.drawingPositions??={})[id]={x,y};return true;
+}
 export function resultPoint(s,j){
-  const p=j.position;
+  const moved=s.drawingPositions?.[j.id];
+  const p=Number.isFinite(moved?.x)&&Number.isFinite(moved?.y)?moved:j.position;
   if(!Number.isFinite(p?.x)||!Number.isFinite(p.y))return null;
   const relative=Number.isFinite(p.origin?.x)&&Number.isFinite(p.origin.y);
   const x=p.x+(relative?s.expert.x-p.origin.x:0),y=p.y+(relative?s.expert.y-p.origin.y:0);
@@ -59,9 +79,9 @@ export function resultPoint(s,j){
 export function reservations(s){
   const rows=[];
   for(const j of s.jobs||[]){
-    if(j.reference||!visibleJob(s,j))continue;
+    if(j.reference&&!j.independent||!visibleJob(s,j))continue;
     const p=resultPoint(s,j);
-    if(p)rows.push(p);
+    if(p)rows.push({...p,...drawingFrame(j.size)});
   }
   return rows;
 }
@@ -72,8 +92,11 @@ function space(s,p){
   return {x:p.x,y:p.y,open:p.open,width:Math.max(186,width),height:Math.max(192,height)};
 }
 export function slot(s,position,ignore='',media){
+  return openSpace(s,position,media&&pictureSize(media),[],ignore);
+}
+export function openSpace(s,position,size,obstacles=[],ignore='',view){
   const occupied=s.placements.filter(p=>!p.containerId&&p.placementId!==ignore).concat(s.folders,reservations(s));
-  return freeSlot(occupied.map(p=>space(s,p)),position,media&&pictureSize(media));
+  return freeSlot(occupied.map(p=>space(s,p)).concat(obstacles),position,size,view);
 }
 // Preserve the requested side even when the first spot contains a card,
 // another container or an in-flight order. Work outwards in one sorted pass.
@@ -94,8 +117,21 @@ export function adjacentSlot(s,p,anchor,side){
   for(const [lo,hi] of spans)if(start>lo&&start<hi)start=positive?hi:lo;
   return {[axis]:start,[cross]:center};
 }
-function freeSlot(occupied,position,{width=186,height=192}={}){
+function freeSlot(occupied,position,{width=186,height=192}={},view){
   const hits=(x,y)=>occupied.some(o=>x+width+8>o.x&&y+height+8>o.y&&x<o.x+o.width+8&&y<o.y+o.height+8);
+  // Probe a bounded set before growing the canvas. All candidates share
+  // the same collision rules, including reserved orders and open folders.
+  if(view){
+    const {left,top}=view,right=view.right-width,bottom=view.bottom-height;
+    if(right>=left&&bottom>=top){
+      const xs=[Math.max(left,Math.min(position.x,right)),left,right];
+      const ys=[Math.max(top,Math.min(position.y,bottom)),top,bottom];
+      const points=xs.flatMap(x=>ys.map(y=>({x,y})));
+      const distance=p=>Math.hypot(p.x-position.x,p.y-position.y);
+      const visible=points.sort((a,b)=>distance(a)-distance(b)).find(p=>!hits(p.x,p.y));
+      if(visible)return visible;
+    }
+  }
   for(let i=0;i<=occupied.length*6;i++){
     const x=position.x+(i%3)*(width+19),y=position.y+Math.floor(i/3)*(height+20);
     if(!hits(x,y))return {x,y};
@@ -387,12 +423,26 @@ export function linkConflict(scene,from,to){
   const a=linkEndpoint(scene,from),b=linkEndpoint(scene,to);
   if(!a||!b)return 'missing';
   if(a.containerId===to||b.containerId===from)return 'contained';
+  // Grouping hides earlier associations without rewriting their saved anchors.
+  if(a.containerId&&a.containerId===b.containerId)return 'siblings';
   if(scene.links?.some(l=>l.from===from&&l.to===to||l.from===to&&l.to===from))return 'duplicate';
   return null;
 }
 export function connectCards(scene,from,to,fromSide,toSide){
   if(linkConflict(scene,from,to))return false;
   scene.links=[...scene.links||[],placementLink(from,to,fromSide,toSide)];
+  return true;
+}
+// Move one endpoint in one history entry. The old association stays intact
+// on cancel, stale identity, duplicate or invalid destination.
+export function reconnectCard(scene,edge,end,id,side){
+  const index=scene?.links?.indexOf(edge)??-1;
+  if(index<0||!['from','to'].includes(end)||edge[end]===id)return false;
+  if(linkConflict(scene,edge.from,edge.to)!=='duplicate')return false;
+  const from=end==='from'?id:edge.from,to=end==='to'?id:edge.to;
+  if(linkConflict(scene,from,to))return false;
+  const next=placementLink(from,to,end==='from'?side:edge.fromSide,end==='to'?side:edge.toSide);
+  scene.links=scene.links.with(index,next);
   return true;
 }
 export function disconnectCards(scene,from,to){
@@ -431,10 +481,10 @@ function nextVersion(scene,art){
 // Incoming versions are independent of placement edits and undo. A result to a
 // deleted or replaced placement waits in its receipt instead of reviving the slot.
 export function acceptResult(s,job,explicitPoint){
-  if(!job.output||job.projectId!==s.projectId||s.placed[job.id])return null;
+  if(!job.output||job.projectId!==s.projectId||s.placed?.[job.id])return null;
   const {id,output,artifactId,placementId,reference:ref}=job;
   let p=getCard(s,placementId),art=s.artifacts[artifactId],version;
-  if(ref&&art){
+  if(ref&&art&&!job.independent){
     if(!art.versions.some(v=>v.versionId===ref.versionId))return null;
     if(!p||p.artifactId!==artifactId){
       if(!explicitPoint)return null;
@@ -462,17 +512,28 @@ export function acceptResult(s,job,explicitPoint){
       }
     }
   }else{
-    if(ref||art||p)return null;
+    if(ref&&!job.independent||art||p)return null;
     const point=explicitPoint||resultPoint(s,job);
-    if(!point||(!explicitPoint&&s.placements.some(item=>{
-      if(item.x>=point.x+178||item.y>=point.y+173)return false;
-      const {width,height}=space(s,item);
-      return point.x<item.x+width-8&&point.y<item.y+height-19;
-    })))return null;
-    p=addImage(s,output,point,domainId,{artifactId,placementId,requestId:id,prompt:job.prompt,source:'generate'});
+    if(!point)return null;
+    // A folder owns its entire rectangle. Expanding each member back to
+    // the minimum standalone card size creates phantom collisions below it.
+    if(!explicitPoint&&!s.drawingPositions?.[id]){
+      const frame=drawingFrame(job.size);
+      const overlaps=item=>{
+        if(item.x>=point.x+frame.width-8||item.y>=point.y+frame.height-19)return false;
+        // A completed landscape image may be shorter than the default
+        // reservation grid. A later delivery checks its actual footprint.
+        const {width,height}=cardSize(s,item);
+        return point.x<item.x+width-8&&point.y<item.y+height-19;
+      };
+      if(s.placements.some(item=>!item.containerId&&overlaps(item))||s.folders.some(overlaps))return null;
+    }
+    p=addImage(s,output,point,domainId,{artifactId,placementId,requestId:id,prompt:job.prompt,source:'generate',sourceRef:ref||undefined});
+    if(s.drawingPositions)delete s.drawingPositions[id];
     version=getVersion(s,p);
   }
   updateCoordinates(s);
+  if(!s.placed||typeof s.placed!=='object'||Array.isArray(s.placed))s.placed={};
   s.placed[id]={artifactId,placementId:p.placementId,versionId:version.versionId};
   return p;
 }

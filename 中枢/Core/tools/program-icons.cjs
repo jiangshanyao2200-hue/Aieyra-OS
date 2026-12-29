@@ -99,25 +99,34 @@ if(process.type==='browser'){
  app.setPath('userData',scratch);
  app.disableHardwareAcceleration();
  app.whenReady().then(async()=>{
-  const window=new BrowserWindow({show:false,webPreferences:{offscreen:true,sandbox:true,nodeIntegration:false,contextIsolation:true}});
-  await window.loadURL('about:blank');
-  const targets=process.argv.slice(2).filter(id=>Object.hasOwn(marks,id));
-  const sources=Object.fromEntries((targets.length?targets:Object.keys(marks)).map(k=>[k,sizes.map(s=>vector(k,s))]));
-  const data=await window.webContents.executeJavaScript('('+render.toString()+')('+JSON.stringify(sources)+')');
-  for(const {id,pngs} of data.images){
-   const images=pngs.map(b=>Buffer.from(b,'base64'));
-   const ico=pack(images);
-   fs.writeFileSync(path.join(assets,'programs',id+'.ico'),ico);
-   if(id==='link'){
-    fs.writeFileSync(path.join(assets,'link.ico'),ico);
-    for(const base of ['link-mark','icon']){
-     fs.writeFileSync(path.join(legacy,base+'.ico'),ico);
-     fs.writeFileSync(path.join(legacy,base+'.png'),images.at(-1));
+  let window=null;
+  try{
+   window=new BrowserWindow({show:false,webPreferences:{offscreen:true,sandbox:true,nodeIntegration:false,contextIsolation:true}});
+   await window.loadURL('about:blank');
+   const targets=process.argv.slice(2).filter(id=>Object.hasOwn(marks,id));
+   const sources=Object.fromEntries((targets.length?targets:Object.keys(marks)).map(k=>[k,sizes.map(s=>vector(k,s))]));
+   const data=await window.webContents.executeJavaScript('('+render.toString()+')('+JSON.stringify(sources)+')');
+   for(const {id,pngs} of data.images){
+    const images=pngs.map(b=>Buffer.from(b,'base64'));
+    const ico=pack(images);
+    fs.writeFileSync(path.join(assets,'programs',id+'.ico'),ico);
+    if(id==='link'){
+     fs.writeFileSync(path.join(assets,'link.ico'),ico);
+     for(const base of ['link-mark','icon']){
+      fs.writeFileSync(path.join(legacy,base+'.ico'),ico);
+      fs.writeFileSync(path.join(legacy,base+'.png'),images.at(-1));
+     }
     }
    }
+   if(process.env.AIEYRA_ICON_PREVIEW)fs.writeFileSync(process.env.AIEYRA_ICON_PREVIEW,Buffer.from(data.sheet,'base64'));
+   window.destroy();window=null;
+   try{fs.rmSync(scratch,{recursive:true,force:true});}catch{}
+   app.exit(0);
+  }catch(error){
+   try{window?.destroy();}catch{}
+   try{fs.rmSync(scratch,{recursive:true,force:true});}catch{}
+   console.error(error);app.exit(1);
   }
-  if(process.env.AIEYRA_ICON_PREVIEW)fs.writeFileSync(process.env.AIEYRA_ICON_PREVIEW,Buffer.from(data.sheet,'base64'));
-  window.destroy();app.exit(0);
- }).catch(error=>{console.error(error);app.exit(1);});
+ });
 }
 module.exports={sizes,vector,marks,pack};

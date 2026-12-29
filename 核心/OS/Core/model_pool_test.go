@@ -353,3 +353,87 @@ func TestResponsesSummaryStreamsImmediatelyAndReplaysOpaqueReasoning(t *testing.
 		}
 	}
 }
+
+func TestApplyPoolProfileClearsStaleCompactAtTokensForAutoProfiles(t *testing.T) {
+	s := Defaults()
+	s.ModelPoolVersion = 1
+	enabled := true
+	disabled := false
+	custom := 320000
+	s.ActiveProfile = "primary"
+	s.APIProfiles = []APIProfile{
+		{ID: "primary", ConnectionID: "c1", Model: "m1", BaseURL: "https://example.invalid/v1", Protocol: ProtocolResponses, Adapter: "openai", Enabled: &enabled, ContextWindow: 500000, CompactAtTokens: &custom},
+		{ID: "secondary", ConnectionID: "c1", Model: "m2", BaseURL: "https://example.invalid/v1", Protocol: ProtocolResponses, Adapter: "openai", Enabled: &enabled, ContextWindow: 64000, CompactAtTokens: nil},
+		{ID: "off", ConnectionID: "c1", Model: "m3", BaseURL: "https://example.invalid/v1", Protocol: ProtocolResponses, Adapter: "openai", Enabled: &disabled, ContextWindow: 64000},
+	}
+	s.ProviderConnections = []ProviderConnection{{ID: "c1", BaseURL: "https://example.invalid/v1", APIKey: "k"}}
+
+	s.applyPoolProfile()
+	if s.CompactAtTokens == nil || *s.CompactAtTokens != 320000 {
+		t.Fatalf("primary profile lost explicit CompactAtTokens: %v", s.CompactAtTokens)
+	}
+	// Switching to a secondary profile with CompactAtTokens == nil must use its own migrated target (200000),
+	// never leaking primary's explicit 320000.
+	s.ActiveProfile = "secondary"
+	s.applyPoolProfile()
+	if s.CompactAtTokens == nil || *s.CompactAtTokens != 200000 {
+		t.Fatalf("secondary profile got unexpected CompactAtTokens: %v (want 200000)", s.CompactAtTokens)
+	}
+	// Switching from explicit profile to a disabled or missing profile must clear CompactAtTokens to nil.
+	s.ActiveProfile = "primary"
+	s.applyPoolProfile()
+	s.ActiveProfile = "off"
+	s.applyPoolProfile()
+	if s.CompactAtTokens != nil {
+		t.Fatalf("disabled profile retained stale CompactAtTokens=%d", *s.CompactAtTokens)
+	}
+	s.ActiveProfile = "primary"
+	s.applyPoolProfile()
+	s.ActiveProfile = "does-not-exist"
+	s.applyPoolProfile()
+	if s.CompactAtTokens != nil {
+		t.Fatalf("missing profile retained stale CompactAtTokens=%d", *s.CompactAtTokens)
+	}
+}
+
+func TestDisabledProviderConnectionBlockedAcrossPoolApplyValidateAndSubconscious(t *testing.T) {
+	enabled := true
+	disabled := false
+	s := Defaults()
+	s.ModelPoolVersion = 1
+	s.ActiveProfile = "p1"
+	s.SubconsciousProfile = "p1"
+	s.APIProfiles = []APIProfile{
+		{ID: "p1", ConnectionID: "conn1", Model: "m1", BaseURL: "https://example.invalid/v1", Protocol: ProtocolResponses, Adapter: "openai", Enabled: &enabled},
+	}
+	s.ProviderConnections = []ProviderConnection{
+		{ID: "conn1", BaseURL: "https://example.invalid/v1", APIKey: "sk-disabled-conn-key", Enabled: &disabled},
+	}
+
+	// applyPoolProfile must NOT copy APIKey from a disabled ProviderConnection.
+	s.applyPoolProfile()
+	if s.APIKey != "" {
+		t.Fatalf("applyPoolProfile copied APIKey from disabled ProviderConnection: %q", s.APIKey)
+	}
+	// ValidatePoolRequest must reject requests referencing a disabled ProviderConnection.
+	if err := s.ValidatePoolRequest(); err == nil || !strings.Contains(err.Error(), "已停用") {
+		t.Fatalf("ValidatePoolRequest allowed disabled ProviderConnection: err=%v", err)
+	}
+	// SubconsciousSettings must also return (nil, false) when ProviderConnection is disabled.
+	if sub, ok := s.SubconsciousSettings(); ok || sub != nil {
+		t.Fatalf("SubconsciousSettings returned active snapshot for disabled ProviderConnection: ok=%v sub=%+v", ok, sub)
+	}
+
+	// Re-enabling the connection restores APIKey, ValidatePoolRequest, and SubconsciousSettings cleanly.
+	s.ProviderConnections[0].Enabled = &enabled
+	s.applyPoolProfile()
+	if s.APIKey != "sk-disabled-conn-key" {
+		t.Fatalf("re-enabled connection did not populate APIKey: got %q", s.APIKey)
+	}
+	if err := s.ValidatePoolRequest(); err != nil {
+		t.Fatalf("re-enabled connection failed ValidatePoolRequest: %v", err)
+	}
+	if sub, ok := s.SubconsciousSettings(); !ok || sub == nil || sub.APIKey != "sk-disabled-conn-key" {
+		t.Fatalf("re-enabled connection failed SubconsciousSettings: ok=%v sub=%+v", ok, sub)
+	}
+}

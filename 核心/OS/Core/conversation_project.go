@@ -53,7 +53,7 @@ func (m *AgentManager) conversationProject(ctx context.Context, id string, raw j
 		workdir := storage.Relocate(m.config, r.Spec.Workdir)
 		w = &Workspace{config: m.config, dir: filepath.Join(m.dir, "projects", scope, workflowHash(r.Spec.Workdir)[:16]), state: workspaceState{ID: scope, Workdir: workdir}}
 		products := filepath.Join(m.dir, "files")
-		if rel, e := filepath.Rel(products, workdir); e == nil && (rel == "." || filepath.IsLocal(rel)) && !strings.HasPrefix(rel, "..") {
+		if rel, e := relCaseAware(products, workdir); e == nil && (rel == "." || filepath.IsLocal(rel)) && !strings.HasPrefix(rel, "..") {
 			w.projectProducts = products
 		}
 		m.conversationProjects[key] = w

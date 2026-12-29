@@ -578,7 +578,14 @@ func (p *portableRun) unwrap(ctx context.Context, call ToolCall) (ToolCall, erro
 }
 func (p *portableRun) toolbox(ctx context.Context, call ToolCall) ToolboxResult {
 	fail := func(e error) ToolboxResult {
-		return ToolboxResult{State: "failed", Description: "工具箱", Error: &ShellError{Code: "toolbox_error", Message: e.Error()}}
+		code := "toolbox_error"
+		switch {
+		case errors.Is(e, errCanvasOriginalMissing):
+			code = "canvas_original_missing"
+		case errors.Is(e, errCanvasOriginalChanged):
+			code = "canvas_original_changed"
+		}
+		return ToolboxResult{State: "failed", Description: "工具箱", Error: &ShellError{Code: code, Message: e.Error()}}
 	}
 	deny := func(e error) ToolboxResult {
 		r := fail(e)

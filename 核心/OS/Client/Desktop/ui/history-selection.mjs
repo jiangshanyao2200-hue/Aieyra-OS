@@ -16,13 +16,24 @@ function sourceNodes(root,source){
  return nodes.filter(p=>p.lo>=0&&p.lo===p.hi);
 }
 export function paintHistoryMarks(root,row){
- if(!row.marks?.length)return;
- const points=[0];for(const c of row.text)points.push(points.at(-1)+c.length);
- for(const p of sourceNodes(root,row.text)){
-  for(const mark of row.marks.slice().reverse()){
-   const a=Math.max(0,points[mark.start]-p.lo),b=Math.min(p.node.length,points[mark.end]-p.lo);if(!(a<b))continue;
+ if(!row?.marks?.length)return;
+ const text=typeof row.text==='string'?row.text:'';
+ if(!text)return;
+ const points=[0];for(const c of text)points.push(points.at(-1)+c.length);
+ const maxIndex=points.length-1;
+ const ordered=row.marks
+  .filter(m=>m&&Number.isInteger(m.start)&&Number.isInteger(m.end)&&m.end>m.start)
+  .map(m=>({start:Math.max(0,Math.min(maxIndex,m.start)),end:Math.max(0,Math.min(maxIndex,m.end))}))
+  .filter(m=>m.end>m.start)
+  .sort((a,b)=>b.start-a.start||b.end-a.end);
+ if(!ordered.length)return;
+ for(const p of sourceNodes(root,text)){
+  let limit=p.node.length;
+  for(const mark of ordered){
+   const a=Math.max(0,points[mark.start]-p.lo),b=Math.min(limit,points[mark.end]-p.lo);if(!(a<b))continue;
    const node=p.node.splitText(a);node.splitText(b-a);
    const item=document.createElement('mark');item.className='hx-highlight';node.replaceWith(item);item.append(node);
+   limit=a;
   }
  }
 }
@@ -30,12 +41,12 @@ export function paintHistoryMarks(root,row){
 export function historySelection(list,{api,rowFor,scope,refresh,fail}){
  const doc=list.ownerDocument,win=doc.defaultView,bar=doc.createElement('div'),copy=button('复制','history.selection.copy'),mark=button('标记','history.selection.mark'),edit=button('修改','history.selection.edit');
  bar.className='ui-menu hx-selection';bar.setAttribute('role','toolbar');bar.setAttribute('aria-label','所选文字');bar.popover='manual';bar.append(copy,mark,edit);
- let current=null,dialog=null,controller=null,pending=false,opened=false,frame=0;
+ let current=null,dialog=null,controller=null,pending=false,opened=false,frame=0,ticket=0;
  function hide(){if(bar.matches(':popover-open'))bar.hidePopover();current=null;}
  function update(){
   frame=0;if(!opened||pending||dialog)return;
   const sel=doc.getSelection();if(!sel?.rangeCount||sel.isCollapsed){if(!bar.contains(doc.activeElement))hide();return;}
-  const range=sel.getRangeAt(0),body=range.startContainer.parentElement?.closest('.hx-message > .chat-text');
+  const range=sel.getRangeAt(0),startEl=range.startContainer.nodeType===1?range.startContainer:range.startContainer.parentElement,body=startEl?.closest?.('.hx-message > .chat-text');
   if(!body||!list.contains(body)||!body.contains(range.endContainer)||!body.checkVisibility()){hide();return;}
   const row=rowFor(body.parentElement.dataset.historyId);if(!row||row.kind!=='message'){hide();return;}
   const value=range.toString();if(!value.trim()){hide();return;}
@@ -61,19 +72,19 @@ export function historySelection(list,{api,rowFor,scope,refresh,fail}){
   if(result?.ok!==true)throw Error(result?.error||'未能保存修改。');
   if(same(s)){doc.getSelection()?.removeAllRanges();hide();await refresh();}
  }
- copy.onclick=async()=>{const s=current;if(!s)return;try{await clipboardWriter(api)(s.value);hide();}catch(e){fail(e.message);}};
- mark.onclick=async()=>{if(pending||!current)return;pending=true;try{await submit(current,'message_mark');}catch(e){fail(e.message);}finally{pending=false;}};
+ copy.onclick=async()=>{const s=current,own=ticket;if(!s)return;try{await clipboardWriter(api)(s.value);if(own===ticket)hide();}catch(e){if(opened&&own===ticket)fail(e.message);}};
+ mark.onclick=async()=>{if(pending||!current)return;const s=current,own=ticket;pending=true;try{await submit(s,'message_mark');}catch(e){if(opened&&own===ticket)fail(e.message);}finally{if(own===ticket)pending=false;}};
  edit.onclick=()=>{
   const s=current;if(!s||pending||dialog)return;hide();dialog=doc.createElement('dialog');dialog.className='contact-editor hx-edit';dialog.setAttribute('aria-label','修改消息');
   const shell=doc.createElement('div'),title=doc.createElement('h3'),field=doc.createElement('textarea'),actions=doc.createElement('footer'),error=doc.createElement('p'),cancel=button('取消','history.selection.cancel'),save=button('保存','history.selection.save');
   shell.className='ce-shell';title.textContent='修改消息';field.value=s.value;field.setAttribute('aria-label','修改所选文字');error.setAttribute('role','alert');error.hidden=true;actions.append(cancel,save);shell.append(title,field,error,actions);dialog.append(shell);doc.body.append(dialog);
   controller=bindDialog(dialog,{opener:s.body.parentElement,canClose:()=>!pending,remove:true,onClose(){dialog=null;controller=null;}});
-  cancel.onclick=()=>controller?.close();save.onclick=async()=>{if(pending)return;pending=true;field.readOnly=cancel.disabled=save.disabled=true;try{await submit(s,'message_edit',field.value);pending=false;controller?.close();}catch(e){error.textContent=e.message;error.hidden=false;}finally{pending=false;field.readOnly=cancel.disabled=save.disabled=false;}};
+  cancel.onclick=()=>controller?.close();save.onclick=async()=>{if(pending)return;const own=ticket;pending=true;field.readOnly=cancel.disabled=save.disabled=true;try{await submit(s,'message_edit',field.value);if(own===ticket){pending=false;controller?.close();}}catch(e){if(own===ticket){error.textContent=e.message;error.hidden=false;}}finally{if(own===ticket){pending=false;field.readOnly=cancel.disabled=save.disabled=false;}}};
   controller.show();field.focus();field.select();
  };
  function key(e){if(e.key==='Escape'&&bar.matches(':popover-open')){e.preventDefault();e.stopImmediatePropagation();hide();}}
  return {open(){if(opened)return;opened=true;doc.body.append(bar);doc.addEventListener('selectionchange',schedule);doc.addEventListener('keydown',key,true);win.addEventListener('resize',schedule);list.addEventListener('pointerup',schedule);},
- reset(){hide();if(dialog){controller?.destroy();dialog.remove();dialog=controller=null;}},
+ reset(){ticket++;pending=false;hide();if(dialog){controller?.destroy();dialog.remove();dialog=controller=null;}},
  scroll(){if(!bar.contains(doc.activeElement))hide();},
  close(){this.reset();opened=false;bar.remove();doc.removeEventListener('selectionchange',schedule);doc.removeEventListener('keydown',key,true);win.removeEventListener('resize',schedule);list.removeEventListener('pointerup',schedule);win.cancelAnimationFrame(frame);frame=0;}};
 }

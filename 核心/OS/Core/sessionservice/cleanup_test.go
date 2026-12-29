@@ -95,3 +95,13 @@ func TestCleanupRejectsInconsistentCompletedReceipt(t *testing.T) {
 		t.Fatal("inconsistent success receipt accepted")
 	}
 }
+
+func TestCleanupRejectsCaseVariantCleanupDirTarget(t *testing.T) {
+	dir := t.TempDir()
+	id := "33333333333333333333333333333333"
+	for _, bad := range []string{".SESSION-CLEANUP", ".Session-Cleanup", filepath.Join(".Session-Cleanup", id+".json")} {
+		if _, err := Cleanup(context.Background(), dir, id, []Target{{ID: "bad", Path: bad, Tree: true}}, nil); err == nil {
+			t.Fatalf("case-variant cleanupDir target %q was accepted", bad)
+		}
+	}
+}

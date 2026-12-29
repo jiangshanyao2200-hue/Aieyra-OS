@@ -2,9 +2,9 @@
 // AI-CHAIN: hub.library -> hub.library-preview | The shell shows examples in place and never captures input. | center | center.library
 const assert=require('node:assert/strict');
 module.exports=async function checkShellLibrary({phase,node,call,click,view,wait,reset,picture,waitFor}){
- phase('三种共用外壳直接展示，样件不抢焦点');
+ phase('四种共用外壳直接展示，样件不抢焦点');
  const results=[];
- for(const id of ['box.spatial-domain','box.os-window','box.agent-conversation']){
+ for(const id of ['box.spatial-domain','box.os-window','box.agent-conversation','box.agent-sidebar']){
   const item=node('lib:comp:'+id)+' .hub-node-ring';
   await wait(item);await call({op:'click',selector:item,ms:420});
   const state=await waitFor('只读外壳 '+id,()=>view(id=>{

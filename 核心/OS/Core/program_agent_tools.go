@@ -96,11 +96,16 @@ func (p programAgentContext) routed(ctx context.Context, target string, raw json
 		return p.manager.service.Community(ctx, raw)
 	}
 	if target == "updates" {
-		var args struct{ Action string }
-		if json.Unmarshal(raw, &args) != nil || !slices.Contains([]string{"status", "check", "review", "read_file", "resolve_file", "prepare", "verify", "decide"}, args.Action) {
+		obj, err := decodeStrictJSONObject(raw)
+		if err != nil {
 			return nil, fmt.Errorf("更新提交由可信宿主完成，请先查询更新回执")
 		}
-		return p.serviceCall(ctx, "updates", raw)
+		action, hasAction, err := strictCanonicalString(obj, "action")
+		if err != nil || !hasAction || !slices.Contains([]string{"status", "check", "review", "read_file", "resolve_file", "prepare", "verify", "decide"}, action) {
+			return nil, fmt.Errorf("更新提交由可信宿主完成，请先查询更新回执")
+		}
+		obj["action"] = rawJSON(action)
+		return p.serviceCall(ctx, "updates", rawJSON(obj))
 	}
 	return nil, fmt.Errorf("此旧软件动作请使用software_api的program、module或settings接口")
 }

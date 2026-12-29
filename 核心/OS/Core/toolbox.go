@@ -430,7 +430,7 @@ func (t *ToolboxState) Execute(ctx context.Context, config string, call ToolCall
 					r.Output = "Operation completed; see data."
 					break
 				}
-				// software_api 的其余动作走下面的 settings 服务。
+				return fail("未找到对应工具操作")
 			}
 			if a.Name == "settings" || a.Name == "software_api" {
 				data, handled, err := workspaceSettings(ctx, a.Arguments)
@@ -585,7 +585,15 @@ func toolboxDescribe(call ToolCall) (string, string) {
 	}
 	if a.Name == "link" {
 		label = "中枢工位"
-		actions["status"], actions["registry"], actions["knowledge"] = "查看连接", "查看工位", "查询项目共识与地图"
+		for k, v := range map[string]string{
+			"status": "查看连接", "registry": "查看工位", "knowledge": "查询项目共识与地图",
+			"dispatch": "委派执行者", "task_result": "等待执行结果", "task_cancel": "取消委派任务",
+			"projects": "核对项目状态", "inbox": "查看协作消息", "send": "发送协作消息",
+			"plan": "核对共享计划", "list": "查看工位列表", "begin": "申领工位范围",
+			"finish": "释放工位范围", "post": "在频道发言", "join": "加入工位",
+		} {
+			actions[k] = v
+		}
 	}
 	if a.Name == "server" {
 		actions["list"], actions["add"], actions["rename"] = "查看服务器", "登记地址", "修改名称"

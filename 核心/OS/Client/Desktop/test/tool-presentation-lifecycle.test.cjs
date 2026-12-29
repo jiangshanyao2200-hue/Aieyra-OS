@@ -18,17 +18,17 @@ function makeFixture(){
  const mkEl=tag=>({
   tagName:tag.toUpperCase(),nodeType:1,ownerDocument:doc,className:'',dataset:{},hidden:false,children:[],
   get childNodes(){return this.children;},
-  style:{setProperty(k,v){this[k]=v;}},
-  classList:{add(){},remove(){},toggle(){}},
+  style:{setProperty(k,v){this[k]=v;},removeProperty(k){delete this[k];},getPropertyValue(k){return this[k]||'';}},
+  classList:{add(){},remove(){},toggle(){},contains(){return false;}},
   isConnected:true,
-  setAttribute(){},removeAttribute(k){delete this[k];},
+  setAttribute(){},removeAttribute(k){if(k==='style')for(const key of Object.keys(this.style)){if(typeof this.style[key]!=='function')delete this.style[key];}else delete this[k];},
   append(...ns){for(const n of ns){if(n){n.parentNode=this;this.children.push(n);}}},
   insertBefore(n){if(n){n.parentNode=this;this.children.push(n);}},
   replaceChildren(...ns){this.children=[];this.append(...ns);},
   remove(){this.isConnected=false;},
   cloneNode(){return mkEl(tag);},
-  addEventListener(){},querySelectorAll(){return [];},contains(){return false;},
-  getBoundingClientRect:()=>({width:400,height:300}),
+  addEventListener(){},removeEventListener(){},querySelector(){return null;},insertAdjacentHTML(){},querySelectorAll(){return [];},contains(){return false;},
+  getBoundingClientRect:()=>({left:10,top:20,width:400,height:300}),
   get offsetWidth(){return 400;},
  });
  doc.createElement=mkEl;
@@ -36,6 +36,75 @@ function makeFixture(){
  const make=(t,c,txt)=>{const n=mkEl(t);if(c)n.className=c;if(txt!=null)n.textContent=txt;return n;};
  return {doc,mkEl,make,timers};
 }
+
+async function recentSurface(t,{reduced=false}={}){
+ const {setupToolWorkSurface}=await import('../ui/work-surface.mjs');
+ const {doc,mkEl}=makeFixture(),root=mkEl('aside');
+ Object.assign(doc,{body:mkEl('body'),addEventListener(){},removeEventListener(){}});
+ Object.assign(doc.defaultView,{addEventListener(){},removeEventListener(){},matchMedia:()=>({matches:reduced}),
+  getComputedStyle:node=>({opacity:node.opacity||'1',getPropertyValue:()=>''})});
+ doc.createElement=tag=>{
+  const node=mkEl(tag);
+  node.animate=frames=>{
+   const {promise,resolve,reject}=Promise.withResolvers();
+   return node.motion={frames,finished:promise,cancel(){delete node.opacity;reject(Error('interrupted'));},finish:resolve};
+  };
+  return node;
+ };
+ const surface=setupToolWorkSurface(root,{doc,recent:true});
+ t.after(()=>surface.close());
+ const rows=['a','b','c','d'].map(id=>({id,call_id:id,tool:'web_search',generation:2,state:'completed',revision:1,
+  preview:{searches:[{results:[{title:'One'}]},{results:[{title:'Two'},{title:'Three'}]}]}}));
+ const show=(count=3)=>surface.update({core_epoch:'ep',scope_id:'test',active:true,operations:rows.slice(0,count)});
+ show();
+ return {show,pane:root.children[0].children[0]};
+}
+
+test('recent search budgets the visible results from every round',async t=>{
+ const {pane}=await recentSurface(t);
+ assert.equal(pane.style.getPropertyValue('--pane-content-height'),185+3*52+'px');
+});
+
+test('a reversed projection exit keeps its measured content height and theme',async t=>{
+ const {show,pane}=await recentSurface(t);
+ const height=pane.style.getPropertyValue('--pane-content-height');
+ pane.style.setProperty('--test-theme','blue');
+ show(4);
+ assert.equal(pane.dataset.retiring,'true');
+ show(3);
+ assert.equal(pane.dataset.retiring,undefined);
+ assert.equal(pane.style.getPropertyValue('position'),'');
+ assert.equal(pane.style.getPropertyValue('--pane-content-height'),height);
+ assert.equal(pane.style.getPropertyValue('--test-theme'),'blue');
+});
+
+test('a cancelled projection exit cannot complete the next exit',async t=>{
+ const {show,pane}=await recentSurface(t);
+ show(4);show(3);show(4);
+ await Promise.resolve();
+ assert.equal(pane.isConnected,true);
+ pane.motion.finish();
+ await Promise.resolve();
+ assert.equal(pane.isConnected,false);
+});
+
+test('an interrupted projection changes direction at its visible opacity',async t=>{
+ const {show,pane}=await recentSurface(t);
+ pane.opacity='.72';
+ show(4);
+ assert.equal(Number(pane.motion.frames[0].opacity),.72);
+ pane.opacity='.24';
+ show(3);
+ assert.equal(Number(pane.motion.frames[0].opacity),.24);
+ assert.equal(Number(pane.motion.frames.at(-1).opacity),1);
+});
+
+test('reduced motion removes the old projection synchronously',async t=>{
+ const {show,pane}=await recentSurface(t,{reduced:true});
+ show(4);
+ assert.equal(pane.isConnected,false);
+ assert.equal(pane.motion,undefined);
+});
 
 test('createDigestController renders once on mount, deduplicates unchanged updates and still reconciles real changes',async()=>{
  const {createDigestController,renderDigest}=await import('../ui/tool-digest.mjs');

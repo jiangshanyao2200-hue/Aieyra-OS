@@ -14,29 +14,71 @@ const error=(code,message)=>Object.assign(Error(message),{code});
 const clone=value=>structuredClone(value);
 function canonical(value){if(Array.isArray(value))return value.map(canonical);if(value&&typeof value==='object')return Object.fromEntries(Object.keys(value).sort().map(k=>[k,canonical(value[k])]));return value;}
 const digest=value=>crypto.createHash('sha256').update(JSON.stringify(canonical(value))).digest('hex');
+const isUnsafePath=p=>typeof p!=='string'||!p||/[\x00-\x1f\x7f]/.test(p)||/^[\\/]{2}/.test(p);
+function assertOrdinaryAncestors(target){
+ if(isUnsafePath(target))throw Error('receipt path invalid');
+ const parts=[];
+ for(let cur=path.resolve(target);;cur=path.dirname(cur)){
+  parts.push(cur);
+  if(path.dirname(cur)===cur)break;
+ }
+ for(let i=parts.length-1;i>=0;i--){
+  let st;
+  try{st=fs.lstatSync(parts[i]);}catch(e){if(e.code==='ENOENT')break;throw e;}
+  if(st.isSymbolicLink())throw Error('receipt path must not traverse symlink');
+ }
+}
+function readRegularFile(target,limitBytes){
+ assertOrdinaryAncestors(target);
+ const lstat=fs.lstatSync(target);
+ if(lstat.isSymbolicLink()||!lstat.isFile())throw Error('receipt file must be a regular file');
+ if(lstat.size>limitBytes)throw Error('receipt file too large');
+ const flags=fs.constants.O_RDONLY|(fs.constants.O_NOFOLLOW||0);
+ const fd=fs.openSync(target,flags);
+ try{
+  const fstat=fs.fstatSync(fd);
+  if(!fstat.isFile()||fstat.size>limitBytes||(lstat.ino&&fstat.ino&&(fstat.dev!==lstat.dev||fstat.ino!==lstat.ino)))throw Error('receipt file too large');
+  const chunks=[];
+  const chunkBuf=Buffer.allocUnsafe(Math.min(65536,limitBytes+1));
+  let total=0;
+  for(;;){
+   const n=fs.readSync(fd,chunkBuf,0,Math.min(chunkBuf.length,limitBytes+1-total),null);
+   if(n<=0)break;
+   total+=n;
+   if(total>limitBytes)throw Error('receipt file too large');
+   chunks.push(Buffer.from(chunkBuf.subarray(0,n)));
+  }
+  return Buffer.concat(chunks,total);
+ }finally{fs.closeSync(fd);}
+}
 // Receipts contain only public operation arguments/results. A saved in-flight
 // operation is uncertain after restart and must never be blindly replayed.
 function createToolOperations({file,scope,limit=512,maxBytes=8*1024*1024,write=atomicWriteJson}){
+ if(isUnsafePath(file))throw Error('invalid receipt file path');
  if(!Number.isSafeInteger(limit)||limit<1||!Number.isSafeInteger(maxBytes)||maxBytes<1)throw Error('invalid receipt limits');
- let rows=new Map(),archives={},fault=null;const pending=new Map(),archiveRoot=file+'.archive';
+ let rows=new Map(),archives=Object.create(null),fault=null;const pending=new Map(),archiveRoot=file+'.archive';
  const encode=value=>JSON.stringify(value,null,2)+'\n',bytes=value=>Buffer.byteLength(encode(value));
  const unavailable=()=>error('RECEIPT_STORE_UNAVAILABLE','操作回执无法读取，已保留原文件；未执行新的操作。');
  function validate(row){
   if(!row||!validID(row.id)||typeof row.digest!=='string'||!/^[a-f0-9]{64}$/.test(row.digest)||!['running','completed','failed','unknown'].includes(row.state)||!Object.hasOwn(row,'arguments')||digest(row.arguments)!==row.digest)throw Error('invalid receipt');
   if(row.state!=='running'){
    const result=row.result;
-   if(!result||Array.isArray(result)||result.ok!==(row.state==='completed')||result.state!==row.state||result.request_id!==row.id||result.operation_session!==undefined&&result.operation_session!==scope)throw Error('invalid terminal receipt');
+   if(!result||typeof result!=='object'||Array.isArray(result)||result.ok!==(row.state==='completed')||result.state!==row.state||result.request_id!==row.id||result.operation_session!==undefined&&result.operation_session!==scope)throw Error('invalid terminal receipt');
   }
   return row;
  }
- try{if(fs.existsSync(file)){
-  if(fs.statSync(file).size>maxBytes)throw Error('receipt file too large');
-  const saved=JSON.parse(fs.readFileSync(file,'utf8'));
-  if(![1,2].includes(saved.schema)||saved.scope!==scope||!Array.isArray(saved.rows)||saved.rows.length>limit)throw Error('receipt scope or format mismatch');
+ try{
+  assertOrdinaryAncestors(file);
+  let exists=true;
+  try{fs.lstatSync(file);}catch(e){if(e.code==='ENOENT')exists=false;else throw e;}
+  if(exists){
+   const saved=JSON.parse(readRegularFile(file,maxBytes).toString('utf8'));
+   if(!saved||typeof saved!=='object'||Array.isArray(saved)||![1,2].includes(saved.schema)||saved.scope!==scope||!Array.isArray(saved.rows)||saved.rows.length>limit)throw Error('receipt scope or format mismatch');
   if(saved.schema===2){
    if(!saved.archives||Array.isArray(saved.archives)||typeof saved.archives!=='object')throw Error('invalid archive index');
-   for(const [prefix,hash]of Object.entries(saved.archives))if(!/^[a-f0-9]{2}$/.test(prefix)||!/^[a-f0-9]{64}$/.test(hash))throw Error('invalid archive index');
-   archives=saved.archives;
+   const cleanArchives=Object.create(null);
+   for(const [prefix,hash]of Object.entries(saved.archives)){if(!/^[a-f0-9]{2}$/.test(prefix)||!/^[a-f0-9]{64}$/.test(hash))throw Error('invalid archive index');cleanArchives[prefix]=hash;}
+   archives=cleanArchives;
   }
   for(const row of saved.rows){
    validate(row);if(rows.has(row.id))throw Error('duplicate receipt');
@@ -49,16 +91,17 @@ function createToolOperations({file,scope,limit=512,maxBytes=8*1024*1024,write=a
  function bucket(prefix){
   const hash=archives[prefix];if(!hash)return new Map();
   try{
-   const target=archiveFile(prefix,hash);if(fs.statSync(target).size>maxBytes)throw Error('archive too large');
-   const raw=fs.readFileSync(target);if(crypto.createHash('sha256').update(raw).digest('hex')!==hash)throw Error('archive digest mismatch');
-   const saved=JSON.parse(raw);if(saved.schema!==1||saved.scope!==scope||!Array.isArray(saved.rows))throw Error('invalid archive');
+   const target=archiveFile(prefix,hash);
+   const raw=readRegularFile(target,maxBytes);if(crypto.createHash('sha256').update(raw).digest('hex')!==hash)throw Error('archive digest mismatch');
+   const saved=JSON.parse(raw);if(!saved||typeof saved!=='object'||Array.isArray(saved)||saved.schema!==1||saved.scope!==scope||!Array.isArray(saved.rows))throw Error('invalid archive');
    const found=new Map();for(const row of saved.rows){validate(row);if(row.state==='running'||prefixFor(row.id)!==prefix||found.has(row.id))throw Error('invalid archive row');found.set(row.id,row);}return found;
   }catch{throw unavailable();}
  }
  function find(id){return rows.get(id)||bucket(prefixFor(id)).get(id);}
  function payload(next,index){return {schema:Object.keys(index).length?2:1,scope,rows:[...next.values()],...(Object.keys(index).length?{archives:index}:{})};}
  function save(){
-  const next=new Map(rows),index={...archives},changed=new Map(),obsolete=[];
+  assertOrdinaryAncestors(file);
+  const next=new Map(rows),index=Object.assign(Object.create(null),archives),changed=new Map(),obsolete=[];
   while(next.size>limit||bytes(payload(next,index))>maxBytes){
    const row=[...next.values()].find(r=>r.state!=='running'&&!pending.has(r.id));
    if(!row)throw error('RECEIPT_LIMIT','在途回执或当前记录已达容量上限，原回执保留；未执行新操作。');
@@ -90,7 +133,7 @@ function createToolOperations({file,scope,limit=512,maxBytes=8*1024*1024,write=a
   if(!validID(id))throw error('INVALID_REQUEST_ID','窗口变更需要有效的 request_id。');
   if(fault)throw fault;
   const hash=digest(args),prior=find(id);
-  if(prior){if(prior.digest!==hash)throw error('REQUEST_ID_CONFLICT','此 request_id 已用于不同参数，请查询原回执。');if(pending.has(id))return pending.get(id);return {...query(id),replayed:true};}
+  if(prior){if(prior.digest!==hash)throw error('REQUEST_ID_CONFLICT','此 request_id 已用于不同参数，请查询原回执。');if(pending.has(id))return pending.get(id).then(r=>clone(r));return {...query(id),replayed:true};}
   if(replayOnly)throw error('ARCHIVED_SESSION','旧会话仅允许查询或重放已有回执，不能执行新操作。');
   if(signal?.aborted)throw error('CANCELLED','操作在执行前已取消。');
   const row={id,digest:hash,arguments:clone(args),state:'running',created_at:new Date().toISOString()};rows.set(id,row);

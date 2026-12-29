@@ -379,7 +379,7 @@ body.strip-dismissed[data-form=folded] #screen #conversation :is(:is(#answer-sta
 /* D1 信息窗（报告、历史里"查看原文"、用量是同一个窗口）：标题和正文对齐同一版心，标题清楚可读，收起与关闭在右侧；排版与聊天正文一致。 */
 body #document-viewer { --doc-measure:780px; --doc-gutter:max(clamp(22px,5vw,60px),calc((100% - var(--doc-measure)) / 2)); --doc-right-room:0px; }
 body #document-viewer[data-kind=usage] { --doc-measure:960px; }
-body #document-viewer .document-header { display:flex; align-items:center; gap:6px; padding:var(--page-top,16px) max(var(--doc-gutter),var(--doc-right-room)) 8px max(var(--doc-gutter),var(--doc-left-room,128px)); }
+body #document-viewer .document-header { display:flex; flex-wrap:wrap; align-items:center; gap:6px; box-sizing:border-box; padding:var(--page-top,16px) max(var(--doc-gutter),var(--doc-right-room)) 8px max(var(--doc-gutter),var(--doc-left-room,128px)); }
 body #document-viewer .document-heading { flex:1; min-width:0; display:flex; align-items:center; flex-wrap:wrap; gap:6px 14px; }
 body #document-viewer .document-heading .usage-range-tabs { display:inline-flex; flex-wrap:wrap; max-width:100%; align-items:center; gap:2px; padding:2px; border-radius:var(--ui-radius-menu); background:#ffffff08; box-shadow:inset 0 0 0 1px #ffffff12; }
 body #document-viewer .document-heading .usage-range-tabs[hidden] { display:none; }
@@ -387,7 +387,7 @@ body #document-viewer .document-heading .usage-range-tabs button { height:24px; 
 body #document-viewer .document-heading .usage-range-tabs button:hover { color:var(--ui-text); background:#ffffff0d; }
 body #document-viewer .document-heading .usage-range-tabs button[aria-selected=true] { background:#ffffff1f; color:var(--ui-text); box-shadow:inset 0 0 0 1px #ffffff1c; }
 body #document-viewer #document-meta { flex-basis:100%; margin:2px 0 0; font-size:12px; color:var(--ui-text-3); font-variant-numeric:tabular-nums; }
-body #document-viewer .document-header h2 { display:block!important; flex:none; margin:0; font-size:18px; font-weight:600; line-height:1.4; letter-spacing:0; color:var(--ui-text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+body #document-viewer .document-header h2 { display:block!important; flex:0 1 auto; min-width:0; max-width:100%; margin:0; font-size:18px; font-weight:600; line-height:1.4; letter-spacing:0; color:var(--ui-text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 body #document-content { padding:14px max(var(--doc-gutter),var(--doc-right-room)) 28px max(var(--doc-gutter),var(--doc-left-room,128px))!important; color:var(--ui-text); scrollbar-width:thin!important; scrollbar-color:var(--ui-text-3) transparent; mask-image:none; }
 body #document-content::-webkit-scrollbar { display:block!important; width:6px!important; height:6px!important; }
 body #document-content > :first-child { margin-top:0; }
@@ -407,7 +407,7 @@ body #document-content :is(td,th) { padding:7px 10px; border:0; border-bottom:1p
 body #document-content th { font-size:12px; font-weight:500; color:var(--ui-text-3); border-bottom-color:color-mix(in srgb,var(--ui-text) 16%,transparent); }
 /* 用量：结论、图、分组、明细、小字，一层比一层安静。 */
 body #document-content .usage-page { position:relative; display:grid; gap:26px; min-width:0; }
-body #document-content .usage-tiles { display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:10px; }
+body #document-content .usage-tiles { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(170px,100%),1fr)); gap:10px; }
 body #document-content .usage-tile { display:grid; align-content:start; gap:4px; min-width:0; padding:14px 16px; border-radius:var(--ui-radius); background:#ffffff06; box-shadow:inset 0 0 0 1px #ffffff0f; }
 body #document-content .usage-tile small { font-size:12px; color:var(--text-3); }
 body #document-content .usage-tile b { font-size:24px; font-weight:500; line-height:1.3; color:var(--text); font-variant-numeric:tabular-nums; white-space:nowrap; overflow-wrap:normal; }
@@ -430,7 +430,7 @@ body #document-content .usage-bar:hover, body #document-content .usage-bar.activ
 body #document-content .usage-bar i { display:block; flex:none; min-height:2px; }
 body #document-content .usage-bar i:first-child { border-radius:4px 4px 0 0; }
 body #document-content .usage-edge { display:flex; justify-content:space-between; margin:4px 0 0 56px; font-size:11px; color:var(--text-3); font-variant-numeric:tabular-nums; white-space:nowrap; }
-body #document-content .usage-follow-tip { position:absolute; top:0; left:0; z-index:12; pointer-events:none; display:grid; gap:3px; min-width:168px; max-width:280px; padding:8px 11px; border-radius:var(--ui-radius-menu); background:rgba(15,18,26,.88); backdrop-filter:blur(16px) saturate(1.3); box-shadow:inset 0 0 0 1px #ffffff1f,0 10px 28px rgba(0,0,0,.46); font-size:12px; line-height:1.45; color:var(--ui-text,#eef2fa); font-variant-numeric:tabular-nums; will-change:transform; transition:transform 55ms linear; }
+body #document-content .usage-follow-tip { position:absolute; top:0; left:0; z-index:12; pointer-events:none; display:grid; gap:3px; min-width:min(168px,calc(100vw - 16px)); max-width:min(280px,calc(100vw - 16px)); padding:8px 11px; border-radius:var(--ui-radius-menu); background:rgba(15,18,26,.88); backdrop-filter:blur(16px) saturate(1.3); box-shadow:inset 0 0 0 1px #ffffff1f,0 10px 28px rgba(0,0,0,.46); font-size:12px; line-height:1.45; color:var(--ui-text,#eef2fa); font-variant-numeric:tabular-nums; will-change:transform; transition:transform 55ms linear; }
 body #document-content .usage-follow-tip{grid-template-columns:max-content minmax(0,1fr);column-gap:18px;align-items:baseline}
 body #document-content .usage-follow-tip strong{grid-column:1/-1;margin-bottom:3px}
 body #document-content .usage-follow-tip b{font-size:12px;min-width:0;font-weight:520;color:var(--ui-text,#fff);text-align:right;white-space:normal;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
@@ -450,17 +450,30 @@ body #document-content .usage-more h3:empty { display:none; }
 body #document-content .usage-notes { display:grid; gap:2px; }
 body #document-content .usage-note { margin:0; font-size:12px; line-height:1.6; color:var(--text-3); }
 
+@media (max-width:600px) {
+  body #document-viewer, body #document-viewer[data-report-entry] { --doc-left-room:12px; --doc-right-room:12px; --doc-gutter:12px; }
+  body #document-viewer .document-header { gap:4px; }
+  body #document-viewer .document-header h2 { font-size:15px; }
+}
+
 /* 关 OS 时的询问（§15.11 L1）：与其他弹窗一样是玻璃，按钮靠右，主选项在最右。 */
-body #exit-ask { width:min(440px, 100vw - 48px); padding:22px 24px 18px; border:0; border-radius:var(--ui-radius); background:rgba(13,15,21,.78); color:#eef0f4; box-shadow:inset 0 0 0 1px #ffffff17, 0 24px 80px #0009; backdrop-filter:blur(24px) saturate(1.2); }
+body #exit-ask { box-sizing:border-box; width:min(440px, 100vw - 48px); max-height:calc(100vh - 16px); overflow:auto; padding:22px 24px 18px; border:0; border-radius:var(--ui-radius); background:rgba(13,15,21,.78); color:#eef0f4; box-shadow:inset 0 0 0 1px #ffffff17, 0 24px 80px #0009; backdrop-filter:blur(24px) saturate(1.2); }
 body #exit-ask::backdrop { background:rgba(4,5,8,.42); backdrop-filter:blur(4px); }
 body #exit-ask h2 { margin:0 0 10px; font-size:15px; font-weight:600; }
 body #exit-ask p { margin:0; font-size:13px; line-height:1.7; color:#c9ceda; white-space:pre-line; }
-body #exit-ask .exit-actions { display:flex; justify-content:flex-end; gap:8px; margin-top:20px; }
+body #exit-ask .exit-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px; margin-top:20px; }
 body #exit-ask button { min-width:88px; height:32px; padding:0 14px; border-radius:var(--ui-radius-control); border:1px solid #ffffff1f; background:#ffffff0d; color:#e8ebf2; font:inherit; font-size:13px; cursor:pointer; }
 body #exit-ask button:hover:not(:disabled) { background:#ffffff1c; }
 body #exit-ask button.quiet { border-color:transparent; background:transparent; color:#aab0bd; }
 body #exit-ask button.primary { border-color:#b9c7ff55; background:#b9c7ff26; color:#f2f4ff; }
 body #exit-ask button.primary:hover:not(:disabled) { background:#b9c7ff3a; }
+@media (max-width:480px), (max-height:280px) {
+  body #exit-ask { width:min(440px, calc(100vw - 16px)); padding:8px 10px; }
+  body #exit-ask h2 { margin:0 0 4px; font-size:13px; }
+  body #exit-ask p { font-size:11px; line-height:1.35; }
+  body #exit-ask .exit-actions { margin-top:8px; gap:4px; }
+  body #exit-ask .exit-actions button { min-width:0; min-height:24px; height:24px; padding:0 6px; font-size:11px; }
+}
 
 /* 矮窗口里的底部预算（AIDEBUG I1 P2：761×362 时光圈被输入框托高，超出页面给它让出的底部空间，压住设置导航）：
    光圈缩到 64px，页面按缩小后的光圈让位；输入框打开时光圈和输入框并排（光圈在左下、输入框在它右边），底部只占两者中较高的那个。

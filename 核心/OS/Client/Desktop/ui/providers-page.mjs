@@ -15,8 +15,8 @@ import { hoverCard, keyRow, openModelPicker, passwordWrap, svg } from './model-u
 // 官方 DeepSeek、阿里云百炼只填 Key；自定义填名称、地址、Key。
 // AI-NODE: api.providers | 服务商池 | export function setupProviders | models.key-switch
 export function setupProviders(ctx){
- let busy=false,adding='',manualFor='',expanded=new Set(),addForm=null,editing=null;
- const fetching=new Set();
+ let busy=false,adding='',manualFor='',expanded=new Set(),addForm=null,editing=null,fetchEpoch=0;
+ const fetching=new Map();
  const status=(text,error=false,{inline=false}={})=>{
   const box=$('providers-status');
   if(box)box.classList.toggle('error',!!error);
@@ -37,14 +37,19 @@ export function setupProviders(ctx){
   openModelPicker({title,sources,opener:()=>[...$('providers-body').querySelectorAll('.key-line')].find(n=>n.dataset.keyId===id)?.querySelector('.key-line-fetch'),ctx:modelPickerActions(ctx,'providers-status')});
  }
  async function fetchKey(c){
-  if(editing||fetching.has(c.id))return;fetching.add(c.id);status('正在获取 '+c.name+' 的模型列表…');paint();
+  if(editing||fetching.has(c.id))return;
+  const epoch=fetchEpoch,token=Symbol();
+  fetching.set(c.id,token);status('正在获取 '+c.name+' 的模型列表…');paint();
   try{
    const source=await catalogFor(c);
+   if(epoch!==fetchEpoch||fetching.get(c.id)!==token||editing)return;
+   const live=ctx.view()?.connections?.some(x=>x.id===c.id&&x.source==='provider');
+   if(!live)return;
    status(source.models.length?'':'这把 Key 暂无可用模型');
    picker(c.name+' 模型列表',[source],c.id);
   }
-  catch(e){status(e.message,true);}
-  finally{fetching.delete(c.id);paint();}
+  catch(e){if(epoch===fetchEpoch&&fetching.get(c.id)===token)status(e.message,true);}
+  finally{if(fetching.get(c.id)===token){fetching.delete(c.id);if(epoch===fetchEpoch)paint();}}
  }
  // 移除要点两次（防误点）：第一次点，按钮原地变成“确认移除”并开始 6 秒倒计时；倒计时内再点才真正移除，过时自动复原。
  let armed='',armedTimer=0,armedAt=0;
@@ -226,5 +231,5 @@ export function setupProviders(ctx){
   $('providers-pool').replaceChildren(poolArea({title:'服务商模型池',models,disabled:busy||!!editing,empty:list.length?'暂无模型':'添加服务商后可获取模型',onEdit:ctx.editModel,onRemove:m=>ctx.remove(m,'providers-status'),decorate:hoverCard}));
   if(focused?.isConnected&&!focused.disabled){focused.focus({preventScroll:true});if(caret)focused.setSelectionRange(...caret);}
  }
- return {paint,reset(){if(editing)editing.key.value='';editing=null;adding='';manualFor='';clearTimeout(armedTimer);armed='';status('');}};
+ return {paint,reset(){fetchEpoch++;fetching.clear();if(editing)editing.key.value='';editing=null;adding='';manualFor='';clearTimeout(armedTimer);armed='';status('');}};
 }

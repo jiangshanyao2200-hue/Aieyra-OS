@@ -11,6 +11,7 @@ package context
 
 import (
 	"encoding/json"
+	"math"
 	"strings"
 	"testing"
 
@@ -58,5 +59,61 @@ func TestMeterPrefixOwnsNestedMessageData(t *testing.T) {
 				t.Fatal("non-wire message metadata lost while snapshotting")
 			}
 		})
+	}
+}
+
+func TestEstimateMessagesIgnoresOpaqueSignaturesAndInlineData(t *testing.T) {
+	blob := strings.Repeat("A", 60000)
+	msgs := []protocol.Message{
+		{
+			Role:             protocol.RoleAssistant,
+			Content:          "ok",
+			NativeContent:    json.RawMessage(`[{"type":"thinking","thinking":"short","signature":"` + blob + `"},{"type":"redacted_thinking","data":"` + blob + `"},{"thoughtSignature":"` + blob + `","inlineData":{"mimeType":"image/png","data":"` + blob + `"}}]`),
+			ReasoningDetails: json.RawMessage(`[{"type":"reasoning.encrypted","data":"` + blob + `"}]`),
+			ExtraContent:     json.RawMessage(`{"google":{"thought_signature":"` + blob + `"}}`),
+		},
+		{
+			Role:    protocol.RoleAssistant,
+			Content: "call",
+			ToolCalls: []protocol.ToolCall{{
+				ID:           "c1",
+				Function:     protocol.FunctionCall{Name: "read", Arguments: "{}"},
+				ExtraContent: json.RawMessage(`{"google":{"thought_signature":"` + blob + `"}}`),
+			}},
+		},
+	}
+	got := EstimateMessages(msgs)
+	if got > 1000 {
+		t.Fatalf("EstimateMessages counted opaque blobs as text tokens: got %d", got)
+	}
+	// Verify caller-owned ToolCalls ExtraContent was not mutated.
+	if !strings.Contains(string(msgs[1].ToolCalls[0].ExtraContent), blob[:16]) {
+		t.Fatal("EstimateMessages mutated caller ToolCalls.ExtraContent")
+	}
+}
+
+func TestTokenMeterAndThresholdResistNaNInfAndNonPositivePercent(t *testing.T) {
+	msgs := []protocol.Message{{Role: protocol.RoleUser, Content: "hello world"}}
+	meter := TokenMeter{Scale: math.NaN(), Offset: math.Inf(1)}
+	if est := meter.Estimate(msgs); est <= 0 {
+		t.Fatalf("NaN/Inf poisoned TokenMeter.Estimate: %d", est)
+	}
+	meter.Observe(100, 150)
+	if math.IsNaN(meter.Scale) || math.IsInf(meter.Scale, 0) || math.IsNaN(meter.Offset) || math.IsInf(meter.Offset, 0) {
+		t.Fatalf("Observe did not heal NaN/Inf meter: %+v", meter)
+	}
+	b := Budget{Window: 128000, Output: 4096, Percent: -10}
+	if got := b.Threshold(); got != 0 {
+		t.Fatalf("negative Percent produced non-zero Threshold: %d", got)
+	}
+	// Calibrated Scale must apply to newly appended delta messages on prefix-match fast path.
+	prefix := []protocol.Message{{Role: protocol.RoleUser, Content: "initial"}}
+	deltaMsg := protocol.Message{Role: protocol.RoleTool, Content: strings.Repeat("code token ", 250)}
+	deltaEst := EstimateMessages([]protocol.Message{deltaMsg})
+	scaled := TokenMeter{Scale: 2.0, PromptTokens: 1000, Prefix: prefix}
+	gotScaled := scaled.Estimate(append(append([]protocol.Message{}, prefix...), deltaMsg))
+	wantMin := 1000 + deltaEst*2
+	if gotScaled < wantMin {
+		t.Fatalf("prefix fast path dropped calibrated Scale on delta: got=%d want>=%d (deltaEst=%d)", gotScaled, wantMin, deltaEst)
 	}
 }

@@ -8,8 +8,14 @@
 // </AI-CHAIN>
 
 'use strict';
-const fs=require('node:fs'),path=require('node:path'),readline=require('node:readline'),crypto=require('node:crypto'),net=require('node:net');
+const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto'),net=require('node:net');
 const {spawn}=require('node:child_process');
+const MAX_LINE_BYTES=2*1024*1024;
+function tokensEqual(a,b){
+ if(typeof a!=='string'||typeof b!=='string')return false;
+ const ba=Buffer.from(a,'utf8'),bb=Buffer.from(b,'utf8');
+ return ba.length===bb.length&&crypto.timingSafeEqual(ba,bb);
+}
 function createInteraction(configFile){
  const storage=require('./paths.cjs').privatePath(configFile,'browser');
  let child,ready,server,socket;const pending=new Map();
@@ -26,14 +32,26 @@ function createInteraction(configFile){
    env.AIEYRA_UI_CONFIG=path.resolve(configFile);
    const token=crypto.randomBytes(32).toString('hex');
    const timer=setTimeout(()=>{reject(Error('Browser startup timed out'));close();},15000);
+   timer.unref?.();
    server=net.createServer(client=>{
-    const authTimer=setTimeout(()=>client.destroy(),2000);let authenticated=false;
+    const authTimer=setTimeout(()=>client.destroy(),2000);
+    authTimer.unref?.();
+    let authenticated=false,buf=Buffer.alloc(0);
     client.on('error',()=>{});
-    readline.createInterface({input:client}).on('line',line=>{
-     let r;try{r=JSON.parse(line);}catch{client.destroy();return;}
-     if(!authenticated){if(r.ready&&r.token===token&&!socket){authenticated=true;clearTimeout(authTimer);socket=client;clearTimeout(timer);resolve();}else client.destroy();return;}
-     const p=pending.get(r.id);if(p){if(r.progress){p.phase=r.progress;return;}pending.delete(r.id);clearTimeout(p.timer);p.resolve(r);}
-    }).on('error',()=>client.destroy());
+    client.on('data',chunk=>{
+     if(buf.length+chunk.length>MAX_LINE_BYTES){client.destroy();return;}
+     buf=Buffer.concat([buf,chunk]);
+     for(;;){
+      const nl=buf.indexOf(10);
+      if(nl<0)break;
+      const line=buf.subarray(0,nl).toString('utf8').replace(/\r$/,'');
+      buf=buf.subarray(nl+1);
+      if(!line)continue;
+      let r;try{r=JSON.parse(line);}catch{client.destroy();return;}
+      if(!authenticated){if(r&&r.ready===true&&tokensEqual(r.token,token)&&!socket){authenticated=true;clearTimeout(authTimer);socket=client;clearTimeout(timer);resolve();}else{client.destroy();return;}continue;}
+      const p=pending.get(r?.id);if(p){if(r.progress){p.phase=r.progress;return;}pending.delete(r.id);clearTimeout(p.timer);p.resolve(r);}
+     }
+    });
     client.on('close',()=>{clearTimeout(authTimer);if(socket===client)close();});
    });
    server.once('error',()=>{clearTimeout(timer);reject(Error('Browser bridge unavailable'));close();});

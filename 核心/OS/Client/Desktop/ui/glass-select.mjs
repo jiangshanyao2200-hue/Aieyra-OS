@@ -90,6 +90,7 @@ function enhance(select) {
  const directLabel = [...(fieldLabel?.childNodes || [])].filter(node => node.nodeType === 3).map(node => node.textContent.trim()).filter(Boolean).join(' ');
  const fallbackName = directLabel || fieldLabel?.querySelector('span')?.textContent.trim() || '';
  const readFieldName = () => select.getAttribute('aria-label')?.trim() || fallbackName;
+ const prevTabIndex = select.getAttribute('tabindex');
  select.classList.add('glass-select-native'); select.tabIndex = -1; select.setAttribute('aria-hidden', 'true');
  select.after(button);
  const blocked = () => select.matches(':disabled') || select.getAttribute('aria-disabled') === 'true' || select.getAttribute('aria-busy') === 'true';
@@ -110,7 +111,9 @@ function enhance(select) {
  // 程序直接改 value / selectedIndex 时没有事件，这里截住同步显示。
  Object.defineProperty(select, 'value', { configurable: true, get() { return proto.get.call(this); }, set(v) { proto.set.call(this, v); sync(); } });
  Object.defineProperty(select, 'selectedIndex', { configurable: true, get() { return protoIndex.get.call(this); }, set(v) { protoIndex.set.call(this, v); sync(); } });
- new win.MutationObserver(records => { sync(); if (open?.select === select && records.some(r => r.type === 'childList' || r.target !== select)) close(); }).observe(select, { childList: true, subtree: true, attributes: true, attributeFilter: ['disabled', 'aria-disabled', 'aria-busy', 'aria-invalid', 'aria-label', 'label', 'hidden', 'value', 'selected'] });
+ const MO = typeof win?.MutationObserver === 'function' ? win.MutationObserver : (typeof globalThis.MutationObserver === 'function' ? globalThis.MutationObserver : null);
+ const observer = MO ? new MO(records => { sync(); if (open?.select === select && records.some(r => r.type === 'childList' || r.target !== select)) close(); }) : null;
+ observer?.observe(select, { childList: true, subtree: true, attributes: true, attributeFilter: ['disabled', 'aria-disabled', 'aria-busy', 'aria-invalid', 'aria-label', 'label', 'hidden', 'value', 'selected'] });
  select.addEventListener('change', sync);
  selectSync.set(select, sync);
  const form = select.form;
@@ -234,20 +237,22 @@ function enhance(select) {
   let frame=0;
   const schedule=()=>{if(!frame)frame=win.requestAnimationFrame(()=>{frame=0;if(open?.list===list)position();});};
   const onScroll=event=>{if(!list.contains(event.target))schedule();};
-  const intersection=new win.IntersectionObserver(([entry])=>{if(open?.list===list&&!entry.isIntersecting)dismissClipped();});
-  intersection.observe(button);
-  const fields=new win.MutationObserver(()=>{if(open?.list===list&&blocked())close();});
-  for(let field=select.closest('fieldset');field;field=field.parentElement?.closest('fieldset')){
+  const IO = typeof win?.IntersectionObserver === 'function' ? win.IntersectionObserver : (typeof globalThis.IntersectionObserver === 'function' ? globalThis.IntersectionObserver : null);
+  const intersection=IO?new IO(([entry])=>{if(open?.list===list&&!entry.isIntersecting)dismissClipped();}):null;
+  intersection?.observe(button);
+  const fields=MO?new MO(()=>{if(open?.list===list&&blocked())close();}):null;
+  if(fields)for(let field=select.closest('fieldset');field;field=field.parentElement?.closest('fieldset')){
    fields.observe(field,{attributes:true,attributeFilter:['disabled']});
   }
-  const size=new win.ResizeObserver(schedule);size.observe(list);size.observe(button);
+  const RO = typeof win?.ResizeObserver === 'function' ? win.ResizeObserver : (typeof globalThis.ResizeObserver === 'function' ? globalThis.ResizeObserver : null);
+  const size=RO?new RO(schedule):null;size?.observe(list);size?.observe(button);
   doc.addEventListener('scroll',onScroll,{capture:true,passive:true});
   doc.addEventListener('workspace-menu-clearance',schedule);
   win.addEventListener('resize',schedule);
   win.visualViewport?.addEventListener('resize',schedule);
   win.visualViewport?.addEventListener('scroll',schedule);
   const stopTracking=()=>{
-   fields.disconnect();intersection.disconnect();size.disconnect();win.cancelAnimationFrame(frame);
+   fields?.disconnect();intersection?.disconnect();size?.disconnect();win.cancelAnimationFrame(frame);
    doc.removeEventListener('workspace-menu-clearance',schedule);
    doc.removeEventListener('scroll',onScroll,true);win.removeEventListener('resize',schedule);
    win.visualViewport?.removeEventListener('resize',schedule);
@@ -267,18 +272,56 @@ function enhance(select) {
   if (open?.button === button && ['Home', 'End'].includes(event.key)) { const items = open.visible(); open.activate(event.key === 'Home' ? items[0] : items.at(-1), true); }
  });
  sync();
+ return () => {
+  if (open?.select === select) close();
+  observer?.disconnect();
+  select.removeEventListener('change', sync);
+  selectSync.delete(select);
+  delete select.value;
+  delete select.selectedIndex;
+  select.classList.remove('glass-select-native');
+  select.removeAttribute('aria-hidden');
+  if (prevTabIndex === null) select.removeAttribute('tabindex');
+  else select.setAttribute('tabindex', prevTabIndex);
+  delete select.dataset.glass;
+  button.remove();
+ };
 }
 
 // AI-NODE: lib.select | 选框装配 | export function setupGlassSelects | appearance.halo, eyra.model, foundation.select
 export function setupGlassSelects(root) {
- if (!root || roots.has(root)) return;
+ if (!root || roots.has(root)) return () => {};
  roots.add(root);
- for (const select of root.querySelectorAll('select')) enhance(select);
- new MutationObserver(records => {
+ const win = root.ownerDocument?.defaultView || globalThis;
+ const perSelect = new Map();
+ const addSelect = select => {
+  if (perSelect.has(select)) return;
+  const dispose = enhance(select);
+  if (typeof dispose === 'function') perSelect.set(select, dispose);
+ };
+ const removeSelect = select => {
+  const dispose = perSelect.get(select);
+  if (!dispose) return;
+  if (select.isConnected && root.contains(select)) return;
+  perSelect.delete(select);
+  try { dispose(); } catch {}
+ };
+ for (const select of root.querySelectorAll('select')) addSelect(select);
+ const MO = typeof win?.MutationObserver === 'function' ? win.MutationObserver : (typeof globalThis.MutationObserver === 'function' ? globalThis.MutationObserver : null);
+ const rootObserver = MO ? new MO(records => {
   if (open && !open.select.isConnected) close();
+  let removed = null;
   let pending = null;
   for (const r of records) {
-   for (const node of r.addedNodes) {
+   for (const node of r.removedNodes || []) {
+    if (node.nodeType !== 1) continue;
+    if (node.tagName === 'SELECT') (removed ||= []).push(node);
+    else if (node.getElementsByTagName) {
+     const list = node.getElementsByTagName('select');
+     for (let i = 0; i < list.length; i++) (removed ||= []).push(list[i]);
+    }
+   }
+   for (const node of r.addedNodes || []) {
     if (node.nodeType !== 1) continue;
     if (node.tagName === 'SELECT' && !node.dataset.glass) (pending ||= []).push(node);
     else if (node.childElementCount && node.getElementsByTagName) {
@@ -287,11 +330,20 @@ export function setupGlassSelects(root) {
     }
    }
   }
-  if (!pending) return;
-  for (const select of pending) enhance(select);
- }).observe(root, { childList: true, subtree: true });
- root.addEventListener('close', () => { if (open && root.contains(open.select)) close(); }, true);
- if (listening) return;
+  if (removed) for (const select of removed) removeSelect(select);
+  if (pending) for (const select of pending) addSelect(select);
+ }) : null;
+ rootObserver?.observe(root, { childList: true, subtree: true });
+ const onClose = () => { if (open && root.contains(open.select)) close(); };
+ root.addEventListener('close', onClose, true);
+ const disposeRoot = () => {
+  rootObserver?.disconnect();
+  root.removeEventListener('close', onClose, true);
+  for (const dispose of [...perSelect.values()]) { try { dispose(); } catch {} }
+  perSelect.clear();
+  roots.delete(root);
+ };
+ if (listening) return disposeRoot;
  listening = true;
  document.addEventListener('pointerdown', event => { if (open && !open.list.contains(event.target) && !open.button.contains(event.target)) close(); }, true);
  document.addEventListener('focusin', event => { if (open && !open.list.contains(event.target) && !open.button.contains(event.target)) close(); });
@@ -310,5 +362,8 @@ export function setupGlassSelects(root) {
  const hide=()=>close();
  window.addEventListener('blur',hide);
  document.addEventListener('visibilitychange',hide);document.addEventListener('workspace-view-before-change',hide);
- new MutationObserver(()=>{if(open&&(document.hidden||document.body.dataset.visible==='false'||!open.button.checkVisibility({checkVisibilityCSS:true})))close();}).observe(document.body,{subtree:true,attributes:true,attributeFilter:['hidden','data-visible']});
+ if (MO && typeof document !== 'undefined' && document.body) {
+  new MO(()=>{if(open&&(document.hidden||document.body.dataset.visible==='false'||!open.button.checkVisibility({checkVisibilityCSS:true})))close();}).observe(document.body,{subtree:true,attributes:true,attributeFilter:['hidden','data-visible']});
+ }
+ return disposeRoot;
 }

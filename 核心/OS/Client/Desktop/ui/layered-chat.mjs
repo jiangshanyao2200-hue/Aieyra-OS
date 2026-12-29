@@ -165,7 +165,7 @@ export function setupChatLayer({nodes,doc=document,container=doc.body,onChange=(
  function hideTicker(){
   stopRoll();tickerAnim?.cancel();tickerAnim=null;
   ticker.hidden=true;delete ticker.dataset.state;tickerKey='';tickerLast=null;
-  tickerCopy.textContent='';tickerLine.title='';tickerLine.removeAttribute('aria-label');
+  tickerCopy.textContent='';tickerLine.removeAttribute('title');tickerLine.removeAttribute('aria-label');
  }
  function paintTicker(tools=[],workScope=scope,active=compactActive,projected){
   if(workScope!==tickerScope){tickerScope=workScope;hideTicker();}
@@ -178,7 +178,7 @@ export function setupChatLayer({nodes,doc=document,container=doc.body,onChange=(
   const advance=tickerLast?.id!==next.id;
   tickerLast=next;tickerKey=next.key;ticker.dataset.state=next.state;
   tickerCopy.textContent=(next.fullText||next.text).slice(0,220);
-  tickerLine.title=next.fullText;tickerLine.setAttribute('aria-label',next.fullText);
+  tickerLine.removeAttribute('title');tickerLine.setAttribute('aria-label',next.fullText);
   if(visible&&advance&&motionAllowed(doc)&&!doc.hidden&&body.dataset.visible!=='false'){
    tickerAnim=animateUI(tickerLine,[{transform:'translateY(85%)',opacity:0},{transform:'none',opacity:1}],
     {duration:215,easing:'cubic-bezier(.2,.84,.24,1)',key:'tool-ticker'});
@@ -493,7 +493,12 @@ export function setupChatLayer({nodes,doc=document,container=doc.body,onChange=(
    const toolMetrics=chatCompactToolLineMetrics(win.getComputedStyle(body));
    if(!active)contentExtra=contentRise=0;
    else if(!Number.isFinite(contentExtra)||!Number.isFinite(contentRise)){const geometry={...localGeometry(),...chatCompactTextMetrics(win.getComputedStyle(body)),toolLineHeight:compactTicker||compactTools?.length?toolMetrics.total:0};({contentExtra,contentRise}=chatCompactPlacement(geometry));}
-   currentIdentity=identity;compactActive=!!active;applyContactEffects(mini,identity?.effects);paintRoleRing(ring,identity,compactActive?phase:'idle',doc,{toolEffect,recent:compactActive?recent:null,live:true});if(name.textContent!==identity.name)name.textContent=identity.name;if(status.textContent!==label)status.textContent=label;status.hidden=!compactActive||!label;mini.dataset.active=String(compactActive);mini.dataset.surfaceScale=String(surfaceScale);
+   currentIdentity=identity;compactActive=!!active;applyContactEffects(mini,identity?.effects);
+   // Stopping the work transcript must not reset a pending decision or an
+   // error to idle. The shared Halo can show these without enlarging the view.
+   const ringPhase=compactActive||phase==='waiting_user'||phase==='error'?phase:'idle';
+   paintRoleRing(ring,identity,ringPhase,doc,{toolEffect,recent:compactActive?recent:null,live:true});
+   if(name.textContent!==identity.name)name.textContent=identity.name;if(status.textContent!==label)status.textContent=label;status.hidden=!compactActive||!label;mini.dataset.active=String(compactActive);mini.dataset.surfaceScale=String(surfaceScale);
    mini.style.setProperty('--chat-tool-ticker-height',toolMetrics.lineHeight+'px');
    mini.style.setProperty('--chat-tool-ticker-gap',toolMetrics.gap+'px');
    for(const [key,value]of [['--chat-compact-extra',contentExtra],['--chat-compact-rise',contentRise]])if(mini.style.getPropertyValue?.(key)!==value+'px')mini.style.setProperty(key,value+'px');

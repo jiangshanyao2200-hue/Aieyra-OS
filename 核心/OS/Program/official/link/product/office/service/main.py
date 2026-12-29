@@ -72,6 +72,7 @@ import copy
 import datetime as dt
 import errno
 import base64
+import gzip
 import hashlib
 from html import escape
 from html.parser import HTMLParser
@@ -81,7 +82,10 @@ import os
 from pathlib import Path
 import re
 import secrets
+import select
+import socket
 import subprocess
+import sqlite3
 import sys
 import threading
 import time
@@ -128,13 +132,14 @@ from station_channel import station_runtime
 from project_memory import ProjectMemory, MemoryError
 from office_extensions import OfficeExtensions
 from fixed_stations import FixedStations
-from station_archive import StationArchive
+from station_archive import StationArchive, station_roster, waiting_for_review
 from cloud_link import CloudLink, CloudError
 from device_link import DeviceLink, LinkError
 from cloud_session import SessionVault
 from feedback import Feedback, FeedbackError
 from growth import Growth
 from local_hub import create_local_hub
+from canvas_history import interactions
 from paths import (
     shared_directory,
     configuration_file,
@@ -370,6 +375,9 @@ class Application:
         self.station_keepalive = StationKeepalive(self)
         self.project_memory = ProjectMemory(self.store, config.get("local_projects", []))
         self.office = OfficeExtensions(self, data_dir)
+        # Concurrent large contact graphs compete while SQLite yields rows.
+        # Only the local canvas projection queues here, never writes or network I/O.
+        self.canvas_read_lock = threading.Lock()
         if self.local_link:
             self.project_context = shared_office.ProjectContext(self)
             self.fixed_stations = FixedStations(self)
@@ -1524,11 +1532,21 @@ class Handler(BaseHTTPRequestHandler):
             super().finish()
 
     # @chain-region Handler.send | calls: isinstance, json.dumps, json.dumps(data, ensure_ascii=False).encode, len, self.end_headers, self.send_header, self.send_response, self.wfile.write …
-    def send(self, status, data, content_type="application/json; charset=utf-8", *, map_hash=None):
-        raw = data if isinstance(data, bytes) else json.dumps(data, ensure_ascii=False).encode()
+    def send(self, status, data, content_type="application/json; charset=utf-8", *, map_hash=None, projection=False, etag=None):
+        raw = data if isinstance(data, bytes) else json.dumps(
+            data, ensure_ascii=False, separators=(",", ":") if projection else None).encode()
+        compressed = projection and len(raw) >= 2048 and self.accepts_gzip()
+        if compressed:
+            raw = gzip.compress(raw, compresslevel=1, mtime=0)
         try:
             self.send_response(status)
+            if etag:
+                self.send_header("ETag", etag)
             self.send_header("Content-Type", content_type)
+            if projection:
+                self.send_header("Vary", "Accept-Encoding")
+            if compressed:
+                self.send_header("Content-Encoding", "gzip")
             self.send_header("Content-Length", str(len(raw)))
             if self.close_connection:
                 self.send_header("Connection", "close")
@@ -1545,6 +1563,16 @@ class Handler(BaseHTTPRequestHandler):
             # The operation may already be committed. A disconnected response
             # cannot become a second write_failed response or undo its receipt.
             self.close_connection = True
+
+    def accepts_gzip(self):
+        # Compress only on explicit opt-in. Some native clients request identity.
+        for header in self.headers.get_all("Accept-Encoding", []):
+            for item in header.lower().split(","):
+                name, _, params = item.strip().partition(";")
+                if name.strip() == "gzip":
+                    return not params or bool(re.fullmatch(r"q=(?:1(?:\.0{0,3})?|0\.\d{1,3})", params.strip())
+                                              and float(params.strip()[2:]) > 0)
+        return False
 
     # @chain-region Handler.guard | calls: Problem, any, len, secrets.compare_digest, self.headers.get, self.headers.get_all, self.server.origin.removeprefix
     def guard(self, write=False):
@@ -1609,13 +1637,13 @@ class Handler(BaseHTTPRequestHandler):
                 raise Problem(match[2], "工单未创建，请检查字段后重试。", int(match[1])) from None
             raise
 
-    def local_stations(self, *, overview=False):
+    def local_stations(self, *, overview=False, include_contacts=True):
         app = self.server.app
         registry = app.registry()
         runtimes = app.agent_access.runtimes()
         unreported = {actor for actor, entry in runtimes.items() if not entry["runtime"].get("work_report")}
         app.office.switch.overlay_task_activity(runtimes)
-        tasks, contacts, task_starts = app.hub.client.canvas_work()
+        tasks, contacts, task_starts = app.hub.client.canvas_work(include_contacts=include_contacts)
         active_tasks = {task["id"] for task in tasks if task["status"] in ("doing", "blocked")}
         lifecycle = {s["seat_id"]: s for s in app.watchdog().get("seats", []) if s.get("seat_id")}
         seats = []
@@ -1644,7 +1672,11 @@ class Handler(BaseHTTPRequestHandler):
                           "lifecycle": lifecycle.get(seat["id"]), "connected": bool(runtime.get("bound")),
                           "last_contact": observed.get("at") if observed else runtime.get("runtime_reported_at"),
                           "work_report_current": report_current})
-        contacts.extend(canvas_contacts)
+        if overview:
+            seats = [s for s in seats if not waiting_for_review(s)]
+            from station_flow import canvas_clearance
+            canvas_clearance(app.office.switch.db, seats, app.office.shared_root)
+        contacts = interactions(contacts, canvas_contacts) if include_contacts else []
         sections = app.fixed_stations.overview(registry)
         manager = next(row for row in sections if row["id"] == "maintainer")
         result = {"seats": seats, "projects": registry["projects"], "contacts": contacts,
@@ -1714,8 +1746,8 @@ class Handler(BaseHTTPRequestHandler):
                          if s["project"]=="os" and s["id"].startswith("ext-seat-")
                          and s.get("membership_state")!="removed"}
                 if action == "roster":
-                    result = {"total":len(seats),"stations":[{"seat":k,"name":s["name"],"reviewable":k in available}
-                              for k,s in list(seats.items())[:32]]}
+                    result = station_roster(self.local_stations(include_contacts=False)["seats"], available,
+                                            time.time(), app.station_recovery.recycle_since)
                 elif seat not in seats or seat not in available:
                     raise Problem("seat_unavailable","工位已变化或仍在使用，请刷新。",409)
                 elif action == "review":
@@ -1732,6 +1764,40 @@ class Handler(BaseHTTPRequestHandler):
         step("done")
         return {"office_id":app.runtime_identity["office_id"],"ok":True, **result}
 
+    def canvas_membership(self, view):
+        # This projection is local to the canvas. Live polling must never
+        # create an invitation or persist an answer on an agent's behalf.
+        participants = set()
+        try:
+            from os_agenda import canvas_participants
+            with self.server.app.office.switch.db() as db:
+                participants = canvas_participants(db, view)
+        except (sqlite3.Error, OSError, ImportError):
+            # Mixed versions and a busy store cannot imply consent.
+            pass
+        for seat in view["seats"]:
+            seat.pop("co_creation", None)
+            if (seat.get("project") == "os" and seat.get("actor_id") in participants
+                    and not seat.get("binding_invalid") and seat.get("membership_state") == "active"):
+                seat["co_creation"] = True
+
+    def os_participation(self, canvas, actor=None, change=None):
+        from os_agenda import permissions
+        with self.server.app.office.switch.db() as db:
+            return permissions(db, canvas, actor=actor, change=change)
+
+    def agent_invitation(self,peer,canvas=None,*,connected=True):
+        from os_scope import accepts
+        from os_agenda import invitation
+        eligible=accepts(peer.get("project"))
+        state=None
+        if eligible:
+            try:
+                state=self.os_participation(canvas or self.local_stations()).get(peer["actor_id"])
+            except (Problem,OSError,sqlite3.Error):
+                pass  # A read failure cannot grant access or invalidate a live connection.
+        return invitation(state,os_project=eligible,connected=connected)
+
     def project_board(self, peer, payload, project=None):
         from project_board import board
         import station_flow
@@ -1739,12 +1805,24 @@ class Handler(BaseHTTPRequestHandler):
         if peer and payload.get("action")=="follow":
             return station_flow.advance(app.office.switch.db,peer["actor_id"],payload.get("ref"),
                                         payload.get("step"),payload.get("proof"))
-        canvas = self.local_stations()
+        owner = peer is None
+        # Only the desktop preview omits the contact graph. Member visibility
+        # and the canvas still need every edge, including historical ones.
+        canvas = self.local_stations(include_contacts=not (owner and payload.get("action") == "preview"))
         if peer is None:
             if not any(p["id"] == project for p in canvas["projects"]) or project == "coordination":
                 raise Problem("board_project_invalid","请选择现有项目。",400)
             peer = {"actor_id":"owner","project":project}
         view = shared_office.awareness(canvas, peer, app.office.shared_root, include_handoffs=False)
+        from os_agenda import POLICY, agenda, invitation, co_creation_leader
+        from os_scope import accepts
+        if payload.get("action") == "participation":
+            if owner or not accepts(view["project"]) or not accepts(peer.get("project")):
+                raise Problem("os_station_required","仅本人当前 OS 项目可以参与。",403)
+            actor = peer["actor_id"]
+            choices = self.os_participation(canvas, actor=actor,
+                               change={k:v for k,v in payload.items() if k != "action"})
+            return {"participation":invitation(choices[actor])}
         def current_tasks(project_id):
             with app.office.switch.db() as db:
                 tasks = db.execute("""SELECT id,scope,owner,assignee,status,write_paths FROM tasks
@@ -1763,6 +1841,30 @@ class Handler(BaseHTTPRequestHandler):
             binding = next((s.get("station_binding") for s in canvas["seats"]
                             if s.get("actor_id") == view["self"] and s.get("membership_state") == "active"), None)
             station_flow.summarize(app.office.switch.db,view,result,binding=binding)
+            if accepts(view["project"]) and accepts(peer.get("project")):
+                grants = self.os_participation(canvas)
+                if owner:
+                    result["agenda_policy"] = POLICY
+                    result["co_creation_leader"] = co_creation_leader({**result, "leader": view.get("leader")}, grants)
+                    result["development"] = agenda(result, grants, include_local=True, local_reports=view["stations"])
+                    if view["project"] == "os" and payload.get("action") == "preview":
+                        # Keep other domain ledgers private. Only their agreed projections
+                        # belong in the OS desktop feed.
+                        domains = {g["project"] for g in grants.values()
+                                   if g["state"] in ("local","public") and g["project"] != "os"}
+                        for domain in sorted(domains):
+                            scoped = shared_office.awareness(canvas, peer, app.office.shared_root,
+                                                             project=domain, include_handoffs=False)
+                            snapshot = board(scoped, {"action":"preview","limit":30}, current_tasks=current_tasks)
+                            result["development"].extend(agenda(snapshot, grants))
+                else:
+                    result["participation"] = invitation(grants.get(peer["actor_id"]),connected=False)
+            elif not owner:
+                result["participation"] = invitation(os_project=False,connected=False)
+            if owner and payload.get("action") == "preview":
+                # Keep task, scope and conflict history, including its original owner.
+                active = {s["actor_id"] for s in canvas["seats"] if not waiting_for_review(s)}
+                result["stations"] = [s for s in result["stations"] if s["actor"] in active]
         return result
 
     def debug_status(self):
@@ -1799,6 +1901,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.server.app.office.status(self.server.origin, peer)
         if path == "office/guide":
             return self.server.app.office.guide(self.server.origin)
+        if path == "office/participation" and self.server.app.local_link:
+            if query:
+                raise AgentError("invalid_agent_query")
+            return {"participation":self.agent_invitation(peer)}
         if path == "office/knowledge" and self.server.app.local_link:
             import project_knowledge
             return project_knowledge.read(self.server.app, query, peer)
@@ -1819,7 +1925,11 @@ class Handler(BaseHTTPRequestHandler):
             context = self.server.app.project_context
             params = {k: v[0] for k, v in query.items()}
             if path == "office/status":
-                return context.status(self.local_stations(), peer, params)
+                canvas=self.local_stations()
+                result=context.status(canvas,peer,params)
+                if not result.get("unchanged"):
+                    return {"participation":self.agent_invitation(peer,canvas,connected=False),**result}
+                return result
             if path == "office/quotes":
                 return context.quotes(peer, params)
             if path == "office/task-quotes":
@@ -2203,19 +2313,38 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/local-stations" and self.server.app.local_link:
                 params = parse_qs(urlsplit(self.path).query)
                 overview = params.get("view") == ["canvas"]
-                view = self.local_stations(overview=overview)
                 if overview:
+                    with self.server.app.canvas_read_lock:
+                        view = self.local_stations(overview=True)
+                    self.canvas_membership(view)
                     current = int(time.time()*1000)
                     steps = [e for e in getattr(self.server.app,"lino_steps",[]) if 0 <= current-e["at"] < 5500]
                     if steps:
                         view["lino_steps"] = steps
+                else:
+                    view = self.local_stations()
+                    view["seats"] = [s for s in view["seats"] if not waiting_for_review(s)]
                 view["canvas_revision"] = self.server.canvas_revision
                 # Legacy pages have no draft restoration. Keep their release stable
                 # across same-version edits until the user next opens the page.
-                return self.send(200,view)
+                return self.send(200, view, projection=overview)
             if path == "/api/station-board" and self.server.app.local_link:
                 params = parse_qs(urlsplit(self.path).query)
-                return self.send(200,self.project_board(None,{"action":"preview","limit":30},params.get("project",["os"])[0]))
+                compact = params.get("view") == ["agenda"]
+                view = self.project_board(None, {"action":"preview","limit":1 if compact else 30},
+                                          params.get("project",["os"])[0])
+                if compact:
+                    from os_agenda import hub_projection
+                    body, tag = hub_projection(view)
+                    if self.headers.get("If-None-Match") == tag:
+                        self.send_response(304)
+                        self.send_header("ETag", tag)
+                        self.send_header("Cache-Control", "no-store")
+                        self.send_header("Vary", "Accept-Encoding")
+                        self.end_headers()
+                        return
+                    return self.send(200, body, projection=True, etag=tag)
+                return self.send(200, view, projection=True)
             if path == "/api/project-knowledge" and self.server.app.local_link:
                 import project_knowledge
                 query = parse_qs(urlsplit(self.path).query, keep_blank_values=True, max_num_fields=2)
@@ -2249,7 +2378,7 @@ class Handler(BaseHTTPRequestHandler):
                     result["station_recovery"] = {
                         "worker_alive": app.recovery_worker.is_alive(),
                         "last_checked_at": app.station_recovery.last_check,
-                        "delivery": "station_inbox",
+                        "delivery": "station_inbox" if app.station_recovery.inbox_probes else "passive",
                         "codex": "native_host",
                     }
                 return self.send(200, result)
@@ -2374,6 +2503,32 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             self.send(500, {"error": "读取失败，请稍后重试。", "code": "read_failed"})
 
+    def wait_office(self, peer, value):
+        # A passive wait can outlive its caller. Only peek after readiness
+        # and leave any bytes for the HTTP parser on a persistent connection.
+        ended = False
+
+        def disconnected():
+            nonlocal ended
+            if not ended:
+                try:
+                    if select.select([self.connection], [], [], 0)[0]:
+                        ended = not self.connection.recv(1, socket.MSG_PEEK)
+                except (OSError, ValueError):
+                    ended = True
+            if ended:
+                self.close_connection = True
+            return ended
+
+        try:
+            result = self.server.app.office.agent(peer, "wait", value, disconnected=disconnected)
+        except Problem:
+            if disconnected():
+                return
+            raise
+        if not disconnected():
+            self.send(200, result)
+
     # @chain-region Handler.do_POST | calls: AgentError, CloudError, LinkError, Problem, ValueError, access.session, access.validate_center, action.startswith …
     def do_POST(self):
         self._unread_post_body = True
@@ -2425,29 +2580,53 @@ class Handler(BaseHTTPRequestHandler):
             )
             if not isinstance(value, dict):
                 raise Problem("invalid_json", "请求需为JSON对象。")
-            authorized = True
             if peer:
                 action = path[14:]
                 if self.server.app.local_link:
-                    from os_scope import accepts, allows_legacy_action
-                    if not accepts(peer["project"]) and not allows_legacy_action(action, value):
+                    from os_scope import allows_project_action
+                    if not allows_project_action(self.server.app,peer["project"],action,value):
                         raise AgentError("project_scope_denied", 403)
+                    self.server.app.office.writes.admit(peer["actor_id"], action, value, length)
+            elif self.server.app.local_link and path == "/api/station-board":
+                self.server.app.office.writes.admit("owner", "office/board", value, length)
+            authorized = True
+            if peer:
                 if self.server.app.local_link and action == "station/remote-binding":
                     return self.send(200, self.server.app.agent_access.bind_remote(peer, value))
-                if self.server.app.local_link and action == "office/quotes":
-                    return self.send(200, self.server.app.project_context.quotes(peer, {}, value))
-                if self.server.app.local_link and action == "office/requirement-review":
-                    return self.send(200,self.server.app.project_context.review_requirement(peer,value))
-                if self.server.app.local_link and action == "office/consensus":
-                    return self.send(200, self.server.app.project_context.update_consensus(peer, value))
-                if self.server.app.local_link and action == "office/task-context":
-                    return self.send(200, self.server.app.project_context.bind_task(peer, value))
+                if self.server.app.local_link and action in (
+                    "office/quotes",
+                    "office/requirement-review",
+                    "office/consensus",
+                    "office/task-context",
+                ):
+                    access = self.server.app.agent_access
+                    session_id = value.get("session_id")
+                    if "session_id" not in value:
+                        # The native binding wraps the session. Resolve it again for
+                        # this caller before checking the live seat and its epoch.
+                        bound = access.binding(peer["actor_id"])
+                        if not bound:
+                            raise AgentError("agent_session_missing", 404)
+                        session_id = bound["session"]["id"]
+                    session = access.session(peer, session_id)
+                    access.validate_center(peer, session)
+                    body = {k: v for k, v in value.items() if k != "session_id"}
+                    self.server.app.office.binding(peer["actor_id"])
+                    if action == "office/quotes":
+                        return self.send(200, self.server.app.project_context.quotes(peer, {}, body))
+                    if action == "office/requirement-review":
+                        return self.send(200, self.server.app.project_context.review_requirement(peer, body))
+                    if action == "office/consensus":
+                        return self.send(200, self.server.app.project_context.update_consensus(peer, body))
+                    return self.send(200, self.server.app.project_context.bind_task(peer, body))
                 if action == "office/board" and self.server.app.local_link:
                     access = self.server.app.agent_access
                     session = access.session(peer,value.get("session_id"))
                     access.validate_center(peer,session)
                     self.server.app.office.binding(peer["actor_id"])
                     return self.send(200,self.project_board(peer,{k:v for k,v in value.items() if k!="session_id"}))
+                if action == "office/wait":
+                    return self.wait_office(peer, value)
                 if action.startswith("office/"):
                     return self.send(200, self.server.app.office.agent(peer, action[7:], value))
                 if action == "link":
@@ -2486,6 +2665,8 @@ class Handler(BaseHTTPRequestHandler):
                     if action.startswith("center/")
                     else self.server.app.agent_access.mutate(peer, action, value)
                 )
+                if action == "connect" and self.server.app.local_link:
+                    result = {"participation":self.agent_invitation(peer),**result}
                 return self.send(200, result)
             if path == "/api/office/cloud":
                 return self.send(200, self.server.app.office.configure_cloud(value))
@@ -2598,7 +2779,7 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             self.send(500, {"error": "保存失败，请稍后重试。", "code": "write_failed"})
         finally:
-            if authorized:
+            if authorized and path != "/api/agent/v1/office/wait":
                 self.server.app.wake_workers(path)
 
 

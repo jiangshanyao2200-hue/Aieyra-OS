@@ -54,7 +54,7 @@ function createFoldedOverlay(options){
   }
  }
  if(!background)register('folded:corner',(event,inside)=>{
-  if(!shown||!view||event.senderFrame!==event.sender.mainFrame||event.senderFrame.url!==url)return;
+  if(!shown||!view||target.isDestroyed()||event.senderFrame!==event.sender.mainFrame||event.senderFrame.url!==url)return;
   const r=view.getBounds();
   if(inside!==true||r.x+r.width>=target.getContentSize()[0]-210&&r.y+r.height>=target.getContentSize()[1]-94)cornerChanged(inside===true);
  });
@@ -99,7 +99,7 @@ function createFoldedOverlay(options){
    return;
   }
   if(geometry)return;
-  const portraitOnly=mode==='compact'&&last.content?.layered&&!last.content.active;
+  const portraitOnly=mode==='compact'&&last.content?.layered&&(!last.content.active||last.content.mini_position?.room===0);
   // Native view clipping also applies outside the HTML compositor.
   const radius=portraitOnly?Math.floor(Math.min(bounds.width,bounds.height)/2):0;
   if(cornerRadius!==radius){view.setBorderRadius?.(radius);cornerRadius=radius;}
@@ -128,7 +128,11 @@ function createFoldedOverlay(options){
   view=new electron.WebContentsView({webPreferences:{preload:path.join(__dirname,'folded-preload.cjs'),contextIsolation:true,sandbox:true,nodeIntegration:false,backgroundThrottling:true,offscreen:win.webContents.isOffscreen?.()===true}});
   registerDrop(view.webContents,u=>u===url);
   view.setBackgroundColor('#00000000');cornerRadius=null;view.setVisible(false);target.contentView.addChildView(view);
-  view.webContents.setWindowOpenHandler(()=>({action:'deny'}));view.webContents.on('will-navigate',event=>event.preventDefault());
+  view.webContents.setWindowOpenHandler(()=>({action:'deny'}));
+  const blockNav=event=>event.preventDefault();
+  view.webContents.on('will-navigate',blockNav);
+  view.webContents.on('will-redirect',blockNav);
+  view.webContents.on('will-frame-navigate',blockNav);
   // A detached window can dock before its first load finishes. Chromium
   // can still deliver a queued completion or reject the original navigation.
   const layer=view,wc=layer.webContents;
@@ -140,7 +144,17 @@ function createFoldedOverlay(options){
   const failed=()=>{
    if(!current())return;
    cancelGeometry();loaded=false;shown=false;presented=false;unavailable=true;revision++;ownershipFence=revision;turnFence=revision;
-   layer.setVisible(false);notifyOwner('workspace:foldedReady',{ready:false,reason:'unavailable'});
+   unbindView?.();unbindView=null;
+   // Dispose the dead WebContentsView so the next surface({visible:true}) can recreate
+   // a healthy overlay instead of staying permanently bricked after render-process-gone.
+   if(view===layer){
+    view=null;boundsKey='';zoom=null;cornerRadius=null;
+    try{layer.setVisible(false);}catch{}
+    if(!target.isDestroyed())try{target.contentView.removeChildView(layer);}catch{}
+    if(!wc.isDestroyed())try{wc.close();}catch{}
+   }
+   draftInput?.abort?.('浮层渲染进程已退出，草稿保存尚未确认。');
+   notifyOwner('workspace:foldedReady',{ready:false,reason:'unavailable'});
   };
   wc.on('did-finish-load',ready);
   wc.on('render-process-gone',failed);
@@ -163,6 +177,15 @@ function createFoldedOverlay(options){
   if(p.frame_revision!==undefined&&(!Number.isSafeInteger(p.frame_revision)||p.frame_revision<ownershipFence||p.frame_revision>revision))return {ok:false,error:'程序页面已切换，请重试'};
   if(p.action==='retry_chat'&&p.generation!==undefined&&Number.isSafeInteger(last.content.generation)&&p.generation!==last.content.generation)return {ok:false,error:'当前轮次已切换，请重试'};
   const snapFence=ownershipFence,snapTask=last.content.task_id,snapEpoch=last.content.core_epoch,snapProgram=last.content.program;
+  if(p.action==='chat_material'){
+   // Bind the preference to the current foreground agent, never a renderer-
+   // supplied recipient, project, session or stale hidden background frame.
+   if(background||!options.onChatMaterial||!last.content.expanded||!last.content.layered||
+      last.content.sidebar||last.content.history_open||last.content.layer_closing||snapProgram==='iris')
+    return {ok:false,error:'聊天层已关闭'};
+   const key=snapProgram==='home'?'material:home':'material:program:'+snapProgram;
+   return options.onChatMaterial({key,channel:p.channel,value:p.value,legacy:p.legacy});
+  }
   const isCurrent=()=>!closed&&loaded&&!!view&&presented&&!geometry&&!target.isDestroyed()&&!target.isMinimized()&&target.isVisible?.()!==false&&!blocked(target)&&last?.visible===true&&ownershipFence===snapFence&&last.content?.task_id===snapTask&&last.content?.core_epoch===snapEpoch&&last.content?.program===snapProgram&&(last.content?.project_id||'')===currentProject;
   const result=await onRead({...p,program:snapProgram,project_id:last.content.project_id,isCurrent});
   if(!isCurrent())return {ok:false,error:'程序页面已切换，请重试'};
@@ -227,15 +250,18 @@ function createFoldedOverlay(options){
   if(onAction)return onAction(forwarded);
   notifyOwner('workspace:foldedAction',{action:p.action,text:typeof p.text==='string'?p.text:undefined,edit_revision:p.edit_revision,decision_key:p.decision_key,task_id:p.task_id,core_epoch:p.core_epoch,project_id:last.content.project_id,generation:forwarded.generation,frame_revision:forwarded.frame_revision});return {ok:true};
  });
- const hide=()=>{cancelGeometry();if(!presented){ownershipFence=Math.max(ownershipFence,revision+1);turnFence=Math.max(turnFence,ownershipFence);return;}shown=false;presented=false;revision++;ownershipFence=revision;turnFence=revision;view?.setVisible(false);cornerChanged(false);if(loaded)view.webContents.send('folded:visibility',{visible:false});notifyOwner('workspace:foldedReady',{ready:false});};win.on('minimize',hide);win.on('restore',paint);win.on('hide',hide);win.on('show',paint);
+ const hide=()=>{cancelGeometry();if(!presented){ownershipFence=Math.max(ownershipFence,revision+1);turnFence=Math.max(turnFence,ownershipFence);return;}shown=false;presented=false;revision++;ownershipFence=revision;turnFence=revision;try{view?.setVisible(false);}catch{}cornerChanged(false);if(loaded&&view&&!view.webContents.isDestroyed())view.webContents.send('folded:visibility',{visible:false});notifyOwner('workspace:foldedReady',{ready:false});};win.on('minimize',hide);win.on('restore',paint);win.on('hide',hide);win.on('show',paint);
  function setTarget(next=win){
   if(!next||next.isDestroyed())next=win;if(target===next)return;
   hide();for(const name of ['minimize','hide','closed'])target.removeListener(name,targetHidden);target.removeListener('resize',targetResized);
   if(view&&!target.isDestroyed())target.contentView.removeChildView(view);target=next;boundsKey='';zoom=null;
-  if(view)target.contentView.addChildView(view);
-  if(target!==win){for(const name of ['minimize','hide','closed'])target.on(name,targetHidden);target.on('resize',targetResized);}
+  if(view&&!target.isDestroyed())target.contentView.addChildView(view);
+  if(target!==win&&!target.isDestroyed()){for(const name of ['minimize','hide','closed'])target.on(name,targetHidden);target.on('resize',targetResized);}
  }
- function targetHidden(){hide();notifyOwner('workspace:quickInput',{open:false});}
+ function targetHidden(){
+  hide();notifyOwner('workspace:quickInput',{open:false});
+  if(target!==win&&target.isDestroyed())setTarget(win);
+ }
  function targetResized(){if(target.isDestroyed())return;const z=target.webContents.getZoomFactor(),[w,h]=target.getContentSize();notifyOwner('workspace:quickInput',{open:true,width:w/z,height:h/z,...quickOptions});}
  // The drawer moves the entire native stack. Keep the stored width and height
  // so the next content update can still determine whether it needs a handoff.
@@ -251,7 +277,7 @@ function createFoldedOverlay(options){
   if(p.visible&&(!p.bounds||!['x','y','width','height'].every(k=>Number.isFinite(p.bounds[k]))||p.bounds.width<1||p.bounds.height<1))throw Error('Eyra浮层显示区域无效');
   if(p.movePortrait){
    const content=last?.content;
-   if(!p.visible||!shown||geometry||!last.visible||!content.layered||content.active||paintedMode!=='compact'||content.core_epoch!==p.content.core_epoch||content.task_id!==p.content.task_id||content.program!==p.content.program||target.isDestroyed()||target.webContents.getZoomFactor()!==zoom)return {ok:true,moved:false};
+   if(!p.visible||!shown||geometry||!last?.visible||!content?.layered||content.active||!p.content||paintedMode!=='compact'||content.core_epoch!==p.content.core_epoch||content.task_id!==p.content.task_id||content.program!==p.content.program||target.isDestroyed()||target.webContents.getZoomFactor()!==zoom)return {ok:true,moved:false};
    const bounds=nativeBounds(p.bounds,zoom),previous=view.getBounds();
    if(bounds.width!==previous.width||bounds.height!==previous.height)return {ok:true,moved:false};
    last={...last,bounds:p.bounds};
@@ -275,6 +301,7 @@ function createFoldedOverlay(options){
  },close(){
   if(closed)return;
   closed=true;unbindView?.();unbindView=null;
+  draftInput?.abort?.('程序浮层已关闭，草稿保存尚未确认。');
   cancelGeometry();workOverlay?.close();workOverlay=null;stopTheme?.();for(const name of ['minimize','hide','closed'])target.removeListener(name,targetHidden);target.removeListener('resize',targetResized);removeOverlayRoutes(electron.ipcMain,routeOwner);win.removeListener('minimize',hide);win.removeListener('restore',paint);win.removeListener('hide',hide);win.removeListener('show',paint);if(view){if(!target.isDestroyed())target.contentView.removeChildView(view);if(!view.webContents.isDestroyed())view.webContents.close();view=null;}}};
 }
 module.exports={createFoldedOverlay};

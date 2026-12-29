@@ -10,17 +10,41 @@
 'use strict';
 const fs=require('node:fs'),path=require('node:path');
 const {atomicWriteJson}=require('./json-storage.cjs');
+const {checkPath}=require('../../../Contracts/storage/ownership.cjs');
+const OPEN_NOFOLLOW_RDONLY=(fs.constants?.O_RDONLY??0)|(fs.constants?.O_NOFOLLOW||0)|(fs.constants?.O_NONBLOCK||0);
 function readOptional(file){
- try{const st=fs.lstatSync(file);if(!st.isFile()||st.isSymbolicLink()||st.size>8192)throw Error('安装记录无效');return JSON.parse(fs.readFileSync(file,'utf8'));}
+ checkPath(file);
+ let st;
+ try{st=fs.lstatSync(file,{bigint:true});}
  catch(error){if(error.code==='ENOENT')return null;throw error;}
+ if(!st.isFile()||st.isSymbolicLink()||st.nlink>1n||st.size>8192n)throw Error('安装记录无效');
+ const fd=fs.openSync(file,OPEN_NOFOLLOW_RDONLY);
+ let raw;
+ try{
+  const fst=fs.fstatSync(fd,{bigint:true});
+  if(!fst.isFile()||fst.nlink>1n||fst.size>8192n||(st.ino!==0n&&fst.ino!==0n&&(fst.dev!==st.dev||fst.ino!==st.ino)))throw Error('安装记录无效');
+  const chunks=[],buf=Buffer.allocUnsafe(Math.min(8193,Number(fst.size)+1));let total=0;
+  for(;;){
+   const n=fs.readSync(fd,buf,0,Math.min(buf.length,8193-total),null);
+   if(n<=0)break;
+   total+=n;
+   if(total>8192)throw Error('安装记录无效');
+   chunks.push(Buffer.from(buf.subarray(0,n)));
+  }
+  raw=Buffer.concat(chunks,total).toString('utf8');
+ }finally{fs.closeSync(fd);}
+ const parsed=JSON.parse(raw);
+ if(!parsed||typeof parsed!=='object'||Array.isArray(parsed))throw Error('安装角色配置无效');
+ return parsed;
 }
 function installationSettings(config,root){
  const value=readOptional(path.join(path.dirname(config),'installation.json'));
  if(value===null)return {schema:1,role:'user'};
- if(value.schema!==1||!['user','development'].includes(value.role)||Object.keys(value).some(k=>!['schema','role'].includes(k)))throw Error('安装角色配置无效');
+ if(!value||typeof value!=='object'||Array.isArray(value)||value.schema!==1||!['user','development'].includes(value.role)||Object.keys(value).some(k=>!['schema','role'].includes(k)))throw Error('安装角色配置无效');
  if(root&&value.role==='development'){
   const binding=readOptional(path.join(root,'.aieyra-installation.json'));
   if(binding?.schema===1&&typeof binding.dataRoot==='string'&&path.isAbsolute(binding.dataRoot)){
+   checkPath(binding.dataRoot);
    const profile=require('../src/paths.cjs').profile(config);
    // An installed copy can receive a profile that was previously used to develop the OS.
    if(profile.unified&&binding.profileId===profile.id&&path.relative(binding.dataRoot,profile.root)===''&&

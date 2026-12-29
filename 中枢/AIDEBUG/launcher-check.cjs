@@ -59,19 +59,17 @@ module.exports=async function checkLauncher({home,wire,click,waitView,delay,pict
  assert(open.icon?.hit&&open.card?.w>220&&open.header<49&&open.icon.x<open.card.x&&open.icon.y<open.card.y&&
   open.nav.every(b=>b?.hit)&&Math.abs(open.k-zoom.k)<.001,JSON.stringify(open));
  const boundShot=await picture();
- phase('点击程序才接管滚轮，复点回到整图，固定入口不缩放');
+ phase('窗口内保留自然滚动且无焦点缩放冲突，空白桌面滚轮缩放画布');
  const title='[data-window=environment] .os-caption';
- await click(title,135);assert((await inspect()).focused);
+ await click(title,135);
+ assert(!(await inspect()).focused,'首页已移除窗口焦点缩放，点击标题栏不应挂起 data-canvas-focus');
  const localWheel=async dy=>{
   const {card}=await inspect();
   await call({op:'scroll',x:card.x,y:card.y,dy,ms:260});return inspect();
  };
  const selected=await localWheel(74);
- assert(selected.focused&&selected.k===open.k&&selected.card.w<open.card.w-2,JSON.stringify({open,selected}));
- await localWheel(-74);await click(title,135);assert(!(await inspect()).focused);
- const overCard=await localWheel(72);
- assert(overCard.k<open.k&&overCard.card.w<open.card.w,JSON.stringify(overCard));
- await localWheel(-72);
+ assert(selected.k===open.k&&Math.abs(selected.card.w-open.card.w)<2,'窗口内滚轮应交给程序滚动，不得缩放卡片或画布 '+JSON.stringify({open,selected}));
+ const overCard=selected;
  const motion=await wire.evaluate(home,async()=>{
   const btn=document.getElementById('launch-environment'),f=document.querySelector('[data-window=environment]');
   const tick=()=>new Promise(r=>requestAnimationFrame(r));

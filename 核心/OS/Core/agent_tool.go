@@ -46,8 +46,8 @@ func executeAgents(ctx context.Context, call ToolCall) ToolboxResult {
 	if err := permittedCall(ctx, call); err != nil {
 		return fail(err.Error())
 	}
-	var args map[string]json.RawMessage
-	if json.Unmarshal([]byte(call.Function.Arguments), &args) != nil || args == nil {
+	args, err := decodeStrictJSONObject(json.RawMessage(call.Function.Arguments))
+	if err != nil {
 		return fail("arguments must be an object")
 	}
 	manager, ok := ctx.Value(agentManagerKey{}).(agentManagerContext)
@@ -55,11 +55,22 @@ func executeAgents(ctx context.Context, call ToolCall) ToolboxResult {
 		return fail("Agent 调度器未初始化")
 	}
 	var data any
-	var err error
 	identity, _ := ctx.Value(motherIdentityKey{}).(*motherIdentity)
 	if call.Function.Name == "core_link" {
-		var action string
-		_ = json.Unmarshal(args["action"], &action)
+		action, hasAction, actErr := strictCanonicalString(args, "action")
+		if actErr != nil {
+			return fail("arguments must be an object")
+		}
+		program, hasProgram, progErr := strictCanonicalString(args, "program")
+		if progErr != nil {
+			return fail("arguments must be an object")
+		}
+		if hasAction {
+			args["action"] = rawJSON(action)
+		}
+		if hasProgram {
+			args["program"] = rawJSON(program)
+		}
 		if identity != nil && !identity.active() && slices.Contains(eyraWorkActions, action) {
 			data, err = eyraDelegatedWork(ctx, manager, args, action)
 		} else if programDelegationAction("core_link", action) {
@@ -68,7 +79,7 @@ func executeAgents(ctx context.Context, call ToolCall) ToolboxResult {
 			}
 			data, err = manager.manager.workspace.motherConversationCall(ctx, manager.owner, rawJSON(args))
 		} else {
-			data, err = manager.manager.coreLinkCall(ctx, manager.owner, json.RawMessage(call.Function.Arguments))
+			data, err = manager.manager.coreLinkCall(ctx, manager.owner, rawJSON(args))
 		}
 	} else {
 		if identity != nil && !identity.active() {
@@ -76,7 +87,7 @@ func executeAgents(ctx context.Context, call ToolCall) ToolboxResult {
 		}
 		// The old UI query keeps its chat-list shape. Model-facing agents owns
 		// the complete public model pool, including image and video readiness.
-		if string(args["action"]) == `"models"` && len(args["category"]) == 0 {
+		if act, hasAct, actErr := strictCanonicalString(args, "action"); actErr == nil && hasAct && act == "models" && len(args["category"]) == 0 {
 			args["category"] = json.RawMessage(`"all"`)
 		}
 		data, err = manager.manager.Call(ctx, manager.owner, rawJSON(args))

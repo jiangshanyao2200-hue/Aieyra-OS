@@ -74,6 +74,21 @@ func (m *AgentManager) codingProjectCall(raw json.RawMessage) (any, error) {
 	if p.Operation != "open" && p.Operation != "focus" && p.Operation != "saved" && p.Operation != "draft" && p.Operation != "rename" && p.Operation != "delete" {
 		return nil, fmt.Errorf("未知项目操作")
 	}
+	// Resolve and validate candidate open root BEFORE acquiring global locks so
+	// slow filesystem checks never stall all jobs or conversation groups.
+	var resolvedOpenRoot string
+	var openRootErr error
+	if p.Operation == "open" && p.Root != "" {
+		if err := validContactWorkdir(p.Root); err != nil {
+			openRootErr = err
+		} else if resolved, e := filepath.EvalSymlinks(p.Root); e != nil {
+			openRootErr = e
+		} else if absRoot, e := filepath.Abs(resolved); e != nil {
+			openRootErr = e
+		} else {
+			resolvedOpenRoot = absRoot
+		}
+	}
 	// Match group delivery's lock order. Switching cannot race a pending send.
 	conversationGroupsMu.Lock()
 	m.mu.Lock()
@@ -90,17 +105,10 @@ func (m *AgentManager) codingProjectCall(raw json.RawMessage) (any, error) {
 			if p.Root == "" {
 				return state, fmt.Errorf("请选择项目目录")
 			}
-			if err = validContactWorkdir(p.Root); err != nil {
-				return state, err
+			if openRootErr != nil {
+				return state, openRootErr
 			}
-			root, e := filepath.EvalSymlinks(p.Root)
-			if e != nil {
-				return state, e
-			}
-			root, e = filepath.Abs(root)
-			if e != nil {
-				return state, e
-			}
+			root := resolvedOpenRoot
 			if sameCodingProjectRoot(state.Root, root) {
 				return state, nil
 			}
@@ -149,20 +157,20 @@ func (m *AgentManager) codingProjectCall(raw json.RawMessage) (any, error) {
 			if state.Root == "" || !sameCodingProjectRoot(p.Root, state.Root) {
 				return state, fmt.Errorf("项目已切换，原编辑保留")
 			}
-			if !filepath.IsLocal(p.Path) || strings.ContainsAny(p.Path, ":\x00") {
+			if len(p.Path) > 512 || !filepath.IsLocal(p.Path) || strings.ContainsAny(p.Path, ":\x00\r\n") {
 				return state, fmt.Errorf("文件不在当前项目内")
 			}
-			file := filepath.ToSlash(p.Path)
+			file := filepath.ToSlash(filepath.Clean(p.Path))
 			if state.Drafts == nil {
 				state.Drafts = map[string]bool{}
 			}
 			if p.Operation == "rename" || p.Operation == "delete" {
 				previous := file
 				if p.Operation == "rename" {
-					previous = filepath.ToSlash(p.PreviousPath)
-				}
-				if !filepath.IsLocal(previous) || strings.ContainsAny(previous, ":\x00") {
-					return state, fmt.Errorf("原文件不在当前项目内")
+					if len(p.PreviousPath) > 512 || !filepath.IsLocal(p.PreviousPath) || strings.ContainsAny(p.PreviousPath, ":\x00\r\n") {
+						return state, fmt.Errorf("原文件不在当前项目内")
+					}
+					previous = filepath.ToSlash(filepath.Clean(p.PreviousPath))
 				}
 				remap := func(key string) string {
 					if key != previous && !strings.HasPrefix(key, previous+"/") {
@@ -186,6 +194,14 @@ func (m *AgentManager) codingProjectCall(raw json.RawMessage) (any, error) {
 				}
 				state.Drafts, state.Saved, state.ActiveFile = drafts, saved, remap(state.ActiveFile)
 			} else if p.Unsaved {
+				if _, exists := state.Drafts[file]; !exists && len(state.Drafts) >= 256 {
+					keys := make([]string, 0, len(state.Drafts))
+					for key := range state.Drafts {
+						keys = append(keys, key)
+					}
+					sort.Strings(keys)
+					delete(state.Drafts, keys[0])
+				}
 				state.Drafts[file] = true
 			} else {
 				delete(state.Drafts, file)

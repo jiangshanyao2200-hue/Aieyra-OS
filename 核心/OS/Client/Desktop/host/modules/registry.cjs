@@ -30,10 +30,31 @@ function validRecord(value,id){
  return !!value&&typeof value==='object'&&value.protocol===PROTOCOL&&value.id===id&&Number.isSafeInteger(value.pid)&&value.pid>0
   &&Number.isInteger(value.port)&&value.port>0&&value.port<65536&&/^[a-f0-9]{64}$/.test(value.token||'')&&typeof value.started_at==='string';
 }
+const OPEN_NOFOLLOW_RDONLY=(fs.constants?.O_RDONLY??0)|(fs.constants?.O_NOFOLLOW||0);
+function readBoundedTextSync(file,limit){
+ const st=fs.lstatSync(file,{bigint:true});
+ if(!st.isFile()||st.isSymbolicLink()||st.nlink>1n)return {invalid:true,raw:''};
+ if(st.size>BigInt(limit))return {invalid:true,raw:''};
+ const fd=fs.openSync(file,OPEN_NOFOLLOW_RDONLY);
+ try{
+  const fst=fs.fstatSync(fd,{bigint:true});
+  if(!fst.isFile()||fst.nlink>1n||fst.size>BigInt(limit)||(st.ino!==0n&&(fst.dev!==st.dev||fst.ino!==st.ino)))return {invalid:true,raw:''};
+  const chunks=[],buf=Buffer.allocUnsafe(Math.min(4096,limit+1));let total=0;
+  for(;;){
+   const n=fs.readSync(fd,buf,0,Math.min(buf.length,limit+1-total),null);
+   if(n<=0)break;
+   total+=n;
+   if(total>limit)return {invalid:true,raw:''};
+   chunks.push(Buffer.from(buf.subarray(0,n)));
+  }
+  return {invalid:false,raw:Buffer.concat(chunks,total).toString('utf8')};
+ }finally{fs.closeSync(fd);}
+}
 function readRecord(configDir,id){
  const file=recordFile(configDir,id);
- let raw;try{raw=fs.readFileSync(file,'utf8');}catch(error){if(error.code==='ENOENT')return null;throw error;}
- if(raw.length>8192)return {invalid:true,raw};
+ let loaded;try{loaded=readBoundedTextSync(file,8192);}catch(error){if(error.code==='ENOENT')return null;throw error;}
+ if(loaded.invalid)return {invalid:true,raw:loaded.raw};
+ const raw=loaded.raw;
  let value;try{value=JSON.parse(raw);}catch{return {invalid:true,raw};}
  return validRecord(value,id)?{record:value,raw}:{invalid:true,raw};
 }
@@ -42,42 +63,47 @@ function alive(pid){try{process.kill(pid,0);return true;}catch(error){return err
 function removeIfStale(configDir,id,raw,pid){
  if(pid&&alive(pid))return false;
  const file=recordFile(configDir,id);
- try{if(fs.readFileSync(file,'utf8')!==raw)return false;fs.unlinkSync(file);return true;}catch{return false;}
+ try{const loaded=readBoundedTextSync(file,8192);if(loaded.invalid||loaded.raw!==raw)return false;fs.unlinkSync(file);return true;}catch{return false;}
 }
 
-function lineReader(onLine,onOverflow,limit=LINE_LIMIT){
- let buffer='';
+function lineReader(onLine,onOverflow,limit=LINE_LIMIT,isClosed=()=>false){
+ let buffer='',stopped=false;
  return chunk=>{
+  if(stopped||isClosed()){buffer='';stopped=true;return;}
   buffer+=String(chunk);
-  if(buffer.length>limit&&!buffer.includes('\n')){buffer='';onOverflow();return;}
+  if(buffer.length>limit&&!buffer.includes('\n')){buffer='';stopped=true;onOverflow();return;}
   let at;
-  while((at=buffer.indexOf('\n'))>=0){
+  while(!stopped&&!isClosed()&&(at=buffer.indexOf('\n'))>=0){
    const line=buffer.slice(0,at);buffer=buffer.slice(at+1);
-   if(line.length>limit){buffer='';onOverflow();return;}
+   if(line.length>limit){buffer='';stopped=true;onOverflow();return;}
    if(!line.trim())continue;
-   let value;try{value=JSON.parse(line);}catch{onOverflow();return;}
+   let value;try{value=JSON.parse(line);}catch{buffer='';stopped=true;onOverflow();return;}
    onLine(value);
   }
+  if(isClosed()){buffer='';stopped=true;}
  };
 }
 
 // 模块侧：发布在线记录并接受 OS 的请求。handlers 返回值会作为 result。
 function publish({id,configDir,version='',buildId='',handlers={},pid=process.pid,now=()=>new Date().toISOString()}){
  moduleId(id);
- const token=crypto.randomBytes(32).toString('hex'),expected=Buffer.from(token),peers=new Set();
+ const token=crypto.randomBytes(32).toString('hex'),expected=Buffer.from(token),peers=new Set(),pending=new Set();
  let closed=false,record=null,raw='';
  return new Promise((resolve,reject)=>{
   const server=net.createServer(peer=>{
    peer.setEncoding('utf8');peer.on('error',()=>{});
-   if(closed||peers.size>=16){peer.destroy();return;}
+   if(closed||peers.size+pending.size>=16){peer.destroy();return;}
+   pending.add(peer);
    let authenticated=false;
    const timer=setTimeout(()=>{if(!authenticated)peer.destroy();},3000);
+   timer.unref?.();
+   peer.once('close',()=>{clearTimeout(timer);pending.delete(peer);peers.delete(peer);});
    const send=value=>{if(!peer.destroyed)peer.write(JSON.stringify(value)+'\n');};
    peer.on('data',lineReader(async message=>{
     if(!authenticated){
      const offered=Buffer.from(typeof message?.token==='string'?message.token:'');
      if(message?.type!=='hello'||offered.length!==expected.length||!crypto.timingSafeEqual(offered,expected)){peer.destroy();return;}
-     authenticated=true;clearTimeout(timer);peers.add(peer);peer.once('close',()=>peers.delete(peer));
+     authenticated=true;clearTimeout(timer);pending.delete(peer);peers.add(peer);
      send({type:'welcome',protocol:PROTOCOL,module:id,pid,version,...(buildId?{build_id:buildId}:{})});return;
     }
     if(message?.type!=='request'||typeof message.id!=='string'||typeof message.method!=='string')return;
@@ -85,7 +111,7 @@ function publish({id,configDir,version='',buildId='',handlers={},pid=process.pid
     if(!handler){send({type:'response',id:message.id,ok:false,error:'模块不支持此操作'});return;}
     try{send({type:'response',id:message.id,ok:true,result:await handler(message.params||{})});}
     catch(error){send({type:'response',id:message.id,ok:false,error:String(error?.message||error)});}
-   },()=>peer.destroy()));
+   },()=>peer.destroy(),LINE_LIMIT,()=>peer.destroyed));
   });
   server.once('error',reject);
   server.listen(0,'127.0.0.1',()=>{
@@ -99,6 +125,7 @@ function publish({id,configDir,version='',buildId='',handlers={},pid=process.pid
    function close(){
     if(closed)return Promise.resolve();closed=true;
     try{if(fs.readFileSync(recordFile(configDir,id),'utf8')===raw)fs.unlinkSync(recordFile(configDir,id));}catch{}
+    for(const peer of pending)peer.destroy();
     for(const peer of peers)peer.destroy();
     return new Promise(done=>server.close(()=>done()));
    }

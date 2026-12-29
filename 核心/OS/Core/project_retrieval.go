@@ -144,7 +144,7 @@ func (s surveyIndex) probe(ctx context.Context, a navigationRequest) (any, error
 	size := 720
 	for i := start; i < len(sorted); i++ {
 		n := len(rawJSON(sorted[i])) + 1
-		if n+size > a.limit() {
+		if n+size > a.limit() || a.document && len(page.Matches) >= 8 {
 			if len(page.Matches) == 0 {
 				return nil, fmt.Errorf("位置超出预算，请增加 budget_bytes")
 			}

@@ -15,31 +15,65 @@ const {createToolOperations}=require('./tool-operations.cjs');
 const storage=require('../../../Contracts/storage/paths.cjs');
 const {createThemeAssets}=require('../../../Theme/runtime/assets.cjs');
 const hash=bytes=>crypto.createHash('sha256').update(bytes).digest('hex');
+const isUncOrDevice=p=>typeof p==='string'&&(/^[\\/]{2}/.test(p)||/^[\\/]\?\?[\\/]/.test(p));
+const hasControlChars=p=>typeof p==='string'&&/[\x00-\x1f\x7f]/.test(p);
+const isWithinRoot=(root,file)=>{
+ const a=process.platform==='win32'?root.toLowerCase():root;
+ const b=process.platform==='win32'?file.toLowerCase():file;
+ const rel=path.relative(a,b);
+ return Boolean(rel)&&rel!=='..'&&!rel.startsWith('..'+path.sep)&&!path.isAbsolute(rel);
+};
 // File and path checks are shared. The consumer verifies the digest of these exact bytes.
 function readPackageFile(item,name){
+ if(typeof item?.directory!=='string'||!item.directory||hasControlChars(item.directory)||!path.isAbsolute(item.directory)||isUncOrDevice(item.directory)||item.directory.split(/[\\/]+/).some(seg=>seg==='..'))throw Error('程序路径越界');
+ if(typeof name!=='string'||!name||hasControlChars(name)||name.startsWith('/')||name.includes('\\')||name.split('/').some(seg=>!seg||seg==='.'||seg==='..'))throw Error('程序路径越界');
  const root=path.resolve(item.directory),file=path.resolve(root,...name.split('/'));
- if(!file.startsWith(root+path.sep))throw Error('程序路径越界');
- const stat=fs.lstatSync(file);
- if(stat.isSymbolicLink()||stat.isFile()&&stat.nlink!==1)throw Error('程序路径不能经过链接');
+ if(!isWithinRoot(root,file))throw Error('程序路径越界');
+ const manifestFiles=item?.manifest?.files;
+ if(!manifestFiles||typeof manifestFiles!=='object'||Array.isArray(manifestFiles)||!Object.hasOwn(manifestFiles,name))throw Error('程序文件不存在');
+ const stat=fs.lstatSync(file,{bigint:true});
+ if(stat.isSymbolicLink()||stat.isFile()&&stat.nlink!==1n)throw Error('程序路径不能经过链接');
  // The common case resolves to the exact path in one native call. For other
  // spellings, distinguish harmless case/short names from a linked ancestor.
  if(fs.realpathSync.native(file)!==file){
   for(let p=path.dirname(file);;p=path.dirname(p)){
-   if(fs.lstatSync(p).isSymbolicLink())throw Error('程序路径不能经过链接');
+   if(fs.lstatSync(p,{bigint:true}).isSymbolicLink())throw Error('程序路径不能经过链接');
    if(path.dirname(p)===p)break;
   }
  }
- if(!stat.isFile()||stat.size!==item.manifest.files[name].size||stat.size>64*1024*1024)throw Error('程序文件大小已变化');
- return fs.readFileSync(file);
+ const expectedSize=manifestFiles[name]?.size;
+ if(!Number.isSafeInteger(expectedSize)||expectedSize<0||expectedSize>64*1024*1024||!stat.isFile()||stat.size!==BigInt(expectedSize))throw Error('程序文件大小已变化');
+ const fd=fs.openSync(file,fs.constants.O_RDONLY|(fs.constants.O_NOFOLLOW||0)|(fs.constants.O_NONBLOCK||0));
+ try{
+  const fstat=fs.fstatSync(fd,{bigint:true});
+  if(!fstat.isFile()||fstat.nlink!==1n||fstat.dev!==stat.dev||fstat.ino!==stat.ino||fstat.size!==BigInt(expectedSize)||fstat.size>64n*1024n*1024n)throw Error('程序文件大小已变化');
+  const chunks=[];let total=0;const buf=Buffer.allocUnsafe(Math.min(65536,expectedSize+1));
+  for(;;){
+   const n=fs.readSync(fd,buf,0,Math.min(buf.length,expectedSize+1-total),null);
+   if(n<=0)break;
+   total+=n;
+   if(total>expectedSize)throw Error('程序文件大小已变化');
+   chunks.push(Buffer.from(buf.subarray(0,n)));
+  }
+  if(total!==expectedSize)throw Error('程序文件大小已变化');
+  return Buffer.concat(chunks,total);
+ }finally{fs.closeSync(fd);}
 }
 function readPackage(item){
- const files={};
- for(const [name,want]of Object.entries(item.manifest.files)){
+ const manifestFiles=item?.manifest?.files;
+ if(!manifestFiles||typeof manifestFiles!=='object'||Array.isArray(manifestFiles))throw Error('程序文件清单无效');
+ const files=Object.create(null);
+ for(const [name,want]of Object.entries(manifestFiles)){
+  if(!want||typeof want!=='object'||typeof want.sha256!=='string'||!/^[a-f0-9]{64}$/.test(want.sha256))throw Error('程序文件内容已变化');
   const bytes=readPackageFile(item,name);
   if(hash(bytes)!==want.sha256)throw Error('程序文件内容已变化');
   files[name]=bytes;
  }
  return files;
+}
+function readEntrypointJSON(files,entrypoint){
+ if(typeof entrypoint!=='string'||!entrypoint||!Object.hasOwn(files,entrypoint))throw Error('程序入口文件不存在');
+ return JSON.parse(files[entrypoint]);
 }
 function createModPackages({core,dataDir,BrowserWindow,programWindow,session,appearance,halo,nativePrograms,legacyProgramStorageRoot,offscreen=false,autoStart=true,onError=()=>{}}){
  const programs=createProgramRuntime({BrowserWindow,programWindow,session,storageRoot:storage.root(dataDir,'programs'),legacyStorageRoot:legacyProgramStorageRoot,offscreen});
@@ -55,7 +89,7 @@ function createModPackages({core,dataDir,BrowserWindow,programWindow,session,app
   if(!item||item.manifest.kind!=='theme'||p.expected_digest!==item.digest)throw Error('主题版本已变化，请刷新后预览');
   const inspected=await checked({action:'inspect',source:item.directory});
   if(!inspected.compatibility?.compatible||inspected.digest!==item.digest)throw Error('主题内容已变化或不兼容');
-  const files=readPackage(item),definition=JSON.parse(files[item.manifest.entrypoints.theme]);
+  const files=readPackage(item),definition=readEntrypointJSON(files,item.manifest.entrypoints?.theme);
   return {id:item.manifest.id,digest:item.digest,version:item.manifest.version,name:item.manifest.name,definition,files};
  }});
  protocol?.handle('aieyra-theme',request=>{try{return new URL(request.url).host==='preview'?previews.serve(request):themeAssets.serve(request);}catch{return new Response('',{status:400});}});
@@ -79,7 +113,7 @@ function createModPackages({core,dataDir,BrowserWindow,programWindow,session,app
   if(halo){
    try{
     const choice=savedHalo.selection;let verified=null;
-    if(choice&&active.get(choice.id)===choice.digest){try{const resolved=(await checked({action:'resolve',id:choice.id})).item;if(resolved.manifest.kind==='halo'&&resolved.digest===choice.digest){const files=readPackage(resolved);verified={id:choice.id,digest:resolved.digest,version:resolved.manifest.version,name:resolved.manifest.name,definition:JSON.parse(files[resolved.manifest.entrypoints.halo])};require('../../../Halo/contract/definition.mjs').validateSelection(verified);}}catch{verified=null;}}
+    if(choice&&active.get(choice.id)===choice.digest){try{const resolved=(await checked({action:'resolve',id:choice.id})).item;if(resolved.manifest.kind==='halo'&&resolved.digest===choice.digest){const files=readPackage(resolved);verified={id:choice.id,digest:resolved.digest,version:resolved.manifest.version,name:resolved.manifest.name,definition:readEntrypointJSON(files,resolved.manifest.entrypoints?.halo)};require('../../../Halo/contract/definition.mjs').validateSelection(verified);}}catch{verified=null;}}
     if(!closed&&ticket===reconciliation&&halo.read().version===savedHalo.version)halo.publish(verified);
    }catch(error){errors.push(error);}
   }
@@ -96,7 +130,7 @@ function createModPackages({core,dataDir,BrowserWindow,programWindow,session,app
   watcher=fs.watch(root,{persistent:false},(_event,file)=>{if(!file||String(file)==='installed.json'){clearTimeout(timer);timer=setTimeout(refresh,50);timer.unref?.();}});
   watcher.on('error',()=>{watcher?.close();watcher=null;refresh();});
  }
- if(fs.existsSync(dataDir)){parentWatcher=fs.watch(dataDir,{persistent:false},(_event,file)=>{if(!file||String(file)===path.basename(root))watch();});parentWatcher.on('error',()=>parentWatcher?.close());}watch();
+ if(fs.existsSync(dataDir)){parentWatcher=fs.watch(dataDir,{persistent:false},(_event,file)=>{if(!file||String(file)===path.basename(root))watch();});parentWatcher.on('error',()=>{parentWatcher?.close();parentWatcher=null;});}watch();
  if(autoStart&&(appearance||halo))refresh();
  async function call(p={},owner,{signal}={}){
   if(closed)throw Error('包服务已关闭');
@@ -119,7 +153,7 @@ function createModPackages({core,dataDir,BrowserWindow,programWindow,session,app
   }
   if(action==='adapter_targets'){
    const item=(await checked({action:'resolve',id:p.id})).item;if(item.manifest.kind!=='api')throw Error('这个包不是API适配器');
-   const definition=JSON.parse(readPackage(item)[item.manifest.entrypoints.adapter]);
+   const definition=readEntrypointJSON(readPackage(item),item.manifest.entrypoints?.adapter);
    const pool=await core('settings',{action:'pool'});if(pool.ok===false)throw Error(pool.error||pool.errors?.join('; '));
    return {ok:true,version:pool.version,models:pool.models.filter(m=>m.api_protocol===definition.protocol&&m.kind!=='image').map(m=>({id:m.id,name:m.name||m.model,model:m.model,adapter_package:m.adapter_package||null}))};
   }
@@ -142,14 +176,14 @@ function createModPackages({core,dataDir,BrowserWindow,programWindow,session,app
    }
    if(item.manifest.kind==='halo'&&action==='apply'){
     if(p.confirmed!==true)throw Error('请先确认应用这个光圈');if(!halo)throw Error('光圈服务不可用');
-    const files=readPackage(item),definition=JSON.parse(files[item.manifest.entrypoints.halo]);
+    const files=readPackage(item),definition=readEntrypointJSON(files,item.manifest.entrypoints?.halo);
     const selected={id:p.id,digest:item.digest,version:item.manifest.version,name:item.manifest.name,definition};require('../../../Halo/contract/definition.mjs').validateSelection(selected);
     const latest=(await checked({action:'resolve',id:p.id})).item;if(latest.digest!==item.digest)throw Error('光圈版本已变化，请刷新后应用');
     reconciliation++;const before=halo.read();return halo.update(selected,before.version);
    }
    if(item.manifest.kind==='theme'&&action==='apply'){
     if(p.confirmed!==true)throw Error('请先确认应用这个主题');
-    const files=readPackage(item),definition=JSON.parse(files[item.manifest.entrypoints.theme]);
+    const files=readPackage(item),definition=readEntrypointJSON(files,item.manifest.entrypoints?.theme);
     require('../../../Theme/contract/definition.mjs').validateTheme(definition);
     const before=await core('settings',{action:'os_appearance_read'});
     if(before.ok===false)throw Error(before.error);
@@ -174,9 +208,9 @@ function createModPackages({core,dataDir,BrowserWindow,programWindow,session,app
  function close(){
   if(closing)return closing;
   if(!releases){
-   closed=true;reconciliation++;clearTimeout(timer);
+   closed=true;reconciliation++;clearTimeout(timer);timer=null;
    releases=new Map([
-    ['watcher',()=>watcher?.close()],['parentWatcher',()=>parentWatcher?.close()],
+    ['watcher',()=>{watcher?.close();watcher=null;}],['parentWatcher',()=>{parentWatcher?.close();parentWatcher=null;}],
     ['themeAssets',()=>themeAssets.close()],['previews',()=>previews.close()],
     ['protocol',()=>protocol?.unhandle('aieyra-theme')],['programs',()=>programs.shutdown()],['nativePrograms',()=>nativePrograms?.shutdown()]
    ]);

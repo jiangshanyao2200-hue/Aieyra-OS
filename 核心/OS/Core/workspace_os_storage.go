@@ -2,7 +2,7 @@
 // Map: CODEMAP.md
 // Owner: Core/AGENTS.md | ring 0
 // Chains: module-local; query impact before editing
-// Regions: reportDirectory; refreshSnapshotReportsLocked; refreshReportsLocked; loadOSReport; saveReportLocked; workflowDirectory; prepareOSRuntime; releaseOSRuntime
+// Regions: reportDirectory; refreshSnapshotReportsLocked; refreshReportsLocked; loadOSReport; loadOSReportWithInfo; saveReportLocked; workflowDirectory; prepareOSRuntime; releaseOSRuntime
 // Impact: python -B scripts/code-atlas.py show Core/workspace_os_storage.go
 // Rules: follow the linked map and nearest AGENTS; retain semantic/why comments.
 // </AI-CHAIN>
@@ -11,6 +11,7 @@ package CORE
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -19,6 +20,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aieyra/aieyra-os/CORE/internal/privatefile"
+	"github.com/aieyra/aieyra-os/contracts/storage"
 	"github.com/aieyra/aieyra-os/program/development/center/situation"
 )
 
@@ -79,6 +82,9 @@ func (w *Workspace) noticeErrorCategoryLocked(doc WorkspaceDocument) string {
 }
 
 func (w *Workspace) systemErrorsLocked() *situation.SystemErrors {
+	if w.reportsIncomplete {
+		return nil // Reports and notices share the index. An unreadable count isn't zero.
+	}
 	result := &situation.SystemErrors{ByCategory: map[string]int{}}
 	for _, doc := range w.state.Documents {
 		category := w.noticeErrorCategoryLocked(doc)
@@ -139,7 +145,11 @@ func (w *Workspace) systemErrorRecords(args json.RawMessage) (any, error) {
 		}
 		item := map[string]any{"id": doc.ID, "created_at": doc.At, "category": category, "read": doc.Read, "title": doc.Title, "text": nil}
 		if body, err := w.readReportBody(doc); err == nil {
-			item["text"] = w.manager.redact(string(body))
+			if redacted, redactErr := w.redactRequired(string(body)); redactErr == nil {
+				item["text"] = redacted
+			} else {
+				item["error"] = "此条闹钟原文暂时无法脱敏读取"
+			}
 		} else {
 			item["error"] = "此条闹钟原文暂时无法读取"
 		}
@@ -189,32 +199,42 @@ func (w *Workspace) refreshSnapshotReportsLocked(now time.Time) error {
 		return nil
 	}
 	if (w.Mode().unified() || w.privateAgentScope) && w.reportFileCache != nil {
-		if entries, err := os.ReadDir(w.reportDirectory()); err == nil {
-			matched, count := true, 0
-			for _, entry := range entries {
-				id := strings.TrimSuffix(entry.Name(), ".json")
-				if entry.IsDir() || entry.Name() == id || !sessionIDPattern.MatchString(id) {
-					continue
+		dir := w.reportDirectory()
+		if ordinaryRuntimeDirectory(dir) {
+			if entries, err := os.ReadDir(dir); err == nil {
+				matched, count := true, 0
+				for _, entry := range entries {
+					id := strings.TrimSuffix(entry.Name(), ".json")
+					if entry.IsDir() || entry.Name() == id || !sessionIDPattern.MatchString(id) {
+						continue
+					}
+					count++
+					stamp, ok := w.reportFileCache[id]
+					if !ok {
+						matched = false
+						break
+					}
+					info, infoErr := entry.Info()
+					if infoErr != nil || info.ModTime().UnixNano() != stamp.modTime || info.Size() != stamp.size || now.Sub(info.ModTime()) <= 50*time.Millisecond {
+						matched = false
+						break
+					}
 				}
-				count++
-				stamp, ok := w.reportFileCache[id]
-				if !ok {
-					matched = false
-					break
+				if matched && count == len(w.reportFileCache) {
+					w.reportsReadAt = now
+					return nil
 				}
-				info, infoErr := entry.Info()
-				if infoErr != nil || info.ModTime().UnixNano() != stamp.modTime || info.Size() != stamp.size || now.Sub(info.ModTime()) <= 50*time.Millisecond {
-					matched = false
-					break
-				}
-			}
-			if matched && count == len(w.reportFileCache) {
-				w.reportsReadAt = now
-				return nil
 			}
 		}
 	}
-	return w.refreshReportsLocked()
+	err := w.refreshReportsLocked()
+	if err == errCorruptReportMetadata && w.reportsIncomplete {
+		// The home session can open without a report list. Reuse the normal
+		// polling interval, then scan again even if the file stamps match.
+		w.reportsReadAt = now
+		return nil
+	}
+	return err
 }
 
 func (w *Workspace) refreshReportsLocked() error {
@@ -222,8 +242,14 @@ func (w *Workspace) refreshReportsLocked() error {
 		return nil
 	}
 	dir := w.reportDirectory()
+	if err := storage.CheckProfilePath(dir); err != nil {
+		return fmt.Errorf("报告目录异常")
+	}
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
+	}
+	if !ordinaryRuntimeDirectory(dir) {
+		return fmt.Errorf("报告目录异常")
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -236,61 +262,93 @@ func (w *Workspace) refreshReportsLocked() error {
 		if entry.IsDir() || entry.Name() == id || !sessionIDPattern.MatchString(id) {
 			continue
 		}
-		doc, err := w.loadOSReport(id)
+		doc, info, err := w.loadOSReportWithInfo(id)
 		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err == errCorruptReportMetadata && w.Mode() == HostOS && w.split == nil && !w.privateAgentScope {
+				// An explicit read can discover damage before the next poll.
+				// Neither the previous list nor a partial scan proves the latest delivery.
+				w.state.Documents = nil
+				w.reportsIncomplete = true
+				w.reportFileCache = nil
+				w.reportsReadAt = time.Time{}
+			}
 			return err
 		}
-		if info, infoErr := entry.Info(); infoErr == nil {
-			stamps[id] = cachedOSReportStamp{modTime: info.ModTime().UnixNano(), size: info.Size()}
-		}
+		stamps[id] = cachedOSReportStamp{modTime: info.ModTime().UnixNano(), size: info.Size()}
 		docs = append(docs, doc)
 	}
 	sort.Slice(docs, func(i, j int) bool {
 		return compareReportPosition(docs[i].At, docs[i].ID, docs[j].At, docs[j].ID) < 0
 	})
 	w.state.Documents = docs
+	w.reportsIncomplete = false
 	w.reportFileCache = stamps
 	w.reportsReadAt = time.Now()
 	return nil
 }
 
 func (w *Workspace) loadOSReport(id string) (WorkspaceDocument, error) {
+	doc, _, err := w.loadOSReportWithInfo(id)
+	return doc, err
+}
+
+var errCorruptReportMetadata = errors.New("报告元数据损坏，原文件已保留")
+
+func (w *Workspace) loadOSReportWithInfo(id string) (WorkspaceDocument, os.FileInfo, error) {
 	var doc WorkspaceDocument
 	if !sessionIDPattern.MatchString(id) {
-		return doc, fmt.Errorf("文档编号无效")
+		return doc, nil, fmt.Errorf("文档编号无效")
 	}
-	root, err := os.OpenRoot(w.reportDirectory())
+	f, err := privatefile.OpenSnapshot(filepath.Join(w.reportDirectory(), id+".json"))
 	if err != nil {
-		return doc, err
-	}
-	defer root.Close()
-	f, err := root.Open(id + ".json")
-	if err != nil {
-		return doc, err
+		return doc, nil, err
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil {
-		return doc, err
+		return doc, nil, err
 	}
 	if !info.Mode().IsRegular() || info.Size() > 64<<10 {
-		return doc, fmt.Errorf("报告元数据过大或不是普通文件")
+		return doc, nil, fmt.Errorf("报告元数据过大或不是普通文件")
 	}
-	if err = json.NewDecoder(io.LimitReader(f, 64<<10)).Decode(&doc); err != nil || doc.ID != id || (doc.Format != "md" && doc.Format != "html") {
-		return doc, fmt.Errorf("报告元数据损坏，原文件已保留")
+	raw, err := io.ReadAll(io.LimitReader(f, (64<<10)+1))
+	if err != nil {
+		return doc, nil, fmt.Errorf("报告元数据读取失败")
 	}
-	return doc, nil
+	if len(raw) > 64<<10 {
+		return doc, nil, fmt.Errorf("报告元数据过大或不是普通文件")
+	}
+	if json.Unmarshal(raw, &doc) != nil || doc.ID != id || (doc.Format != "md" && doc.Format != "html") {
+		return doc, nil, errCorruptReportMetadata
+	}
+	return doc, info, nil
 }
 
 func (w *Workspace) saveReportLocked(doc WorkspaceDocument) error {
 	if !w.Mode().unified() && !w.privateAgentScope {
 		return w.saveLocked()
 	}
+	if !sessionIDPattern.MatchString(doc.ID) {
+		return fmt.Errorf("文档编号无效")
+	}
 	data, err := json.Marshal(doc)
 	if err != nil {
 		return err
 	}
-	if err = atomicWorkspaceFile(w.reportDirectory(), doc.ID+".json", data); err != nil {
+	dir := w.reportDirectory()
+	if err = storage.CheckProfilePath(dir); err != nil {
+		return fmt.Errorf("报告目录异常")
+	}
+	if err = os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	if !ordinaryRuntimeDirectory(dir) {
+		return fmt.Errorf("报告目录异常")
+	}
+	if err = privatefile.WriteSnapshot(filepath.Join(dir, doc.ID+".json"), data); err != nil {
 		return err
 	}
 	w.state.Revision++
@@ -309,17 +367,61 @@ func (w *Workspace) workflowDirectory() string {
 	return w.dir
 }
 
+func readEphemeralMarker(dir string) (string, error) {
+	if !ordinaryRuntimeDirectory(dir) {
+		return "", fmt.Errorf("runtime directory redirected")
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
+	st, err := root.Lstat(".ephemeral-os")
+	if err != nil {
+		return "", err
+	}
+	if !st.Mode().IsRegular() || st.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || st.Size() > 64 {
+		return "", fmt.Errorf("invalid ephemeral marker")
+	}
+	f, err := root.Open(".ephemeral-os")
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	fst, err := f.Stat()
+	if err != nil || !fst.Mode().IsRegular() || !os.SameFile(st, fst) {
+		return "", fmt.Errorf("ephemeral marker changed")
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, 65))
+	if err != nil || len(raw) > 64 {
+		return "", fmt.Errorf("ephemeral marker unreadable")
+	}
+	return string(raw), nil
+}
+
 // 仅清理带本版本标记、且系统锁可取的临时运行目录。锁放在目录外，
 // 避免 Windows 删除打开的文件失败；崩溃后的清理由下一次启动接续。
 func (w *Workspace) prepareOSRuntime() error {
+	if !ordinaryRuntimeDirectory(w.dir) {
+		return fmt.Errorf("运行目录异常")
+	}
 	base := filepath.Dir(w.dir)
-	unlock, err := lockSession(w.dir + ".lock")
+	lockPath := w.dir + ".lock"
+	if st, err := os.Lstat(lockPath); err == nil && (!st.Mode().IsRegular() || storage.IsRedirectedEntry(lockPath, st)) {
+		return fmt.Errorf("运行锁路径异常")
+	} else if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	unlock, err := lockSession(lockPath)
 	if err != nil {
 		return err
 	}
 	w.runtimeUnlock = unlock
-	if err = os.WriteFile(filepath.Join(w.dir, ".ephemeral-os"), []byte("aieyra-os-ephemeral/1\n"), 0600); err != nil {
-		w.releaseOSRuntime()
+	if err = privatefile.WriteSnapshot(filepath.Join(w.dir, ".ephemeral-os"), []byte("aieyra-os-ephemeral/1\n")); err != nil {
+		// Marker was never confirmed; release only the lock without deleting w.dir.
+		w.runtimeUnlock()
+		w.runtimeUnlock = nil
+		removeEmptyRuntimeLock(lockPath, w.dir)
 		return err
 	}
 	entries, _ := os.ReadDir(base)
@@ -328,22 +430,22 @@ func (w *Workspace) prepareOSRuntime() error {
 			continue
 		}
 		dir := filepath.Join(base, entry.Name())
-		if !ordinaryRuntimeDirectory(dir) {
+		sibLock := dir + ".lock"
+		if st, err := os.Lstat(sibLock); err == nil && (!st.Mode().IsRegular() || storage.IsRedirectedEntry(sibLock, st)) {
 			continue
 		}
-		mark, e := os.ReadFile(filepath.Join(dir, ".ephemeral-os"))
-		if e != nil || string(mark) != "aieyra-os-ephemeral/1\n" {
-			continue
-		}
-		release, e := lockSession(dir + ".lock")
+		release, e := lockSession(sibLock)
 		if e != nil {
 			continue
 		}
-		_ = os.RemoveAll(dir)
+		// Re-verify directory and bounded ephemeral marker AFTER acquiring the lock.
+		if mark, e := readEphemeralMarker(dir); e == nil && mark == "aieyra-os-ephemeral/1\n" && ordinaryRuntimeDirectory(dir) {
+			_ = os.RemoveAll(dir)
+		}
 		release()
-		removeEmptyRuntimeLock(dir+".lock", dir)
+		removeEmptyRuntimeLock(sibLock, dir)
 	}
-	sweepOrphanRuntimeLocks(base, w.dir+".lock", time.Now(), runtimeHygieneGrace)
+	sweepOrphanRuntimeLocks(base, lockPath, time.Now(), runtimeHygieneGrace)
 	return nil
 }
 
@@ -352,7 +454,9 @@ func (w *Workspace) releaseOSRuntime() {
 		return
 	}
 	// 主机已经等待桌面退出，任务窗口也已关闭。报告和调度记录在目录外。
-	_ = os.RemoveAll(w.dir)
+	if ordinaryRuntimeDirectory(w.dir) {
+		_ = os.RemoveAll(w.dir)
+	}
 	w.runtimeUnlock()
 	w.runtimeUnlock = nil
 	removeEmptyRuntimeLock(w.dir+".lock", w.dir)

@@ -1,27 +1,90 @@
-// AI-CHAIN: contacts.drawer -> hub.growth | Eyra 形象与成员在线状态 | contacts
+// AI-CHAIN: contacts.drawer -> hub.growth | 账号资料与成员在线状态，群聊保留 Eyra 动效 | contacts
 import {createRoleRing,paintRoleRing,roleIdentity,normalizeContactEffects,applyContactEffects} from '../../../../中枢/UI/role-identity.mjs';
 import {normalizeChatLayout} from '../../Client/Desktop/ui/chat-layout.mjs';
 
-function compressAvatarDataUrl(doc,src){
- return new Promise(resolve=>{
-  if(!src||typeof src!=='string')return resolve('');
-  if(/^data:image\/(png|jpeg|webp);base64,/.test(src)&&src.length<=120000)return resolve(src);
-  try{
-   const img=new doc.defaultView.Image();
-   img.onload=()=>{
-    try{
-     const size=96,side=Math.min(img.naturalWidth,img.naturalHeight)||size;
-     const canvas=doc.createElement('canvas');canvas.width=canvas.height=size;
-     const ctx=canvas.getContext('2d');ctx.imageSmoothingQuality='high';
-     ctx.drawImage(img,(img.naturalWidth-side)/2,(img.naturalHeight-side)/2,side,side,0,0,size,size);
-     const out=canvas.toDataURL('image/webp',.86);
-     resolve(out.length<=120000?out:canvas.toDataURL('image/jpeg',.82));
-    }catch{resolve('');}
-   };
-   img.onerror=()=>resolve('');
-   img.src=src;
-  }catch{resolve('');}
- });
+export const communityName='Aieyra OS 共创';
+export const roomName=communityName+'群';
+
+// Hub, directory and chat share the same public identity. An alias is a
+// display fallback only. Never use it to associate a person with a station.
+const clean=value=>typeof value==='string'?value.trim():'';
+const placeholder=/^(?:成员\s*[#＃]?\s*\d+|未公开姓名|未共享名片)$/;
+const legacyRole=/^(?:Eyra|Aieyra OS)$/i;
+const ownCard=(member,viewer)=>Number.isSafeInteger(viewer)&&viewer>0&&member?.id===viewer;
+export function memberName(member,publicStation='',viewer){
+ const mine=ownCard(member,viewer);
+ const username=clean(member?.username),name=clean(member?.name);
+ if(mine||member?.accountCard!==false){
+  if(username&&!placeholder.test(username))return username;
+  if(name&&!placeholder.test(name)&&(mine||member?.accountCard===true||!legacyRole.test(name)))return name;
+ }
+ for(const alias of [clean(member?.station),clean(publicStation)]){
+  if(alias&&!placeholder.test(alias)&&!legacyRole.test(alias))return alias;
+ }
+ return '共创伙伴';
+}
+
+// The contact search also reads nickname and bio. Redact hidden cards before
+// handing a directory row to any consumer, including search and face caches.
+export function visibleMember(row,viewer){
+ // Keep live presence and expiry updates attached to the original row.
+ if(row.accountCard!==false||ownCard(row,viewer))return row;
+ const {username,nickname,bio,avatar,...visible}=row;
+ return {...visible,name:memberName(row),hasAvatar:false};
+}
+
+// A directory seat is distinct from a local contact or a message author.
+// Pass only the public fields used by the list and read-only profile.
+function publicMember(row,viewer){
+ const visible=visibleMember(row,viewer);
+ const member={
+  id:row.id,name:memberName(row,'',viewer),hasAvatar:visible.hasAvatar===true,
+  online:typeof row.online==='boolean'?row.online:null,
+  working:row.working===true,workingUntil:Number.isFinite(row.workingUntil)?row.workingUntil:0,
+  updated:Number.isSafeInteger(row.updated)?row.updated:0
+ };
+ for(const field of ['accountCard','joined'])if(typeof row[field]==='boolean')member[field]=row[field];
+ for(const field of ['username','nickname','bio','station','activeIssueTitle','activeTaskTitle']){
+  if(clean(visible[field]))member[field]=clean(visible[field]);
+ }
+ if(row.appearance){
+  const {ring,innerColor,size,effects}=row.appearance;
+  const style=normalizeContactEffects(effects,ring);
+  member.appearance={ring:style.inner_animation,effects:style};
+  if(typeof innerColor==='string'&&/^#[a-f\d]{6}$/i.test(innerColor))member.appearance.innerColor=innerColor;
+  if(Number.isFinite(size))member.appearance.size=size;
+ }
+ return member;
+}
+
+export function memberLabel(member,seat,{detail=false}={}){
+ const mine=ownCard(member,seat);
+ const busy=member.online===true&&member.working===true&&member.workingUntil>Date.now();
+ const state=member.online==null?'状态未知':!member.online?'离线':busy?'开发中':'在线';
+ const task=busy&&(member.activeTaskTitle||member.activeIssueTitle);
+ const extra=detail&&(task||(mine||member.accountCard!==false)&&(member.nickname||member.bio));
+ return [mine&&'我',state,extra&&extra!==memberName(member,'',seat)&&extra].filter(Boolean).join(' · ');
+}
+
+export function advanceDirectoryPage(rows,seen,page,after=0){
+ if(!page||typeof page!=='object'||page.ok===false){
+  const err=Error('成员目录响应无效');
+  if(page?.state)err.roomState=page.state;
+  throw err;
+ }
+ if(!Number.isSafeInteger(page.seat)||page.seat<1)throw Error('成员目录缺少有效工位');
+ const seats=Array.isArray(page.seats)?page.seats:[];
+ let cursor=Number.isSafeInteger(after)&&after>=0?after:0;
+ let added=0;
+ for(const row of seats){
+  if(!Number.isSafeInteger(row?.id)||row.id<=cursor||seen.has(row.id))throw Error('成员目录游标未前进');
+  seen.add(row.id);
+  rows.push(row);
+  cursor=row.id;
+  added++;
+ }
+ if(page.more&&added===0)throw Error('成员目录缺少游标');
+ return {after:cursor,added,more:Boolean(page.more&&added>0)};
 }
 
 export function publicEyra(profile){
@@ -33,10 +96,10 @@ export function publicEyra(profile){
  const effects=normalizeContactEffects(profile.roles?.matrix?.effects||profile.effects,identity.ring);
  return {...identity,name:identity.name.trim().slice(0,48)||'Eyra',appearance:{ring:identity.ring,innerColor:identity.innerColor,size,effects}};
 }
-export function peopleDirectory({doc,profile,call,onUpdate}){
+export function peopleDirectory({doc,profile,call,onUpdate,onPerson}){
  const win=doc.defaultView,avatars=new Map(),targets=new WeakMap();
- let disposed=false,epoch=0,timer,busy=false,retry=false,version=0,seat=0,lastKey='',synced='',limit=40;
- let members=[],more=false,hint='正在读取',heartbeat=0,appearanceKey='';
+ let disposed=false,epoch=0,timer,busy=false,retry=false,stopped=false,version=0,seat=0,lastKey='',synced='',limit=40;
+ let members=[],more=false,hint='正在读取',heartbeat=0,appearanceKey='',card=null;
  const active=()=>!doc.hidden&&doc.body.dataset.visible!=='false';
  const avatarSize=m=>Math.min(84,Math.max(24,Number(m.appearance?.size)||40));
  const visible=new Set();
@@ -66,7 +129,7 @@ export function peopleDirectory({doc,profile,call,onUpdate}){
    }
   }
   win.clearTimeout(timer);
-  if(active())void refresh();
+  if(active()&&!stopped)void runRefresh();
  }
  doc.addEventListener('visibilitychange',visibility);
  const visibilityWatcher=new win.MutationObserver(visibility);
@@ -91,13 +154,14 @@ export function peopleDirectory({doc,profile,call,onUpdate}){
  }
  function identityFor(member){
   const a=member.appearance||{};
-  return {role:'matrix',name:member.name||'Eyra',ring:a.ring||'pulse',effects:normalizeContactEffects(a.effects,a.ring),innerColor:/^#[a-f\d]{6}$/i.test(a.innerColor)?a.innerColor:''};
+  return {role:'matrix',name:memberName(member,'',seat),ring:a.ring||'pulse',effects:normalizeContactEffects(a.effects,a.ring),innerColor:/^#[a-f\d]{6}$/i.test(a.innerColor)?a.innerColor:''};
  }
  function face(member,node,{chat=false}={}){
   const a=member.appearance||{},id=member.id;
-  const key=id+':'+member.updated;
+  const key=JSON.stringify([id,member.updated||0,memberName(member,'',seat),!!member.hasAvatar,member.accountCard]);
   const previous=node&&targets.get(node);
-  if(previous?.epoch===epoch&&previous.key===key&&previous.chat===chat){
+  const style=JSON.stringify(a);
+  if(previous?.epoch===epoch&&previous.key===key&&previous.style===style&&previous.chat===chat){
    if(visible.has(node)&&active()){
     if(node.dataset.haloLive!=='true')paint(node,previous);
     if(member.hasAvatar&&!avatars.has(key))void loadPhoto(node);
@@ -114,24 +178,59 @@ export function peopleDirectory({doc,profile,call,onUpdate}){
    if(a.size)node.style.setProperty('--public-avatar',Math.round(size/.46)+'px');
    else node.style.removeProperty('--public-avatar');
   }
-  const data={id,key,identity,epoch,chat,hasAvatar:!!member.hasAvatar};
+  const data={id,key,identity,epoch,chat,style,hasAvatar:!!member.hasAvatar};
   targets.set(node,data);
   if(watch)watch.observe(node);else visible.add(node);
   // The shared message column already painted a static portrait. Only the
   // visible rows need a second paint to start their live halo and photo.
-  if(!chat||visible.has(node))paint(node,data);
+  if(!chat||previous||visible.has(node))paint(node,data);
   if(active()&&member.hasAvatar&&visible.has(node))void loadPhoto(node);
   return node;
  }
  function decorate(node,member){
   node.dataset.growthSeat=member.id;
+  node.dataset.growthSelf=String(seat>0&&member.id===seat);
   node.dataset.online=member.online==null?'unknown':String(!!member.online);
   applyContactEffects(node,member.appearance?.effects);
  }
+ const presentation=Object.freeze({identityFor,face,release,decorate,label:(member,options)=>memberLabel(member,seat,options)});
+ function closePerson(){
+  const previous=card;
+  if(!previous)return;
+  previous.onClose();
+  previous.view?.close();
+ }
+ function openPerson(id,opener=doc.activeElement){
+  const member=members.find(m=>m.id===id);
+  if(disposed||!member||!onPerson)return false;
+  closePerson();
+  const button=opener?.matches?.('[aria-haspopup="dialog"]')?opener:null;
+  const current={id,onClose(){
+   // A delayed native close event cannot deselect a subsequently opened card.
+   if(card!==current)return;
+   card=null;
+   button?.setAttribute('aria-expanded','false');
+  }};
+  card=current;
+  button?.setAttribute('aria-expanded','true');
+  try{
+   current.view=onPerson({doc,member,opener,directory:presentation,onClose:current.onClose});
+  }catch(error){
+   current.onClose();
+   throw error;
+  }
+  return true;
+ }
  function notify(){
-  const key=JSON.stringify([hint,members,more]);
+  // A work lease may expire while the returned directory is unchanged.
+  const key=JSON.stringify([seat,hint,members,more,members.map(m=>memberLabel(m,seat))]);
   if(key!==lastKey){
-   const next=JSON.stringify(members.map(m=>[m.id,m.updated,m.name,m.appearance,m.hasAvatar]));
+   if(card){
+    const member=members.find(m=>m.id===card.id);
+    if(member)card.view?.update(member);
+    else closePerson();
+   }
+   const next=JSON.stringify(members.map(m=>[m.id,m.updated,m.name,m.accountCard,m.appearance,m.hasAvatar]));
    const changed=appearanceKey!==next;
    appearanceKey=next;lastKey=key;version++;onUpdate(changed);
   }
@@ -139,37 +238,37 @@ export function peopleDirectory({doc,profile,call,onUpdate}){
  async function syncLocal(){
   const stamp=epoch,p=profile()||{};
   if(!seat||typeof p!=='object'||!('eyraName' in p||'eyraAvatar' in p||p.roles?.matrix))return;
-  const {name,avatar,appearance}=publicEyra(p);
-  const key=JSON.stringify([seat,name,appearance,avatar]);
+  // The login supplies the portrait and author. Only animate it like this Eyra.
+  const {appearance}=publicEyra(p);
+  const key=JSON.stringify([seat,appearance]);
   if(key===synced)return;
-  const pic=await compressAvatarDataUrl(doc,avatar);
-  if(stamp!==epoch||disposed)return;
-  const data=await call({action:'profile',seat,name,avatar:pic,appearance,request:win.crypto.randomUUID()});
+  const data=await call({action:'profile',seat,styleOnly:true,appearance,request:win.crypto.randomUUID()});
   if(epoch!==stamp||disposed)return;
   synced=key;
   return data.profile;
  }
- async function refresh(){
+ async function runRefresh(){
   if(disposed||!active())return;
   if(busy){retry=true;return;}
   busy=true;const stamp=epoch;
   win.clearTimeout(timer);
   try{
-   const rows=[];let page;
+   const rows=[],seen=new Set();let page,after=0,step;
    do{
-    page=await call({action:'directory',after:rows.at(-1)?.id||0});
+    page=await call({action:'directory',after});
     if(disposed||stamp!==epoch)return;
-    if(seat&&seat!==page.seat){reset();return;}
+    if(seat&&page?.seat&&seat!==page.seat){reset();return;}
+    step=advanceDirectoryPage(rows,seen,page,after);
     seat=page.seat;
-    rows.push(...(page.seats||[]));
-   }while(rows.length<limit&&page.more&&page.seats?.length);
+    after=step.after;
+   }while(rows.length<limit&&step.more);
    if(heartbeat<Date.now()){
     try{await call({action:'presence',seat});}catch{}
     if(disposed||stamp!==epoch)return;
     heartbeat=Date.now()+35000;
    }
-   for(const row of rows)if(row.id===seat)row.online=true;
-   members=rows;more=!!page.more;hint='';notify();
+   members=rows.filter(row=>row.placeholder!==true&&row.unknown!==true).map(row=>publicMember(row,seat));
+   more=!!page.more;hint='';stopped=false;notify();
    // Keep a single request per revision while repainting every visible copy.
    // Failed photos use the existing directory poll, never an extra timer.
    const due=new Set(),now=Date.now();
@@ -183,20 +282,27 @@ export function peopleDirectory({doc,profile,call,onUpdate}){
   }catch(error){
    if(disposed||stamp!==epoch)return;
    hint=({disabled:'暂未开放',signedOut:'请先登录'})[error.roomState]||'连接中断';
-   if(error.roomState){members=[];seat=0;more=false;}
+   if(error.roomState){reset(true);return;}
    else members=members.map(m=>({...m,online:null,working:false}));
    notify();
   }finally{
-   if(stamp===epoch&&!disposed){busy=false;if(active())timer=win.setTimeout(refresh,retry?50:20000);retry=false;}
+   if(stamp===epoch&&!disposed){busy=false;if(active()&&!stopped)timer=win.setTimeout(runRefresh,retry?50:20000);retry=false;}
   }
  }
- function reset(){
-  epoch++;busy=false;retry=false;heartbeat=0;seat=0;members=[];synced='';hint='正在读取';more=false;limit=40;avatars.clear();watch?.disconnect();visible.clear();
-  notify();void refresh();
+ function refresh(){
+  stopped=false;
+  return runRefresh();
  }
- win.queueMicrotask(refresh);
+ function reset(stop=false){
+  closePerson();
+  win.clearTimeout(timer);
+  epoch++;busy=false;retry=false;stopped=stop;heartbeat=0;seat=0;members=[];synced='';more=false;limit=40;avatars.clear();watch?.disconnect();visible.clear();
+  if(!stop)hint='正在读取';
+  notify();if(!stop)void runRefresh();
+ }
+ win.queueMicrotask(runRefresh);
  return {get members(){return members;},get hint(){return hint;},get version(){return version;},get more(){return more;},
-  expand(){limit+=40;void refresh();},identityFor,face,release,decorate,reset,refresh,
-  label:m=>m.online==null?'状态未知':m.online?'在线':'离线',
-  dispose(){disposed=true;epoch++;watch?.disconnect();visibilityWatcher.disconnect();visible.clear();doc.removeEventListener('visibilitychange',visibility);win.clearTimeout(timer);avatars.clear();}};
+  expand(){limit+=40;void refresh();},...presentation,reset,refresh,openPerson,
+  get summary(){return hint||(!members.length?'暂无成员':members.length+(more?'+':'')+' 人 · '+members.filter(m=>m.online).length+' 人在线');},
+  dispose(){disposed=true;closePerson();epoch++;watch?.disconnect();visibilityWatcher.disconnect();visible.clear();doc.removeEventListener('visibilitychange',visibility);win.clearTimeout(timer);avatars.clear();}};
 }

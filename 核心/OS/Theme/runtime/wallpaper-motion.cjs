@@ -38,23 +38,69 @@ function verify(bytes,clip){
 }
 function cache(root){
  const dir=path.join(root,'motion-v1');
+ async function verifyAncestors(target,mustExist){
+  for(let part=path.resolve(target);;part=path.dirname(part)){
+   try{
+    const st=await fs.lstat(part);
+    if(st.isSymbolicLink()||!st.isDirectory())throw Error('缓存目录不可用');
+   }catch(error){
+    if(mustExist||error.code!=='ENOENT')throw error;
+   }
+   if(path.dirname(part)===part)break;
+  }
+ }
  async function ensure(){
+  await verifyAncestors(dir,false);
   await fs.mkdir(dir,{recursive:true,mode:0o700});
-  const stat=await fs.lstat(dir);
-  if(!stat.isDirectory()||stat.isSymbolicLink())throw Error('缓存目录不可用');
+  await verifyAncestors(dir,true);
+ }
+ const {constants:fsc}=require('node:fs');
+ async function readRegularSingleFd(file,maxBytes,{exactSize=null,touch=false}={}){
+  const lst=await fs.lstat(file,{bigint:true});
+  if(!lst.isFile()||lst.isSymbolicLink()||lst.nlink!==1n)return null;
+  if(exactSize!==null&&lst.size!==BigInt(exactSize))return null;
+  if(lst.size>BigInt(maxBytes))return null;
+  const fh=await fs.open(file,fsc.O_RDONLY|(fsc.O_NOFOLLOW||0));
+  try{
+   const st=await fh.stat({bigint:true});
+   if(!st.isFile()||st.nlink!==1n||st.dev!==lst.dev||st.ino!==lst.ino)return null;
+   if(exactSize!==null&&st.size!==BigInt(exactSize))return null;
+   if(st.size>BigInt(maxBytes))return null;
+   const chunks=[];let total=0;const buf=Buffer.allocUnsafe(Math.min(65536,maxBytes+1));
+   for(;;){
+    const {bytesRead}=await fh.read(buf,0,Math.min(buf.length,maxBytes+1-total),null);
+    if(!bytesRead)break;
+    total+=bytesRead;
+    if(total>maxBytes)return null;
+    chunks.push(Buffer.from(buf.subarray(0,bytesRead)));
+   }
+   if(exactSize!==null&&total!==exactSize)return null;
+   const data=Buffer.concat(chunks,total);
+   if(touch){const stamp=new Date();await fh.utimes(stamp,stamp).catch(()=>{});}
+   return data;
+  }finally{await fh.close().catch(()=>{});}
  }
  async function atomic(name,bytes){
   await ensure();
   const file=path.join(dir,name),temp=file+'.'+crypto.randomUUID()+'.tmp';
-  try{await fs.writeFile(temp,bytes,{mode:0o600,flag:'wx'});await fs.rename(temp,file);}
-  finally{await fs.unlink(temp).catch(()=>{});}
+  let fh=null;
+  try{
+   fh=await fs.open(temp,fsc.O_CREAT|fsc.O_EXCL|fsc.O_WRONLY,0o600);
+   await fh.writeFile(bytes);
+   await fh.sync();
+   await fh.close();fh=null;
+   await fs.rename(temp,file);
+  }finally{
+   if(fh)await fh.close().catch(()=>{});
+   await fs.unlink(temp).catch(()=>{});
+  }
  }
  async function trim(){
   const items=[];
   for(const name of await fs.readdir(dir)){
    if(!clipName.test(name))continue;
    const file=path.join(dir,name),stat=await fs.lstat(file);
-   if(stat.isFile()&&!stat.isSymbolicLink())items.push({file,size:stat.size,time:stat.mtimeMs});
+   if(stat.isFile()&&!stat.isSymbolicLink()&&stat.nlink===1)items.push({file,size:stat.size,time:stat.mtimeMs});
   }
   let size=0;
   for(const [i,row] of items.sort((a,b)=>b.time-a.time).entries()){
@@ -66,10 +112,10 @@ function cache(root){
   async read(clip){
    try{
     await ensure();
-    const file=path.join(dir,clip.sha+'.mp4'),stat=await fs.lstat(file);
-    if(!stat.isFile()||stat.isSymbolicLink()||stat.size!==clip.size)return null;
-    const data=await fs.readFile(file);if(!verify(data,clip))return null;
-    const stamp=new Date();await fs.utimes(file,stamp,stamp).catch(()=>{});return data;
+    const file=path.join(dir,clip.sha+'.mp4');
+    const data=await readRegularSingleFd(file,Math.max(clip.size||0,8*MiB),{exactSize:clip.size,touch:true});
+    if(!data||!verify(data,clip))return null;
+    return data;
    }catch{return null;}
   },
   async save(clip,data){await atomic(clip.sha+'.mp4',data);await trim();},
@@ -78,9 +124,9 @@ function cache(root){
   async recent(){
    try{
     await ensure();
-    const file=path.join(dir,'recent.json'),stat=await fs.lstat(file);
-    if(!stat.isFile()||stat.isSymbolicLink()||stat.size>16384)return [];
-    const raw=JSON.parse(await fs.readFile(file,'utf8'));
+    const data=await readRegularSingleFd(path.join(dir,'recent.json'),16384);
+    if(!data)return [];
+    const raw=JSON.parse(data.toString('utf8'));
     return Array.isArray(raw)?raw.slice(0,24):[];
    }catch{return [];}
   },
@@ -91,9 +137,9 @@ function cache(root){
   async history(){
    try{
     await ensure();
-    const file=path.join(dir,'transfers.json'),s=await fs.lstat(file);
-    if(!s.isFile()||s.isSymbolicLink()||s.size>512)return [];
-    const rows=JSON.parse(await fs.readFile(file,'utf8'));
+    const data=await readRegularSingleFd(path.join(dir,'transfers.json'),512);
+    if(!data)return [];
+    const rows=JSON.parse(data.toString('utf8'));
     // Old ledgers kept timestamps only. Charge the maximum for their remaining hour.
     return rows.map(r=>Number.isSafeInteger(r)?{at:r,size:8*MiB}:r)
      .filter(r=>Number.isSafeInteger(r?.at)&&Number.isSafeInteger(r.size)&&r.size>=1024&&r.size<=8*MiB)
@@ -119,7 +165,7 @@ function createWallpaperMotion({client,profile,directory,active=()=>true,now=Dat
   }
   let choices=clips.filter(c=>!round.played.includes(slot(c)));
   if(!choices.length){round.played=[];choices=clips;}
-  if(choices.length>1)choices=choices.filter(c=>slot(c)!==round.last);
+  if(choices.length>1){const fresh=choices.filter(c=>slot(c)!==round.last);if(fresh.length)choices=fresh;}
   return choices[Math.floor(random()*choices.length)];
  }
  function cancel(){current?.abort();receipt=null;}

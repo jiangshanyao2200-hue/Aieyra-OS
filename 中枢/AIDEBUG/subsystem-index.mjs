@@ -10,23 +10,23 @@ export const SUBSYSTEM_DEFS=Object.freeze([
   // Keep the original id for existing reports and saved selections.
   id:'board-3d',
   label:'二维工程地图与交互界面',
-  purpose:'固定朝向的 Canvas 2D 工程地图、八个分区、节点与连线、标签避让、详情阅读与动态信号',
+  purpose:'固定朝向的 Canvas 2D 工程地图、九个分区、节点与连线、标签避让、详情阅读与动态信号',
   entrypoints:['中枢/AIDEBUG/map.mjs','中枢/AIDEBUG/neural-renderer.mjs','中枢/AIDEBUG/neural-space.mjs','中枢/AIDEBUG/map.css','中枢/AIDEBUG/growth.mjs'],
-  match:name=>/^(?:map(?:-inspector)?\.(?:mjs|css|html)|neural-(?:renderer|space|scene|labels|chip)\.mjs|branch-symbols\.mjs|city-(?:architecture|guide|index)\.mjs|board-observer\.mjs|(?:growth|insights)\.(?:mjs|css)|visualizers\.mjs|library-preview\.mjs|order-telemetry\.mjs)$/.test(name),
+  match:name=>/^(?:map(?:-inspector)?\.(?:mjs|css|html)|neural-(?:renderer|space|scene|labels|chip|zoom)\.mjs|branch-symbols\.mjs|city-(?:architecture|guide|index)\.mjs|board-observer\.mjs|(?:growth|growth-review|insights|function-cards|motion-samples)\.(?:mjs|css)|(?:frame-content|growth-layout|growth-motion|material-shelf|visualizers|library-preview|order-telemetry)\.mjs)$/.test(name),
  },
  {
   id:'graph-engine',
   label:'静态工程图与代码拓扑引擎',
   purpose:'源码 AI-NODE/CHAIN/CHECK/SPEC 扫描、代码城构建、影响面分析、实机状态与构建溯源',
   entrypoints:['中枢/AIDEBUG/hub.mjs','中枢/AIDEBUG/code-city.mjs','中枢/AIDEBUG/desktop-status.mjs','中枢/AIDEBUG/runtime-health.mjs','中枢/AIDEBUG/subsystem-index.mjs'],
-  match:name=>/^(?:hub|code-city|zones|project-sources|project-atlas|contract-audit|workspace-impact|review-routes|workspace-monitor|live-workspace|snapshot|module-ledger|launch-status|evidence|verification|coverage|desktop-status|live|live-handoff|runtime-health|system-error-records|program-agent-inventory|subsystem-index|node-quality|situation|learning-(?:cases|evidence)|cultivation-(?:bench|store|policy|worker))\.mjs$|^learning-local\.py$|^(?:code-city|network)\.json$/.test(name),
+  match:name=>/^(?:hub|code-city|zones|project-sources|project-atlas|contract-audit|workspace-impact|review-routes|workspace-monitor|live-workspace|snapshot|module-ledger|launch-status|evidence|evidence-plan|growth-report|self-heal|agent-handoff|assurance|task-trace|verification-coverage|health-trends|repair-check|diagnostic-history|observation-audit|verification|coverage|desktop-status|live|live-handoff|runtime-health|system-error-records|program-agent-inventory|subsystem-index|node-quality|situation|learning-(?:cases|evidence)|cultivation-(?:bench|store|policy|worker|review))\.mjs$|^learning-local\.py$|^(?:code-city|network)\.json$/.test(name),
  },
  {
   id:'replay-audit',
   label:'实窗隔离回放与性能审计库',
   purpose:'隔离沙盒 Electron 实窗场景回放、本地感知时序评测、节点命中、连线几何、视口缩放与静止重绘检查与静默运行器',
   entrypoints:['中枢/AIDEBUG/replays.cjs','中枢/AIDEBUG/neural-check.cjs','中枢/AIDEBUG/neural-energy.cjs','中枢/AIDEBUG/health-replay.mjs','中枢/AIDEBUG/suite.mjs'],
-  match:(name,dir)=>dir==='AIDEBUG'&&(name==='simulator'||/^(?:agent-(?:canvas-fixture|evidence|observation|office|proof|test)|code-map-driver)\.mjs$/.test(name)||name==='quiet.ps1'||name==='screen.py'||name==='health-replay.mjs'||name==='suite.mjs'||(/\.cjs$/.test(name)&&!/\.test\.cjs$/.test(name))),
+  match:(name,dir)=>dir==='AIDEBUG'&&(name==='simulator'||/^(?:agent-(?:canvas-fixture|evidence|observation|office|proof|test)|code-(?:map|proposal)-driver|coding-(?:observation|session)|daily-(?:evidence|probe))\.mjs$/.test(name)||/^coding-(?:viewer|window)\.py$/.test(name)||name==='quiet.ps1'||name==='screen.py'||name==='health-replay.mjs'||name==='suite.mjs'||(/\.cjs$/.test(name)&&!/\.test\.cjs$/.test(name))),
  },
  {
   id:'agent-cockpit',
@@ -47,7 +47,7 @@ export const SUBSYSTEM_DEFS=Object.freeze([
   label:'单元测试与活态知识库',
   purpose:'中枢与 Agent 自动化单测、模块共识手册、UI 基建素材库登记与本地缓存',
   entrypoints:['中枢/AIDEBUG/知识库/INDEX.md','中枢/AIDEBUG/knowledge-links.mjs','中枢/AIDEBUG/知识库/00-项目蓝图共识与认知总纲.md','中枢/AIDEBUG/cockpit.test.mjs','中枢/Agent/center-eval.test.mjs'],
-  match:name=>name==='知识库'||name==='knowledge-links.mjs'||name==='local'||/\.test\.[cm]?js$/.test(name)||/eval-cases\.json$/.test(name),
+  match:name=>name==='知识库'||/^(?:knowledge-(?:links|collect|context)|(?:material|motion)-inventory)\.mjs$/.test(name)||name==='local'||/\.test\.[cm]?js$/.test(name)||/eval-cases\.json$/.test(name),
  },
 ]);
 
@@ -95,8 +95,40 @@ export function buildSubsystemCatalog(){
 }
 
 function normPath(value){
- return String(value||'').trim().replaceAll('\\','/').replace(/^\.\//,'');
+ const raw=String(value||'').trim().replaceAll('\\','/');
+ if(!raw||raw.includes('\0')||raw.startsWith('/')||/^[A-Za-z]:/.test(raw)||raw.split('/').includes('..'))return '';
+ const trailing=raw.endsWith('/');
+ const norm=path.posix.normalize(raw).replace(/^\.\//,'');
+ if(!norm||norm==='.'||norm==='..'||norm.startsWith('../')||norm.split('/').includes('..'))return '';
+ return trailing&&!norm.endsWith('/')?norm+'/':norm;
 }
+
+// Tests excluded from the runtime graph. Match only their actual inputs or
+// the test itself. A suggested command never attests a node or a replay.
+const desktop='核心/OS/Client/Desktop/',link='核心/OS/Program/official/link/';
+const product=link+'product/',coordination=product+'runtime/coordination_core/';
+const aid='中枢/AIDEBUG/',health=desktop+'ui/health-model.mjs';
+const directTests=[
+ [aid+'cultivation-review.test.mjs',aid+'cultivation-review.mjs',aid+'hub.mjs',aid+'cultivation-store.mjs',aid+'cultivation-policy.mjs',aid+'snapshot.mjs',aid+'launch-status.mjs'],
+ [aid+'cultivation-storage.test.mjs',aid+'cultivation-store.mjs',aid+'cultivation-bench.mjs',aid+'cultivation-worker.mjs'],
+ [desktop+'test/community-growth-retry.test.cjs',desktop+'host/community.cjs'],
+ [desktop+'test/community-growth-offline.test.cjs',desktop+'host/community.cjs'],
+ [aid+'growth-supply.test.mjs',aid+'growth.mjs',aid+'growth.css',aid+'cultivation-store.mjs',aid+'desktop-status.mjs'],
+ [aid+'growth-report.test.mjs',aid+'growth-report.mjs',aid+'cultivation-store.mjs',aid+'cultivation-review.mjs',aid+'evidence-plan.mjs'],
+ [aid+'growth-tools.test.mjs','中枢/Core/tools/os-growth-sync.mjs','中枢/Core/tools/growth-center.mjs',aid+'hub.mjs'],
+ [aid+'cultivation-flow.test.mjs',aid+'hub.mjs',aid+'cultivation-store.mjs',aid+'desktop-status.mjs',aid+'cultivation-worker.mjs',aid+'growth.mjs'],
+ [aid+'situation-freshness.test.mjs',aid+'situation.mjs',aid+'node-quality.mjs',health],
+ [aid+'node-quality-signals.test.mjs',aid+'situation.mjs',aid+'node-quality.mjs',health],
+ [aid+'health-scenarios.test.mjs',aid+'health-replay.mjs',health],
+ ['中枢/AIDEBUG/subsystem-routing.test.mjs','中枢/AIDEBUG/subsystem-index.mjs',aid+'review-routes.mjs'],
+ ['中枢/Core/tools/program-icons.test.cjs','中枢/Core/tools/program-icons.cjs',
+  desktop+'host/windows-program-identity.cjs',desktop+'assets/programs/identity.json'],
+ ['核心/OS/scripts/workspace-plan.test.mjs','核心/OS/Program/workspace/project-plan.mjs'],
+ ['核心/OS/scripts/link-growth-review.test.mjs',product+'office/web/growth-office.mjs',
+  product+'office/web/canvas-update.mjs',product+'desktop/link-preload.cjs'],
+ [desktop+'test/link_canvas_test.py',link+'os-assets.json',product+'office/service/main.py'],
+ [coordination+'test_jobs_refresh.py',coordination+'jobs.py',coordination+'hub.py',coordination+'collaboration.py'],
+];
 
 export function planSmartVerification(targets=[],{graph,changed=[]}={}){
  const rawInputs=(targets.length?targets:changed).map(normPath).filter(Boolean);
@@ -192,6 +224,11 @@ export function planSmartVerification(targets=[],{graph,changed=[]}={}){
   }
  }
 
+ for(const entry of directTests){
+  const test=entry[0];
+  if(entry.some(f=>files.has(f))&&fs.existsSync(project(test)))
+   (test.endsWith('.py')?serviceTests:nodeTests).add(test);
+ }
  for(const file of files){
   const route=reviewRoute(file);
   if(route.scenes.length){
@@ -222,7 +259,7 @@ export function planSmartVerification(targets=[],{graph,changed=[]}={}){
    needsAgentBridge=true;
    for(const scene of ['models','eyra','workspace','studio'])replayScenes.add(scene);
   }
-  if(!route.scenes.length&&!declaredFiles.has(file)&&!edges.some(e=>e.source?.file===file)&&
+  if(!route.scenes.length&&!nodeTests.has(file)&&!declaredFiles.has(file)&&!edges.some(e=>e.source?.file===file)&&
      (!/\.(?:[cm]?js|json|html|css|py|go|sum|mod|ps1|md|png|txt|ico)$/i.test(file)||!/^(?:中枢\/(?:AIDEBUG|Core|Agent|UI)\/|核心\/OS\/(?:Client\/Desktop|Program\/(?:official\/link|workspace))\/)/.test(file)&&
      !(file.startsWith('核心/OS/')&&file.endsWith('.go')))){
     unmapped.push({file,reason:'没有匹配的节点、依赖声明或验证规则，请核对入口与消费方'});
@@ -245,8 +282,8 @@ export function planSmartVerification(targets=[],{graph,changed=[]}={}){
    else if(file.startsWith('核心/OS/API/'))goPackages.add('核心/OS/API');
    else if(file.startsWith('核心/OS/Tool/'))goPackages.add('核心/OS/Tool');
    else{
-    const dir=path.posix.dirname(file);
-    if(dir.startsWith('核心/OS/'))goPackages.add(dir);
+    const dir=path.posix.normalize(path.posix.dirname(file));
+    if(dir.startsWith('核心/OS/')&&!dir.split('/').includes('..'))goPackages.add(dir);
    }
    if(/workspace_observe|matrix_control/.test(file))needsCockpitSandbox=true;
    if(/provider|codec|responses|gemini|chat|anthropic|retry|cache/.test(file))needsAgentBridge=true;
@@ -272,12 +309,14 @@ export function planSmartVerification(targets=[],{graph,changed=[]}={}){
   if(/^(?:中枢\/AIDEBUG\/growth(?:\.test)?\.(?:mjs|css)|核心\/OS\/Client\/Desktop\/(?:host|test)\/growth-surface(?:\.test)?\.cjs)$/.test(file)){
    nodeTests.add('中枢/AIDEBUG/growth.test.mjs');
    nodeTests.add('核心/OS/Client/Desktop/test/growth-surface.test.cjs');
+   nodeTests.add('核心/OS/Client/Desktop/test/growth-observation.test.cjs');
    replayScenes.add('center');
   }
   if(file.startsWith('中枢/AIDEBUG/')){
    if(/^(?:中枢\/AIDEBUG\/)(?:map|growth|neural-|board-observer|city-|branch-|order-telemetry|visualizers|library-preview)/.test(file)){
     nodeTests.add('中枢/AIDEBUG/neural-labels.test.mjs');
     nodeTests.add('中枢/AIDEBUG/neural-plane.test.mjs');
+    if(/visualizers/.test(file))nodeTests.add('中枢/AIDEBUG/visualizers-readout.test.mjs');
    }
    if(/situation|neural-chip|health-model|runtime-immune|live-diagnostics/.test(file)){
     nodeTests.add('中枢/AIDEBUG/situation.test.mjs');
@@ -285,9 +324,16 @@ export function planSmartVerification(targets=[],{graph,changed=[]}={}){
     nodeTests.add('中枢/AIDEBUG/city-index.test.mjs');
     replayScenes.add('center');
    }
-   if(/cockpit|runtime-telemetry|runtime-health|desktop-status|subsystem-index|hub\.mjs/.test(file)){
+   if(/cockpit|runtime-telemetry|runtime-health|desktop-status|subsystem-index|evidence-plan|self-heal|agent-handoff|assurance|task-trace|verification-coverage|health-trends|repair-check|diagnostic-history|cultivation-review|hub\.mjs/.test(file)){
     nodeTests.add('中枢/AIDEBUG/cockpit.test.mjs');
     nodeTests.add('中枢/AIDEBUG/runtime-health.test.mjs');
+    nodeTests.add('中枢/AIDEBUG/runtime-health-sensing.test.mjs');
+    nodeTests.add('中枢/AIDEBUG/evidence-plan.test.mjs');
+    nodeTests.add('中枢/AIDEBUG/self-heal.test.mjs');
+    nodeTests.add('中枢/AIDEBUG/agent-handoff.test.mjs');
+    for(const test of ['assurance','task-trace','verification-coverage','health-trends','repair-check','diagnostic-history'])
+     nodeTests.add('中枢/AIDEBUG/'+test+'.test.mjs');
+    nodeTests.add('中枢/AIDEBUG/cultivation-review.test.mjs');
     nodeTests.add('中枢/AIDEBUG/workspace-impact.test.mjs');
     nodeTests.add('中枢/Agent/ecosystem.test.mjs');
     needsCockpitSandbox=true;

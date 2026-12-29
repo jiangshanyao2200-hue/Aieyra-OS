@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"github.com/aieyra/aieyra-os/contracts/protocol"
+	"github.com/aieyra/aieyra-os/contracts/storage"
 	_ "golang.org/x/image/webp"
 	"image"
 	_ "image/gif"
@@ -12,7 +13,38 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strings"
 )
+
+var reservedEditDevice = regexp.MustCompile(`(?i)^(?:con|prn|aux|nul|conin\$|conout\$|com[0-9]|lpt[0-9])$`)
+
+func isUNCImagePath(p string) bool {
+	if len(p) >= 2 && (p[0] == '\\' || p[0] == '/') && (p[1] == '\\' || p[1] == '/') {
+		return true
+	}
+	if strings.HasPrefix(p, `\??\`) || strings.HasPrefix(p, `/??/`) {
+		return true
+	}
+	for _, r := range p {
+		if r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	for _, seg := range strings.FieldsFunc(p, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if seg == "" {
+			continue
+		}
+		stem := seg
+		if dot := strings.IndexByte(stem, '.'); dot >= 0 {
+			stem = stem[:dot]
+		}
+		if reservedEditDevice.MatchString(strings.TrimRight(stem, " ")) {
+			return true
+		}
+	}
+	return false
+}
 
 func Inspect(data []byte) (string, error) {
 	if len(data) == 0 || len(data) > protocol.GeneratedImageByteLimit {
@@ -33,8 +65,18 @@ func Inspect(data []byte) (string, error) {
 
 func ReadEditInput(path string) (protocol.ImageEditInput, error) {
 	ref := protocol.ImageEditInput{Path: path}
-	if path == "" || len(path) > 4096 || !filepath.IsAbs(path) {
+	if path == "" || len(path) > 4096 || strings.ContainsAny(path, "\x00\r\n") || !filepath.IsAbs(path) || isUNCImagePath(path) {
 		return ref, fmt.Errorf("编辑参考图须为完整本地路径")
+	}
+	if err := storage.CheckProfilePath(path); err != nil {
+		return ref, fmt.Errorf("编辑参考图路径不能经过符号链接或重解析点：%s", filepath.Base(path))
+	}
+	linfo, err := os.Lstat(path)
+	if err != nil {
+		return ref, fmt.Errorf("编辑参考图无法读取：%s", filepath.Base(path))
+	}
+	if !linfo.Mode().IsRegular() || storage.IsRedirectedEntry(path, linfo) || linfo.Size() > protocol.GeneratedImageByteLimit {
+		return ref, fmt.Errorf("编辑参考图必须是 32 MiB 以内普通文件")
 	}
 	f, err := os.Open(path)
 	if err != nil {
@@ -42,7 +84,7 @@ func ReadEditInput(path string) (protocol.ImageEditInput, error) {
 	}
 	defer f.Close()
 	st, err := f.Stat()
-	if err != nil || !st.Mode().IsRegular() || st.Size() > protocol.GeneratedImageByteLimit {
+	if err != nil || !st.Mode().IsRegular() || !os.SameFile(linfo, st) || st.Size() > protocol.GeneratedImageByteLimit {
 		return ref, fmt.Errorf("编辑参考图必须是 32 MiB 以内普通文件")
 	}
 	data, err := io.ReadAll(io.LimitReader(f, protocol.GeneratedImageByteLimit+1))

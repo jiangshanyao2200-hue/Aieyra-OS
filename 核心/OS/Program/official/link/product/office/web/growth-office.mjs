@@ -1,26 +1,100 @@
-// AI-CHAIN: link.canvas -> hub.growth | Eyra Link 公共工位空间画布：真实工位排布、工位直连沟通、Agent 绑定授权与行级 Diff 审查 | link
+// AI-CHAIN: link.canvas -> hub.growth | Eyra Link 公共工位空间画布：真实工位排布、工位议程观测、Agent 绑定授权与行级 Diff 审查 | link
 
 import {createStationElement} from './desk-art.mjs';
-import {teamGrid,teamFootprint} from './station-map.mjs';
+import {teamGrid,teamFootprint,communityTree,deskRoute} from './station-map.mjs';
 
 const stageLabels={open:'可认领',claimed:'已接手',working:'开发中',submitted:'待复核',verified:'已验证',returned:'请修改',merged:'已合并',idle:'待命'};
-const opLabels={reading:'查看源码',editing:'修改源码',testing:'运行验证'};
+const opLabels={planning:'制定计划',reading:'查看源码',editing:'修改源码',testing:'运行验证',reviewing:'复核中',developing:'开发中'};
+
+// Public copies have the installation prefix on both identifiers. A title,
+// station label or the account relaying an entry cannot identify its owner.
+const trackKey=t=>t.seat&&t.ref?t.seat+'@'+t.ref:'';
+const validId=id=>Number.isSafeInteger(id)&&id>0;
+
+// Link also runs standalone. Project the directory before any desk, detail,
+// avatar request or overview can read a card, using the current login only.
+const clean=value=>typeof value==='string'?value.trim():'';
+const legacy=/^(?:Eyra|Aieyra OS)$/i;
+const usable=value=>value&&!/^(?:成员\s*[#＃]?\s*\d+|未公开姓名|未共享名片)$/.test(value);
+function deskMember(row,viewer){
+ const mine=validId(viewer)&&row.id===viewer;
+ const allowed=mine||row.accountCard!==false;
+ const username=clean(row.username),name=clean(row.name),station=clean(row.station);
+ const fallback=usable(station)&&!legacy.test(station)?station:'共创伙伴';
+ if(!allowed){
+  const {username,nickname,bio,avatar,...visible}=row;
+  return {...visible,name:fallback,hasAvatar:false};
+ }
+ const account=usable(name)&&(mine||row.accountCard===true||!legacy.test(name));
+ return {...row,name:usable(username)?username:account?name:fallback};
+}
+
+// Sort after collecting cursor pages, using service IDs only. Contacts'
+// short presence lease may lapse while the account is using Link itself.
+// This local display value never changes server membership or authorisation.
+export function directoryCards(rows,viewer,self,confirmed){
+ const cards=new Map();
+ for(const row of rows)if(validId(row?.id))cards.set(row.id,row);
+ if(validId(viewer)&&self?.id===viewer)cards.set(viewer,{...cards.get(viewer),...self});
+ return [...cards.values()].sort((a,b)=>Number(b.id===viewer)-Number(a.id===viewer)||a.id-b.id)
+  .map(row=>{
+   const card=deskMember(row,viewer);
+   if(card.id!==viewer)return card;
+   return {...card,online:confirmed&&card.online!==null?true:null};
+  });
+}
+
+export function localAgenda(data,now=Date.now()){
+ const rows=new Map();
+ for(const t of data?.localDevelopment||[]){
+  if(!t?.worker||!t.ref||t.validUntil&&t.validUntil<=now)continue;
+  const live=t.pending!==true&&t.working===true;
+  const member=validId(t.member)?t.member:undefined;
+  const key=trackKey({seat:t.publicSeat||'os-'+t.worker,ref:t.publicRef||t.ref});
+  rows.set(key,{key,worker:t.worker,member,station:t.label||'Link 工位',title:t.title,brief:t.brief||'',
+   paths:[...new Set(t.paths||[])],live,state:t.pending?'待续报':live?(opLabels[t.activity]||'工作中'):t.activity==='blocked'?'待处理':'已登记'});
+ }
+ return [...rows.values()].sort((a,b)=>Number(b.live)-Number(a.live));
+}
+
+// Member IDs are assigned by the service. Never attribute a task by matching a
+// display name, an avatar or a station alias. A missing association is private.
+export function memberAgenda(data,id,now=Date.now(),local=[]){
+ const stations=[],issues=[];
+ if(!validId(id))return {stations,issues};
+ for(const row of local)if(row.member===id)stations.push(row);
+ const seen=new Set(stations.map(t=>t.key));
+ for(const track of data?.tracks||[]){
+  if(track.seat==='os-lead'&&!(track.until>now))continue;
+  if((track.member??track.seat)!==id||track.expires&&track.expires<=now||seen.has(trackKey(track)))continue;
+  if(trackKey(track))seen.add(trackKey(track));
+  const live=track.working===true&&Number.isSafeInteger(track.until)&&track.until>now;
+  stations.push({station:track.station||(!track.member?track.name:'')||'共创工位',title:track.title,
+   paths:track.paths||[],live,state:live?(opLabels[track.activity]||'工作中'):track.activity==='blocked'?'待处理':'已登记'});
+ }
+ for(const issue of data?.issues||[]){
+  const tasks=(issue.tasks||[]).filter(t=>t.seat===id);
+  if(!tasks.length&&issue.proposer!==id)continue;
+  issues.push({title:issue.title,phase:issue.phase,proposed:issue.proposer===id,tasks});
+ }
+ return {stations,issues};
+}
 
 // A task stage can outlive the work lease. Drive the ring, text and accessible
 // announcement from the same clock, even if the directory revision never changes.
 export function publicDeskStatus(member, now=Date.now()){
  const known=member.online!=null,online=member.online===true;
- const end=Number(member.workingUntil);
- const live=online&&member.working===true&&(member.workingUntil==null||end>now);
+ const end=Number.isSafeInteger(member.workingUntil)&&member.workingUntil>0?member.workingUntil:0;
+ const live=online&&member.working===true&&end>now;
  const state=!known?'sync':!online?'offline':live?'working':member.stage==='submitted'?'waiting':'idle';
- const presence=!known?'状态未知':online?'在线':'离线';
+ const presence=member.online===null?'状态未知':member.joined===false?'未接入':!known?'状态未知':online?'在线':'离线';
  const task=known?(member.activeTaskTitle||member.activeIssueTitle||''):'';
  const phase=!online?'':live?(opLabels[member.activeOp]||'工作中'):
   member.stage==='working'?'待命':stageLabels[member.stage]||'';
  const worker=live||task?phase:'';
  const progress=live?member.progress||'':'';
  const label=[member.name,task,presence,worker,progress].filter(Boolean).join('，');
- return {known,live,state,presence,task,phase,worker,progress,label,expires:live&&Number.isFinite(end)?end:0};
+ return {known,live,state,presence,task,phase,worker,progress,label,expires:live?end:0};
 }
 
 // Keep original line numbers, including CRLF changes. Bound the LCS table
@@ -72,16 +146,19 @@ export function computeLineDiff(beforeText,afterText){
 const SEAT_PALETTE=['#6be8be','#7ec4ff','#a88bff','#f6c27a','#7adcf2','#8be4a8'];
 const seatAccent=id=>SEAT_PALETTE[Math.abs(Number(id)||0)%SEAT_PALETTE.length];
 
-export function bindGrowthOffice(api,doc=document,{createRoleRing,paintRoleRing,briefs,resized=()=>{},viewport=()=>({width:doc.defaultView.innerWidth}),closeStation,refreshStation}={}){
+export function bindGrowthOffice(api,doc=document,{createRoleRing,paintRoleRing,briefs,resized=()=>{},overviewChanged=()=>{},viewport=()=>({width:doc.defaultView.innerWidth}),closeStation,refreshStation}={}){
  const win=doc.defaultView,area=doc.getElementById('growth-office');
  if(!area)return;
  area.innerHTML=`<h2 class="project-zone team-zone">
-  <span>艾拉共创团队</span><button type="button" data-details aria-label="查看共创议程" title="查看议程" hidden>艾拉共创团队</button>
+  <span class="gl-title">
+   <span class="gl-heading">Aieyra OS 共创</span>
+   <span class="gl-sync" role="status" aria-live="polite" aria-atomic="true"></span>
+  </span>
   </h2>
-  <small role="status"></small><button type="button" data-more hidden>更多工位</button>
+  <button type="button" data-more hidden>更多工位</button>
   <div class="gl-layout"><svg class="gl-svg-lines" aria-hidden="true"></svg>
   <div class="gl-directory" role="list" aria-label="公共工位"></div></div>`;
- const areaStatus=area.querySelector('small'),moreButton=area.querySelector('[data-more]'),detailsButton=area.querySelector('[data-details]');
+ const areaStatus=area.querySelector('.gl-sync'),moreButton=area.querySelector('[data-more]'),workbench=doc.getElementById('open-growth');
 
  const el=(tag,parent,text,cls='')=>{
   const node=doc.createElement(tag);if(cls)node.className=cls;
@@ -92,12 +169,12 @@ export function bindGrowthOffice(api,doc=document,{createRoleRing,paintRoleRing,
  const panel=el('aside',doc.body);
  panel.hidden=true;
  panel.id='growth-details';
- panel.setAttribute('aria-label','艾拉共创团队');
+ panel.setAttribute('aria-label','Aieyra OS 共创工位');
  panel.innerHTML=`
   <header class="gl-topbar">
    <div class="gl-brand">
     <svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.7"><path d="m5 15 5-8m4 0 5 8M8 18h8"/><circle cx="12" cy="5" r="2.8"/><circle cx="5" cy="18" r="2.8"/><circle cx="19" cy="18" r="2.8"/></svg>
-    <b>Eyra Link</b>
+    <b>Aieyra OS 共创</b>
     <span class="gl-id"></span>
    </div>
    <div class="gl-top">
@@ -105,8 +182,6 @@ export function bindGrowthOffice(api,doc=document,{createRoleRing,paintRoleRing,
    </div>
    <div class="gl-head-actions">
     <button type="button" data-room>共创群</button>
-    <button type="button" data-refresh>刷新</button>
-    <button type="button" data-close aria-label="关闭详情">关闭</button>
    </div>
   </header>
   <div class="gl-body">
@@ -126,19 +201,59 @@ export function bindGrowthOffice(api,doc=document,{createRoleRing,paintRoleRing,
  const svgLines=area.querySelector('.gl-svg-lines'),list=area.querySelector('.gl-directory');
  const seatPopover=$('.gl-seat-popover');
  const select=$('select'),tasks=$('.gl-tasks'),editor=$('.gl-editor'),status=$('footer'),grants=$('.gl-grants');
+ // A hot-reloaded window may still supply the original workbench markup.
+ // Mount the local view separately without rebuilding the editor or station details.
+ const localPanel=doc.createElement('section');
+ localPanel.className='gl-local';localPanel.hidden=true;
+ localPanel.setAttribute('aria-label','本机议程');
+ const localHead=el('div',localPanel,undefined,'gl-local-head');
+ el('b',localHead,'本机议程');
+ const localNote=el('small',localHead),localList=el('div',localPanel,undefined,'gl-local-list');
+ $('.gl-main').prepend(localPanel);
 
  let access=0,token=0,seat=0,admin=false,snapshot=null,dirData={seats:[],edges:[],counts:null};
+ let local=null,localTimer=0,localRead=0,localSupported,refreshLocalAgenda=null,cloud='loading',identityPending=false;
  let busy=false,dirty=false,pending=null,timer=0,selected=0,active=true,reading=false,offset=0;
- let draft=null,validating=false,synced=false;
+ let draft=null,validating=false,synced=false,hasSynced=false;
  const seatsById=new Map(),seatPositions=new Map();
- let selectedPeerSeat=0,directoryKey='',loaded=40,refreshPeer=null,updateSeat=null;
+ let selectedPeerSeat=0,directoryKey='',loaded=40,updateSeat=null,refreshAgenda=null;
+ let missedPolls=0,syncing=false,treeSummary='',enrollment=null;
  const avatars=new Map();
- let leaseTimer=0,directoryRead=0,layoutKey="";
+ let leaseTimer=0,directoryRead=0,layoutKey="",branchCount=0;
  const visible=()=>!doc.hidden&&active;
  const selectedIssue=()=>snapshot?.issues.find(item=>item.id===selected);
- const reveal=()=>{if(selectedPeerSeat)closeStation();panel.hidden=false;};
- function closeDetails(){panel.hidden=true;draft?.cancelCheck?.();closeSeatPopover();if(validating&&!canRenewEditor())void availability();}
- detailsButton.onclick=reveal;
+ const connected=()=>local?.leaderConnected??(snapshot?.leaderConnected===true);
+ // Local connection alone is a display signal. A signed-in owner and the
+ // cloud's leadership check must agree before using a development seat.
+ const canLead=()=>connected()&&snapshot?.leaderConnected===true&&(localSupported===false||validId(seat)&&local?.member===seat);
+ const developing=()=>canLead()&&snapshot?.joined===true;
+ const myCard=()=>validId(seat)&&snapshot?.self?.id===seat?snapshot.self:null;
+ // Being a member survives a leader going offline. Keep canLead() and
+ // developing() as the stricter gates for account-bound actions.
+ const joinedAccount=()=>validId(seat)&&snapshot?.seat===seat&&
+  (snapshot.joined??myCard()?.joined)===true;
+ const connectionLabel=()=>joinedAccount()?'共创开发工位':connected()?'已接入 Link':'已登录';
+ // The canvas heading is passive. Only the project toolbar owns the workbench.
+ function setPanel(open){
+  panel.hidden=!open;
+  workbench?.setAttribute('aria-expanded',String(open));
+ }
+ function reveal(){if(selectedPeerSeat)closeStation();setPanel(true);}
+ function closeDetails(restoreFocus=true){
+  setPanel(false);draft?.cancelCheck?.();closeSeatPopover();
+  if(validating&&!canRenewEditor())void availability();
+  if(restoreFocus&&workbench&&!workbench.hidden)workbench.focus({preventScroll:true});
+ }
+ if(workbench)workbench.onclick=()=>{
+  if(workbench.hidden||workbench.disabled&&panel.hidden)return;
+  if(!panel.hidden){closeDetails();return;}
+  reveal();$('[data-room]').focus({preventScroll:true});
+ };
+ const outside=event=>{
+  if(panel.hidden||panel.contains(event.target)||workbench?.contains(event.target))return;
+  closeDetails(false);
+ };
+ doc.addEventListener('pointerdown',outside);
  moreButton.onclick=async()=>{
   if(moreButton.disabled||moreButton.hidden)return;
   const stamp=token;
@@ -161,7 +276,12 @@ export function bindGrowthOffice(api,doc=document,{createRoleRing,paintRoleRing,
    if(busy)return;
    const stamp=token;
    busy=true;panel.setAttribute('aria-busy','true');status.textContent='正在核对…';
-   try{await fn();}catch(e){if(stamp===token)status.textContent=e.message;}
+   try{await fn();}catch(e){
+    if(stamp===token){
+     if(['disabled','signedOut','local'].includes(e.state)){disconnect(e.state);return;}
+     status.textContent=e.message;
+    }
+   }
    finally{if(stamp===token){busy=false;panel.removeAttribute('aria-busy');}}
   };
  }
@@ -177,32 +297,109 @@ export function bindGrowthOffice(api,doc=document,{createRoleRing,paintRoleRing,
  };
 
  function closeSeatPopover(){
-  refreshPeer=null;updateSeat=null;selectedPeerSeat=0;seatPopover.hidden=true;seatPopover.replaceChildren();
+  refreshLocalAgenda=null;
+  refreshAgenda=null;updateSeat=null;selectedPeerSeat=0;seatPopover.hidden=true;seatPopover.replaceChildren();
   $('.gl-body').prepend(seatPopover);
  }
 
  function dismiss(){
-  draft=null;synced=false;lockDraft(false);
+  resetLocal();
+  draft=null;synced=false;hasSynced=false;missedPolls=0;syncing=false;lockDraft(false);
   selected=0;offset=0;seat=0;admin=false;snapshot=null;dirData={seats:[],edges:[],counts:null};
-  dirty=false;busy=false;token++;reading=false;pending=null;directoryKey='';loaded=40;panel.hidden=true;
+  dirty=false;busy=false;token++;reading=false;pending=enrollment=null;directoryKey='';loaded=40;setPanel(false);
   win.clearTimeout(timer);win.clearTimeout(leaseTimer);panel.removeAttribute('aria-busy');
   if(selectedPeerSeat)closeStation();
-  directoryRead++;layoutKey='';moreButton.disabled=false;moreButton.removeAttribute('title');
+  directoryRead++;layoutKey='';branchCount=0;moreButton.disabled=false;moreButton.removeAttribute('title');
   for(const desk of seatsById.values())briefs?.release(desk.querySelector('.seat-brief'));
   closeSeatPopover();avatars.clear();seatPositions.clear();seatsById.clear();
   for(const area of [list,svgLines,editor,tasks,select,grants,$('.gl-id'),status])area.replaceChildren();
+  select.hidden=true;
+ }
+
+ function resetLocal(){
+  localRead++;win.clearTimeout(localTimer);
+  local=null;localPanel.hidden=true;localList.replaceChildren();localNote.textContent='';
+ }
+ function disconnect(state){
+  clearEditor();dismiss();showState(state);
+  void readLocal();schedule();
+ }
+
+ function agendaPaths(node,files){
+  if(!files?.length)return;
+  const fileList=el('details',node);
+  el('summary',fileList,files.length+' 个相关文件');
+  for(const file of files)el('code',fileList,file);
+ }
+ function stationAgendaRows(container,rows){
+  const workers=new Map();
+  for(const row of rows){
+   // A single workstation report can cover several claims. Keep its brief
+   // once and retain each distinct title and all related files.
+   const id=row.worker?JSON.stringify([row.worker,row.member,row.state,row.brief]):row;
+   if(!workers.has(id))workers.set(id,{row,titles:new Set(),files:new Set()});
+   const group=workers.get(id);
+   if(row.title&&row.title!==row.brief)group.titles.add(row.title);
+   for(const path of row.paths)group.files.add(path);
+  }
+  for(const {row,titles,files} of workers.values()){
+   const work=el('article',container,undefined,'gl-agenda-row');
+   work.dataset.live=String(row.live);
+   const line=el('div',work,undefined,'gl-agenda-line');
+   el('small',line,row.station+(row.key&&container!==localList?' · 本机':''));el('small',line,row.state);
+   const title=[...titles].join(' / ');
+   el('strong',work,row.brief||title);
+   if(row.brief&&title)el('small',work,title);
+   agendaPaths(work,[...files]);
+  }
+ }
+ function renderLocal(){
+  localList.replaceChildren();
+  if(!local)return;
+  stationAgendaRows(localList,local.rows);
+  if(!local.rows.length)el('small',localList,'暂无本机议程');
+ }
+
+ // This read never waits for directory pages or the cloud retry timer.
+ // Older desktops reject the action. Leave their cloud-only UI intact.
+ async function readLocal(){
+  win.clearTimeout(localTimer);
+  if(!api?.growth||localSupported===false||!visible()||validating)return;
+  const stamp=token,ticket=++localRead;
+  let result;
+  try{result=await api.growth({action:'localDevelopment'});}catch{}
+  if(stamp!==token||ticket!==localRead)return;
+  const supported=result?.ok===true&&Array.isArray(result.localDevelopment);
+  if(localSupported===undefined)localSupported=supported;
+  if(!localSupported){
+   if(snapshot&&!dirty){displayConnection();paint();}
+   return;
+  }
+  const matches=id=>!validId(id)||!identityPending&&cloud!=='signedOut'&&(!seat||id===seat);
+  const next=supported&&matches(result.member)?
+   {leaderConnected:result.leaderConnected===true,member:result.member,worker:result.worker,rows:localAgenda(result)
+    .filter(r=>matches(r.member)&&(!r.member||!result.member||r.member===result.member))}:null;
+  if(JSON.stringify(next)!==JSON.stringify(local)){
+   local=next;
+   renderLocal();displayConnection();
+   if(snapshot&&!dirty)paint();
+   if(dirData.seats.length)paintSpatialCanvas();
+   refreshLocalAgenda?.();
+   if(!reading&&enrollmentAction())schedule();
+  }
+  if(visible()&&stamp===token&&ticket===localRead)localTimer=win.setTimeout(readLocal,8000);
  }
 
  function edit(title){
   if(dirty)throw Error('请先完成或取消正在编辑的内容');
   reveal();closeSeatPopover();
-  editor.replaceChildren();dirty=true;select.disabled=true;tasks.inert=true;
+  editor.replaceChildren();dirty=true;select.disabled=true;tasks.inert=true;tasks.hidden=true;localPanel.hidden=true;
   const heading=el('div',editor,undefined,'gl-row gl-editor-head');el('strong',heading,title);
   button(heading,'取消',async()=>{clearEditor();await refresh(true);});
   status.textContent='';
   $('.gl-main').scrollTop=0;
  }
- function clearEditor(){draft=null;dirty=false;select.disabled=false;tasks.inert=false;editor.replaceChildren();}
+ function clearEditor(){draft=null;dirty=false;select.disabled=false;tasks.inert=false;editor.replaceChildren();displayConnection();}
 
  async function write(action,data,notice,composer){
   const stamp=token;
@@ -229,7 +426,7 @@ export function bindGrowthOffice(api,doc=document,{createRoleRing,paintRoleRing,
   if(result.issue&&!review)selected=result.issue;
   status.textContent=notice;
   try{await refresh(true,false);}
-  catch{if(stamp===token)status.textContent=review?'已收到原单回执，当前状态未能读取，请刷新核对':notice+'，目录刷新失败，请刷新核对';}
+  catch{if(stamp===token)status.textContent=review?'已收到原单回执，当前状态待同步':notice+'，目录待同步';}
  }
 
  function renderUnifiedDiff(container,pathStr,beforeText,afterText){
@@ -264,35 +461,94 @@ export function bindGrowthOffice(api,doc=document,{createRoleRing,paintRoleRing,
 
  // Measure in world pixels. getBoundingClientRect would apply the camera
  // scale a second time, making a fit change the next layout.
- const footprint=()=>({width:area.offsetWidth,height:area.offsetHeight});
- function layout(){
+ // A directory desk participates in the two overview levels but never
+ // becomes a private station, a reorder target or a delivery recipient.
+ const orderedIds=()=>dirData.seats.map(m=>m.id).filter(id=>seatsById.has(id));
+ // A joined account can anchor the view even while the local leader is
+ // between turns. Never infer account ownership from a station's nickname.
+ function hasMemberRoot(){
+  const mine=seatsById.get(seat)?.member;
+  return validId(seat)&&snapshot?.seat===seat&&mine?.id===seat&&
+   (snapshot.joined??mine.joined)===true&&
+   (!validId(local?.member)||local.member===seat);
+ }
+ function overviewRows(){
+  if(area.dataset.state!=='live'||list.inert)return [];
+  return orderedIds().map(id=>{
+   const desk=seatsById.get(id);
+   return {id:'public:'+id,name:desk.member.name,state:desk.dataset.state,
+    shortTitle:desk.querySelector('.seat-brief')?.textContent||'',point:seatPositions.get(id)};
+  }).filter(row=>row.point);
+ }
+ const footprint=()=>({width:area.offsetWidth,height:area.offsetHeight,ids:orderedIds(),
+  accountRoot:branchCount>0&&hasMemberRoot()?seat:0});
+ function layout(count=branchCount){
+  branchCount=count;
   if(area.dataset.state!=='live')return footprint();
-  const grid=teamGrid(seatsById.size,viewport());
-  const next=JSON.stringify([grid.cols,grid.span,moreButton.hidden,[...seatsById.keys()],
+  const ids=orderedIds(),view=viewport();
+  const tree=count>0&&hasMemberRoot()?communityTree(count,view,true):null;
+  const members=ids.length-(tree?1:0);
+  const selfScale=!tree&&validId(seat)&&seatsById.has(seat)?1.14:1;
+  const grid=teamGrid(members,view,selfScale);
+  const next=JSON.stringify([seat,grid.cols,grid.span,moreButton.hidden,ids,tree&&[count,tree.width,tree.height],
     dirData.edges.map(e=>[e.from,e.to,e.kind])]);
   if(next===layoutKey)return footprint();
   layoutKey=next;
-  const firstY=132;
-  area.style.width=Math.max(486,grid.span)+'px';
-  area.style.height=(seatsById.size?firstY+teamFootprint.height/2+(grid.rows-1)*grid.pitch:56)+(moreButton.hidden?0:32)+'px';
+  const halfHeight=Math.ceil(teamFootprint.height*selfScale/2),firstY=halfHeight+76;
+  const offset=tree?.height||0;
+  area.style.width=Math.max(400,grid.span,tree?.width||0)+'px';
+  area.style.height=(offset+(members?firstY+halfHeight+(grid.rows-1)*grid.pitch:tree?0:68)+(moreButton.hidden?0:32))+'px';
+  area.style.setProperty('--members-offset',offset+'px');
+  if(tree)area.dataset.accountRoot=String(seat);
+  else delete area.dataset.accountRoot;
   seatPositions.clear();
   let i=0;
-  for(const [id,desk] of seatsById){
-   const p=grid.point(i++);
-   p.y+=firstY;
+  for(const id of ids){
+   const desk=seatsById.get(id),root=tree&&id===seat;
+   const p=root?tree.root:grid.point(i++);
+   if(!root)p.y+=firstY+offset;
+   const scale=id===seat?1.14:1;
    seatPositions.set(id,p);
-   desk.style.transform='translate('+p.x+'px,'+p.y+'px) translate(-50%,-50%)';
+   desk.style.transform='translate('+p.x+'px,'+p.y+'px) translate(-50%,-50%) scale('+scale+')';
   }
   svgLines.replaceChildren();
   for(const edge of dirData.edges||[]){
    const a=seatPositions.get(edge.from),b=seatPositions.get(edge.to);
    if(!a||!b||a===b)continue;
    const line=doc.createElementNS('http://www.w3.org/2000/svg','path');
-   const mid=(a.x+b.x)/2,y=(a.y+b.y)/2-76;
-   line.setAttribute('d','M'+a.x+' '+(a.y-44)+' Q'+mid+' '+y+' '+b.x+' '+(b.y-44));
+   line.setAttribute('d',deskRoute(a,b,edge.kind,tree?.root));
    line.setAttribute('class','gl-edge');line.dataset.kind=edge.kind;svgLines.append(line);
   }
   return footprint();
+ }
+ const portraitKey=member=>[seat,member.id,member.updated,!!member.accountCard].join(':');
+ function portrait(member){
+  const key=portraitKey(member);
+  if(!avatars.has(key)){
+   if(avatars.size>=160)avatars.delete(avatars.keys().next().value);
+   const load=send({action:'avatar',seat:member.id}).catch(()=>null).then(data=>{
+    if(/^data:image\/(png|jpeg|webp);base64,/.test(data?.avatar))return data.avatar;
+    if(avatars.get(key)===load)avatars.delete(key);
+    return '';
+   });
+   avatars.set(key,load);
+  }
+  return avatars.get(key);
+ }
+ function miniPortrait(node,member){
+  const key=JSON.stringify([token,portraitKey(member),member.name,!!member.hasAvatar]);
+  if(node.dataset.card===key)return;
+  node.dataset.card=key;
+  node.textContent=Array.from(member.name||'我')[0];
+  if(!member.hasAvatar||!visible())return;
+  portrait(member).then(src=>{
+   if(!node.isConnected||node.dataset.card!==key)return;
+   if(!src){delete node.dataset.card;return;}
+   const img=doc.createElement('img');img.alt='';img.src=src;node.replaceChildren(img);
+  });
+ }
+ function ownWork(id){
+  if(id===seat&&validId(id))return local?.rows.find(row=>row.member===id);
  }
  function paintSpatialCanvas(){
   win.clearTimeout(leaseTimer);
@@ -320,26 +576,38 @@ export function bindGrowthOffice(api,doc=document,{createRoleRing,paintRoleRing,
      },
      mount(pane){
       if(selectedPeerSeat===member.id){updateSeat?.(desk.member);return;}
-      panel.hidden=true;pane.append(seatPopover);openSeatPopover(desk.member);
+      setPanel(false);pane.append(seatPopover);openSeatPopover(desk.member);
      },
      release:closeSeatPopover
     };
    }
    desk.member=member;
+   // A compact agenda card may omit the photo flag. Reuse the same
+   // authenticated directory portrait without rebuilding the open editor.
+   if(member.id===seat&&myCard()){
+    const face=tasks.querySelector('.gl-my-seat .gl-avatar');
+    if(face)miniPortrait(face,member);
+   }
+   if(validId(seat)&&member.id===seat)desk.dataset.self='true';
+   else delete desk.dataset.self;
    const accent=/^#[a-f0-9]{6}$/i.test(member.appearance?.innerColor)?member.appearance.innerColor:seatAccent(member.id);
    desk.style.setProperty('--station-accent',accent);
    const info=publicDeskStatus(member,now);
-   const {live,state:deskState,task,presence}=info;
+   const work=ownWork(member.id);
+   const live=work?.live??info.live;
+   const task=work?.brief||work?.title||info.task;
+   const presence=member.id===seat&&member.online===true?
+    (connected()?'已接入':member.joined===false?'在线 · 观测中':'在线'):info.presence;
    if(info.expires)nextExpiry=Math.min(nextExpiry,info.expires);
    desk.dataset.online=info.known?String(member.online):'unknown';
-   desk.dataset.state=deskState;
+   desk.dataset.state=live?'working':work&&info.live?'idle':info.state;
    const art=desk.querySelector('.art'),a=member.appearance||{};
-   const key=member.id+':'+member.updated;
+   const key=portraitKey(member);
    const identity={role:'matrix',name:member.name||'',ring:a.ring||'pulse',effects:a.effects,innerColor:accent};
-   const state=live?'tool':'idle';
+   const state=live&&!member.hasAvatar?'tool':'idle';
    const toolEffect=({reading:'reader',editing:'editor',testing:'terminal'})[member.activeOp]||'generic';
    const options={doc,live,history:!live,toolEffect};
-   const sig=JSON.stringify([key,identity,!!member.hasAvatar,state,options.toolEffect,a.size]);
+   const sig=JSON.stringify([key,identity,!!member.hasAvatar,state,live,options.toolEffect,a.size]);
    // A failed portrait must be retried even when the directory is unchanged.
    // The existing visible poll owns retries. A new revision replaces the old one.
    if(desk.missedPhoto?.key!==key)desk.missedPhoto=null;
@@ -352,32 +620,94 @@ export function bindGrowthOffice(api,doc=document,{createRoleRing,paintRoleRing,
     if(member.hasAvatar&&!visible())art.dataset.sig='';
     else if(member.hasAvatar&&!(desk.missedPhoto?.at>now)){
      desk.missedPhoto=null;
-     if(!avatars.has(key)){
-      if(avatars.size>=160)avatars.delete(avatars.keys().next().value);
-      avatars.set(key,send({action:'avatar',seat:member.id}).catch(()=>null));
-     }
-     avatars.get(key).then(val=>{
+     portrait(member).then(avatar=>{
       if(!art.isConnected||art.dataset.sig!==sig||!emblem.isConnected)return;
-      if(!/^data:image\/(png|jpeg|webp);base64,/.test(val?.avatar)){avatars.delete(key);desk.missedPhoto={key,at:Date.now()+30000};return;}
-      paintRoleRing(emblem,{...identity,avatar:val.avatar},state,doc,options);
+      if(!avatar){desk.missedPhoto={key,at:Date.now()+30000};return;}
+      paintRoleRing(emblem,{...identity,avatar},state,doc,options);
      });
     }
    }
    desk.querySelector('.name span').textContent=member.name||'';
-   desk.querySelector('.name small').textContent='';
+   desk.querySelector('.name small').textContent=member.id===seat?'我':'';
    const brief=desk.querySelector('.seat-brief');
    if(briefs)briefs.set(brief,task);
    else brief.textContent=task;
    desk.querySelector('.seat-state-label').textContent=presence;
-   desk.querySelector('.seat-worker').textContent=info.worker;
-   desk.setAttribute('aria-label',info.label);
+   desk.querySelector('.seat-worker').textContent=work?.state||info.worker;
+   desk.setAttribute('aria-label',member.id===seat?[member.name,task,presence,work?.state||info.worker].filter(Boolean).join('，'):info.label);
   }
   if(visible()&&Number.isFinite(nextExpiry)){
    leaseTimer=win.setTimeout(paintSpatialCanvas,Math.max(1,Math.min(2147483647,nextExpiry-Date.now())));
   }
   layout();
   if(before!==area.offsetHeight||oldWidth!==area.offsetWidth)resized();
+  else overviewChanged();
   if(selectedPeerSeat){updateSeat?.(seatsById.get(selectedPeerSeat)?.member);refreshStation();}
+ }
+
+ function agendaPanel(body,id){
+  const section=el('section',body,undefined,'gl-agenda');
+  section.setAttribute('aria-label','工位议程');
+  const heading=el('h4',section,'工位议程');
+  const rows=el('div',section,undefined,'gl-agenda-list');
+  const note=el('small',section,'正在读取议程…');
+  const nav=el('div',section,undefined,'gl-agenda-pages');
+  const prev=el('button',nav,'上一页'),next=el('button',nav,'下一页');
+  prev.type=next.type='button';nav.hidden=true;
+  let page=0,key='',revision=0,requested=false,validUntil=0,record=null,notice='正在读取议程…';
+  const render=()=>{
+   const {issues,stations}=memberAgenda(record,id,Date.now(),id===seat?local?.rows:[]);
+   heading.textContent='工位议程';
+   rows.replaceChildren();
+   stationAgendaRows(rows,stations);
+   for(const item of issues){
+    const issue=el('article',rows,undefined,'gl-agenda-row');
+    el('small',issue,[item.proposed?'发起的议题':'参与的议题',item.phase==='published'?'已发布':item.phase==='withdrawn'?'已撤回':''].filter(Boolean).join(' · '));
+    el('strong',issue,item.title);
+    for(const t of item.tasks){
+     const group=el('div',issue,undefined,'gl-agenda-work');
+     const line=el('div',group,undefined,'gl-agenda-line');
+     el('span',line,t.title);
+     el('small',line,t.stage==='working'&&!(t.until>Date.now())?'已接手':stageLabels[t.stage]||'已登记');
+     if(t.progress)el('p',group,t.progress);
+     agendaPaths(group,t.paths);
+    }
+   }
+   note.textContent=notice||(issues.length||stations.length?'':'暂无已分享的议程');
+   nav.hidden=!record||!page&&!record.more;
+   prev.disabled=!page;next.disabled=!record?.more;
+  };
+  async function read(nextPage=page,force=false){
+   if(!visible()||!section.isConnected||selectedPeerSeat!==id)return;
+   const stamp=token,version=JSON.stringify([stamp,snapshot?.seq,nextPage]);
+   if(!force&&version===key&&(requested||validUntil>Date.now()))return;
+   const ticket=++revision;
+   const current=()=>ticket===revision&&stamp===token&&section.isConnected&&selectedPeerSeat===id;
+   requested=true;key=version;
+   prev.disabled=next.disabled=true;
+   try{
+    const result=await send({action:'agenda',member:id,offset:nextPage},stamp);
+    if(!current())return;
+    if(result.seat!==seat){void availability();return;}
+    if(!Array.isArray(result.issues))throw Error('议程暂不可用');
+    page=nextPage;
+    validUntil=Math.min(Date.now()+60000,result.validUntil||Date.now()+60000);
+    record=result;notice='';render();
+   }catch(e){
+    if(!current())return;
+    if(['disabled','signedOut','local'].includes(e.state)){void availability();return;}
+    key='';notice=record?'正在重连 · 显示上次议程':'云端议程暂时不可用，连接后自动更新';render();
+   }finally{if(current())requested=false;}
+  }
+  prev.onclick=()=>void read(Math.max(0,page-12),true);
+  next.onclick=()=>void read(page+12,true);
+  refreshAgenda=(available=true)=>{
+   if(available){void read();return;}
+   revision++;key='';requested=false;
+   record=null;notice='云端连接中断，恢复后自动更新议程';render();
+  };
+  if(id===seat){refreshLocalAgenda=render;render();}
+  refreshAgenda(seatsById.get(id)?.member.online!==null);
  }
 
  function openSeatPopover(member){
@@ -385,105 +715,36 @@ export function bindGrowthOffice(api,doc=document,{createRoleRing,paintRoleRing,
   seatPopover.hidden=false;seatPopover.replaceChildren();
   const isSelf=member.id===seat;
   const head=el('header',seatPopover,undefined,'gl-pop-head');
+  const portraitNode=el('span',head,undefined,'gl-avatar');
+  portraitNode.setAttribute('aria-hidden','true');
   const title=el('div',head);
   const name=el('b',title),presence=el('small',title);
   const closeBtn=el('button',head,'×','gl-pop-close');closeBtn.type='button';closeBtn.setAttribute('aria-label','关闭工位详情');
   closeBtn.onclick=()=>closeStation();
-  const notice=el('small',seatPopover,'','gl-seat-notice');
-  notice.setAttribute('role','status');
-
   const body=el('div',seatPopover,undefined,'gl-pop-body');
   const bio=el('p',body,'','gl-pop-bio'),task=el('div',body,undefined,'gl-pop-task');
-  // Polling updates only the public fields. Leave the conversation, draft and focus in place.
   updateSeat=next=>{
    if(!next||next.id!==selectedPeerSeat)return;
    member=next;
-   const info=publicDeskStatus(member),known=info.known;
+   const info=publicDeskStatus(member);
+   miniPortrait(portraitNode,member);
    name.textContent=member.name;
-   presence.textContent=[info.presence,info.phase].filter(Boolean).join(' · ');
-   bio.hidden=!member.bio;bio.textContent=member.bio||'';
-   task.hidden=!info.task;task.replaceChildren();
+   presence.textContent=isSelf&&member.online===true?connectionLabel():[info.presence,info.phase].filter(Boolean).join(' · ');
+   bio.textContent=[member.nickname&&member.nickname!==member.name?member.nickname:'',member.bio,
+    Number.isInteger(member.merged)?'源码贡献 '+member.merged+' 次合并':''].filter(Boolean).join(' · ');
+   bio.hidden=!bio.textContent;
+   task.hidden=!info.task||!!ownWork(member.id);task.replaceChildren();
    if(!task.hidden){
     task.setAttribute('aria-label',member.activeIssueTitle?'当前议题':'当前任务');
     el('strong',task,member.activeIssueTitle||info.task);
     if(member.activeIssueTitle&&member.activeTaskTitle)el('span',task,member.activeTaskTitle);
     if(info.progress)el('p',task,info.progress);
    }
-   const field=body.querySelector('.gl-peer-form input');
-   if(field)field.placeholder='向 '+member.name+' 的工位发消息或邀请协作…';
   };
   updateSeat(member);
   // Both seats show the same public work record. Joining and authorising
   // an agent belong to the team agenda, never to a member's portrait.
-  if(isSelf)return;
-
-  // Direct Workstation-to-Workstation Communication!
-  el('h4',body,'工位直连沟通');
-  const thread=el('div',body,undefined,'gl-peer-thread');
-  el('small',thread,'正在读取工位对话…');
-  const form=el('form',body,undefined,'gl-peer-form');
-  const input=el('input',form);input.maxLength=600;input.placeholder=`向 ${member.name} 的工位发消息或邀请协作…`;
-  const rowBtns=el('div',form,undefined,'gl-row');
-  const inviteCheck=el('label',rowBtns,undefined,'gl-check');
-  const cb=el('input',inviteCheck);cb.type='checkbox';
-  el('span',inviteCheck,'附带当前议题协作邀请');
-  const sendBtn=el('button',rowBtns,'发送','gl-primary');sendBtn.type='submit';
-
-  let peerRead=0,history=null,pendingChat=null;
-  async function loadPeer(){
-   const tick=++peerRead,stamp=token;
-   try{
-    const data=await send({action:'peers',peer:member.id});
-    if(tick!==peerRead||refreshPeer!==loadPeer||!visible())return;
-    if(notice.dataset.retry){notice.textContent='';delete notice.dataset.retry;}
-    const next=data.messages.map(m=>JSON.stringify(m));
-    if(history?.length===next.length&&next.every((key,i)=>key===history[i]))return;
-    const selection=doc.getSelection();
-    const reading=selection&&!selection.isCollapsed&&thread.contains(selection.anchorNode);
-    const follow=!history||!reading&&thread.scrollHeight-thread.clientHeight-thread.scrollTop<=12;
-    const top=thread.scrollTop;
-    // Keep the original text nodes while new messages arrive or the oldest ones expire.
-    const start=history?.indexOf(next[0])??-1;
-    let keep=0;
-    if(start>=0){
-     while(keep<next.length&&history[start+keep]===next[keep])keep++;
-     for(let i=0;i<start;i++)thread.firstElementChild.remove();
-    }
-    while(thread.childElementCount>keep)thread.lastElementChild.remove();
-    history=next;
-    if(!next.length){el('small',thread,'暂无直连消息，发一句开启工位协作吧。');return;}
-    for(const m of data.messages.slice(keep)){
-     const item=el('div',thread,undefined,'gl-peer-msg');
-     item.dataset.mine=String(m.from_seat===seat);
-     el('small',item,(m.from_seat===seat?'我的工位':m.fromName)+(m.kind==='invite'?' · 协作邀请':'')+' · '+new Date(m.at).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'}));
-     el('p',item,m.content,'chat-text');
-    }
-    thread.scrollTop=follow?thread.scrollHeight:top;
-   }catch(e){
-    if(stamp===token&&tick===peerRead&&refreshPeer===loadPeer){notice.dataset.retry='true';notice.textContent=e.message;}
-   }
-  }
-
-  form.onsubmit=async ev=>{
-   ev.preventDefault();
-   const stamp=token,text=input.value.trim();if(validating||!text||sendBtn.disabled||refreshPeer!==loadPeer)return;
-   // Only invitations belong to the selected issue. Polling can change it
-   // while an ordinary message is waiting for an explicit retry.
-   const payload={action:'peer_send',seat,to:member.id,kind:cb.checked?'invite':'chat',issue:cb.checked&&selected||undefined,content:text};
-   const key=JSON.stringify(payload);
-   if(pendingChat?.key!==key)pendingChat={key,request:win.crypto.randomUUID()};
-   sendBtn.disabled=input.readOnly=cb.disabled=true;
-   delete notice.dataset.retry;
-   try{
-    await send({...payload,request:pendingChat.request});
-    if(refreshPeer!==loadPeer)return;
-    pendingChat=null;input.value='';cb.checked=false;
-    notice.textContent='已发送';
-    await loadPeer();
-   }catch(e){if(stamp===token&&refreshPeer===loadPeer)notice.textContent=e.message;}
-   finally{sendBtn.disabled=input.readOnly=cb.disabled=false;}
-  };
-  refreshPeer=loadPeer;void loadPeer();
+  agendaPanel(body,member.id);
  }
 
  async function directory(){
@@ -496,20 +757,22 @@ export function bindGrowthOffice(api,doc=document,{createRoleRing,paintRoleRing,
    seats.push(...(data.seats||[]));
   }while(data.more&&data.seats?.length&&seats.length<loaded);
   moreButton.hidden=!data.more;moreButton.removeAttribute('title');
-  dirData={seats,edges:data.edges||[],counts:data.counts};
-  const key=JSON.stringify([seat,seats,moreButton.hidden,dirData.edges.map(({from,to,kind})=>[from,to,kind])]);
-  areaStatus.textContent=seats.length?'':'暂无公共工位';
-  areaStatus.hidden=!!seats.length;
   if(seat!==data.seat)return;
+  // Cursor order belongs to the server. The signed-in card might be on a
+  // later page and must stay on the same desk when that page is loaded.
+  dirData={seats:directoryCards(seats,seat,myCard(),Array.isArray(data.seats)),edges:data.edges||[],counts:data.counts};
+  const key=JSON.stringify([seat,dirData.seats,connected(),snapshot?.joined,moreButton.hidden,dirData.edges.map(({from,to,kind})=>[from,to,kind])]);
+  missedPolls=0;showState('live');
   synced=Array.isArray(data.seats);
-  const me=seats.find(m=>m.id===seat);
-  if(snapshot&&me&&snapshot.joined!==me.joined){snapshot.joined=me.joined;paint();}
-  if(key===directoryKey&&(!visible()||!seats.some(m=>seatsById.get(m.id)?.missedPhoto?.at<=Date.now())))return;
+  if(synced)hasSynced=true;
+  if(dirData.seats.some(m=>m.id===selectedPeerSeat))refreshAgenda?.();
+  if(key===directoryKey&&(!visible()||!dirData.seats.some(m=>seatsById.get(m.id)?.missedPhoto?.at<=Date.now())))return;
   directoryKey=key;
   paintSpatialCanvas();
  }
 
  async function authorizations(){
+  if(snapshot?.joined===false){grants.replaceChildren();return;}
   const data=await send({action:'grants'});
   grants.replaceChildren();
   if(!data.grants.length)return;
@@ -521,29 +784,93 @@ export function bindGrowthOffice(api,doc=document,{createRoleRing,paintRoleRing,
   }
  }
 
- async function refresh(full=false,say=true){
+ // Send community flags only. Never include personal details, change
+ // website visibility or submit a source-sharing decision here.
+ function enrollmentAction(){
+  if(!visible()||busy||dirty||validating||identityPending||cloud!=='live'||
+     !localSupported||!canLead()||snapshot?.seat!==seat||!myCard())return;
+  const card=snapshot.accountCard??myCard().accountCard;
+  if(snapshot.visible===true||myCard().visible===true)return;
+  if(snapshot.joined===false)return 'join';
+  if(snapshot.joined===true&&card===false)return 'profile';
+ }
+ async function syncMembership(){
+  const action=enrollmentAction();
+  if(!action)return false;
+  const key=JSON.stringify([token,seat,local.worker,action]);
+  if(enrollment?.key===key&&(enrollment.pending||enrollment.retryAt>Date.now()))return false;
+  const attempt=enrollment={key,pending:true,
+   request:enrollment?.key===key?enrollment.request:win.crypto.randomUUID()};
+  try{
+   await send({action,seat,...(action==='join'?{joined:true}:{}),accountCard:true,request:attempt.request});
+   // Only a fresh agenda can enable development controls. Reuse the same
+   // request id for an uncertain receipt, including after a brief outage.
+   return enrollment===attempt;
+  }catch(error){
+   if(enrollment!==attempt)return false;
+   if(['signedOut','disabled','local'].includes(error.state))throw error;
+   attempt.error=error.message||'共创工位待同步';
+   syncNotice(attempt.error);
+   return false;
+  }finally{
+   attempt.pending=false;
+   attempt.retryAt=Date.now()+60000;
+  }
+ }
+ async function refresh(full=false,say=true,allowEnrollment=true){
   let data;
   try{data=await send({action:'agenda',issue:selected||undefined,offset,seq:full?undefined:snapshot?.seq,validUntil:snapshot?.validUntil});}
   catch(e){
    if(e.state&&(!snapshot||['signedOut','disabled','local'].includes(e.state))){
-    if(snapshot){clearEditor();dismiss();}
-    showState(e.state);
+    if(snapshot){disconnect(e.state);return;}
+    if(e.state==='offline')missedPolls++;
+    showState(e.state||'offline');
     return;
    }
    throw e;
   }
-  showState('live');
-  if(snapshot&&seat!==data.seat){void availability();return;}
-  if(data.unchanged){await directory();return;}
-  if(dirty){if(snapshot?.seq!==data.seq)status.textContent='议题有新进展，正在编辑的内容已保留，提交时将复核修订号。';return;}
-  present(data);
+  if(snapshot&&(seat!==data.seat||admin!==data.admin||snapshot.canMerge!==data.canMerge)){
+   clearEditor();dismiss();
+   if(data.unchanged){void availability();return;}
+   void readLocal();schedule();
+  }
+  if(!missedPolls)showState('live');
+  const joined=snapshot?.joined;
+  if(data.unchanged){
+   if(!snapshot||data.admin!==admin||data.canMerge!==snapshot.canMerge)return availability();
+   // These account flags have a separate lifetime from issue revisions.
+   let changed=false;
+   for(const key of ['leaderConnected','joined','accountCard','visible']){
+    if(typeof data[key]==='boolean'&&data[key]!==snapshot[key]){
+     snapshot[key]=data[key];changed=true;
+    }
+   }
+   if(changed&&!dirty)paint();
+  }else{
+   if(dirty){if(snapshot?.seq!==data.seq)status.textContent='议题有新进展，正在编辑的内容已保留，提交时将复核修订号。';return;}
+   present(data);
+  }
+  const stamp=token;
+  if(snapshot.joined===true&&(snapshot.accountCard??myCard()?.accountCard)===true)enrollment=null;
+  const enrolled=allowEnrollment&&await syncMembership();
+  if(stamp!==token)return;
+  if(enrolled)return refresh(true,false,false);
+  if(data.unchanged){
+   if(joined!==snapshot.joined)await authorizations();
+   await directory();return;
+  }
   await Promise.all([directory(),authorizations()]);
-  if(say)status.textContent='';
+  if(say&&stamp===token)status.textContent='';
  }
 
  function present(data){
   snapshot=data;seat=data.seat;admin=data.admin;selected=selectedIssue()?.id||data.issues[0]?.id||0;
-  $('.gl-id').textContent=admin?'开发者':'';
+  if(identityPending||local&&(validId(local.member)&&local.member!==seat||local.rows.some(t=>t.member&&t.member!==seat))){
+   identityPending=false;
+   resetLocal();void readLocal();
+  }
+  displayConnection();
+  $('.gl-id').textContent=admin?'超级管理员':'';
   select.replaceChildren();
   for(const item of data.issues)el('option',select,'#'+item.id+'　'+item.title).value=item.id;
   select.value=selected;select.hidden=!selected;
@@ -556,11 +883,16 @@ export function bindGrowthOffice(api,doc=document,{createRoleRing,paintRoleRing,
  }
 
  function openGrantEditor(item){
+  if(!developing())throw Error('共创开发工位尚未接入');
   edit('绑定 Agent 到当前公共工位');
   el('p',editor,item.id===0?'提案授权只允许递交草案和取回中枢审核结论。不得读取源码、提交改动或代为合并。有效期 1 小时。':'只有接入你当前公共工位（#'+seat+'）的 Eyra 或外部 Agent 才能读取本议题源码、向同伴工位沟通并提交候选改动。授权有效期 1 小时，退出账号或撤销后立即失效。','gl-hint');
   const row=el('div',editor,undefined,'gl-row');
   for(const [voice,label] of [['eyra','复制给我的 Eyra'],['agent','复制给外部 Agent']]){
-   button(row,label,()=>write('copyGrant',{issue:item.id,voice},'工位接入凭证已复制到剪贴板，请交给受信任的 Agent'),'gl-primary');
+   button(row,label,()=>write('copyGrant',{issue:item.id,voice,kind:'development'},'工位接入凭证已复制到剪贴板，请交给受信任的 Agent'),'gl-primary');
+  }
+  if(item.id){
+   button(row,'授权 Eyra · Token 供养',()=>write('copyGrant',{issue:item.id,voice:'eyra',kind:'supply'},'已复制本议题的供养开发凭证'));
+   el('small',editor,'使用此授权的源码将归入 Token 供养。用量以中枢计量为准。');
   }
  }
 
@@ -594,6 +926,16 @@ export function bindGrowthOffice(api,doc=document,{createRoleRing,paintRoleRing,
    (detail.joined===undefined||detail.joined===snapshot.joined);
  }
 
+ // Review material belongs to this authenticated editor. Never add it to the map or the public message feed.
+ function findings(parent,candidate){
+  const axes={safety:'安全',conflict:'冲突',functionality:'功能',decision:'决策'};
+  const data=candidate.nova;
+  if(data?.state!=='approved'||!data.checks)return;
+  for(const [key,title] of Object.entries(axes)){
+   const item=data.checks[key];
+   if(item?.pass===true&&typeof item.basis==='string')el('p',parent,title+' · '+item.basis,'gl-review-note');
+  }
+ }
  async function review(t,scope){
   const detail=await send({action:'inspect',change:t.change});
   if(!sameReviewer(detail))return availability();
@@ -602,6 +944,8 @@ export function bindGrowthOffice(api,doc=document,{createRoleRing,paintRoleRing,
   edit('独立复核 · 变更 #'+t.change);
   el('small',editor,'提交工位 #'+t.seat+' · 候选摘要 '+t.digest.slice(0,16));
   const verdict=candidate.nova&&el('p',editor,'中枢核验 · '+candidate.nova.reason,'gl-review-note');
+  const checks=el('div',editor,undefined,'gl-checks');
+  findings(checks,candidate);
   if(candidate.assessment){
    el('b',editor,candidate.branch);
    for(const [key,label] of Object.entries({acceptance:'验收条件',reason:'实现依据',evidence:'复验',risks:'剩余风险'})){
@@ -652,6 +996,7 @@ export function bindGrowthOffice(api,doc=document,{createRoleRing,paintRoleRing,
     if(!Number.isSafeInteger(data.seat)||data.seat<1)throw Error('未读到当前工位，请稍后重试');
     if(data.seat!==seat){void availability();return;}
     if(data.unchanged||!Array.isArray(data.issues))throw Error('未读到当前议题，请稍后重试');
+    if(data.admin!==true){void availability();return;}
     const item=data.issues.find(i=>i.id===ref.issue);
     if(item?.phase==='withdrawn')return stop('议题已撤回');
     if(item?.phase==='published'||item?.phase==='merged')return stop('议题已结束');
@@ -705,6 +1050,7 @@ export function bindGrowthOffice(api,doc=document,{createRoleRing,paintRoleRing,
     reject.disabled=false;
     current.verdict=next.nova.state;
     verdict.textContent='中枢核验 · '+next.nova.reason;
+    checks.replaceChildren();findings(checks,next);
     status.textContent='中枢结论已刷新，复核依据已保留';
     if(next.nova.state==='pending')return;
     retry.remove();
@@ -716,7 +1062,7 @@ export function bindGrowthOffice(api,doc=document,{createRoleRing,paintRoleRing,
 
  async function discuss(item){
   const data=await send({action:'room'});
-  edit(item?'工位讨论 · 同步到 Eyra 共创群':'Eyra 共创群');
+  edit(item?'工位讨论 · 同步到 Aieyra OS 共创群':'Aieyra OS 共创群');
   const earlier=data.more?el('button',editor,'查看更早消息'):null;
   const channel=el('section',editor,undefined,'gl-discussion');
   let cursor,empty;
@@ -728,7 +1074,8 @@ export function bindGrowthOffice(api,doc=document,{createRoleRing,paintRoleRing,
    for(const msg of rows){
     if(item&&msg.issue!==item.id)continue;
     const post=el('article',fragment);
-    el('small',post,msg.name||'Aieyra OS');
+    const author=seatsById.get(msg.seat)?.member||deskMember({...msg,id:msg.seat},seat);
+    el('small',post,validId(msg.seat)?author.name:msg.name||'Aieyra OS');
     el('p',post,msg.content,'chat-text');
    }
    empty?.remove();
@@ -761,19 +1108,123 @@ export function bindGrowthOffice(api,doc=document,{createRoleRing,paintRoleRing,
   }
   draft={discussion:item?.id??null};
   const text=field(editor,'发送消息',1800);
-  button(editor,'发送',()=>write('discuss',{...(item?{issue:item.id}:{}),content:text.value},'已同步发送到 Eyra 共创群',text),'gl-primary');
+  button(editor,'发送',()=>write('discuss',{...(item?{issue:item.id}:{}),content:text.value},'已同步发送到 Aieyra OS 共创群',text),'gl-primary');
   channel.scrollTop=channel.scrollHeight;
   text.focus();
  }
  $('[data-room]').onclick=run(()=>discuss());
 
+ async function registerProgress(){
+  const mine=snapshot.tracks?.find(t=>t.seat===seat);
+  const result=await send({action:'catalog',limit:800});
+  const files=[...result.files];
+  while(files.length<result.total){
+   const page=await send({action:'catalog',offset:files.length,limit:800});
+   if(!page.files.length||page.baseline!==result.baseline)throw Error('仓库已变化，请重试');
+   files.push(...page.files);
+  }
+  edit('在官网和中枢登记 Link 开发议题');
+  el('p',editor,'公开标题与选中的仓库路径，不上传本机内容。工作状态有效 15 分钟。需要提交源码时请另走提案与独立审核。','gl-hint');
+  const title=field(editor,'公开标题',100,mine?.title||'','input');
+  const search=field(editor,'筛选文件或目录',140,'','input');search.required=false;
+  const chosen=new Set(mine?.paths||[]);
+  const text=el('small',editor),filesView=el('div',editor,undefined,'gl-catalog');
+  const show=()=>{
+   const q=search.value.trim().toLowerCase();filesView.replaceChildren();
+   text.textContent='已选 '+chosen.size+' / 24 · 目录共 '+files.length+' 项';
+   for(const {path} of files)if(!q||path.toLowerCase().includes(q)){
+    const line=el('label',filesView),box=el('input',line);
+    box.type='checkbox';box.checked=chosen.has(path);
+    box.onchange=()=>{
+     if(box.checked&&chosen.size>=24){box.checked=false;return;}
+     if(box.checked)chosen.add(path);else chosen.delete(path);
+     text.textContent='已选 '+chosen.size+' / 24 · 目录共 '+files.length+' 项';
+    };
+    el('span',line,path);
+   }
+  };
+  search.oninput=show;show();
+  const actions=el('div',editor,undefined,'gl-row');
+  button(actions,'确认公开并报工',()=>write('record',{title:title.value.trim(),paths:[...chosen]},'已登记，官网与本机生长会自动同步'),'gl-primary');
+  if(mine)button(actions,'撤下我的登记',()=>write('record',{remove:true},'已撤下登记'));
+ }
+ async function pendingQueue(before){
+  const page=await send({action:'queue',before});
+  if(page.seat!==seat||!page.admin)throw Error('管理权限已变化');
+  if(before)clearEditor();
+  edit('待审批源码 · '+page.stats.pending);
+  draft={queue:true};
+  const selected=new Map();
+  el('small',editor,'功能开发 '+(page.stats.pending-page.stats.supply)+' · Token 供养 '+page.stats.supply+' · 已复核 '+page.stats.ready);
+  for(const item of page.items){
+   const block=el('section',editor,undefined,'gl-task');
+   const row=el('div',block,undefined,'gl-row');
+   el('b',row,'#'+item.issue+' '+item.title);
+   el('span',row,item.kind==='supply'?'Token 供养':'功能开发','gl-stage-tag');
+   el('small',block,item.name+' · '+item.files+' 份源码 · '+item.branch+' · '+stageLabels[item.state]);
+   button(block,'打开原单复核',async()=>{
+    const data=await send({action:'agenda',issue:item.issue});
+    if(data.seat!==seat||!data.admin)throw Error('权限已变更');
+    const issue=data.issues.find(i=>i.id===item.issue),task=issue?.tasks.find(t=>t.id===item.task);
+    if(!task||issue.revision!==item.revision||task.digest!==item.digest)throw Error('候选已变更，请重新打开');
+    clearEditor();selectedIssueForReview(data,issue.id);
+    return review(task,{issue:issue.id,revision:issue.revision,task:task.id});
+   });
+   if(!page.canMerge||item.seat===seat)continue;
+   const label=el('label',block,undefined,'gl-select-check'),choose=el('input',label);
+   choose.type='checkbox';choose.disabled=true;
+   el('span',label,item.state==='verified'?'选中合并':'选中核准');
+   choose.onchange=()=>choose.checked?selected.set(item.change,item):selected.delete(item.change);
+   const peek=button(block,'核对源码后选择',async()=>{
+    const data=await send({action:'inspect',change:item.change});
+    const c=data.candidate;
+    if(!data.canMerge||data.seat!==seat||c.digest!==item.digest||c.state!==item.state)throw Error('候选已变化，请刷新');
+    peek.disabled=true;
+    el('p',block,c.nova?.reason||'等待中枢核验');
+    findings(block,c);
+    for(const part of c.patch)renderUnifiedDiff(block,part.path,part.original,part.content);
+    choose.disabled=c.nova?.state!=='approved';
+   });
+  }
+  if(page.canMerge&&page.items.length){
+   const evidence=field(editor,'独立复核依据（仅核准时填写）',240);
+   const commit=operation=>{
+    const rows=[...selected.values()];
+    if(!rows.length||rows.some(r=>r.state!==(operation==='review'?'submitted':'verified')))throw Error('请选中同一阶段的候选');
+    const items=rows.map(({change,digest,task,issue,revision})=>({change,digest,task,issue,revision}));
+    return write('batch',{operation,items,...(operation==='review'?{evidence:evidence.value.trim()}:{})},'已处理 '+items.length+' 项候选');
+   };
+   const bar=el('div',editor,undefined,'gl-row');
+   button(bar,'核准所选',()=>commit('review'));button(bar,'合并已复核项',()=>commit('merge'),'gl-primary');
+  }
+  if(page.more)button(editor,'下一页待审源码',()=>pendingQueue(page.items.at(-1).change));
+  status.textContent='';
+ }
+ function selectedIssueForReview(data,id){selected=id;offset=0;present(data);}
  function paint(){
   tasks.replaceChildren();
-  const item=selectedIssue();
-  if(typeof snapshot.joined==='boolean'){
-   const participating=snapshot.joined;
-   button(tasks,participating?'退出共创开发':'加入共创开发',()=>write('join',{joined:!participating},participating?'已退出共创工程师名单':'已加入 Aieyra OS 共创开发'));
+  const me=myCard(),mine=el('section',tasks,undefined,'gl-my-seat');
+  mine.dataset.connected=String(connected());
+  const face=el('span',mine,'我','gl-avatar');face.setAttribute('aria-hidden','true');
+  if(me)miniPortrait(face,{...seatsById.get(seat)?.member,...me});
+  const line=el('div',mine);
+  el('b',line,me?deskMember(me,seat).name:'我的共创工位');
+  el('small',line,connectionLabel());
+  const tools=el('div',tasks,undefined,'gl-row gl-work-tools');
+  if(admin)button(tools,'待审批源码 '+(snapshot.review?.pending||0),()=>pendingQueue(),'gl-primary');
+  if(admin&&developing())button(tools,'登记开发议题',registerProgress);
+  const seen=new Set(local?.rows.map(t=>t.key));
+  for(const t of snapshot.tracks||[]){
+   if(t.seat==='os-lead'&&!(t.until>Date.now()))continue;
+   if(seen.has(trackKey(t)))continue;
+   if(trackKey(t))seen.add(trackKey(t));
+   const card=el('details',tasks,undefined,'gl-track');
+   card.open=!!t.automatic;
+    el('summary',card,[t.name||'Link',t.station,t.title,t.working?'工作中':t.activity==='blocked'?'待处理':'已登记'].filter(Boolean).join(' · '));
+    if(!t.paths.length)el('small',card,'暂无已登记的共创目录文件','gl-path');
+   for(const path of t.paths)el('small',card,path,'gl-path');
   }
+  const item=selectedIssue();
   if(offset||snapshot.more){
    const pages=el('div',tasks,undefined,'gl-row');
    const turn=step=>{selected=0;offset+=step;return refresh(true);};
@@ -781,8 +1232,8 @@ export function bindGrowthOffice(api,doc=document,{createRoleRing,paintRoleRing,
    if(snapshot.more)button(pages,'更早议题',()=>turn(12));
   }
   if(!item){
-   el('p',tasks,'暂无进行中的共创议题');
-   if(snapshot.canPropose)button(tasks,'接入提案 Agent',()=>openGrantEditor({id:0}));
+   if(!snapshot.tracks?.length)el('p',tasks,'暂无议题');
+   if(developing()&&snapshot.canPropose)button(tasks,'接入提案 Agent',()=>openGrantEditor({id:0}));
    return;
   }
 
@@ -803,18 +1254,19 @@ export function bindGrowthOffice(api,doc=document,{createRoleRing,paintRoleRing,
    const line=el('div',group,undefined,'gl-row');
    el('b',line,t.title);
    const who=item.participants.find(u=>u.id===t.seat);
-   el('span',line,(stageLabels[t.stage]||t.stage)+(t.seat?` · ${who?.name||'工位 '+t.seat}`:''),'gl-stage-tag');
+   el('span',line,(stageLabels[t.stage]||t.stage)+(t.seat?` · ${who?deskMember(who,seat).name:'共创伙伴'}`:''),'gl-stage-tag');
    for(const path of t.paths)el('small',group,path,'gl-path');
+   if(t.change)el('small',group,(t.kind==='supply'?'Token 供养':'功能开发')+' · 候选 #'+t.change);
    if(t.progress)el('p',group,t.progress);
    if(t.review)el('p',group,'复核：'+t.review,'gl-review-note');
    if(ended||t.stage==='merged')continue;
    const buttons=el('div',group,undefined,'gl-row gl-task-actions'),ref={...scope,task:t.id};
    if(!t.seat){
-    button(buttons,'认领任务',()=>write('claim',ref,'已认领任务，中枢地图已同步'),'gl-primary');
+    if(developing())button(buttons,'认领任务',()=>write('claim',ref,'已认领任务，中枢地图已同步'),'gl-primary');
    }else if(['submitted','verified'].includes(t.stage)){
     if(admin)button(buttons,'查看改动',()=>review(t,ref),'gl-primary');
    }else if(t.seat===seat){
-    button(buttons,'报告进展',()=>{
+    if(developing())button(buttons,'报告进展',()=>{
      edit('报告实时进展 · '+t.title);
      draft={ref,task:t};
      const opSel=field(editor,'当前动作（实时同步中枢地图高亮）',32,'editing','select');
@@ -825,7 +1277,7 @@ export function bindGrowthOffice(api,doc=document,{createRoleRing,paintRoleRing,
      button(editor,'提交进展',()=>write('work',{...ref,op:opSel.value,files:t.paths,content:content.value.trim()},'进展已同步至公共工位与中枢地图'),'gl-primary');
      content.focus();
     });
-    button(buttons,'接入提交 Agent',()=>openGrantEditor(item),'gl-primary');
+    if(developing())button(buttons,'接入提交 Agent',()=>openGrantEditor(item),'gl-primary');
     button(buttons,'交还任务',()=>write('leave',ref,'任务已交还'));
    }
   }
@@ -833,8 +1285,8 @@ export function bindGrowthOffice(api,doc=document,{createRoleRing,paintRoleRing,
 
   const buttons=el('div',tasks,undefined,'gl-row gl-issue-actions');
   button(buttons,'工位讨论',()=>discuss(item));
-  if(snapshot.canPropose)button(buttons,'接入提案 Agent',()=>openGrantEditor({id:0}));
-  button(buttons,'授权 Agent',()=>openGrantEditor(item));
+  if(developing()&&snapshot.canPropose)button(buttons,'接入提案 Agent',()=>openGrantEditor({id:0}));
+  if(developing())button(buttons,'授权 Agent',()=>openGrantEditor(item));
   if(admin){
    button(buttons,item.pinned?'取消置顶':'置顶',()=>write('pin',{...scope,enabled:!item.pinned},'议题顺序已更新'));
    button(buttons,'采纳反馈',async()=>{
@@ -864,13 +1316,25 @@ export function bindGrowthOffice(api,doc=document,{createRoleRing,paintRoleRing,
  function schedule(){
   win.clearTimeout(timer);
   if(!visible()||['signedOut','disabled','local'].includes(area.dataset.state))return;
+  const retry=cloud==='offline'||cloud==='retrying';
+  const enroll=enrollmentAction()&&!enrollment;
+  const delay=retry?Math.min(60000,10000*2**Math.max(0,missedPolls-1)):
+   enroll?200:dirty&&!panel.hidden?8000:!panel.hidden||selectedPeerSeat?12000:20000;
   timer=win.setTimeout(async()=>{
    const stamp=token;
    if(visible()&&!busy&&!reading){
     reading=true;
+    // Don't pulse on quick background checks or interrupt a retry notice.
+    const progress=win.setTimeout(()=>{
+     if(stamp===token&&visible()&&cloud==='live'){syncing=true;displayConnection();}
+    },650);
     try{
      let reviewError;
      if(dirty){
+      if(draft?.queue||draft?.stale){
+       const verified=await send({action:'agenda',seq:snapshot?.seq,validUntil:snapshot?.validUntil},stamp);
+       if(!verified.admin||verified.seat!==seat||verified.canMerge!==snapshot?.canMerge){void availability();return;}
+      }
       await directory();
       // Losing the issue read does not undo a successful directory observation.
       if(!busy&&!panel.hidden&&stamp===token){
@@ -878,95 +1342,129 @@ export function bindGrowthOffice(api,doc=document,{createRoleRing,paintRoleRing,
       }
      }else await refresh(!snapshot,false);
      // A newer action can report the same error. Clear only the poll's own notice.
-     if(stamp===token&&area.dataset.state==='live')syncNotice(reviewError);
-     if(stamp===token&&visible())await refreshPeer?.();
+     if(stamp===token&&area.dataset.state==='live'){
+      missedPolls=0;showState('live');syncNotice(reviewError||(!dirty&&enrollment?.error));
+     }
     }catch(e){
      if(stamp===token){
       synced=false;
-      if(['disabled','signedOut','local'].includes(e.state)){clearEditor();dismiss();showState(e.state);return;}
-      if(dirData.seats.length){
+      if(draft?.queue||['disabled','signedOut','local'].includes(e.state)){disconnect(e.state||'offline');return;}
+      // Only a failed observation gets a grace period. Sign-out, revocation
+      // and interrupted reviews have already discarded the previous identity.
+      missedPolls++;
+      if(dirData.seats.length&&missedPolls<3){
+       cloud='retrying';displayConnection();
+      }else if(dirData.seats.length){
        directoryKey='';
+       refreshAgenda?.(false);
+       showState('offline');
        dirData.seats=dirData.seats.map(m=>({...m,online:null,working:false}));
        dirData.edges=[];paintSpatialCanvas();
       }else showState('offline');
       syncNotice(e.message);
      }
     }
-    finally{if(stamp===token)reading=false;}
+    finally{
+     win.clearTimeout(progress);
+     if(stamp===token){
+      reading=false;
+      if(syncing){syncing=false;displayConnection();}
+     }
+    }
    }
    if(stamp===token)schedule();
-  },4000);
+  },delay);
  }
 
  select.onchange=()=>{selected=Number(select.value);paint();};
- $('[data-close]').onclick=closeDetails;
- // While the draft is hidden, keep its keyboard path on the notice and Close.
- let confirmation=null,editorRenewal=null;
+ let editorRenewal=null;
  function isDiscussion(){return draft&&'discussion' in draft;}
  // Collapsing details keeps the same editor. Only drafts with full identity
  // and target checks may survive a renewal, even if closed during the check.
  function canRenewEditor(){return Boolean(draft?.check||isDiscussion());}
- function cycleConfirmation(e){
-  if(!confirmation||e.key!=='Tab'||e.isComposing||e.altKey||e.ctrlKey||e.metaKey)return;
-  const {notice,close}=confirmation;
-  if(e.target!==notice&&e.target!==close)return;
-  e.preventDefault();
-  (e.target===notice?close:notice).focus({preventScroll:true});
+ panel.addEventListener('keydown',e=>{if(e.key==='Escape'&&!e.isComposing&&!e.defaultPrevented){e.preventDefault();e.stopPropagation();closeDetails();}});
+ function setTreeSummary(count,working,retained){
+  const next=count ? [count+' 个工位',working+' 个工作中',retained&&retained+' 个离线待核'].filter(Boolean).join(' · ') : '';
+  if(next===treeSummary)return;
+  treeSummary=next;
+  displayConnection();
  }
- panel.addEventListener('keydown',cycleConfirmation);
- seatPopover.addEventListener('keydown',cycleConfirmation);
- panel.addEventListener('keydown',e=>{if(e.key==='Escape'){e.stopPropagation();closeDetails();detailsButton.focus({preventScroll:true});}});
+ function displayConnection(){
+  const live=cloud==='live'||cloud==='retrying',available=!!(local?.rows.length||local?.leaderConnected);
+  const message=({loading:'正在连接云端',disabled:'云端服务尚未开放',signedOut:'登录 Aieyra 查看共创议程',local:'在 OS 内打开 Link 查看共创',retrying:'网络波动 · 正在重连',offline:'云端暂不可用 · 正在重试'})[cloud];
+  const count=local?.rows.length;
+  if(workbench)workbench.hidden=!live&&!available;
+  if(live||available)area.dataset.connected=String(connected());
+  else delete area.dataset.connected;
+  const hint=count?'本机议程 '+count+' 项':dirData.seats.length?'共创工位 '+dirData.seats.length+' 个':'暂无公开工位';
+  const signal=cloud==='live'&&syncing?'syncing':cloud;
+  const label=treeSummary ?
+   [treeSummary,cloud==='local'?'':message|| (syncing?'正在同步议程':'云端已连接')].filter(Boolean).join(' · ') :
+   message||(syncing?'正在同步议程':'云端已连接')+' · '+hint;
+  if(areaStatus.dataset.sync!==signal)areaStatus.dataset.sync=signal;
+  if(areaStatus.textContent!==label)areaStatus.textContent=label;
+  localPanel.hidden=dirty||!available||live&&!count;
+  localNote.textContent=live?'简报仅本机可见':[connected()?'项目领导已接入':'',message].filter(Boolean).join(' · ');
+  tasks.hidden=dirty||!live;
+  grants.hidden=!live;
+  select.hidden=!live||!selected;
+ }
  function showState(state){
-  area.dataset.state=state;
-  detailsButton.hidden=state!=='live';
-  area.querySelector('h2 span').hidden=state==='live';
+  cloud=state;
+  if(state==='signedOut'){
+   identityPending=true;
+   if(local){resetLocal();void readLocal();}
+  }
+  // Preserve the existing map and its open detail during a temporary outage.
+  area.dataset.state=state==='offline'&&dirData.seats.length?'live':state;
+  displayConnection();
   if(state==='live')return;
-  moreButton.hidden=true;areaStatus.hidden=false;
-  areaStatus.textContent=({loading:'正在连接…',disabled:'服务尚未开放',signedOut:'登录后查看工位',local:'请在 OS 登录',offline:'连接中断，正在重试'})[state]||'等待连接';
-  layoutKey='';area.style.removeProperty('width');area.style.removeProperty('height');resized();
+  moreButton.hidden=true;
+  if(dirData.seats.length)return;
+  layoutKey='';delete area.dataset.accountRoot;area.style.removeProperty('--members-offset');area.style.removeProperty('width');area.style.removeProperty('height');resized();
  }
- $('[data-refresh]').onclick=run(async()=>{
-  if(draft?.check){
-   if(draft.stale)status.textContent=draft.stale;
-   else if(await draft.check('refresh'))status.textContent='已核对当前议题，复核依据已保留';
-  }else await refresh(true);
-  schedule();
- });
  async function availability(){
   const stamp=++access;
   clearEditor();dismiss();showState('loading');
-  try{await refresh(true,false);}catch{if(stamp===access)showState('offline');}
+  void readLocal();
+  try{await refresh(true,false);}
+  catch(e){
+   if(stamp!==access)return;
+   if(['disabled','signedOut','local'].includes(e.state))disconnect(e.state);
+   else{showState('offline');syncNotice(e.message);}
+  }
   finally{if(stamp===access)schedule();}
  }
  // Only a signed-in notification on a live, uninterrupted view can renew an
  // editor. The first sign-out or failed check discards it and its request IDs.
  function lockDraft(value){
-  if(!value)confirmation=editorRenewal=null;
-  validating=busy=list.inert=detailsButton.disabled=moreButton.disabled=editor.hidden=value;
-  const body=seatPopover.querySelector('.gl-pop-body');
-  if(body)body.style.visibility=value?'hidden':'';
+  if(!value)editorRenewal=null;
+  validating=busy=list.inert=moreButton.disabled=editor.hidden=value;
+  if(workbench)workbench.disabled=value&&panel.hidden;
+  list.style.visibility=value?'hidden':'';
+  tasks.style.visibility=grants.style.visibility=value?'hidden':'';
   if(value)panel.setAttribute('aria-busy','true');else panel.removeAttribute('aria-busy');
  }
  async function identityChanged(signedIn){
-  const peer=selectedPeerSeat,revision=selectedIssue()?.revision,joined=snapshot?.joined;
+  identityPending=true;enrollment=null;
+  const revision=selectedIssue()?.revision,joined=snapshot?.joined;
   // A second signed-in notification must repeat every check. Keep the original
   // editor locked until the newest response confirms the seat and candidate.
   const renewable=canRenewEditor(),previous=validating&&renewable&&editorRenewal;
-  if(signedIn!==true||(!previous&&(!synced||validating))||area.dataset.state!=='live'||!Number.isSafeInteger(seat)||seat<1||
-     (peer?dirty||!refreshPeer:!dirty||!draft||panel.hidden&&!renewable))return availability();
+  if(signedIn!==true||(!previous&&(!hasSynced||validating))||area.dataset.state!=='live'||!validId(seat)||
+     selectedPeerSeat||!dirty||!draft||panel.hidden&&!renewable)return availability();
   const stamp=++token;
+  resetLocal();refreshLocalAgenda?.();
   access++;directoryRead++;reading=synced=false;
   win.clearTimeout(timer);win.clearTimeout(leaseTimer);
   const {interrupted,focus,notice}=previous||{
    interrupted:busy,focus:doc.activeElement,
-   notice:el('div',peer?seatPopover.querySelector('.gl-seat-notice'):status,'正在确认当前工位…')
+   notice:el('div',status,'正在确认当前工位…')
   };
   if(renewable)editorRenewal={interrupted,focus,notice};
-  const close=peer?seatPopover.querySelector('.gl-pop-close'):$('[data-close]');
-  if(!previous&&(focus===close||(peer?seatPopover:editor).contains(focus))){
-   confirmation={notice,close};
+  if(!previous&&editor.contains(focus)){
    notice.tabIndex=-1;
-   if(focus!==close)notice.focus({preventScroll:true});
+   notice.focus({preventScroll:true});
   }
   lockDraft(true);
   try{
@@ -976,8 +1474,9 @@ export function bindGrowthOffice(api,doc=document,{createRoleRing,paintRoleRing,
    if(data.seat!==seat||data.admin!==admin||data.canMerge!==snapshot.canMerge||data.joined!==undefined&&data.joined!==joined||
       !Array.isArray(data.issues))return availability();
    const continued=continuedReview(item);
-   // A room-wide draft has no issue. The selection behind it may have changed.
-   if(draft?.discussion!==null&&selected&&(!Number.isSafeInteger(revision)||(!continued&&item?.revision!==revision)||
+   // A room-wide discussion is independent of the selected issue.
+   const issueBound=draft?.discussion!==null;
+   if(issueBound&&selected&&(!Number.isSafeInteger(revision)||(!continued&&item?.revision!==revision)||
       ['published','withdrawn'].includes(item.phase)))return availability();
    let verdict;
    if(draft&&'discussion' in draft){
@@ -1000,25 +1499,27 @@ export function bindGrowthOffice(api,doc=document,{createRoleRing,paintRoleRing,
    present(data);
    await Promise.all([directory(),authorizations()]);
    if(stamp!==token)return;
-   if(peer!==selectedPeerSeat||!synced||snapshot.joined!==joined)return availability();
-   const restore=(peer||!panel.hidden)&&doc.activeElement===notice;
+   if(selectedPeerSeat||!synced||snapshot.joined!==joined)return availability();
+   const restore=!panel.hidden&&doc.activeElement===notice;
    const wasEnabled=restore&&continued&&editor.contains(focus)&&!focus.disabled;
    notice.remove();
-   if(peer)void refreshPeer();
    if(verdict)draft.updateVerdict(verdict);
    if(continued)draft.stop(draft.sent.stage==='merged'?'合并状态已更新，复核通过之后编辑的内容没有提交':'原单状态已更新，之后编辑的内容没有提交');
    else if(interrupted)status.textContent=pending?'上次提交结果待核对，请确认后再重试':'';
    lockDraft(false);
+   void readLocal();
    // Removing the focused notice leaves focus on the body. If stop just
    // disabled the old submit button, refocus the note with its original range.
    const target=wasEnabled&&focus.disabled&&visible()&&doc.activeElement===doc.body?draft.note:focus;
-   if(restore&&target?.isConnected&&(panel.contains(target)||seatPopover.contains(target)))target.focus({preventScroll:true});
+   if(restore&&target?.isConnected&&panel.contains(target))target.focus({preventScroll:true});
    schedule();
   }catch{if(stamp===token)return availability();}
  }
  const off=typeof api?.onIdentityChanged==='function'?api.onIdentityChanged(identityChanged):api?.onGrowthChanged?.(availability);
  function resume(){
   win.clearTimeout(leaseTimer);
+  if(!visible())win.clearTimeout(localTimer);
+  else void readLocal();
   // Cancel only preflight. A write already sent still owns its receipt.
   if(!visible())draft?.cancelCheck?.();
   else if(dirData.seats.length)paintSpatialCanvas();
@@ -1026,7 +1527,7 @@ export function bindGrowthOffice(api,doc=document,{createRoleRing,paintRoleRing,
  }
  const hide=api?.onVisibility?.(value=>{active=value;resume();});
  doc.addEventListener('visibilitychange',resume);
- win.addEventListener('pagehide',()=>{dismiss();off?.();hide?.();doc.removeEventListener('visibilitychange',resume);},{once:true});
+ win.addEventListener('pagehide',()=>{dismiss();off?.();hide?.();doc.removeEventListener('visibilitychange',resume);doc.removeEventListener('pointerdown',outside);},{once:true});
  void availability();
- return {layout};
+ return {layout,overviewRows,setTreeSummary,hasMemberRoot};
 }

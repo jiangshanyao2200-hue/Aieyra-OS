@@ -1,11 +1,12 @@
 // A renderer keeps ownership until durable saving succeeds. A late timeout
 // from an earlier transfer cannot reactivate a page leased by its successor.
-export function bindCanvasHandoff(api,{workspace,saveCode,onError=()=>{}}){
+export function bindCanvasHandoff(api,{workspace,saveCode,resumeCode,onError=()=>{}}){
  const held=new Map();
  const resume=(program,id)=>{
   if(held.get(program)!==id)return;
   held.delete(program);
   if(program==='workspace')workspace?.resumeEditor();
+  if(program==='code')resumeCode?.();
  };
  return api.workspaceOnPrepareClose?.(async({type,program,id})=>{
   if(type==='resume-drafts'){resume(program,id);return;}
@@ -13,8 +14,8 @@ export function bindCanvasHandoff(api,{workspace,saveCode,onError=()=>{}}){
   held.set(program,id);
   let ok=false;
   try{
-   if(program==='workspace')await workspace.releaseEditor();
-   else await saveCode();
+   if(program==='workspace')await workspace?.releaseEditor?.();
+   else await saveCode?.();
    ok=true;
   }catch(error){onError(error.message);}
   if(held.get(program)!==id)return;

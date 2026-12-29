@@ -22,30 +22,37 @@ function createDeskPark({active=()=>false,owner,motion=()=>true,notify=()=>{},ca
   const row={host,closed:()=>{if(watched.get(key)!==row)return;cancelMotion(host);parked.delete(key);shots.delete(key);unwatch(key);}};
   watched.set(key,row);host.once('closed',row.closed);
  }
- const area=()=>{const b=owner().getContentBounds();return {x:b.x+16,y:b.y+12,width:220,height:138};};
+ const area=()=>{const o=owner?.();if(!alive(o))return null;const b=o.getContentBounds();return {x:b.x+16,y:b.y+12,width:220,height:138};};
  function fly(host,from,to,fade,bounds,done){
   cancelMotion(host);
-  if(!motion()){done();return;}
+  if(!motion()||!from||!to){done();return;}
   const minimum=host.getMinimumSize();host.setMinimumSize(100,60);
+  if(!fade){host.setOpacity(0);host.setBounds(from);}
   const started=Date.now(),ms=170,ease=t=>1-(1-t)**3;
-  const stop=()=>{clearInterval(timer);if(animations.get(host)===stop)animations.delete(host);if(alive(host)){host.setMinimumSize(...minimum);restoreModuleBounds(host,bounds);host.setOpacity(1);}};
+  const stop=()=>{clearInterval(timer);if(animations.get(host)===stop)animations.delete(host);if(alive(host)){try{host.setMinimumSize(...minimum);restoreModuleBounds(host,bounds);host.setOpacity(1);}catch{}}};
   const timer=setInterval(()=>{
    if(!alive(host)){stop();return;}
    const t=Math.min(1,(Date.now()-started)/ms),k=ease(t);
-   host.setBounds(Object.fromEntries(['x','y','width','height'].map(n=>[n,Math.round(from[n]+(to[n]-from[n])*k)])));
-   host.setOpacity(fade?1-k:k);
+   try{
+    host.setBounds(Object.fromEntries(['x','y','width','height'].map(n=>[n,Math.round(from[n]+(to[n]-from[n])*k)])));
+    host.setOpacity(fade?1-k:k);
+   }catch{stop();return;}
    if(t>=1){stop();done();}
   },16);
+  timer.unref?.();
   animations.set(host,stop);
  }
  function take(key,host,{hide=()=>host.hide(),instant=false,beforeHide=null}={}){
   if(!alive(host)||parked.has(key))return false;
   cancelMotion(host);watch(key,host);
-  const bounds=host.isMaximized()?host.getNormalBounds():host.getBounds(),row={host,bounds,maximized:host.isMaximized()};
+  const maximized=!!host.isMaximized?.(),minimized=!!host.isMinimized?.();
+  const bounds=(maximized||minimized)&&typeof host.getNormalBounds==='function'?host.getNormalBounds():host.getBounds();
+  const row={host,bounds,maximized};
   parked.set(key,row);
   const commit=()=>{if(!alive(host)||parked.get(key)!==row)return;hide();host.setOpacity(1);restoreModuleBounds(host,bounds);notify(key);};
   const finish=()=>{if(!alive(host)||parked.get(key)!==row)return;if(beforeHide)void Promise.resolve().then(()=>{if(alive(host)&&parked.get(key)===row)return beforeHide();}).catch(()=>{}).then(commit);else commit();};
-  if(instant||row.maximized)finish();else fly(host,bounds,area(),true,bounds,finish);
+  const target=instant||row.maximized?null:area();
+  if(!target)finish();else fly(host,bounds,target,true,bounds,finish);
   notify(key);return true;
  }
  function restore(key){
@@ -54,9 +61,10 @@ function createDeskPark({active=()=>false,owner,motion=()=>true,notify=()=>{},ca
   cancelMotion(row.host);
   if(!alive(row.host))return false;
   const {host,bounds,maximized}=row;
-  if(maximized||!motion()){restoreModuleBounds(host,bounds);host.setOpacity(1);if(maximized)host.maximize();notify(key);return true;}
-  host.setOpacity(0);host.setBounds(area());
-  fly(host,area(),bounds,false,bounds,()=>{if(!alive(host))return;host.setOpacity(1);});
+  if(host.isMinimized?.())host.restore?.();
+  const target=maximized||!motion()?null:area();
+  if(!target){restoreModuleBounds(host,bounds);host.setOpacity(1);if(maximized)host.maximize();notify(key);return true;}
+  fly(host,target,bounds,false,bounds,()=>{if(!alive(host))return;host.setOpacity(1);});
   notify(key);return true;
  }
  // Some native child pages stop producing frames when their window hides.
@@ -74,7 +82,7 @@ function createDeskPark({active=()=>false,owner,motion=()=>true,notify=()=>{},ca
   try{
    if(cached)return current()?{ok:true,available:!!frame.url,url:frame.url,width:frame.width,height:frame.height,stale:!!frame.url,parked:parked.has(key)}:empty();
    if(!frame.pending){const pending=Promise.resolve(ready).then(()=>contents.capturePage(undefined,{stayHidden:true,stayAwake:true}));frame.pending=pending;void pending.then(()=>{if(frame.pending===pending)frame.pending=null;},()=>{if(frame.pending===pending)frame.pending=null;});}
-   const image=await Promise.race([frame.pending,new Promise(resolve=>{timer=setTimeout(()=>resolve(null),captureTimeoutMs);})]);
+   const image=await Promise.race([frame.pending,new Promise(resolve=>{timer=setTimeout(()=>resolve(null),captureTimeoutMs);timer.unref?.();})]);
    if(current()&&image&&!image.isEmpty()){const {width,height}=image.getSize();if(width>=16&&height>=16){const small=width>920?image.resize({width:920,quality:'good'}):image;frame.url='data:image/jpeg;base64,'+small.toJPEG(80).toString('base64');frame.width=width;frame.height=height;fresh=true;}}
   }catch{}finally{clearTimeout(timer);}
   if(!current())return empty();

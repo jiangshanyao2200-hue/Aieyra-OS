@@ -50,6 +50,15 @@ func (t ChatToolDefinition) MarshalJSON() ([]byte, error) {
 	return json.Marshal(map[string]any{"type": "function", "function": fn})
 }
 
+func isNormalChatFinish(reason string) bool {
+	switch strings.ToLower(strings.TrimSpace(reason)) {
+	case "", "stop", "end_turn", "tool_calls", "function_call", "tool_use":
+		return true
+	default:
+		return false
+	}
+}
+
 func ChatIdentity(m *Message) error {
 	m.Role = RoleAssistant
 	if m.ResponseID == "" {
@@ -103,6 +112,10 @@ func ChatIdentity(m *Message) error {
 }
 
 func ReadChatTools(reader io.Reader, send func(Event) error) error {
+	return readChatTools(reader, send, false)
+}
+
+func readChatTools(reader io.Reader, send func(Event) error, deepSeek bool) error {
 	m := Message{Role: RoleAssistant}
 	calls := map[int]*ToolCall{}
 	callNameBuilders := map[int]*strings.Builder{}
@@ -112,9 +125,10 @@ func ReadChatTools(reader io.Reader, send func(Event) error) error {
 	var content, reasoning strings.Builder
 	details := map[int]map[string]any{}
 	detailBuilders := map[int]map[string]*strings.Builder{}
-	scanner := bufio.NewScanner(reader)
-	scanner.Buffer(make([]byte, 4096), 4<<20)
+	totalDetailBytes := 0
+	br := bufio.NewReaderSize(reader, 64<<10)
 	var data []string
+	dataBytes := 0
 	var rawNonSSE strings.Builder
 	sawData := false
 	done := false
@@ -130,6 +144,7 @@ func ReadChatTools(reader io.Reader, send func(Event) error) error {
 		lines := data
 		payload := strings.Join(lines, "\n")
 		data = nil
+		dataBytes = 0
 		if len(lines) > 1 && !json.Valid([]byte(payload)) {
 			for _, line := range lines {
 				if line != "[DONE]" && !json.Valid([]byte(line)) {
@@ -234,6 +249,9 @@ func ReadChatTools(reader io.Reader, send func(Event) error) error {
 					details[index] = old
 				}
 				for k, v := range detail {
+					if _, exists := old[k]; !exists && len(old) >= 64 {
+						return fmt.Errorf("推理块字段过多")
+					}
 					if k == "text" || k == "data" || k == "summary" {
 						bm := detailBuilders[index]
 						if bm == nil {
@@ -248,8 +266,10 @@ func ReadChatTools(reader io.Reader, send func(Event) error) error {
 							}
 							bm[k] = b
 						}
-						b.WriteString(StringValue(v))
-						if b.Len() > 4<<20 {
+						part := StringValue(v)
+						b.WriteString(part)
+						totalDetailBytes += len(part)
+						if b.Len() > 4<<20 || totalDetailBytes > 16<<20 {
 							return fmt.Errorf("推理块过长")
 						}
 					} else {
@@ -280,17 +300,26 @@ func ReadChatTools(reader io.Reader, send func(Event) error) error {
 				}
 			}
 			if raw := strings.TrimSpace(string(ch.Delta.ExtraContent)); raw != "" && raw != "null" {
+				if len(raw) > 256<<10 {
+					return fmt.Errorf("扩展内容过大")
+				}
 				m.ExtraContent = append(json.RawMessage(nil), ch.Delta.ExtraContent...)
 			}
 			// 网关转出的 Gemini 并行工具调用会在中途就给 finish_reason，后面还有工具分片
 			// （2026-11-04 实测）。同一响应身份下继续收；真正的结束以 [DONE] 为准。
 			if ch.Delta.Reasoning != "" {
+				if reasoning.Len()+content.Len()+len(ch.Delta.Reasoning) > maxResponseDecodedTextBytes {
+					return fmt.Errorf("Chat 流式文本累计超过 32 MiB")
+				}
 				reasoning.WriteString(ch.Delta.Reasoning)
 				if err := send(Event{Kind: EventReasoning, Text: ch.Delta.Reasoning}); err != nil {
 					return err
 				}
 			}
 			if ch.Delta.Content != "" {
+				if reasoning.Len()+content.Len()+len(ch.Delta.Content) > maxResponseDecodedTextBytes {
+					return fmt.Errorf("Chat 流式文本累计超过 32 MiB")
+				}
 				content.WriteString(ch.Delta.Content)
 				if err := send(Event{Kind: EventDelta, Text: ch.Delta.Content}); err != nil {
 					return err
@@ -304,21 +333,38 @@ func ReadChatTools(reader io.Reader, send func(Event) error) error {
 					}
 					key = *delta.Index
 				}
+				if deepSeek && key < 0 {
+					// Only a single call can be continued unambiguously without an index.
+					if len(calls) > 1 {
+						return &InvalidToolResponseError{Message: "DeepSeek 并行工具分片缺少序号，未执行"}
+					}
+					key = 0
+				}
 				i, known := slots[key]
 				var call *ToolCall
 				if known {
 					call = calls[i]
 				}
-				// 同一个位置来了新身份，或上一个调用已经完整又来了新名字，就是下一个并行调用。
-				splitUnnamed := false
-				if call != nil && delta.ID == "" && delta.Function.Name != "" {
+				if deepSeek && (delta.Type != "" && delta.Type != "function" ||
+					call != nil && call.ID != "" && delta.ID != "" && call.ID != delta.ID) {
+					return &InvalidToolResponseError{Message: "DeepSeek 工具分片类型或调用标识不一致，未执行"}
+				}
+				// 同一个位置来了新身份，或上一个调用已经完整（含无参或重复 ID 并行调用）又来了新名字，就是下一个并行调用。
+				splitParallel := false
+				if !deepSeek && call != nil && delta.Function.Name != "" {
 					if nb := callNameBuilders[i]; nb != nil && nb.Len() > 0 {
-						if ab := callArgBuilders[i]; ab != nil && json.Valid([]byte(ab.String())) {
-							splitUnnamed = true
+						ab := callArgBuilders[i]
+						if ab != nil && ab.Len() > 0 && json.Valid([]byte(ab.String())) {
+							splitParallel = true
+						} else if ab == nil || strings.TrimSpace(ab.String()) == "" {
+							hasExtra := len(delta.ExtraContent) > 0 && strings.TrimSpace(string(delta.ExtraContent)) != "null"
+							if delta.ID != "" || delta.Type != "" || delta.Function.Arguments != "" || hasExtra {
+								splitParallel = true
+							}
 						}
 					}
 				}
-				if call == nil || delta.ID != "" && call.ID != "" && call.ID != delta.ID || splitUnnamed {
+				if call == nil || delta.ID != "" && call.ID != "" && call.ID != delta.ID || splitParallel {
 					i = len(calls)
 					if i >= 32 {
 						return fmt.Errorf("工具调用过多")
@@ -330,6 +376,9 @@ func ReadChatTools(reader io.Reader, send func(Event) error) error {
 					call.ID = delta.ID
 				}
 				if raw := strings.TrimSpace(string(delta.ExtraContent)); raw != "" && raw != "null" {
+					if len(raw) > 256<<10 {
+						return fmt.Errorf("工具扩展内容过大")
+					}
 					call.ExtraContent = append(json.RawMessage(nil), delta.ExtraContent...)
 				}
 				if delta.Function.Name != "" {
@@ -339,6 +388,9 @@ func ReadChatTools(reader io.Reader, send func(Event) error) error {
 						callNameBuilders[i] = nb
 					}
 					nb.WriteString(delta.Function.Name)
+					if nb.Len() > 256 {
+						return fmt.Errorf("工具名称过长")
+					}
 				}
 				if delta.Function.Arguments != "" {
 					ab := callArgBuilders[i]
@@ -356,10 +408,12 @@ func ReadChatTools(reader io.Reader, send func(Event) error) error {
 				}
 			}
 			if ch.Finish != "" && ch.Finish != m.FinishReason {
-				m.FinishReason = ch.Finish
-				ended = true
-				if err := send(Event{Kind: EventFinish, Finish: ch.Finish}); err != nil {
-					return err
+				if isNormalChatFinish(m.FinishReason) || !isNormalChatFinish(ch.Finish) {
+					m.FinishReason = ch.Finish
+					ended = true
+					if err := send(Event{Kind: EventFinish, Finish: ch.Finish}); err != nil {
+						return err
+					}
 				}
 			}
 		}
@@ -368,9 +422,19 @@ func ReadChatTools(reader io.Reader, send func(Event) error) error {
 		}
 		return nil
 	}
-	for scanner.Scan() {
-		line := strings.TrimSuffix(scanner.Text(), "\r")
+	for {
+		line, tooLong, readErr := readBoundedLine(br, maxSSELineBytes)
+		if tooLong {
+			return fmt.Errorf("SSE 事件超过 16 MiB")
+		}
+		if readErr != nil && readErr != io.EOF {
+			return readErr
+		}
+		line = strings.TrimRight(line, "\r\n")
 		if line == "" {
+			if readErr == io.EOF {
+				break
+			}
 			if err := dispatch(); err != nil {
 				return err
 			}
@@ -390,6 +454,9 @@ func ReadChatTools(reader io.Reader, send func(Event) error) error {
 				if done {
 					break
 				}
+				if readErr == io.EOF {
+					break
+				}
 				continue
 			}
 			if s == "[DONE]" && len(data) > 0 {
@@ -397,21 +464,25 @@ func ReadChatTools(reader io.Reader, send func(Event) error) error {
 					return err
 				}
 			}
+			dataBytes += len(s)
+			if dataBytes > maxSSEEventBytes {
+				return fmt.Errorf("SSE 事件超过 16 MiB")
+			}
 			data = append(data, s)
 		} else if !sawData && !strings.HasPrefix(strings.TrimSpace(line), ":") && rawNonSSE.Len() < 8192 {
 			rawNonSSE.WriteString(line)
 			rawNonSSE.WriteByte('\n')
 		}
-	}
-	if err := scanner.Err(); err != nil {
-		return err
+		if readErr == io.EOF {
+			break
+		}
 	}
 	if err := dispatch(); err != nil {
 		return err
 	}
 	if !sawData {
-		if summary, ok := transport.SummarizeHTMLError(rawNonSSE.String(), "", 502); ok {
-			return &transport.APIError{StatusCode: 502, Code: "gateway_html_error", Type: "gateway_html", Message: summary, Raw: summary}
+		if err := inspectNonSSEPayload(rawNonSSE.String()); err != nil {
+			return err
 		}
 		if strings.TrimSpace(rawNonSSE.String()) == "" {
 			return fmt.Errorf("供应商返回了空事件流，工具未执行：%w", io.ErrUnexpectedEOF)
@@ -424,7 +495,16 @@ func ReadChatTools(reader io.Reader, send func(Event) error) error {
 	if finish := strings.ToLower(m.FinishReason); len(calls) == 0 && (strings.Contains(finish, "malformed") || strings.Contains(finish, "unexpected_tool")) {
 		return fmt.Errorf("模型生成的工具调用格式不对（%s），工具未执行：%w", m.FinishReason, io.ErrUnexpectedEOF)
 	}
-	for i := 0; i < len(calls); i++ {
+	for position := 0; position < len(calls); position++ {
+		i := position
+		if deepSeek {
+			// Return parallel calls in provider order, even when a differing
+			// fragment order first introduced their names or arguments.
+			var ok bool
+			if i, ok = slots[position]; !ok {
+				return &InvalidToolResponseError{Message: "DeepSeek 工具调用序号不连续，未执行"}
+			}
+		}
 		if nb := callNameBuilders[i]; nb != nil {
 			calls[i].Function.Name = nb.String()
 		}
@@ -452,7 +532,11 @@ func ReadChatTools(reader io.Reader, send func(Event) error) error {
 		}
 		m.ReasoningDetails = rawJSON(items)
 	}
-	if err := ChatIdentity(&m); err != nil {
+	validate := ChatIdentity
+	if deepSeek {
+		validate = DeepSeekChatIdentity
+	}
+	if err := validate(&m); err != nil {
 		return err
 	}
 	if err := send(Event{Kind: EventResponse, Message: &m}); err != nil {
@@ -461,7 +545,8 @@ func ReadChatTools(reader io.Reader, send func(Event) error) error {
 	return send(Event{Kind: EventDone})
 }
 
-// 响应流里报的错：过载、限流、内部错误这类换一次就可能过，归成 503 走同一套重试。
+// 响应流里报的错：过载、限流、内部错误这类换一次就可能过，归成 503 走同一套重试；
+// 额度/余额/计费不足等永久性错误不归成可重试 503。
 func streamProviderError(code, status, message string) error {
 	if summary, ok := transport.SummarizeHTMLError(message, "", 502); ok {
 		return &transport.APIError{StatusCode: 502, Code: "gateway_html_error", Type: "gateway_html", Message: summary, Raw: summary}
@@ -477,16 +562,95 @@ func streamProviderError(code, status, message string) error {
 	if strings.EqualFold(code, "upstream_stream_read_error") || strings.EqualFold(strings.TrimSpace(status), "upstream_stream_read_error") {
 		return &transport.APIError{StatusCode: 502, Code: "upstream_stream_read_error", Message: text}
 	}
-	detail = strings.ToLower(detail)
-	for _, marker := range []string{"503", "500", "502", "504", "429", "overload", "unavailable", "high demand", "internal", "deadline", "timeout", "timed out", "resource_exhausted", "rate limit", "try again"} {
-		if strings.Contains(detail, marker) {
+	lower := strings.ToLower(detail)
+	for _, perm := range []string{"insufficient_quota", "quota_exhausted", "insufficient balance", "credit balance", "billing", "limit_reached", "quota exceeded", "额度不足", "余额不足", "accounts_cooling_down"} {
+		if strings.Contains(lower, perm) {
+			return errors.New(text)
+		}
+	}
+	for _, marker := range []string{"503", "500", "502", "504", "520", "521", "522", "523", "524", "529", "429", "overload", "unavailable", "high demand", "internal", "deadline", "timeout", "timed out", "resource_exhausted", "rate limit", "try again"} {
+		if strings.Contains(lower, marker) {
 			return &transport.APIError{StatusCode: 503, Code: "stream_error", Message: text}
 		}
 	}
 	return errors.New(text)
 }
 
+func parseNonSSEJSONError(raw []byte) error {
+	var env struct {
+		Error json.RawMessage `json:"error"`
+	}
+	if json.Unmarshal(raw, &env) == nil {
+		if e := strings.TrimSpace(string(env.Error)); e != "" && e != "null" {
+			var problem struct {
+				Code    any    `json:"code"`
+				Type    string `json:"type"`
+				Status  string `json:"status"`
+				Message string `json:"message"`
+			}
+			if json.Unmarshal(env.Error, &problem) == nil && (problem.Message != "" || problem.Code != nil || problem.Type != "" || problem.Status != "") {
+				var code string
+				if problem.Code != nil {
+					code = strings.TrimSpace(fmt.Sprint(problem.Code))
+				}
+				status := problem.Status
+				if status == "" {
+					status = problem.Type
+				}
+				return streamProviderError(code, status, problem.Message)
+			}
+			var msg string
+			if json.Unmarshal(env.Error, &msg) == nil && strings.TrimSpace(msg) != "" {
+				return streamProviderError("", "", msg)
+			}
+		}
+	}
+	var flat struct {
+		Code    any    `json:"code"`
+		Type    string `json:"type"`
+		Status  string `json:"status"`
+		Message string `json:"message"`
+	}
+	if json.Unmarshal(raw, &flat) == nil && flat.Message != "" && (flat.Code != nil || flat.Type != "" || flat.Status != "") {
+		var code string
+		if flat.Code != nil {
+			code = strings.TrimSpace(fmt.Sprint(flat.Code))
+		}
+		status := flat.Status
+		if status == "" {
+			status = flat.Type
+		}
+		return streamProviderError(code, status, flat.Message)
+	}
+	return nil
+}
+
+// inspectNonSSEPayload detects HTML gateway error pages and non-SSE JSON error
+// envelopes returned with HTTP 200 on streaming endpoints.
+func inspectNonSSEPayload(raw string) error {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil
+	}
+	if summary, ok := transport.SummarizeHTMLError(trimmed, "", 502); ok {
+		return &transport.APIError{StatusCode: 502, Code: "gateway_html_error", Type: "gateway_html", Message: summary, Raw: summary}
+	}
+	if strings.HasPrefix(trimmed, "{") {
+		return parseNonSSEJSONError([]byte(trimmed))
+	}
+	if strings.HasPrefix(trimmed, "[") {
+		var arr []json.RawMessage
+		if json.Unmarshal([]byte(trimmed), &arr) == nil && len(arr) > 0 {
+			return parseNonSSEJSONError(arr[0])
+		}
+	}
+	return nil
+}
+
 func utf8Prefix(s string, n int) string {
+	if n <= 0 {
+		return ""
+	}
 	if n >= len(s) {
 		return s
 	}

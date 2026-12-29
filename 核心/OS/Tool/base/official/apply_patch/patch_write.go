@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 )
+
+var patchLink = os.Link
 
 func patchMatches(image patchImage, after bool) bool {
 	if _, err := patchPath("", image.Path); err != nil {
@@ -29,10 +32,16 @@ func patchWrite(path string, data []byte, keep bool, mode os.FileMode) error {
 }
 
 func patchWriteMode(path string, data []byte, keep bool, mode os.FileMode, createExclusive bool) error {
+	if _, err := patchPath("", path); err != nil {
+		return err
+	}
 	if !keep {
 		return os.Remove(path)
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		return err
+	}
+	if _, err := patchPath("", path); err != nil {
 		return err
 	}
 	f, err := os.CreateTemp(filepath.Dir(path), ".aieyra-patch-*")
@@ -55,9 +64,36 @@ func patchWriteMode(path string, data []byte, keep bool, mode os.FileMode, creat
 		return err
 	}
 	if createExclusive {
-		// 目标文件原本不存在时采用排他硬链接发布，防止并发外部进程抢先创建同名文件被静默覆盖。
-		if linkErr := os.Link(name, path); linkErr != nil {
+		// 目标文件原本不存在时采用排他硬链接发布，防止并发外部进程抢先创建同名文件被静默覆盖；
+		// 对不支持硬链接的 FAT32/exFAT/SMB/FUSE 回退到 O_CREATE|O_EXCL 原子排他创建。
+		linkErr := patchLink(name, path)
+		if linkErr == nil {
+			return nil
+		}
+		if errors.Is(linkErr, os.ErrExist) {
 			return fmt.Errorf("新建目标文件已存在或发生冲突：%w", linkErr)
+		}
+		out, openErr := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
+		if openErr != nil {
+			if errors.Is(openErr, os.ErrExist) {
+				return fmt.Errorf("新建目标文件已存在或发生冲突：%w", openErr)
+			}
+			return openErr
+		}
+		_, writeErr := out.Write(data)
+		syncErr := out.Sync()
+		closeErr := out.Close()
+		if writeErr != nil {
+			_ = os.Remove(path)
+			return writeErr
+		}
+		if syncErr != nil {
+			_ = os.Remove(path)
+			return syncErr
+		}
+		if closeErr != nil {
+			_ = os.Remove(path)
+			return closeErr
 		}
 		return nil
 	}
@@ -85,10 +121,20 @@ func commitPatch(ctx context.Context, p patchPrepared, dir, key, description str
 	if dir == "" {
 		return patchFailure("recovery_unavailable", "缺少补丁恢复目录，未执行写入")
 	}
-	if err := os.MkdirAll(dir, 0700); err != nil {
+	cleanDir, err := patchPath("", dir)
+	if err != nil {
 		return patchFailure("recovery_unavailable", err.Error())
 	}
-	path := filepath.Join(dir, patchHash([]byte(key))+".json")
+	if err := os.MkdirAll(cleanDir, 0700); err != nil {
+		return patchFailure("recovery_unavailable", err.Error())
+	}
+	path, err := patchPath("", filepath.Join(cleanDir, patchHash([]byte(key))+".json"))
+	if err != nil {
+		return patchFailure("recovery_unavailable", err.Error())
+	}
+	if _, err := patchPath("", path+".state.json"); err != nil {
+		return patchFailure("recovery_unavailable", err.Error())
+	}
 	// 调用意图已持久化，日志仍使用排他创建，崩溃后不得直接重用身份重写文件。
 	journal := patchJournal{State: "prepared", Key: key, Images: p.paths}
 	data, _ := json.Marshal(journal)

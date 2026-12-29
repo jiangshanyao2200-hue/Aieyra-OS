@@ -152,7 +152,10 @@ func surveyRead(root *os.Root, name string, old surveyFile) (surveyFile, []byte,
 	}
 	for _, s := range surveyImport.FindAllSubmatch(b, 64) {
 		to := path.Join(path.Dir(name), string(s[1]))
-		if surveyAllowed(to) && !slices.Contains(f.Imports, to) {
+		// An extensionless import can name an allowed file such as target.ts
+		// even when the directory "target" is excluded. This is a graph hint
+		// only. The scanner and reads still check the full resolved filename.
+		if (surveyAllowed(to) || path.Ext(to) == "" && surveyAllowed(to+".ts")) && !slices.Contains(f.Imports, to) {
 			f.Imports = append(f.Imports, to)
 		}
 	}

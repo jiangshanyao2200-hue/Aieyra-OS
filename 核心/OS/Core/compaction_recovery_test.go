@@ -36,6 +36,7 @@ func TestCompactionRecoveryRespectsLimitsAndProviderDecisions(t *testing.T) {
 		{"invalid request", &APIError{StatusCode: 400}, true},
 		{"request budget", errors.New("agent request budget exhausted"), true},
 		{"invalid summary", errors.New("summary malformed"), false},
+		{"nil error within limit", nil, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if got := compactionMustStop(context.Background(), row.err, 4000, 8000); got != row.stop {

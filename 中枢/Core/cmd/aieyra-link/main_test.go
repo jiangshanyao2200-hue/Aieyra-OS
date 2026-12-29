@@ -176,3 +176,72 @@ func TestLinkReusesLiveOSModuleHost(t *testing.T) {
 		t.Fatalf("unexpected module host request: %#v", req)
 	}
 }
+
+func TestRecoverDamagedCachedRuntime(t *testing.T) {
+	i := fixture(t)
+	write(t, filepath.Join(i.link, "package.json"), `{"name":"aieyra-link","devDependencies":{"electron":"44.4.5"}}`)
+	dist := filepath.Join(i.project, "核心/OS/Client/Desktop/node_modules/electron/dist")
+	write(t, filepath.Join(dist, "version"), "44.4.5")
+	for _, file := range []string{"electron.exe", "resources/default_app.asar", "icudtl.dat", "resources.pak", "v8_context_snapshot.bin", "ffmpeg.dll", "locales/zh-CN.pak", "locales/en-US.pak", "LICENSE"} {
+		write(t, filepath.Join(dist, file), "fixture")
+	}
+	// Pre-populate a damaged cached runtime (missing ffmpeg.dll and electron.exe).
+	damaged := filepath.Join(i.cache, "electron-44.4.5")
+	write(t, filepath.Join(damaged, "version"), "44.4.5")
+	write(t, filepath.Join(damaged, "corrupt.txt"), "leftover")
+
+	want := filepath.Join(damaged, "electron.exe")
+	got, err := i.runtime()
+	if err != nil || got != want {
+		t.Fatalf("expected runtime() to self-heal damaged cache, got=%q err=%v", got, err)
+	}
+	if !validRuntime(damaged, "44.4.5") {
+		t.Fatal("healed runtime failed validRuntime")
+	}
+	entries, err := os.ReadDir(i.cache)
+	if err != nil || len(entries) != 1 || entries[0].Name() != "electron-44.4.5" {
+		t.Fatalf("expected only healed runtime directory in cache, got %v err=%v", entries, err)
+	}
+}
+
+func TestLinkLauncherRejectsNonRegularAndOversizedAssets(t *testing.T) {
+	i := fixture(t)
+	// Oversized version file must fail validRuntime.
+	badDir := filepath.Join(t.TempDir(), "bad-rt")
+	write(t, filepath.Join(badDir, "version"), strings.Repeat("4", 256))
+	if validRuntime(badDir, strings.Repeat("4", 256)) {
+		t.Fatal("validRuntime accepted oversized version file")
+	}
+	// Directory planted at package.json must fail runtime().
+	if err := os.MkdirAll(filepath.Join(i.link, "package.json"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := i.runtime(); err == nil {
+		t.Fatal("runtime() accepted directory as package.json")
+	}
+	// Directory planted at Aieyra OS.exe must fail launchModuleHost().
+	if err := os.MkdirAll(i.osExe, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := i.launchModuleHost(); err == nil {
+		t.Fatal("launchModuleHost accepted directory as Aieyra OS.exe")
+	}
+}
+
+func TestLinkLauncherRejectsUNCAndControlCharPaths(t *testing.T) {
+	i := fixture(t)
+	for _, badLocal := range []string{`\\127.0.0.1\c$\Local`, `//127.0.0.1/share/Local`, i.profile + "\x00", i.profile + "\r\n"} {
+		if _, err := locate(i.project, badLocal); err == nil {
+			t.Fatalf("locate accepted unsafe local path %q", badLocal)
+		}
+	}
+	if _, err := locate(`\\127.0.0.1\share\Aieyra OS`, t.TempDir()); err == nil {
+		t.Fatal("locate accepted UNC project path")
+	}
+	if _, err := readBoundedRegularFile(`\\127.0.0.1\c$\Windows\win.ini`, 1024); err == nil {
+		t.Fatal("readBoundedRegularFile accepted UNC file path")
+	}
+	if validRuntime(`\\127.0.0.1\share\rt`, "44.4.5") {
+		t.Fatal("validRuntime accepted UNC directory")
+	}
+}

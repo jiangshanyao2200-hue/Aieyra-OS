@@ -4,9 +4,18 @@
 const fs=require('node:fs'),fsp=fs.promises,path=require('node:path'),crypto=require('node:crypto');
 const LIMIT=32*1024*1024;
 const MIME={'.html':'text/html; charset=utf-8','.htm':'text/html; charset=utf-8','.css':'text/css; charset=utf-8','.js':'text/javascript; charset=utf-8','.mjs':'text/javascript; charset=utf-8','.json':'application/json; charset=utf-8','.txt':'text/plain; charset=utf-8','.svg':'image/svg+xml','.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.webp':'image/webp','.gif':'image/gif','.ico':'image/x-icon','.woff':'font/woff','.woff2':'font/woff2','.ttf':'font/ttf','.wasm':'application/wasm','.mp3':'audio/mpeg','.mp4':'video/mp4','.webm':'video/webm'};
+const canonicalPath=p=>process.platform==='win32'?path.resolve(p).toLowerCase():path.resolve(p);
+const isWithinRoot=(root,candidate)=>{
+ const rel=path.relative(canonicalPath(root),canonicalPath(candidate));
+ return Boolean(rel)&&rel!=='..'&&!rel.startsWith('..'+path.sep)&&!path.isAbsolute(rel);
+};
 async function artifactSource(file){
- if(typeof file!=='string'||!path.isAbsolute(file))throw Error('本地产物路径无效');
- const canonical=await fsp.realpath(file),info=await fsp.stat(canonical);
+ if(typeof file!=='string'||!file||/[\x00-\x1f\x7f]/.test(file)||/^[\\/]{2}/.test(file)||!path.isAbsolute(file))throw Error('本地产物路径无效');
+ const abs=path.resolve(file);
+ const linfo=await fsp.lstat(abs);
+ if(linfo.isSymbolicLink()||!linfo.isFile())throw Error('需要可读取的HTML文件');
+ const canonical=await fsp.realpath(abs),info=await fsp.stat(canonical);
+ if(canonicalPath(canonical)!==canonicalPath(abs))throw Error('本地产物路径已重定向');
  if(!info.isFile()||!['.html','.htm'].includes(path.extname(canonical).toLowerCase()))throw Error('需要可读取的HTML文件');
  const directory=path.dirname(canonical),identity=process.platform==='win32'?directory.toLowerCase():directory;
  const hash=crypto.createHash('sha256').update(identity).digest('hex').slice(0,36),origin='https://'+hash+'.artifact.aieyra.invalid';
@@ -23,11 +32,12 @@ function createArtifactHandler(source){
    // junctions and symlinks cannot turn a package resource into another file.
    const pieces=url.pathname.slice(1).split('/').map(decodeURIComponent);
    if(pieces.some(p=>!p||p==='.'||p==='..'||/[\\/:\x00-\x1f\x7f]/.test(p)||/[. ]$/.test(p)))return new Response('',{status:403});
-   let target=root;
-   for(const piece of pieces){target=path.join(target,piece);if((await fsp.lstat(target)).isSymbolicLink())return new Response('',{status:403});}
-   const real=await fsp.realpath(target),relative=path.relative(root,real);
-   if(!relative||relative==='..'||relative.startsWith('..'+path.sep)||path.isAbsolute(relative))return new Response('',{status:403});
-   handle=await fsp.open(real,fs.constants.O_RDONLY|(fs.constants.O_NOFOLLOW||0));
+   let target=root,leafStat=null;
+   for(const piece of pieces){target=path.join(target,piece);leafStat=await fsp.lstat(target);if(leafStat.isSymbolicLink())return new Response('',{status:403});}
+   if(!leafStat||!leafStat.isFile())return new Response('',{status:403});
+   const real=await fsp.realpath(target);
+   if(!isWithinRoot(root,real))return new Response('',{status:403});
+   handle=await fsp.open(real,fs.constants.O_RDONLY|(fs.constants.O_NOFOLLOW||0)|(fs.constants.O_NONBLOCK||0));
    const info=await handle.stat(),now=await fsp.stat(target);
    if(!info.isFile()||info.size>LIMIT||info.ino!==now.ino||info.dev!==now.dev||await fsp.realpath(target)!==real)return new Response('',{status:403});
    const headers={'content-type':MIME[path.extname(real).toLowerCase()]||'application/octet-stream','cache-control':'no-store','x-content-type-options':'nosniff','referrer-policy':'no-referrer',

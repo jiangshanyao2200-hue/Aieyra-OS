@@ -1,10 +1,9 @@
 import {publicSpeaker,queueSpeech,speechReceipt} from './station-priority.mjs';
-import {primaryStations} from './station-map.mjs';
+import {currentInteraction,primaryStations} from './station-map.mjs';
 
 const duration=12_000, seats=new Map();
-const ns='http://www.w3.org/2000/svg';
 let office='', seen={}, activeTimer=0, lastTick=0, visible=true, atDesks=true, sampling=false, routeFor;
-let stationFor=new Map(), nodeFor=new Map(), routes;
+let stationFor=new Map(), nodeFor=new Map();
 const storageKey=()=>office&&'link.speech.read.'+office;
 function save(){
   if(storageKey())try{localStorage.setItem(storageKey(),JSON.stringify(seen));}catch{}
@@ -26,7 +25,7 @@ export async function refreshSpeech(read){
     if(loading!==pending||scope!==office||page?.scope!=='bubbles'||!Array.isArray(page?.messages))return;
     presentSpeech(page.messages.flatMap(row=>{
       const text=row.brief?.trim().replace(/\s+/gu,' ');
-      if(!text||'body' in row||!row.sender)return [];
+      if(!text||'body' in row||!row.sender||row.check||row.is_check||row.status_check||row.priority==='silent')return [];
       return [{actor:row.sender,id:row.id,at:row.created*1000,seq:row.seq,
         targets:row.mentions,toName:row.reply_name,project:row.project_name,text:Array.from(text).slice(0,160).join('')}];
     }));
@@ -34,25 +33,11 @@ export async function refreshSpeech(read){
     // A temporarily unavailable summary feed must not clear the live canvas.
   }finally{if(loading===pending)loading=null;}
 }
-function svg(tag,attributes){
-  const el=document.createElementNS(ns,tag);
-  for(const [name,value] of Object.entries(attributes))el.setAttribute(name,value);
-  return el;
-}
-function routeLayer(){
-  if(routes)return routes;
-  const layer=svg('svg',{id:'speech-lines','aria-hidden':'true'});
-  const marker=svg('marker',{id:'speech-direction',viewBox:'0 0 10 10',refX:9,refY:5,markerWidth:6,markerHeight:6,orient:'auto'});
-  marker.append(svg('path',{d:'M0 0 10 5 0 10 3 5Z'}));
-  const defs=svg('defs',{});defs.append(marker);layer.append(defs);
-  document.getElementById('world').insertBefore(layer,document.getElementById('zones'));
-  return routes=layer;
-}
-export function positionSpeech(stations,connector){
+export function positionSpeech(stations,connector,localNodes){
   stationFor=primaryStations(stations);routeFor=connector;
   // Public desks share the artwork, but only the local D3 layer owns office speech.
   // A public account number must never resolve to a local speaker or recipient.
-  nodeFor=new Map([...document.querySelectorAll('#nodes .seat')].map(n=>[n.__data__.id,n]));
+  nodeFor=localNodes??new Map([...document.querySelectorAll('#nodes .seat')].map(n=>[n.__data__.id,n]));
   for(const [key,slot] of seats){
     const desk=nodeFor.get(key)?.__data__,current=slot.queue[0];
     slot.queue=slot.queue.filter(e=>publicSpeaker(desk,e));
@@ -60,14 +45,21 @@ export function positionSpeech(stations,connector){
     if(!slot.queue.length){seats.delete(key);continue;}
     if(slot.bubble)drawRoute(slot);
   }
+  if(!seats.size&&activeTimer){clearInterval(activeTimer);activeTimer=0;lastTick=0;}
 }
+// A speech bubble can outlive a change of occupants. Keep only its
+// explicitly addressed recipients on the shared station paths.
 function drawRoute(slot){
-  for(const [target,path] of slot.paths){
-    const to=stationFor.get(target);
-    const d=to&&publicSpeaker(to,{})&&routeFor?.(slot.key,to.id);
-    if(d&&path.getAttribute('d')!==d)path.setAttribute('d',d);
-    const display=d?'':'none';
-    if(path.style.display!==display)path.style.display=display;
+  const event=slot.queue[0],from=nodeFor.get(slot.key)?.__data__;
+  for(const target of new Set(event.targets||[])){
+    const to=stationFor.get(target),prior=slot.paths.get(target);
+    const valid=publicSpeaker(to,{})&&currentInteraction(from,to,event.at);
+    if(valid&&prior?.id===to.id&&prior.observer===routeFor)continue;
+    prior?.release?.();slot.paths.delete(target);
+    if(valid&&routeFor){
+      const release=routeFor(slot.key,to.id,event.at,'speech');
+      slot.paths.set(target,{id:to.id,observer:routeFor,release});
+    }
   }
 }
 function remove(slot){
@@ -78,7 +70,7 @@ function remove(slot){
     slot.bubble.remove();slot.bubble=null;
     station?.dispatchEvent(new Event('link-speech-change'));
   }
-  for(const path of slot.paths.values())path.remove();
+  for(const path of slot.paths.values())path.release?.();
   slot.paths.clear();
 }
 export function clearSpeech(){
@@ -101,19 +93,15 @@ function show(slot){
   node.setAttribute('aria-describedby',bubble.id);
   node.append(bubble);slot.bubble=bubble;slot.layout='';slot.announced=false;slot.remaining=duration;slot.readable=false;
   node.dispatchEvent(new Event('link-speech-change'));
-  for(const id of targets){
-    if(stationFor.get(id)?.id===slot.key||!stationFor.has(id))continue;
-    const path=svg('path',{class:'speaking-route','marker-end':'url(#speech-direction)'});
-    routeLayer().append(path);slot.paths.set(id,path);
-  }
   drawRoute(slot);
 }
 function place(slot,area,used,desks){
   const bubble=slot.bubble,station=bubble.parentElement;
-  if(!station)return false;
+  const seat=desks.get(station);
+  if(!seat)return false;
   const waiting=slot.queue.length>1?'+'+(slot.queue.length-1):'';
   if(bubble.dataset.waiting!==waiting)bubble.dataset.waiting=waiting;
-  const seat=station.getBoundingClientRect(),zoom=seat.width/station.offsetWidth;
+  const zoom=seat.width/station.offsetWidth;
   const x=seat.left+seat.width/2,y=seat.top+seat.height/2;
   if(!zoom||x<area.left||x>=area.right||y<area.top||y>=area.bottom)return false;
   const size=Math.min(1.8,Math.max(.6,1/zoom));
@@ -128,7 +116,11 @@ function place(slot,area,used,desks){
     if(used.some(r=>l<r.right+6&&l+w>r.left-6&&t<r.bottom+6&&t+h>r.top-6))continue;
     // After wrapping, the old "above" position can cover the previous row.
     // The speaker's own box is already excluded by the anchored candidates.
-    if(desks.some(r=>l<r.right+2&&l+w>r.left-2&&t<r.bottom+2&&t+h>r.top-2))continue;
+    let blocked=false;
+    for(const r of desks.values()){
+      if(l<r.right+2&&l+w>r.left-2&&t<r.bottom+2&&t+h>r.top-2){blocked=true;break;}
+    }
+    if(blocked)continue;
     used.push({left:l,top:t,right:l+w,bottom:t+h});
     const key=[l,t,zoom,x,seat.top,h,w,slot.queue.length].join('|');
     if(slot.layout!==key){
@@ -152,24 +144,43 @@ function announce(bubble){
   }
   live.textContent=[...bubble.children].map(n=>n.textContent).join('，');
 }
+function speechHidden(surface){
+  if(!visible||!atDesks||document.hidden||!seats.size)return true;
+  if(surface.matches('[data-moving],[data-dragging],[data-arranging]')){
+    // CSS hides speech during these gestures. No geometry or focus IPC is
+    // needed until the reader can see the bubble again.
+    if(lastTick){
+      lastTick=0;
+      for(const slot of seats.values()){
+        slot.readable=false;slot.bubble?.removeAttribute('data-fading');
+      }
+    }
+    return true;
+  }
+  return false;
+}
 async function tick(){
-  if(sampling||!visible||!atDesks||document.hidden)return;
+  if(sampling)return;
+  const surface=document.getElementById('surface');
+  if(speechHidden(surface))return;
   sampling=true;
   try{
-    let watching=visible&&!document.hidden;
-    if(watching)watching=window.linkDesktop?.observing?await window.linkDesktop.observing().catch(()=>document.hasFocus()):document.hasFocus();
-    if(!visible||!atDesks||document.hidden)return;
+    const watching=window.linkDesktop?.observing?await window.linkDesktop.observing().catch(()=>document.hasFocus()):document.hasFocus();
+    if(speechHidden(surface))return;
+    if(!watching&&![...seats.values()].some(slot=>slot.bubble))return;
     const now=performance.now(),delta=lastTick?Math.min(600,now-lastTick):0;lastTick=now;
-    const surface=document.getElementById('surface'),area=surface.getBoundingClientRect();
+    const area=surface.getBoundingClientRect();
     const used=[...document.querySelectorAll('.zoom-tools,#portrait-space:not([hidden]),#station-note:not([hidden]),.pair-detail:not([hidden]),#activity:not(:empty)')].map(el=>el.getBoundingClientRect());
-    watching=watching&&!surface.matches('[data-moving],[data-dragging],[data-arranging]');
-    let desks;
+    // Public desks are collision obstacles only. Never add them to nodeFor.
+    const desks=new Map();
+    for(const node of surface.getElementsByClassName('seat')){
+      const rect=node.getBoundingClientRect();
+      if(rect.width&&rect.height)desks.set(node,rect);
+    }
     for(const [key,slot] of seats){
       if(!slot.bubble&&watching)show(slot);
       if(!slot.bubble)continue;
       const bubble=slot.bubble;
-      // One geometry read per visible desk per active speech sample.
-      desks??=[...surface.querySelectorAll('#nodes .seat')].map(el=>el.getBoundingClientRect()).filter(r=>r.width&&r.height);
       const visibleHere=place(slot,area,used,desks);
       bubble.toggleAttribute('data-parked',!visibleHere);
       const readable=watching&&visibleHere&&bubble.checkVisibility({visibilityProperty:true,opacityProperty:true});

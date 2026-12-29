@@ -461,15 +461,31 @@ test('a dense narrow board fits every desk before the two overview thresholds',a
   }
  }
 });
+test('program routes use real source and target identities, collapsing paired desks and repeated events',async()=>{
+ const {stationMap}=await import(root+'station-map.mjs');
+ const at=Date.now();
+ const rows=['core','workstation','executor','workspace','iris'].map(id=>({
+   id,name:'同名',actor:'actor-'+id,state:'working',source:'workspace.snapshot',events:[]}));
+ const render=()=>stationMap({governance:[],seats:[],tasks:[],os_seats:rows},true,at,true).routes;
+ const event={actor:'actor-workstation',id:'one',at,text:'公开简报',targets:['actor-core','missing']};
+ rows[1].events=[event,{...event,actor:'actor-workspace',targets:['actor-iris']}];
+ assert.deepEqual(render(),[]);
+ event.targets.push('actor-workspace','actor-executor');
+ rows[2].events=[{...event,id:'two',actor:'actor-executor',targets:['actor-core']}];
+ assert.deepEqual(render(),[{a:'program:core',b:'program:executor',kind:'work',interactionAt:at}]);
+ rows[1].actor='replacement';rows[2].events=[];
+ assert.deepEqual(render(),[]);
+});
+
 test('stacked desks route both directions around the label and skip intervening icons',async()=>{
  const {deskRoute}=await import(root+'station-map.mjs');
  const top={x:60,y:0},next={x:60,y:171},last={x:60,y:342};
  const coordinates=(a,b)=>deskRoute(a,b,'work').match(/-?\d+(?:\.\d+)?/g).map(Number);
  for(const [a,b,side] of [[top,next,1],[next,top,1],[top,last,-1],[last,top,-1]]){
   const p=coordinates(a,b);
-  assert.equal(p[0],a.x+side*36);
+  assert.equal(p[0],a.x+side*64);
   assert.equal(p[1],a.y-38);
-  assert.equal(p.at(-2),b.x+side*36);
+  assert.equal(p.at(-2),b.x+side*64);
   assert.equal(p.at(-1),b.y-38);
   assert.ok(p.filter((_,i)=>i%2===0).slice(1,-1).every(x=>(x-a.x)*side>=96));
  }
@@ -597,7 +613,7 @@ test('project feed partitions updates by Today/Yesterday/Date, avoids merging ac
  assert.equal(history[4].groupWithPrevious,false,'older date group stays distinct');
 });
 
-test('Link stacks every public row below the AI team and before all project desks and labels',async()=>{
+test('Link keeps every public row below the local projects without displacing work in progress',async()=>{
  const {layout,teamGrid,teamFootprint}=await import(root+'station-map.mjs');
  const {simulation}=await import(root+'simulation.mjs');
  const {stationMap}=await import(root+'station-map.mjs');
@@ -617,16 +633,15 @@ test('Link stacks every public row below the AI team and before all project desk
    const ai=zones.find(z=>z.team),lastTeam=Math.max(...team.map(s=>positions.get(s.id).y));
    assert.equal((publicBounds.left+publicBounds.right)/2,ai.left+ai.width/2);
    assert.equal(publicBounds.bottom-publicBounds.top,office.height);
-   assert.equal(publicBounds.top-lastTeam-teamFootprint.height/2,24);
    const top=Math.min(...zones.filter(z=>!z.team).map(z=>z.top),...local.seats.map(s=>positions.get(s.id).y-83));
-   assert.equal(top-publicBounds.bottom,24);
+   const lastLocal=Math.max(...local.seats.map(s=>positions.get(s.id).y));
+   assert.equal(top-lastTeam-teamFootprint.height/2,24);
+   assert.equal(publicBounds.top-lastLocal-teamFootprint.height/2,24);
    assert.equal(positions.size,map.seats.length);
    assert(regions.every(g=>g.members.every(id=>positions.has(id))));
-   if(!count){
-    const point=[...positions.entries()];
-    if(first)assert.deepEqual(point,first,'opening and closing the directory must not accumulate offsets');
-    else first=point;
-   }
+   const point=[...positions.entries()];
+   if(first)assert.deepEqual(point,first,'loading, expanding and closing the directory must leave local desks in place');
+   else first=point;
   }
  }
 });
@@ -670,7 +685,7 @@ test('Link clears branch labels on long arcs between side-by-side project groups
  for(const z of captions)assert(top>z.top+17);
 });
 
-test('Link leaves same-row arcs above an untitled local row clear of the public footer',async()=>{
+test('Link leaves same-row arcs below the team and a gap after untitled local desks',async()=>{
  const {layout,deskRoute}=await import(root+'station-map.mjs');
  for(const count of [1,2,3,4,5,6]){
   const seats=Array.from({length:count},(_,i)=>({id:'native'+i,role:'core',project:'os'}));
@@ -682,8 +697,8 @@ test('Link leaves same-row arcs above an untitled local row clear of the public 
    const [,start,,control,,end]=deskRoute(a,b,'work').match(/-?\d+(?:\.\d+)?/g).map(Number);
    top=Math.min(top,(start+2*control+end)/4);
   }
-  const clearance=top-publicBounds.bottom;
-  assert(clearance>=24&&clearance<25);
+  assert(top>=0&&top<1);
+  assert.equal(publicBounds.top-Math.max(...[...positions.values()].map(p=>p.y))-83,24);
  }
 });
 
@@ -695,9 +710,47 @@ test('Link keeps the public office in the same coordinate system without manufac
   assert.equal(plan.positions.size,seats.length);
   assert.equal(plan.zones.some(z=>z.team),seats.some(s=>s.team));
   assert.equal(plan.publicBounds.right,-plan.publicBounds.left);
-  if(!seats.some(s=>s.team))assert.equal(plan.publicBounds.top,0);
-  if(plan.positions.has('remote'))assert(plan.positions.get('remote').y>plan.publicBounds.bottom);
+  if(!seats.length)assert.equal(plan.publicBounds.top,0);
+  else assert.equal(plan.publicBounds.top,Math.max(...[...plan.positions.values()].map(p=>p.y))+83+24);
  }
+});
+test('Link keeps fresh local reports separate from relayed, pending and expired work',async()=>{
+ const {localAgenda,memberAgenda}=await import(root+'growth-office.mjs');
+ const row={worker:'aaaa',ref:'SCOPE-3',label:'同名',title:'目录',brief:'核对开发工位',sharing:'public',
+  validUntil:102,working:true,activity:'testing',paths:['a.mjs','a.mjs']};
+ const own={...row,member:19,publicSeat:'os-prefixaaaa',publicRef:'prefix-SCOPE-3'};
+ const rows=localAgenda({member:19,localDevelopment:[own,own,{...row,worker:'bbbb',brief:'其他工位'},
+  {...row,member:19,ref:'SCOPE-9',brief:'等待续报',pending:true},{...row,ref:'SCOPE-8',validUntil:100}]},100);
+ assert.equal(rows.length,3);
+ assert.deepEqual(rows[0].paths,['a.mjs']);
+ assert.equal(rows[0].state,'运行验证');
+ assert.equal(rows[2].live,false);
+ assert.equal(rows[2].state,'待续报');
+ const data={tracks:[{seat:'os-prefixaaaa',ref:'prefix-SCOPE-3',member:19,title:'旧快照'},
+  {seat:'os-aaaa',ref:'SCOPE-9',member:19,title:'错误的实时状态',working:true,until:123},
+  {seat:'os-cccc',ref:'prefix-SCOPE-3',member:19,title:'另一个工位'}]};
+ const view=memberAgenda(data,19,100,rows);
+ assert.deepEqual(view.stations.map(t=>t.brief||t.title),['核对开发工位','等待续报','另一个工位']);
+ assert.deepEqual(memberAgenda(data,22,100,rows).stations,[]);
+ assert.deepEqual(localAgenda({localDevelopment:[row]},102),[]);
+});
+test('expiry stops live work without reassigning the member agenda to a namesake',async()=>{
+ const {localAgenda,memberAgenda}=await import(root+'growth-office.mjs');
+ const local=localAgenda({localDevelopment:[
+  {worker:'a',label:'同名工位',member:71,ref:'SCOPE-1',title:'本人议程',validUntil:200},
+  {worker:'b',label:'同名工位',member:21,ref:'SCOPE-2',title:'另一账号',validUntil:200},
+  {worker:'c',label:'同名工位',ref:'SCOPE-3',title:'未关联'}
+ ]},100);
+ const data={tracks:[
+  {station:'同名工位',member:71,seat:'os-lead',until:100,title:'过期领导动态'},
+  {station:'同名工位',member:71,seat:'os-a',ref:'SCOPE-4',until:100,expires:150,working:true,title:'已登记工作'}
+ ],issues:[{title:'多人议程',tasks:[{seat:71,title:'甲'},{seat:21,title:'乙'}]}]};
+ const own=memberAgenda(data,71,100,local);
+ assert.deepEqual(own.stations.map(s=>[s.title,s.live]),[['本人议程',false],['已登记工作',false]]);
+ assert.deepEqual(own.issues[0].tasks.map(t=>t.title),['甲']);
+ assert.deepEqual(memberAgenda(data,71,150,local).stations.map(s=>s.title),['本人议程']);
+ assert.deepEqual(memberAgenda(data,21,100,local).stations.map(s=>s.title),['另一账号']);
+ assert.deepEqual(memberAgenda(data,'71',100,local),{stations:[],issues:[]});
 });
 test('public seats expose only the reported name and current public status',async()=>{
  const {publicDeskStatus}=await import(root+'growth-office.mjs');
@@ -914,6 +967,20 @@ test('window activity uses the host confirmation for the current thread only',as
   run:async action=>{assert.equal(action,'listen');listens++;return {thread:'own'};},
   sendMessageToThread:async()=>assert.fail('no delivery')});
  assert.equal(reports,1);assert.equal(checks,4);assert.equal(listens,6);
+});
+
+test('a confirmed next turn can replace idle before the previous refresh deadline',async()=>{
+ const clock=windowHostClock(), turn={id:'mine',status:'active'}, reports=[];
+ let done=false, listen;
+ const loop=clock.run({threadId:'mine',keepListening:()=>!done,readThreadStatus:async()=>turn,
+  reportActive:async()=>{reports.push(clock.now());},
+  run:()=>new Promise(resolve=>{listen=()=>resolve({thread:'mine'});}),sendMessageToThread:()=>assert.fail()});
+ await clock.settle();
+ for(const [ms,status] of [[6500,'active'],[13000,'idle'],[19500,'active']]){
+  await clock.advance(ms);turn.status=status;listen();await clock.settle();
+ }
+ done=true;listen();await loop;
+ assert.deepEqual(reports,[0,19500]);
 });
 
 test('missing host state never suspends the window inbox or reports work',async()=>{
@@ -1315,3 +1382,104 @@ test('transport expiry keeps an explicit request for confirmation or pause visib
  }
 });
 
+
+test('Link surface only accepts a fixed read-only inspection on the registered module',()=>{
+ const {createHandlers}=require('../host/module-dock.cjs');
+ for(const isolatedSandbox of [false,true]){
+  const handlers=createHandlers({isolatedSandbox,runtimeState:()=>({catalog:[{id:'link'}]}),programCheck:p=>p});
+  assert.deepEqual(handlers.describe().program_check.link,['seats','surface']);
+  const args={module:'link',operation:'surface'};
+  assert.deepEqual(handlers.program_check(args),args);
+  assert.equal(handlers.program_check({...args,action:'inspect'}).action,'inspect');
+  for(const extra of [{action:'focus'},{action:'reset'},{query:'private'},{selector:'#custom'},{nodeId:'other'}])
+   assert.throws(()=>handlers.program_check({...args,...extra}));
+  assert.equal(handlers.program_check({module:'link',operation:'seats'}).operation,'seats');
+ }
+});
+
+test('Link surface verifies the actual Lino label, visibility and page identity without exposing seat data',async()=>{
+ const {readLinkSurface}=require('../host/dock-surfaces.cjs');
+ const vm=require('node:vm');
+ const label={textContent:'工作中',checkVisibility:()=>true,
+  getBoundingClientRect:()=>({left:10,top:20,right:36,bottom:32,width:26,height:12})};
+ const seat={dataset:{state:'working'},closest:()=>null,contains:n=>n===label,
+  querySelector:key=>key==='.seat-state-label'?label:null};
+ const surface={dataset:{view:'stations'}};
+ const document={hidden:false,body:{dataset:{visible:'true'}},documentElement:{dataset:{linkReady:'true'}},
+  querySelector:key=>key==='#surface'?surface:key==='#demo-bar'?{hidden:true}:null,
+  querySelectorAll:key=>key==='#nodes .seat[data-program="link"][data-seat="program:link"]'?[seat]:[],
+  elementFromPoint:()=>label};
+ const origin='http://127.0.0.1:31201',build='b'.repeat(32);
+ const contents={id:71,isDestroyed:()=>false,mainFrame:{},getURL:()=>origin+'/',
+  executeJavaScript:async source=>vm.runInNewContext(source,{document,innerWidth:800,innerHeight:600})};
+ const view={contents,surface:contents,owner:{isVisible:()=>true,isMinimized:()=>false},url:origin+'/',detached:false};
+ const office={origin,service_state:'online',desktop_state:'current'};
+ let current=view,active=true;
+ const inspect=()=>readLinkSurface({build,getView:()=>current,isVisible:()=>active,readOffice:async()=>office});
+ for(const [state,text] of [['working','工作中'],['waiting','等待确认'],['idle','待命'],['idle','已收工']]){
+  seat.dataset.state=state;label.textContent=text;
+  assert.deepEqual(await inspect(),{ok:true,module:'link',program:'link',build,contents_id:71,visible:true,state});
+ }
+ const missing=async()=>{
+  const result=await inspect();
+  assert.equal(result.visible,false);
+  assert.equal(result.state,'unknown');
+ };
+ label.textContent='工作中';await missing();
+ label.textContent='待命';document.hidden=true;await missing();
+ document.hidden=false;surface.dataset.view='projects';await missing();
+ surface.dataset.view='stations';document.elementFromPoint=()=>null;await missing();
+ document.elementFromPoint=()=>label;label.checkVisibility=()=>false;await missing();
+ label.checkVisibility=()=>true;
+ contents.executeJavaScript=async()=>({state:'idle',brief:'private'});await missing();
+ active=false;await assert.rejects(inspect);active=true;
+ office.origin='http://127.0.0.1:31202';await assert.rejects(inspect);office.origin=origin;
+ contents.executeJavaScript=async()=>{current={...view,contents:{...contents,id:72}};return 'idle';};
+ await assert.rejects(inspect,/页面已变化/);
+});
+
+
+test('ended external leases leave the current roster until reconnect, even with outstanding work',async()=>{
+ const {stationMap}=await import(root+'station-map.mjs');
+ const now=Date.now(),at=now-600000;
+ const row={id:'seat',actor_id:'a',name:'A',project:'os',membership_state:'active',canvas_clear:true,
+  station_binding:{native_session_id:'w'},connected:false,work_report_current:false,
+  presence:{source:'native_host',state:'stale',at:now},
+  runtime:{seat_id:'seat',native_session_id:'w',adapter:'aieyra-agent/1',session_state:'expired',
+   bound:false,state:'unknown',last_activity_at:at,work_report:{at}}};
+ const sample={governance:[],tasks:[],seats:[row],contacts:[]};
+ const view=(override={},input={})=>stationMap({...sample,seats:[{...row,...override}],...input},true,now,true);
+ assert.equal(view().seats.length,0);
+ assert.equal(view().awayCount,1);
+ assert.equal(view({presence:{state:'idle',source:'station_channel',at}}).awayCount,1);
+ assert.equal(stationMap(sample,true,now,true,true).seats.length,0);
+ assert.equal(stationMap(sample,true,now).seats.length,0);
+ assert.equal(stationMap(sample,false,now,true).seats.length,0);
+ assert.equal(sample.seats[0],row);
+ for (const flags of [{connected:true},{binding_invalid:true},{presence:{source:'native_host',state:'running',at:now}}])
+   assert.equal(view(flags).seats.length,1,JSON.stringify(flags));
+ for(const flags of [{session_state:'connected'},{native_session_id:'other'},{bound:true}])
+   assert.equal(view({runtime:{...row.runtime,...flags}}).seats.length,1,JSON.stringify(flags));
+ for(const flags of [{session_state:'revoked'},{session_state:'disconnected'},
+  {last_activity_at:null},{last_activity_at:now-1000},{work_report:{at,expected_until:now+60000}},
+   {task_activity:{at:now}}])
+   assert.equal(view({runtime:{...row.runtime,...flags}}).seats.length,0,JSON.stringify(flags));
+ for (const status of ['planned','doing','blocked'])
+   assert.equal(view({},{tasks:[{id:'t',project:'os',assignee:'a',status}]}).seats.length,0);
+ assert.equal(view({},{permanent_stations:[{id:'core',actor:'a',name:'负责人'}]}).seats.length,0);
+ assert.equal(view({},{governance:[{projects:['os'],active:true,actor_id:'a',role:'leader'}]}).seats.length,0);
+ assert.equal(view({connected:true,runtime:{...row.runtime,session_state:'connected',bound:true}}).awayCount,0);
+});
+
+test('缩到项目级保留一个共创组，再缩到 Link 合并全部可见工位，原工位列表保持独立',async()=>{
+ const {deskGroups}=await import(root+'station-map.mjs');
+ const local=[{id:'local',state:'working'}],regions=[{id:'os',members:['local'],name:'OS'}];
+ const cloud=[{id:'public:7',state:'working'},{id:'public:8',state:'idle'}];
+ const [os,group]=deskGroups(regions,local,false,[...cloud,cloud[0]]);
+ assert.equal(os.count,1);assert.equal(group.count,2);assert.equal(group.community,true);assert.equal(group.active,1);
+ const [link]=deskGroups(regions,local,true,cloud);
+ assert.equal(link.count,3);assert.equal(link.active,2);assert.equal(link.whole,true);
+ assert.equal(deskGroups([],[],false,cloud)[0].count,2);
+ assert.equal(deskGroups(regions,local,false,[]).length,1);
+ assert.equal(regions.length,1);assert.equal(local.length,1);
+});

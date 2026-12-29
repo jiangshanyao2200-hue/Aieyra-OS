@@ -19,10 +19,48 @@
 
 const { app, BrowserWindow, ipcMain, shell } = require('electron');
 const path = require('node:path');
+const { pathToFileURL } = require('node:url');
 const styledDialog=require('./styled-dialog.cjs');
 
 const cfg = require('./config.cjs');
 const paths = require('./paths.cjs');
+const indexFile = path.join(__dirname, '..', 'renderer', 'index.html');
+const indexUrl = pathToFileURL(indexFile).href;
+const ALLOWED_SERVICE_METHODS = new Set([
+  'config:bootstrap',
+  'config:save',
+  'config:draft-state',
+  'config:draft-profile',
+  'config:validate',
+  'config:preview',
+  'config:reset',
+  'provider:select',
+  'provider:discover',
+  'provider:choose',
+  'provider:add',
+  'provider:filter',
+  'pool:select',
+  'pool:toggle',
+  'pool:remove',
+  'pool:test',
+  'api:ping',
+  'api:models',
+  'prompt:reload',
+]);
+function isTrustedMainSender(event) {
+  if (!win || win.isDestroyed()) return false;
+  if (!event?.sender || event.sender !== win.webContents) return false;
+  if (!event.senderFrame || event.senderFrame !== win.webContents.mainFrame) return false;
+  const url = event.senderFrame.url || '';
+  return url === indexUrl || (process.platform === 'win32' && url.toLowerCase() === indexUrl.toLowerCase());
+}
+function safeExternalUrl(raw) {
+  try {
+    const parsed = new URL(String(raw || ''));
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') return parsed.href;
+  } catch {}
+  return '';
+}
 
 /** 命令行 --config <path> 覆盖配置文件位置。 */
 function parseConfigArg(argv) {
@@ -88,47 +126,53 @@ function createWindow() {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false, // preload 需要 require 本地模块
+      sandbox: true,
       spellcheck: false,
     },
   });
 
+  let loaded = false;
   require('./interface-zoom.cjs').forConfig(configFile).attach(win,{minimum:[480,360]});
-  win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
-  win.once('ready-to-show', () => win.show());
+  win.webContents.on('did-finish-load', () => { loaded = true; });
+  win.loadFile(indexFile).catch(() => {});
+  win.once('ready-to-show', () => { if (win && !win.isDestroyed()) win.show(); });
 
   // 无边框窗口没有系统关闭按钮，所以「界面挂了」的后果特别严重：
   // 用户会面对一个既点不动也关不掉的窗口。这里保证渲染层出问题时
   // 给出原生提示并退出，绝不留下死窗口。
-  win.webContents.on('did-fail-load', async (_e, code, desc) => {
-    if (quitting) return;
+  win.webContents.on('did-fail-load', (_e, code, desc, _url, isMainFrame) => {
+    if (quitting || isMainFrame === false || code === -3) return;
     quitting = true;
-    confirmedClose.add(win);
-    await showError('界面加载失败','Interface failed to load',`${desc} (${code})`);
-    app.quit();
+    const target = win;
+    if (target && !target.isDestroyed()) confirmedClose.add(target);
+    void showError('界面加载失败','Interface failed to load',`${desc} (${code})`).catch(() => {}).finally(() => app.quit());
   });
-  win.webContents.on('render-process-gone', async (_e, details) => {
-    if (quitting || details.reason === 'clean-exit') return;
+  win.webContents.on('render-process-gone', (_e, details) => {
+    if (quitting || details?.reason === 'clean-exit') return;
     quitting = true;
-    confirmedClose.add(win);
-    await showError('界面进程已退出','Interface stopped',details.reason);
-    app.quit();
+    const target = win;
+    if (target && !target.isDestroyed()) confirmedClose.add(target);
+    void showError('界面进程已退出','Interface stopped',details?.reason || 'unknown').catch(() => {}).finally(() => app.quit());
   });
 
   // 外链一律交给系统浏览器，不在应用内开新窗口。
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:/.test(url)) shell.openExternal(url);
+    const safe = safeExternalUrl(url);
+    if (safe) void shell.openExternal(safe).catch(() => {});
     return { action: 'deny' };
   });
   // 顶层导航守卫：只防弹窗不够，location 跳转会把远程内容载入特权窗口
   //（携带 IPC 桥 + 任意 base_url 发 Key = Key 外带，见 S3/G5）。一律拦截。
-  win.webContents.on('will-navigate', (e) => e.preventDefault());
+  const blockNav = (e) => e.preventDefault();
+  win.webContents.on('will-navigate', blockNav);
+  win.webContents.on('will-redirect', blockNav);
+  win.webContents.on('will-frame-navigate', blockNav);
 
   win.on('closed', () => {
     win = null;
   });
   win.on('close', event => {
-    if(confirmedClose.has(win)||win.webContents.isCrashed())return;
+    if(quitting||!loaded||!win||win.isDestroyed()||confirmedClose.has(win)||win.webContents.isCrashed())return;
     event.preventDefault();
     win.webContents.send('win:request-close');
   });
@@ -158,49 +202,58 @@ function startWatcher() {
 
 // —— IPC ——
 
-const service = require('./service.cjs').createService(configFile, stamp => {knownMtime=stamp;});
-app.on('will-quit',()=>service.close());
-ipcMain.handle('win:close-confirmed', event => {
-  const parent=BrowserWindow.fromWebContents(event.sender);if(!parent)return false;
-  confirmedClose.add(parent);parent.close();return true;
-});
-ipcMain.handle('win:confirm-discard', async (event, language) => {
-  const parent=BrowserWindow.fromWebContents(event.sender);if(!parent)return false;
-  const en=language==='en-US';
-  const result=await styledDialog.show(parent,{title:en?'Unsaved changes':'未保存的修改',message:en?'You have unsaved changes. Leave and discard them?':'有未保存的修改，确认离开吗？',buttons:en?['Keep editing','Discard and leave']:['继续编辑','放弃修改并离开'],defaultId:0,cancelId:0,language});
-  return result.response===1;
-});
-for (const method of service.methods) {
-  ipcMain.handle(method, (_event, payload) => service.call(method, payload));
-}
-
-/**
- * 无边框窗口的自定义标题栏：最小化 / 最大化 / 关闭。
- *
- * 这一条不能少。窗口是 frame:false 的、没有系统标题栏，所以界面上的 ✕
- * 是用户唯一看得见的关闭方式；处理器一旦缺失，按钮全部静默失效，
- * 用户就会面对一个既点不动也关不掉的窗口。
- *
- * 用 fromWebContents 而不是模块级的 win：多窗口时后者可能指向别的窗口。
- */
-ipcMain.handle('win:action', (e, action) => {
-  const w = BrowserWindow.fromWebContents(e.sender);
-  if (!w) return false;
-  switch (action) {
-    case 'minimize':
-      w.minimize();
-      return true;
-    case 'maximize':
-      if (w.isMaximized()) w.unmaximize();
-      else w.maximize();
-      return true;
-    case 'close':
-      w.close();
-      return true;
-    default:
-      return false;
+if (gotSingleInstance) {
+  const service = require('./service.cjs').createService(configFile, stamp => {knownMtime=stamp;});
+  app.on('will-quit',()=>service.close());
+  ipcMain.handle('win:close-confirmed', event => {
+    if (!isTrustedMainSender(event)) return false;
+    const parent=BrowserWindow.fromWebContents(event.sender);if(!parent)return false;
+    confirmedClose.add(parent);parent.close();return true;
+  });
+  ipcMain.handle('win:confirm-discard', async (event, language) => {
+    if (!isTrustedMainSender(event)) return false;
+    const parent=BrowserWindow.fromWebContents(event.sender);if(!parent)return false;
+    const en=language==='en-US';
+    const result=await styledDialog.show(parent,{title:en?'Unsaved changes':'未保存的修改',message:en?'You have unsaved changes. Leave and discard them?':'有未保存的修改，确认离开吗？',buttons:en?['Keep editing','Discard and leave']:['继续编辑','放弃修改并离开'],defaultId:0,cancelId:0,language});
+    return result.response===1;
+  });
+  for (const method of service.methods) {
+    if (!ALLOWED_SERVICE_METHODS.has(method)) continue;
+    ipcMain.handle(method, (event, payload) => {
+      if (!isTrustedMainSender(event)) throw Error('未授权的窗口请求');
+      return service.call(method, payload);
+    });
   }
-});
+
+  /**
+   * 无边框窗口的自定义标题栏：最小化 / 最大化 / 关闭。
+   *
+   * 这一条不能少。窗口是 frame:false 的、没有系统标题栏，所以界面上的 ✕
+   * 是用户唯一看得见的关闭方式；处理器一旦缺失，按钮全部静默失效，
+   * 用户就会面对一个既点不动也关不掉的窗口。
+   *
+   * 用 fromWebContents 而不是模块级的 win：多窗口时后者可能指向别的窗口。
+   */
+  ipcMain.handle('win:action', (e, action) => {
+    if (!isTrustedMainSender(e)) return false;
+    const w = BrowserWindow.fromWebContents(e.sender);
+    if (!w) return false;
+    switch (action) {
+      case 'minimize':
+        w.minimize();
+        return true;
+      case 'maximize':
+        if (w.isMaximized()) w.unmaximize();
+        else w.maximize();
+        return true;
+      case 'close':
+        w.close();
+        return true;
+      default:
+        return false;
+    }
+  });
+}
 
 
 
@@ -210,17 +263,18 @@ app.on('ready', async () => {
   try {
     cfg.load(configFile);
   } catch (err) {
-    await showError('配置文件无法解析','Configuration could not be read',`${err.message}\n\n${configFile}`);
+    await showError('配置文件无法解析','Configuration could not be read',`${err.message}\n\n${configFile}`).catch(() => {});
   }
   createWindow();
   startWatcher();
 });
 
 app.on('window-all-closed', () => {
-  if (watcher) clearInterval(watcher);
+  if (watcher) { clearInterval(watcher); watcher = null; }
   if (process.platform !== 'darwin') app.quit();
 });
 
 app.on('activate', () => {
-  if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  if (!gotSingleInstance) return;
+  if (BrowserWindow.getAllWindows().length === 0) { createWindow(); startWatcher(); }
 });

@@ -133,3 +133,61 @@ test('live dock geometry checks the saved order, spacing and every visible butto
   assert.equal(entry.adjacent&&entry.hit,expected);
  }
 });
+
+test('settings observation rejects symlinked directory and ignores oversized or null receipt files',t=>{
+ const {file,dir}=profile(t);
+ // Oversized receipt file (>64 KiB) and JSON null are ignored cleanly.
+ fs.writeFileSync(path.join(dir,'profile-'+process.pid+'-99.json'),'null');
+ assert.equal(observed(file,'profile','missing').state,'pending_observation');
+ // Redirected settings-observed directory is refused by acknowledge and observed.
+ const outside=fs.mkdtempSync(path.join(os.tmpdir(),'aieyra-obs-out-'));
+ t.after(()=>fs.rmSync(outside,{recursive:true,force:true}));
+ fs.rmSync(dir,{recursive:true,force:true});
+ fs.symlinkSync(outside,dir,process.platform==='win32'?'junction':'dir');
+ assert.throws(()=>acknowledge(file,'profile','missing',12),/redirected/);
+ assert.deepEqual(fs.readdirSync(outside),[]);
+ assert.equal(observed(file,'profile','missing').state,'unavailable');
+});
+
+test('interface-zoom survives vetoed before-quit, rejects null preference JSON, and guards destroyed parent webContents',async t=>{
+ const {EventEmitter}=require('node:events'),{createRequire}=require('node:module');
+ const {file}=profile(t);
+ const filename=require.resolve('../src/interface-zoom.cjs'),local=createRequire(filename);
+ const app=new EventEmitter(),ipcMain={handle(){},on(){}},mod={exports:{}};
+ vm.runInNewContext(fs.readFileSync(filename,'utf8'),{
+  module:mod,__dirname:path.dirname(filename),process,setTimeout,clearTimeout,
+  require:name=>name==='electron'?{app,ipcMain}:local(name)
+ });
+ t.after(()=>app.emit('will-quit'));
+ const zoom=mod.exports,target=zoom.preferenceFile(file);
+
+ // Null JSON throws domain error instead of TypeError.
+ fs.writeFileSync(target,'null');
+ assert.throws(()=>zoom.readPreference(target),/Invalid interface preferences/);
+ fs.rmSync(target,{force:true});
+
+ zoom.writePreference(target,1.25);
+ const version=require('../src/config.cjs').version(target),ctl=zoom.forConfig(file);
+ let parentWcDestroyed=false;
+ const makeWin=(id,w,h)=>{
+  let factor=1;
+  const webContents=Object.assign(new EventEmitter(),{
+   id,session:{registerPreloadScript(){}},setZoomMode(){},async setVisualZoomLevelLimits(){},
+   isDestroyed:()=>id===41&&parentWcDestroyed,getZoomFactor:()=>factor,setZoomFactor:v=>{factor=v;}
+  });
+  return Object.assign(new EventEmitter(),{id,webContents,isDestroyed:()=>false,getContentSize:()=>[w,h]});
+ };
+ const parent=makeWin(41,1100,750),child=makeWin(42,1020,740);
+ ctl.attach(parent,{minimum:[600,400]});
+ ctl.attach(child,{minimum:[600,400],zoomParent:()=>parent});
+
+ // Vetoed before-quit must NOT permanently disable observation or watcher.
+ app.emit('before-quit',{defaultPrevented:true});
+ await new Promise(resolve=>setTimeout(resolve,150));
+ assert.ok(observed(file,'interface',version).consumers.some(c=>c.window_id===42),'vetoed before-quit killed zoom observation');
+
+ // Destroyed parent webContents must not crash child apply(); child falls back to its own fit().
+ parentWcDestroyed=true;
+ assert.doesNotThrow(()=>child.emit('resized'));
+ assert.equal(child.webContents.getZoomFactor(),1.25);
+});

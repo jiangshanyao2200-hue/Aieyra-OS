@@ -18,9 +18,18 @@ const dpapiPrefix=Buffer.from('AieyraDPAPI1\0');
 function credentialStorage(executable){
  if(process.platform!=='win32')return electron.safeStorage;
  const worker=executable||path.join(__dirname,'../../../Aieyra OS.exe');
- const available=()=>path.isAbsolute(worker)&&fs.existsSync(worker);
+ const isSafeWorker=()=>{
+  if(typeof worker!=='string'||!worker||!path.isAbsolute(worker)||/[\x00-\x1f\x7f]/.test(worker)||/^[\\/]{2}/.test(worker))return false;
+  try{
+   const st=fs.lstatSync(worker,{bigint:true});
+   return !st.isSymbolicLink()&&st.isFile()&&st.nlink<=1n;
+  }catch{return false;}
+ };
+ const available=()=>isSafeWorker();
+ const workerEnv=()=>Object.fromEntries(Object.entries(process.env).filter(([k])=>!['NODE_OPTIONS','ELECTRON_RUN_AS_NODE','AIEYRA_WORKSPACE_BRIDGE','AIEYRA_UPDATE_HEALTH'].includes(k)&&!k.startsWith('NODE_TEST_')&&!k.startsWith('AIEYRA_OS_OWNER_')));
  const transform=(flag,input)=>{
-  const result=spawnSync(worker,[flag],{input,timeout:3500,maxBuffer:128*1024,windowsHide:true,stdio:['pipe','pipe','ignore']});
+  if(!isSafeWorker())throw Error('Windows credential storage unavailable');
+  const result=spawnSync(worker,[flag],{input,timeout:3500,maxBuffer:128*1024,windowsHide:true,env:workerEnv(),stdio:['pipe','pipe','ignore']});
   if(result.error||result.status!==0||!result.stdout?.length)throw Error('Windows credential storage failed');
   return result.stdout;
  };
@@ -45,19 +54,25 @@ function isRemoteHttp(target){
 }
 function wrapBrowserElectron(rawElectron,{timeoutMs=REMOTE_LOAD_TIMEOUT_MS}={}){
  const BaseView=rawElectron.WebContentsView;
+ const normalizeUrl=raw=>{try{return new URL(String(raw||'')).href;}catch{return String(raw||'');}};
  class GuardedWebContentsView extends BaseView{
   constructor(...args){
    super(...args);
    const wc=this.webContents;
    if(wc&&typeof wc.loadURL==='function'){
     const origLoadURL=wc.loadURL.bind(wc);
+    let navSeq=0,cancelActiveGuard=null;
     wc.loadURL=(target,options)=>{
+     const seq=++navSeq;
+     if(cancelActiveGuard){const prev=cancelActiveGuard;cancelActiveGuard=null;prev();}
      if(!isRemoteHttp(target))return origLoadURL(target,options);
+     const targetNorm=normalizeUrl(target);
+     let ses=null;
+     try{ses=wc.session||null;}catch{}
      return new Promise((resolve,reject)=>{
       let settled=false,committed=false,targetNavStarted=false;
-      const done=(fn,val)=>{
-       if(settled)return;
-       settled=true;clearTimeout(timer);
+      const detach=()=>{
+       clearTimeout(timer);
        try{
         wc.removeListener('did-start-navigation',onStartNav);
         wc.removeListener('did-navigate',onCommit);
@@ -66,23 +81,30 @@ function wrapBrowserElectron(rawElectron,{timeoutMs=REMOTE_LOAD_TIMEOUT_MS}={}){
         wc.removeListener('did-fail-load',onFailLoad);
         wc.removeListener('destroyed',onDestroyed);
        }catch{}
-       wc.session?.removeListener?.('will-download',onDownload);
+       try{ses?.removeListener?.('will-download',onDownload);}catch{}
+      };
+      const done=(fn,val)=>{
+       if(settled)return;
+       settled=true;
+       if(cancelActiveGuard===cancelGuard)cancelActiveGuard=null;
+       detach();
        fn(val);
       };
       const onCommit=()=>{committed=true;clearTimeout(timer);};
       const onStartNav=(_e,url,_isInPlace,isMainFrame)=>{
-       if(isMainFrame!==false&&(!url||url===target))targetNavStarted=true;
+       if(isMainFrame!==false&&(!url||url===target||normalizeUrl(url)===targetNorm))targetNavStarted=true;
       };
       const onFailLoad=(_e,errorCode,_errorDescription,validatedURL,isMainFrame)=>{
        if(isMainFrame===false)return;
        // A superseded prior navigation emits ERR_ABORTED (-3) right as origLoadURL(target) starts.
-       if(errorCode===-3&&validatedURL&&validatedURL!==target&&!targetNavStarted)return;
+       if(errorCode===-3&&validatedURL&&validatedURL!==target&&normalizeUrl(validatedURL)!==targetNorm&&!targetNavStarted)return;
        onCommit();
       };
       const onDestroyed=()=>{done(reject,Object.assign(Error('ERR_ABORTED (-3) loading \''+target+'\''),{code:'ERR_ABORTED',errno:-3}));};
       const onDownload=(_e,item)=>{
        const chain=typeof item?.getURLChain==='function'?item.getURLChain():null;
-       if(item?.getURL?.()===target||(Array.isArray(chain)&&chain.includes(target))){committed=true;clearTimeout(timer);}
+       const itemUrl=item?.getURL?.();
+       if(itemUrl===target||normalizeUrl(itemUrl)===targetNorm||(Array.isArray(chain)&&chain.some(u=>u===target||normalizeUrl(u)===targetNorm))){committed=true;clearTimeout(timer);}
       };
       wc.on('did-start-navigation',onStartNav);
       wc.on('did-navigate',onCommit);
@@ -90,13 +112,15 @@ function wrapBrowserElectron(rawElectron,{timeoutMs=REMOTE_LOAD_TIMEOUT_MS}={}){
       wc.on('did-finish-load',onCommit);
       wc.on('did-fail-load',onFailLoad);
       wc.once?.('destroyed',onDestroyed);
-      wc.session?.on?.('will-download',onDownload);
+      ses?.on?.('will-download',onDownload);
       const timer=setTimeout(()=>{
-       if(settled||committed||wc.isDestroyed?.())return;
+       if(settled||committed||seq!==navSeq||wc.isDestroyed?.())return;
        try{wc.stop();}catch{}
        done(reject,Object.assign(Error('ERR_TIMED_OUT (-118) loading \''+target+'\''),{code:'ERR_TIMED_OUT',errno:-118}));
       },timeoutMs);
       timer.unref?.();
+      const cancelGuard=()=>{committed=true;detach();};
+      cancelActiveGuard=cancelGuard;
       Promise.resolve(origLoadURL(target,options)).then(v=>done(resolve,v),e=>done(reject,e));
      });
     };
@@ -110,4 +134,4 @@ module.exports={createBrowserRuntime:options=>runtime.createBrowserRuntime({...o
  connectSocks:options=>require('socks').SocksClient.createConnection(options),
  zoomService:require('./interface-zoom.cjs'),atomicWriteJson:require('../host/json-storage.cjs').atomicWriteJson,
  preloadDir:__dirname,defaultSite:officialServices.site,legacyHomepage:officialServices.os,
-}),wrapBrowserElectron,isRemoteHttp};
+}),wrapBrowserElectron,isRemoteHttp,credentialStorage};

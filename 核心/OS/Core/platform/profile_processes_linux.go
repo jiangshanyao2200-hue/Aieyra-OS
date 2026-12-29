@@ -12,11 +12,18 @@
 package platform
 
 import (
+	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 )
+
+func isIgnorableProcReadErr(err error) bool {
+	return errors.Is(err, os.ErrNotExist) || errors.Is(err, os.ErrPermission) || errors.Is(err, syscall.ESRCH)
+}
 
 func profileProcesses() ([]profileProcess, error) {
 	entries, err := os.ReadDir("/proc")
@@ -32,13 +39,20 @@ func profileProcesses() ([]profileProcess, error) {
 		base := filepath.Join("/proc", e.Name())
 		data, err := os.ReadFile(filepath.Join(base, "cmdline"))
 		if err != nil {
-			if os.IsNotExist(err) {
+			if isIgnorableProcReadErr(err) {
 				continue
 			}
 			return nil, err
 		}
 		exe, _ := os.Readlink(filepath.Join(base, "exe"))
-		out = append(out, profileProcess{PID: pid, Executable: exe, Command: strings.ReplaceAll(string(data), "\x00", " ")})
+		rawArgs := bytes.Split(data, []byte{0})
+		args := make([]string, 0, len(rawArgs))
+		for _, part := range rawArgs {
+			if len(part) > 0 {
+				args = append(args, string(part))
+			}
+		}
+		out = append(out, profileProcess{PID: pid, Executable: exe, Command: strings.Join(args, " "), Args: args})
 	}
 	return out, nil
 }

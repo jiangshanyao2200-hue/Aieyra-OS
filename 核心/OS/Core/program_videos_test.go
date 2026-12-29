@@ -90,3 +90,70 @@ func TestProgramVideoUsesActualIdleSessionWithoutChatModelAndKeepsOwnership(t *t
 		t.Fatal("canvas bypassed a user's video permission removal")
 	}
 }
+
+func TestProgramVideoSessionBindsCanonicalProgramSessionAndSurvivesOtherSessionDelete(t *testing.T) {
+	config, _ := videoTestFixture(t, func(*http.Request) (*http.Response, error) {
+		t.Error("preparing and reading a video task must not invoke a provider")
+		return nil, fmt.Errorf("unexpected network")
+	})
+	h := NewWorkspaceHost(config, "", "")
+	if err := h.SetMode(HostOS); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(h.Close)
+
+	manager, err := h.conversationManager()
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile, err := manager.readContact(programContactID("workspace"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile.Defaults.Tools = append(profile.Defaults.Tools, "video_gen")
+	if err := manager.writeContact(profile); err != nil {
+		t.Fatal(err)
+	}
+
+	// Create an unrelated earlier non-program OS chat session for the workspace contact BEFORE any canvas video call.
+	earlierSpec := *profile.Defaults
+	earlierSpec.Kind = "conversation"
+	earlierSpec.ProfileID = profile.ID
+	earlierSpec.Title = profile.Name
+	earlierSpec.RequestID = "earlier-os-chat"
+	earlierCtx := context.WithValue(programPermissions(context.Background(), earlierSpec.Tools), programAgentCreateKey{}, profile.Program)
+	earlier, err := manager.Create(earlierCtx, manager.owner, earlierSpec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	earlierID := earlier.ID
+
+	created, err := h.programVideos(context.Background(), rawJSON(map[string]any{
+		"action": "create", "request_id": "canvas-video-canonical",
+		"profile_id": "image-model", "prompt": "quiet river", "duration": 2,
+	}))
+	if err != nil || created.(videoResult).State != "prepared" {
+		t.Fatalf("create failed: %+v %v", created, err)
+	}
+
+	_, bound, err := h.programVideoSession(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bound.ID == earlierID || bound.Spec.RequestID != "program/workspace" {
+		t.Fatalf("programVideoSession contaminated by non-program session: bound=%s request_id=%q earlier=%s", bound.ID, bound.Spec.RequestID, earlierID)
+	}
+
+	// Deleting the earlier unrelated OS chat session must NOT orphan the canvas video task.
+	if _, err := h.conversationCall(context.Background(), rawJSON(map[string]any{
+		"action": "session_delete", "id": earlierID,
+	})); err != nil {
+		t.Fatalf("deleting earlier OS chat session failed: %v", err)
+	}
+	status, err := h.programVideos(context.Background(), rawJSON(map[string]any{
+		"action": "status", "request_id": "canvas-video-canonical",
+	}))
+	if err != nil || status.(videoResult).State != "prepared" {
+		t.Fatalf("canvas video task orphaned after deleting unrelated session: %+v %v", status, err)
+	}
+}

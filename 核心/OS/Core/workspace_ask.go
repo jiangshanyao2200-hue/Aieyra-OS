@@ -157,6 +157,56 @@ const (
 	askAnswerAccepted  = "用户主动接受推荐。推荐："
 )
 
+func parseAskAnswerBody(body string) (string, bool) {
+	if strings.HasPrefix(body, askAnswerSkipped) {
+		return "回答：已跳过这个问题，按你的假设继续", true
+	}
+	if recommendation, accepted := strings.CutPrefix(body, askAnswerAccepted); accepted {
+		return "回答：采用推荐 — " + recommendation, true
+	}
+	if !strings.HasSuffix(body, "）") {
+		return "", false
+	}
+	// Free text only: "<text>（写了 <text>）". Check this before option markers
+	// so user text containing "（选了 " is not misparsed as an option suffix.
+	const openText, end = "（写了 ", "）"
+	if n := len(body) - len(openText) - len(end); n > 0 && n%2 == 0 {
+		answer := body[:n/2]
+		if body == answer+openText+answer+end {
+			return "回答：" + answer, true
+		}
+	}
+	inner := body[:len(body)-len(end)]
+	// Option only: "<label>（选了 <A-D>）".
+	if len(inner) > len("（选了 A") {
+		prefix := inner[:len(inner)-1]
+		letter := inner[len(inner)-1]
+		if letter >= 'A' && letter <= 'D' && strings.HasSuffix(prefix, "（选了 ") {
+			answer := prefix[:len(prefix)-len("（选了 ")]
+			if answer != "" && !strings.Contains(answer, askAnswerSeparator) {
+				return "回答：" + answer, true
+			}
+		}
+	}
+	// Option + free text: "<label> · <text>（选了 <A-D> / 写了 <text>）".
+	for off := len(inner); off > 0; {
+		i := strings.LastIndex(inner[:off], "（选了 ")
+		if i <= 0 {
+			break
+		}
+		meta := inner[i+len("（选了 "):]
+		if len(meta) > len("A / 写了 ") && meta[0] >= 'A' && meta[0] <= 'D' && strings.HasPrefix(meta[1:], " / 写了 ") {
+			wrote := meta[1+len(" / 写了 "):]
+			answer := inner[:i]
+			if wrote != "" && strings.HasSuffix(answer, " · "+wrote) && len(answer) > len(" · "+wrote) {
+				return "回答：" + answer, true
+			}
+		}
+		off = i
+	}
+	return "", false
+}
+
 // askAnswerDisplay recovers the short chat text replyAsk shows for its own
 // model-facing wrapper, for history read back from the durable original. Any
 // text that does not match the exact host format is returned unchanged.
@@ -165,29 +215,16 @@ func askAnswerDisplay(text string) (string, bool) {
 	if !ok {
 		return text, false
 	}
-	_, body, ok := strings.Cut(rest, askAnswerSeparator)
-	if !ok {
-		return text, false
-	}
-	if strings.HasPrefix(body, askAnswerSkipped) {
-		return "回答：已跳过这个问题，按你的假设继续", true
-	}
-	if recommendation, accepted := strings.CutPrefix(body, askAnswerAccepted); accepted {
-		return "回答：采用推荐 — " + recommendation, true
-	}
-	if !strings.HasSuffix(body, "）") {
-		return text, false
-	}
-	if i := strings.LastIndex(body, "（选了 "); i > 0 {
-		return "回答：" + body[:i], true
-	}
-	// Free text only: "<text>（写了 <text>）".
-	const open, end = "（写了 ", "）"
-	if n := len(body) - len(open) - len(end); n > 0 && n%2 == 0 {
-		answer := body[:n/2]
-		if body == answer+open+answer+end {
-			return "回答：" + answer, true
+	for off := 0; off < len(rest); {
+		idx := strings.Index(rest[off:], askAnswerSeparator)
+		if idx < 0 {
+			break
 		}
+		body := rest[off+idx+len(askAnswerSeparator):]
+		if display, matched := parseAskAnswerBody(body); matched {
+			return display, true
+		}
+		off += idx + len(askAnswerSeparator)
 	}
 	return text, false
 }

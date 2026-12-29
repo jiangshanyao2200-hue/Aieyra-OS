@@ -7,8 +7,8 @@ export function imageCapability(model,scene){
     ['completed','accounting_failed'].includes(j.state)&&model.config_revision&&
     j.model?.config_revision===model.config_revision&&j.model.profile_id===model.profile_id&&j.model.model_id===model.model_id);
   return verified
-    ?{kind:'used',label:'已重绘',detail:'此项目已通过该连接成功重绘'}
-    :{kind:'unverified',label:'重绘待验证',detail:'可尝试重绘。此项目还没有该连接的成功记录'};
+    ?{kind:'used',label:'已用参考图',detail:'此项目已用该模型成功生成带参考图的作品'}
+    :{kind:'unverified',label:'可带参考图',detail:'可选择画布作品或角色建模作为参考图'};
 }
 
 export function duplicateOrder(scene,prompt,reference){

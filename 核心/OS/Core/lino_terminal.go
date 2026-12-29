@@ -71,7 +71,25 @@ func (l *linoTerminal) start(ctx context.Context, pc *matrixComputer, root strin
 		return shellFailure("invalid_arguments", "只支持隔离副本根目录下的 sh 命令")
 	}
 	if l.active != 0 {
-		return shellFailure("busy", "请先等待或停止当前隔离进程")
+		if l.shell != nil {
+			if job := l.shell.job(l.active); job != nil {
+				job.mu.Lock()
+				pending := job.result.Pending()
+				job.mu.Unlock()
+				if pending {
+					return shellFailure("busy", "请先等待或停止当前隔离进程")
+				}
+			}
+		}
+		if err := l.reap(); err != nil {
+			return shellFailure("cleanup_unknown", err.Error())
+		}
+		l.active = 0
+	}
+	if l.guest.Container != "" {
+		if err := l.reap(); err != nil {
+			return shellFailure("cleanup_unknown", err.Error())
+		}
 	}
 	data, err := linoRead(filepath.Join(root, "work"), linoUnit)
 	if err != nil || len(data) > 48<<10 {
@@ -186,7 +204,13 @@ func (l *linoTerminal) invoke(ctx context.Context, pc *matrixComputer, root stri
 			if l.shell == nil || l.shell.job(req.SessionID) == nil {
 				return shellFailure("session_missing", "进程不属于此副本")
 			}
-			return l.shell.read(req)
+			r := l.shell.read(req)
+			if l.active == req.SessionID && !r.Pending() {
+				if e := l.reap(); e != nil {
+					return shellFailure("cleanup_unknown", e.Error())
+				}
+			}
+			return r
 		},
 	})
 	if e != nil {

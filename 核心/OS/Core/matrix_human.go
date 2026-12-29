@@ -368,7 +368,9 @@ func (m *AgentManager) ReplyHuman(owner string, p HumanReply) (HumanRequest, err
 			}
 		}
 	}
-	if h.State != "waiting_user" || j.record.State != "waiting_user" || j.record.Generation != p.Generation || m.ctx.Err() != nil {
+	// Deletion has already captured the writer it must drain. An old receipt
+	// can still be read above, but a new decision must not replace j.done.
+	if j.record.DeletionPending || h.State != "waiting_user" || j.record.State != "waiting_user" || j.record.Generation != p.Generation || m.ctx.Err() != nil {
 		return HumanRequest{}, fmt.Errorf("human_request_not_waiting")
 	}
 	select {

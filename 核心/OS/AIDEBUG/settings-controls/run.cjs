@@ -7,6 +7,36 @@ const {captureWindow}=require('../window-contrast.cjs');
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const tabs=['profile','appearance','aieyra','providers','connection','requests','prompts','updates'];
 
+// Runs once in the isolated startup renderer. Buffered animation frames
+// measure presentation time. The monitor reports only its latest long task.
+function startupTail(windowMs){
+ const perf=window.performance;
+ const marks=perf.getEntriesByName('aieyra:home-snapshot','mark');
+ const baseline=window[Symbol.for('aieyra.runtime.immune')]?.baseline;
+ if(!baseline?.enabled||marks.length!==1||!Number.isFinite(marks[0].startTime))return null;
+ const anchor=marks[0].startTime;
+ const observedMs=Math.min(windowMs,Math.max(0,Math.floor(perf.now()-anchor)));
+ const valid=n=>Number.isFinite(n)&&n>=0;
+ const inWindow=offset=>valid(offset)&&offset<observedMs;
+ const supported=window.PerformanceObserver?.supportedEntryTypes||[];
+ const frames=supported.includes('long-animation-frame')?[]:null;
+ if(frames)for(const frame of perf.getEntriesByType('long-animation-frame')){
+  const offset=frame.startTime-anchor;
+  if(!inWindow(offset)||!valid(frame.duration)||frame.duration<50)continue;
+  frames.push({offsetMs:Math.round(offset),durationMs:Math.round(frame.duration),
+   blockingMs:valid(frame.blockingDuration)?Math.round(frame.blockingDuration):null});
+  if(frames.length>=20)break;
+ }
+ const state=baseline.snapshot();
+ if(state.invalid||!state.enabled)return null;
+ const row=state.rows.find(r=>r.node==='os.home'&&r.kind==='busy'&&r.status!=='stale');
+ const offset=row?.at-row?.last-Math.round(perf.timeOrigin+anchor);
+ const latestTask=supported.includes('longtask')&&Number.isSafeInteger(row?.at)&&Number.isSafeInteger(row?.last)&&
+  row.last>0&&inWindow(offset)&&row.at<=Date.now()&&row.at>=(state.outcomeSince||0)?
+  {offsetMs:offset,durationMs:row.last}:null;
+ return {observedMs,frames,latestTask};
+}
+
 function inventory(panel){
  const root=document.getElementById(panel);
  const selector='button,input,textarea,select,summary,[role=combobox],[role=option]';
@@ -47,13 +77,23 @@ async function run({home,extensions,moduleRuntime,officialAccount,community,brow
   if(part==='startup'){
    const start=Number(process.env.AIEYRA_STARTUP_SAMPLE_MS);
    assert(Number.isFinite(start)&&start>0);
-   const sample=await waitFor('可输入的首页',()=>evaluate(home,start=>{
+   const {homeSteps}=await import('../../../../中枢/AIDEBUG/situation.mjs');
+   const sample=await waitFor('可输入的首页',()=>evaluate(home,({start,homeSteps})=>{
     const input=performance.getEntriesByName('aieyra:input-ready')[0];
     const paint=performance.getEntriesByName('first-contentful-paint')[0];
     if(!input||!paint||document.querySelector('#message')?.disabled)return;
     const origin=performance.timeOrigin-start;
-    return {rendererMs:Math.round(origin),paintMs:Math.round(origin+paint.startTime),inputMs:Math.round(origin+input.startTime)};
-   },start));
+    const phases={};
+    for(const key of homeSteps){
+     const marks=performance.getEntriesByName('aieyra:home-'+key,'mark');
+     if(marks.length===1)phases[key]=Math.round(origin+marks[0].startTime);
+    }
+    return {rendererMs:Math.round(origin),paintMs:Math.round(origin+paint.startTime),inputMs:Math.round(origin+input.startTime),phases};
+   },{start,homeSteps}));
+   // Preserve input/paint timestamps and inspect the next second without polling.
+   const windowMs=1000;
+   await pause(windowMs);
+   sample.afterSnapshot=await evaluate(home,startupTail,windowMs);
    report.actions.push(sample);report.passed=true;return;
   }
   if(['coding-gateway','eyra-web'].includes(part)){
@@ -65,7 +105,7 @@ async function run({home,extensions,moduleRuntime,officialAccount,community,brow
   }
   if(['project-canvas','contact-drawer'].includes(part)){await require('./project-navigation.cjs')({home,extensions,moduleRuntime,core,config,folder,report,save});report.passed=true;return;}
   if(part==='interactive-terminal')throw Error('无工具研发首页已移除交互终端；保留旧历史收据读取。');
-  if(['program-bars','project-navigation','window-resize','drawer-context','program-switch','workspace-canvas','workspace-mentions','program-launchers','coding-team','contact-action','browser-server-action','center-bell','center-browser-recovery'].includes(part)){
+  if(['browser-multiview','program-bars','project-navigation','window-resize','drawer-context','program-switch','workspace-canvas','workspace-mentions','program-launchers','coding-team','contact-action','browser-server-action','center-bell','center-browser-recovery'].includes(part)){
    await require('./'+part+'.cjs')({home,extensions,moduleRuntime,browser,core,config,folder,report,save});
    report.passed=true;return;
   }

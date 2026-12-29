@@ -16,19 +16,24 @@ const states=new Set(require('../../../Halo/contract/definition.mjs').STATES);
 const {effect}=require('../../../Halo/official/effects.mjs');
 // Bounded current work projection; no history, task, draft or model config.
 function publicFrame(value={},previous=null){
- const raw=value.instrument||{},data={};
+ const input=value&&typeof value==='object'?value:{};
+ const raw=input.instrument&&typeof input.instrument==='object'?input.instrument:{},data={};
  for(const key of ['state','effect','carry','recent','toolMark','longWait','name','role'])if(typeof raw.data?.[key]==='string')data[key]=raw.data[key].slice(0,80);
  if(!states.has(data.state))data.state='idle';
  // 没带 avatar 表示没变（界面只在变化时才传），沿用上一帧。
  const avatar=raw.avatar===undefined&&previous?previous.instrument.avatar:typeof raw.avatar==='string'&&/^data:image\/png;base64,[A-Za-z0-9+/]+=*$/.test(raw.avatar)&&raw.avatar.length<=180000?raw.avatar:'';
- const summary=value.summary&&['thinking','body'].includes(data.state)?{name:String(data.name||'Eyra').slice(0,80),label:data.state==='thinking'?'正在思考':'正在回应',body:String(value.summary.body||'').slice(-1600)}:null;
- return {instrument:{data,label:String(raw.label||data.name||'Eyra').slice(0,120),code:data.state==='tool'?String(raw.code||'>_01').slice(0,12):'>_01',avatar,avatarHidden:!avatar||raw.avatarHidden===true,glyph:String(raw.glyph||'').slice(0,4)},ringSize:Math.min(avatarLayout.max*2,Math.max(1,Number(value.ringSize)||avatarLayout.value)),effect:effect(value.effect),reduced:value.reduced===true,...(summary?{summary}:{})};
+ const summary=input.summary&&typeof input.summary==='object'&&['thinking','body'].includes(data.state)?{name:String(data.name||'Eyra').slice(0,80),label:data.state==='thinking'?'正在思考':'正在回应',body:String(input.summary.body||'').slice(-1600)}:null;
+ const ringSize=Number.isFinite(Number(input.ringSize))?Number(input.ringSize):avatarLayout.value;
+ return {instrument:{data,label:String(raw.label||data.name||'Eyra').slice(0,120),code:data.state==='tool'?String(raw.code||'>_01').slice(0,12):'>_01',avatar,avatarHidden:!avatar||raw.avatarHidden===true,glyph:String(raw.glyph||'').slice(0,4)},ringSize:Math.min(avatarLayout.max*2,Math.max(1,ringSize||avatarLayout.value)),effect:effect(input.effect),reduced:input.reduced===true,...(summary?{summary}:{})};
 }
 function profileFrame(profile={}){return publicFrame({ringSize:profile.chatLayout?.eyraAvatar||profile.chatLayout?.ring||avatarLayout.value,instrument:{data:{state:'idle',name:profile.eyraName||'Eyra'},avatar:profile.eyraAvatar,avatarHidden:!profile.eyraAvatar},effect:profile.roles?.matrix?.ring});}
 function presenceGeometry(width,height,zoom=1,preferred=avatarLayout.value,bottomInset=0,summary=false){
- const z=Number.isFinite(zoom)&&zoom>0?zoom:1,logicalHeight=height/z;
+ const w=Number.isFinite(Number(width))&&Number(width)>0?Number(width):1;
+ const h=Number.isFinite(Number(height))&&Number(height)>0?Number(height):1;
+ const z=Number.isFinite(zoom)&&zoom>0?zoom:1,logicalHeight=h/z;
+ const inset=Number.isFinite(Number(bottomInset))?Math.max(0,Number(bottomInset)):0;
  const ring=presenceRingSize(logicalHeight,preferred);
- return {ring,zoom:z,bounds:{x:Math.round(16*z),y:Math.max(0,Math.round(height-(ring+48+Math.max(0,Number(bottomInset)||0))*z)),width:Math.max(1,Math.min(width-Math.round(16*z),Math.round((ring+32+(summary?360:0))*z))),height:Math.min(height,Math.round((ring+32)*z))}};
+ return {ring,zoom:z,bounds:{x:Math.round(16*z),y:Math.max(0,Math.round(h-(ring+48+inset)*z)),width:Math.max(1,Math.min(w-Math.round(16*z),Math.round((ring+32+(summary?360:0))*z))),height:Math.max(1,Math.min(h,Math.round((ring+32)*z)))}};
 }
 function createEyraPresence({electron,initial={},theme=null,halo=null,enabled=true,blocked=()=>false,onHome=async()=>{},onInput=async()=>{}}){
  const {ipcMain,WebContentsView}=electron,url=pathToFileURL(path.join(__dirname,'../ui/eyra-presence.html')).href;
@@ -40,11 +45,14 @@ function createEyraPresence({electron,initial={},theme=null,halo=null,enabled=tr
   let entry=windows.get(win);
   if(!entry){
    entry={callbacks:new Set(),events:['show','hide','minimize','restore','resize']};
-   entry.dispatch=()=>{for(const callback of [...entry.callbacks])callback();};
-   windows.set(win,entry);for(const name of entry.events)win.on(name,entry.dispatch);
+   entry.dispatch=()=>{for(const callback of [...entry.callbacks])callback(false);};
+   entry.onClosed=()=>{if(suppressed===win)suppressed=null;for(const callback of [...entry.callbacks])callback(true);};
+   windows.set(win,entry);
+   for(const name of entry.events)win.on(name,entry.dispatch);
+   win.on('closed',entry.onClosed);
   }
   entry.callbacks.add(refresh);
-  return ()=>{entry.callbacks.delete(refresh);if(!entry.callbacks.size){for(const name of entry.events)win.removeListener(name,entry.dispatch);windows.delete(win);}};
+  return ()=>{entry.callbacks.delete(refresh);if(!entry.callbacks.size){for(const name of entry.events)win.removeListener(name,entry.dispatch);win.removeListener('closed',entry.onClosed);windows.delete(win);}};
  }
  function trusted(event){return [...surfaces].find(s=>s.view?.webContents===event.sender&&event.senderFrame===event.sender.mainFrame&&event.senderFrame.url===url);}
  const painted=(event,p)=>{const s=trusted(event);if(!s||!s.visible||blocked(s.win)||s.revision!==p?.revision)return {ok:false};s.view.webContents.send('eyra:visibility',{visible:true});return {ok:true};};
@@ -55,12 +63,13 @@ function createEyraPresence({electron,initial={},theme=null,halo=null,enabled=tr
   const s={view:null,win:null,loaded:false,failed:false,retries:0,visible:false,revision:0,key:'',stops:[]};surfaces.add(s);
   function hide(){if(!s.view||!s.visible)return;s.visible=false;s.key='';s.revision++;if(s.loaded&&!s.view.webContents.isDestroyed())s.view.webContents.send('eyra:visibility',{visible:false});s.view.setVisible(false);}
   function bind(win){if(s.win===win)return;for(const stop of s.stops)stop();s.stops=[];if(s.win&&!s.win.isDestroyed()&&s.view)s.win.contentView.removeChildView(s.view);s.win=win;if(win&&s.view)win.contentView.addChildView(s.view);if(win)s.stops.push(watchWindow(win,refresh));}
-  function refresh(){
-   if(closed||!surfaces.has(s))return;if(!enabled){hide();return;}const win=windowOf();if(!win||win.isDestroyed()){hide();return;}bind(win);
+  function refresh(closing=false){
+   if(closed||!surfaces.has(s))return;if(!enabled){hide();return;}const win=closing?null:windowOf();if(!win||win.isDestroyed()){hide();bind(null);return;}bind(win);
    const [width,height]=win.getContentSize();s.bottomInset=Math.max(0,Number(bottomInset())||0);const geometry=presenceGeometry(width,height,win.webContents.getZoomFactor(),frame.ringSize,s.bottomInset,!!frame.summary);s.baseBounds={...geometry.bounds};geometry.bounds.x+=offsets.get(win)||0;onGeometry(geometry);
    if(blocked(win)||win===suppressed||!visible()||!win.isVisible()||win.isMinimized()){hide();return;}
    if(!s.view){s.view=new WebContentsView({webPreferences:{preload:path.join(__dirname,'eyra-presence-preload.cjs'),sandbox:true,contextIsolation:true,nodeIntegration:false,backgroundThrottling:true}});s.view.setBackgroundColor('#00000000');s.view.setVisible(false);win.contentView.addChildView(s.view);
     s.view.webContents.setWindowOpenHandler(()=>({action:'deny'}));s.view.webContents.on('will-navigate',e=>e.preventDefault());
+    s.view.webContents.on('will-redirect',e=>e.preventDefault());s.view.webContents.on('will-frame-navigate',d=>d.preventDefault());
     s.view.webContents.on('did-finish-load',()=>{s.loaded=true;s.failed=false;s.key='';refresh();});s.view.webContents.on('render-process-gone',()=>{hide();s.loaded=false;s.failed=true;});
     void s.view.webContents.loadURL(url).catch(()=>hide());
    }

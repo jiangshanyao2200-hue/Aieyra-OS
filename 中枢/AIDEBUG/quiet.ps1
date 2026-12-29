@@ -32,7 +32,11 @@ $rc = 1
 try {
     $child = Start-Process -FilePath $pwsh -WorkingDirectory $root -WindowStyle Hidden `
         -ArgumentList @('-NoLogo', '-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-OutputFormat', 'Text', '-EncodedCommand', $encoded) `
-        -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru -Wait
+        -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru
+    # Start-Process -Wait also waits for descendants, including a Link service
+    # or desktop that intentionally survives a successful handoff. The task
+    # shell owns the exit code and waits for its foreground commands itself.
+    $child.WaitForExit()
     if ($null -eq $child.ExitCode) { throw 'Missing test exit code.' }
     $rc = $child.ExitCode
     [Console]::Out.Write([IO.File]::ReadAllText($stdout))

@@ -14,8 +14,8 @@ def ref_number(value,kind):
     return int(match[1])
 
 
-def follow(station,native,ref,step="show",proof=None):
-    return station.client.call("office/board",{"session_id":active_session(station,native),
+def follow(station,native,ref,step="show",proof=None,*,session=None):
+    return station.client.call("office/board",{"session_id":session or active_session(station,native),
         "action":"follow","ref":ref,"step":step,"proof":proof})
 
 
@@ -93,6 +93,34 @@ def active_session(station,native):
     return station.require_live_binding(native)["session_id"]
 
 
+def ack_presented(station, native, address):
+    """Snapshot already presented IDs. Do not open unread messages or confirm native pushes."""
+    page = station.client.call("office/receive", address)
+    confirmed, failed = [], []
+    for row in page["messages"]:
+        if row.get("state") != "presented" or row.get("target") != station.p["actor_id"]:
+            continue
+        key = row["id"]
+        try:
+            item = station.client.call("office/receive", {**address, "id":key})
+            receipt = item["receipt"]
+            if receipt["native_session_id"] != native or receipt["id"] != key:
+                raise ValueError("office_receipt_identity_mismatch")
+            result = delivery(station, native, "office/ack", {**address, "id":key, "challenge":receipt["challenge"]})
+            if result.get("state") != "acknowledged" or result.get("id") != key:
+                raise ValueError("office_receipt_unconfirmed")
+            confirmed.append(key)
+        except Exception as error:
+            # Keep committed receipts on partial failure. Never retry an uncertain write.
+            failed.append({"id":key, "error":getattr(error, "code", type(error).__name__)})
+    result = {"acknowledged":len(confirmed), "ids":confirmed, "remaining":page["total"]-len(confirmed)}
+    if page["total"] > len(page["messages"]):
+        result["more"] = True
+    if failed:
+        result.update(error="office_ack_partial", failed=failed)
+    return result
+
+
 def resume_expired(station,native, *, reporting=False, communication=False):
     """Recover a natural expiry only for the owner acting in the same native thread."""
     # Merely viewing status or passing a thread id on the command line is not activity.
@@ -106,9 +134,9 @@ def resume_expired(station,native, *, reporting=False, communication=False):
         return False
     # The lease helper can observe expiry before this command, or lose the
     # office during shutdown. Only the server may confirm what happened.
-    if state.get("status") != "connected" and not (codex and (
-            state.get("status") == "unconfirmed" or
-            state.get("status") == "closed" and state.get("session_state") == "expired")):
+    if state.get("status") != "connected" and not (
+            codex and state.get("status") == "unconfirmed" or
+            state.get("status") == "closed" and state.get("session_state") == "expired"):
         return False
     if state.get("native_session_id")!=native or not state.get("session_id"):
         return False
@@ -165,7 +193,7 @@ def delivery(station, native, route, body):
     return result
 
 
-def send(station,native,target,text,request_id,brief=None,priority="urgent"):
+def send(station,native,target,text,request_id,brief=None,priority="normal"):
     body={"session_id":active_session(station,native),"target":target,"request_id":request_id,
           "body":text,"priority":priority}
     if brief:
@@ -173,20 +201,27 @@ def send(station,native,target,text,request_id,brief=None,priority="urgent"):
     return delivery(station, native, "office/send", body)
 
 
+def recipient_status(station, target):
+    rows = station.client.call("office/awareness").get("stations") or []
+    return next((s for s in rows if s.get("actor_id") == target), {})
+
+
 # AI-CHAIN: link.channel -> link.sharing | 点名原文持久化，实时通知和按需补读共用原序号 | link | link.channel, link.sharing
-def notify_mention(station,native,original,target,error_type):
+def notify_mention(station,native,original,target,error_type,*,member=None,realtime=False):
     # The durable, singly addressed mention is authoritative. Repeating a
     # command uses its original ID for the optional window notification.
     notice={"mode":"on_demand","state":"stored","sequence":original["seq"]}
+    if not realtime:
+        return notice
     try:
-        view=station.client.call("office/awareness")
-        member=next((s for s in view.get("stations",[]) if s["actor_id"]==target),None)
+        if member is None:
+            member=recipient_status(station,target)
         if (not member or member.get("channel") or member.get("inbound")!="acknowledged"
                 or member.get("communication","realtime")!="realtime"):
             return notice
         rid="mention-"+sha256(original["id"].encode()).hexdigest()[:40]
         body="Link 协作区有新点名 MSG-"+str(original["seq"])+"。请用本人工位 inbox 阅读原文，读完后确认该条点名。"
-        delivery=send(station,native,target,body,rid)
+        delivery=send(station,native,target,body,rid,priority="urgent")
         notice.update(state=delivery["state"],delivery=delivery["id"])
         if delivery["state"] in ("accepted","acknowledged"):
             notice["mode"]="realtime"
@@ -197,7 +232,7 @@ def notify_mention(station,native,original,target,error_type):
     return notice
 
 
-def self_test(station,native,guide,request_id=None,mode=None,engineer=None,client=None):
+def self_test(station,native,guide,request_id=None,mode=None,engineer=None,client=None,register_only=False):
     host=station.p["host"]
     value={"host":host,"session_id":active_session(station,native)}
     if engineer:
@@ -208,6 +243,9 @@ def self_test(station,native,guide,request_id=None,mode=None,engineer=None,clien
         value["request_id"]=request_id
     if mode and guide.get("station_channels"):
         value["receive_mode"]=mode.replace("-","_")
+    if register_only:
+        value["register_only"]=True
+        return station.client.call("office/self-test",value)
     test=station.client.call("office/self-test",value)
     # Older offices report that a handshake was received even when no
     # test message exists. Send exactly one ordinary message to self.
@@ -222,6 +260,19 @@ def self_test(station,native,guide,request_id=None,mode=None,engineer=None,clien
     test.setdefault("communication","realtime" if test.get("inbound")=="acknowledged" else "on_demand")
     test.setdefault("first_send","accepted" if test.get("delivery_id") else "failed")
     return test
+
+
+def inbox_hint(queue):
+    """Counts from this binding's existing inbox snapshot. Never copy envelopes."""
+    if not isinstance(queue,dict) or type(queue.get("total")) is not int or queue["total"] <= 0:
+        return None
+    counts = queue.get("by_priority") or {}
+    hint = {"total":queue["total"],"read":"inbox --read-next 5"}
+    if isinstance(counts,dict):
+        for key in ("urgent","normal","legacy"):
+            if type(counts.get(key)) is int and counts[key] >= 0:
+                hint[key] = counts[key]
+    return hint
 
 
 def attention(view,mentions):

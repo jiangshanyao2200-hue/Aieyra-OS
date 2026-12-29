@@ -125,7 +125,12 @@ func AllowsProgram(program string) bool {
 	if len(caps) > 0 && slices.Contains(caps, "program-agent."+program) {
 		return true
 	}
-	module, known := moduleForProgram(program)
+	for _, row := range definitions {
+		if row.ID == program {
+			return row.supportsActiveEdition(modules, caps, edition)
+		}
+	}
+	module, known := builtinModules[program]
 	if !known {
 		return true
 	}

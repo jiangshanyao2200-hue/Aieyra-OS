@@ -1,7 +1,15 @@
 // The palette and the inspection card share the same read-only city index.
 // No project reads, source parsing or synthetic telemetry on the render loop.
+import {recentId,selectTopic,renderDecision} from './knowledge-context.mjs';
 const stateOf=node=>node.issues>0?'有异常':node.review?.label||({broken:'断链',fail:'失败',expired:'待复验',blocked:'受阻',pass:'通过',observed:'实测'})[node.state]||'';
 const attention=row=>['有异常','断链','失败','受阻','改动待验','上次未通过'].includes(stateOf(row.data));
+const liveBadge=st=>({alert:'实时异常',watch:'波动',rising:'上升',stale:'已过期'})[st]||'';
+const livePriority=st=>({alert:0,watch:1,rising:2,stale:3})[st]??4;
+export function shelfScope(row){
+ if(row.type==='元件'||row.data?.kind==='lib-comp')return 'UI';
+ if(!row.data?.material)return '';
+ return row.data.zone==='dev.library'?'UI':row.data.zone==='dev.functions'?'功能':'';
+}
 function element(doc,tag,text,cls){
  const el=doc.createElement(tag);
  if(cls)el.className=cls;
@@ -9,14 +17,14 @@ function element(doc,tag,text,cls){
  return el;
 }
 
-export function createCityGuide({stage,select,prepare,back,onClose}){
+export function createCityGuide({stage,select,prepare,back,onClose,liveStatus=null}){
  const doc=stage.ownerDocument;
  const root=doc.createElement('div');
  root.className='city-guide';root.dataset.orbitControl='';
  root.innerHTML=`
   <section id="city-search" role="search" aria-label="中枢检索" hidden>
-   <input type="search" placeholder="查找元件、节点、接口、声明或路径" aria-label="查找元件、节点、接口、声明或路径" autocomplete="off" spellcheck="false" aria-controls="city-results">
-   <div class="city-filters"></div>
+   <input type="search" placeholder="查找节点、元件、功能或源码" aria-label="查找节点、元件、功能或源码" autocomplete="off" spellcheck="false" aria-controls="city-results">
+   <div class="city-filters" role="group" aria-label="查找范围"></div>
    <div id="city-results" aria-label="定位结果"></div>
    <small role="status"></small>
   </section>
@@ -41,7 +49,23 @@ export function createCityGuide({stage,select,prepare,back,onClose}){
  stage.setAttribute('aria-keyshortcuts','Control+f /');
  stage.setAttribute('aria-description','左键拖动平移，滚轮缩放。Ctrl+F、/ 或中键打开查找，0 回全景。');
  const districtSize=new Map();
- let index,mode='城区',snapshot,rows=[],issues=[];
+ let index,mode='',rows=[],issues=[],liveMap=new Map();
+ function refreshLiveIssues(){
+  liveMap=new Map();
+  if(!index)return;
+  if(typeof liveStatus==='function'){
+   const map=liveStatus(index.rows);
+   if(map instanceof Map)liveMap=map;
+  }
+  issues=index.rows.filter(row=>['节点','城区'].includes(row.type)&&!row.data.kind&&(attention(row)||liveMap.has(row.id)))
+   .sort((a,b)=>{
+    const pa=livePriority(liveMap.get(a.id)),pb=livePriority(liveMap.get(b.id));
+    if(pa!==pb)return pa-pb;
+    return Number(a.data.state==='expired')-Number(b.data.state==='expired');
+   });
+  const attentionBtn=[...bar.children].find(b=>b.dataset.mode==='关注');
+  if(attentionBtn)attentionBtn.textContent='关注 '+issues.length;
+ }
  function close(focus=false){
   if(panel.hidden)return;
   panel.hidden=true;
@@ -51,16 +75,49 @@ export function createCityGuide({stage,select,prepare,back,onClose}){
  }
  function activate(id){
   const line=index.rpcLine(id,input.value);
+  const topic=id===recentId&&selectTopic(index.topics||[],input.value);
   close(true);select(id,line);
+  if(topic)revealDecision(topic);
+ }
+ // Only a deliberate search can position the reader. Stop observing as soon
+ // as the requested article loads, the reader changes or the user scrolls.
+ function revealDecision(topic){
+  const win=doc.defaultView,card=stage.querySelector('.hub-workbench');
+  if(!card||!win?.MutationObserver)return;
+  const observer=new win.MutationObserver(show);
+  const timer=win.setTimeout(stop,3000);
+  function stop(){
+   observer.disconnect();win.clearTimeout(timer);card.removeEventListener('wheel',stop);
+  }
+  function show(){
+   const body=card.querySelector('.hub-reading[data-loaded=true]');
+   if(!body)return;
+   const heading=[...body.querySelectorAll('h2')].find(h=>h.textContent.trim()===topic.title);
+   stop();
+   heading?.scrollIntoView({block:'start',behavior:'instant'});
+  }
+  card.addEventListener('wheel',stop,{passive:true});
+  observer.observe(card,{subtree:true,childList:true,attributes:true,attributeFilter:['data-loaded']});
+  show();
  }
  let extendResults;
+ // A suggested landing list must not lock the first typed search to that
+ // category. Only an explicit filter limits a query, until toggled off.
+ const modeName=scope=>scope==='城区'?'区域':scope;
  function render(){
   const q=input.value.trim();
-  for(const button of bar.children)button.setAttribute('aria-pressed',String(!q&&button.dataset.mode===mode));
+  const active=mode||(q?'':issues.length?'关注':'城区');
+  for(const button of bar.children)button.setAttribute('aria-pressed',String(button.dataset.mode===active));
   const matches=q?index.find(q,Infinity):index.rows;
   if(local&&district){
    rows=matches.filter(row=>row.type==='源码'&&row.data.block===district.id);
-  }else rows=q?matches:mode==='关注'?issues:matches.filter(row=>row.type===mode);
+  }else if(active==='UI'||active==='功能'){
+   rows=matches.filter(row=>shelfScope(row)===active);
+   if(!q)rows.sort((a,b)=>Number(a.data?.kind==='kb-doc')-Number(b.data?.kind==='kb-doc'));
+  }else if(active==='关注'){
+   const found=q&&new Set(matches);
+   rows=found?issues.filter(row=>found.has(row)):issues;
+  }else rows=active?matches.filter(row=>row.type===active):matches;
   list.scrollTop=0;
   const append=(offset=0)=>{
    const batch=doc.createDocumentFragment();
@@ -70,10 +127,15 @@ export function createCityGuide({stage,select,prepare,back,onClose}){
     btn.type='button';btn.dataset.cityId=id;
     if(offset===0&&idx===0&&q)btn.dataset.primary='true';
     const line=type==='源码'&&q&&index.rpcLine(id,q);
-    const info=line?'第 '+line+' 行':type==='元件'?data.named.length+' 具名导入  /  '+data.registered.length+' 登记':type==='源码'?data.lines+' 行':stateOf(data);
+    const liveInfo=liveBadge(liveMap.get(id));
+    const info=line?'第 '+line+' 行':type==='源码'?data.lines+' 行':(liveInfo||stateOf(data));
     const area=type==='城区',count=area&&districtSize.get(data.zone);
     const detail=area?data.summary||data.moduleTitle:undefined;
-    btn.append(element(doc,'b',title),element(doc,'span',detail||hint||id),element(doc,'small',info||(count?count+' 个节点':type)));
+    const decision=id===recentId&&q&&selectTopic(index.topics||[],q);
+    const subtitle=decision?.title||detail||data.card&&data.summary||data.context||hint||id;
+    const label=info||(count?count+' 个节点':type);
+    btn.dataset.scope=shelfScope({type,data});
+    btn.append(element(doc,'b',title),element(doc,'span',subtitle),element(doc,'small',label));
     btn.onclick=()=>activate(id);
     batch.append(btn);
    }
@@ -87,10 +149,10 @@ export function createCityGuide({stage,select,prepare,back,onClose}){
   list.onscroll=()=>{if(list.scrollTop+list.clientHeight>list.scrollHeight-160)extend();};
   list.onfocusin=()=>{if(doc.activeElement===list.lastElementChild)extend();};
   append();
-  if(!rows.length)list.append(element(doc,'p',q?'未找到匹配的区域、元件或源码':mode==='关注'?'暂无异常或过期记录':'索引暂不可用'));
-  footer.textContent=local?rows.length+' 项匹配　按 Esc 回到区域':q?rows.length+' 项匹配':mode==='关注'?snapshot:
-   mode==='元件'?'悬停半秒预览样式，点击查看引用文件与使用入口':
-   mode==='源码'?'静态索引包含条件分支，Go 依赖按包统计':'区域定位后按 Esc 返回原视角';
+  const name=local?district?.label:modeName(active);
+  if(!rows.length)list.append(element(doc,'p',q?(name?name+'中没有匹配项':'没有匹配项'):active==='关注'?'暂无需要关注的项目':'暂无条目'));
+  footer.hidden=!q||!rows.length;
+  footer.textContent=footer.hidden?'':(name?name+' · ':'')+rows.length+' 项匹配';
  }
  function open(inArea=false){
   if(!index||stage.closest('[data-inspected]')||stage.querySelector('[data-tracing]'))return;
@@ -103,34 +165,40 @@ export function createCityGuide({stage,select,prepare,back,onClose}){
   bar.hidden=local;
   input.placeholder=local?'在'+district.label+'内查找':placeholder;
   input.setAttribute('aria-label',input.placeholder);
-  mode=issues.length?'关注':'城区';input.value='';render();input.focus({preventScroll:true});
+  refreshLiveIssues();
+  mode='';input.value='';render();input.focus({preventScroll:true});
  }
  function update(directory,data){
   index=directory;
+  index.locate=id=>{
+   if(index!==directory||!id.startsWith('code:')||index.byId.get(id)?.data?.path!==id.slice(5))return;
+   close();select(id);
+  };
+  index.onKnowledge=()=>{if(index===directory&&!panel.hidden&&input.value)render();};
   districtSize.clear();
   for(const {type,data} of index.rows){
-   if(type==='节点'||type==='城区'&&data.kind!=='zone')
+   if(type==='元件')districtSize.set('dev.library',(districtSize.get('dev.library')||0)+1);
+   else if(data.zone&&(type!=='城区'||data.kind!=='zone'))
     districtSize.set(data.zone,(districtSize.get(data.zone)||0)+1);
   }
-  issues=index.rows.filter(row=>['节点','城区'].includes(row.type)&&!row.data.kind&&attention(row))
-   .sort((a,b)=>Number(a.data.state==='expired')-Number(b.data.state==='expired'));
-  const count=issues.length;
-  const state=data.snapshot?.state;
-  snapshot=data.snapshot?.detail||'缺少当前构建的实测快照';
-  const gap=data.workspace?.gaps?.unmapped?.length||0;
-  const overview=(count?count+' 处需关注':state==='expired'?'历史记录':state==='pass'?'已核对快照':state==='fail'||state==='blocked'?'快照不可用':'待实测')+
-   (gap?' · '+gap+' 处未关联':'');
-  const fresh=data.workspace?.incoming?.checks;
-  snapshot=overview+(fresh?' · 新回执 '+fresh+' 项':'')+'　  '+snapshot;
+  refreshLiveIssues();
   bar.replaceChildren();
-  for(const filter of ['城区','元件','源码','关注']){
-   const count=filter==='关注'?issues.length:index.rows.filter(row=>row.type===filter).length;
-   const b=element(doc,'button',(filter==='城区'?'区域':filter)+' '+count);
-   b.type='button';b.dataset.mode=filter;b.onclick=()=>{mode=filter;input.value='';render();input.focus();};bar.append(b);
+  for(const filter of ['城区','UI','功能','元件','源码','关注']){
+   const shelf=filter==='UI'||filter==='功能';
+   const count=filter==='关注'?issues.length:index.rows.filter(row=>shelf?shelfScope(row)===filter:row.type===filter).length;
+   const b=element(doc,'button',modeName(filter)+' '+count);
+   b.type='button';b.dataset.mode=filter;b.onclick=()=>{
+    mode=mode===filter?'':filter;
+    render();input.focus({preventScroll:true});
+   };bar.append(b);
   }
   if(!panel.hidden)render();
  }
  input.oninput=render;
+ function focusLast(){
+  while(rows.length>list.children.length)extendResults();
+  if(rows.length)list.lastElementChild?.focus();
+ }
  stage.addEventListener('auxclick',e=>{
   if(e.button!==1||e.target.closest('.hub-workbench,[data-orbit-control]'))return;
   e.preventDefault();open();
@@ -142,18 +210,17 @@ export function createCityGuide({stage,select,prepare,back,onClose}){
   if(e.key==='Enter'&&e.target===input&&rows.length){e.preventDefault();activate(rows[0].id);}
   if((e.key==='Home'||e.key==='End')&&list.contains(e.target)){
    e.preventDefault();
-   if(e.key==='End')while(rows.length>list.children.length)extendResults();
-   const results=list.querySelectorAll('.city-result');
-   results[e.key==='Home'?0:results.length-1]?.focus();
+   if(e.key==='End')focusLast();
+   else list.querySelector('.city-result')?.focus();
   }
   if(e.key==='ArrowDown'||e.key==='ArrowUp'){
    e.preventDefault();
    const next=e.key==='ArrowDown';
-   const results=[...list.querySelectorAll('.city-result')];
-   if(!results.length)return;
-   const idx=results.indexOf(e.target);
-   if(e.target===input||idx<0)(next?results[0]:results.at(-1))?.focus();
-   else (results[idx+(next?1:-1)]||input).focus();
+   if(!rows.length)return;
+   if(!list.contains(e.target)){
+    if(next)list.firstElementChild?.focus();
+    else focusLast();
+   }else (next?e.target.nextElementSibling||input:e.target.previousElementSibling||input).focus();
   }
  });
  // 资源页的页签与同步按钮也属于地图键盘范围，议程可见时不接管查找。
@@ -229,6 +296,7 @@ export function cityRelations({doc,index,id,line}){
  const peerLink=(key,el)=>reference(key,index.byId.get(key)?.title||key,el);
  const componentLinks=(title,keys)=>group(title,keys,(key,el)=>peerLink('lib:comp:'+key,el));
  if(facts.path&&(type==='元件'||type==='源码'))root.append(element(doc,'bdi',facts.path,'city-file-path'));
+ for(const topic of index.related?.(id)||[])renderDecision(doc,root,topic);
  if(type==='元件'){
   group('导出',data.exports,(name,el)=>el.append(element(doc,'span',name,'city-symbol')));
   files('引用',facts.refs,r=>({path:r.from,lines:r.lines}),true);

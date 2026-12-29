@@ -2,7 +2,7 @@
 // Map: CODEMAP.md
 // Owner: Client/Desktop/ui/AGENTS.md | ring 1
 // Chains: module-local; query impact before editing
-// Regions: eyraForm; setupDesktopShell
+// Regions: eyraForm; bindDockReveal; setupDesktopShell
 // Impact: python -B scripts/code-atlas.py show Client/Desktop/ui/desktop-shell.mjs
 // Rules: follow the linked map and nearest AGENTS; retain semantic/why comments.
 // </AI-CHAIN>
@@ -62,6 +62,55 @@ function playHomeFirework(ring,{motionAllowed,animateUI}){
 export const eyraForm=({away=false,mode='chat'}={})=>away?'folded':['team','work'].includes(mode)?'work':'chat';
 
 // One original circle, composer and CORE session on every page.
+// Page, tab order and size can all change in the same turn. Measure the
+// final selection once before paint, after aria-current has been updated.
+export function bindDockReveal(doc){
+ const dock=doc.getElementById('desktop-dock'),win=doc.defaultView;
+ if(!dock)return ()=>{};
+ let frame=null,pending=false,revealCurrent=false,stopped=false;
+ const flush=()=>{
+  frame=null;pending=false;
+  const current=revealCurrent;revealCurrent=false;
+  if(stopped||doc.body.classList.contains('module-dragging'))return;
+  const active=doc.activeElement;
+  const keyboard=dock.contains(active)&&active?.matches('button:not(#dock-sessions):focus-visible');
+  const tab=keyboard?active:current?dock.querySelector('[aria-current=page]'):null;
+  if(!tab||tab.hidden||!dock.contains(tab)||dock.scrollWidth<=dock.clientWidth)return;
+  const selected=tab.getBoundingClientRect(),box=dock.getBoundingClientRect();
+  if(selected.right>box.right)dock.scrollLeft+=Math.ceil(selected.right-box.right)+2;
+  else {
+   const menu=doc.getElementById('dock-sessions')?.getBoundingClientRect();
+   const left=menu?.width?menu.right+5:box.left;
+   if(selected.left<left)dock.scrollLeft-=Math.ceil(left-selected.left)+2;
+  }
+ };
+ const schedule=()=>{
+  if(pending||stopped)return;
+  pending=true;
+  if(typeof win.requestAnimationFrame==='function')frame=win.requestAnimationFrame(flush);
+  else queueMicrotask(flush);
+ };
+ const selection=()=>{revealCurrent=true;schedule();};
+ const focus=event=>{if(event.target===doc.activeElement)schedule();};
+ const observer=new win.ResizeObserver(selection);
+ const close=()=>{
+  if(stopped)return;
+  stopped=true;
+  if(frame!==null)win.cancelAnimationFrame?.(frame);
+  observer.disconnect();
+  doc.removeEventListener('workspace-view-change',selection);
+  dock.removeEventListener('module-order-ready',selection);
+  dock.removeEventListener('focusin',focus);
+  win.removeEventListener('pagehide',close);
+ };
+ observer.observe(dock);
+ doc.addEventListener('workspace-view-change',selection);
+ dock.addEventListener('module-order-ready',selection,{once:true});
+ dock.addEventListener('focusin',focus);
+ win.addEventListener('pagehide',close,{once:true});
+ return close;
+}
+
 // AI-NODE: desktop.shell | 桌面壳层 | export function setupDesktopShell | contacts.eyra-home
 export function setupDesktopShell(navigation,{openHome,openEyra,toggleChat,collapseEyra,onDesktopMode,desktopMode,onSessionFocus,openInput,closeInput,restoreInput,openHistory,toggleHistory,openSettings,canFold,foldInput,showInbox,nativeEyra,onError},doc=document){
   const $=id=>doc.getElementById(id),win=doc.defaultView;
@@ -153,50 +202,7 @@ export function setupDesktopShell(navigation,{openHome,openEyra,toggleChat,colla
    else navigation.home();
    if(externalFloat&&!revealHome)revealHome=call(openHome)().finally(()=>{revealHome=null;});
   }
-  const dock=$('desktop-dock');
-  let stopReveal=()=>{};
-  if(dock){
-   const revealTab=tab=>{
-    if(closed||doc.body.classList.contains('module-dragging')||dock.scrollWidth<=dock.clientWidth)return;
-    if(!tab||tab.hidden||!dock.contains(tab))return;
-    const selected=tab.getBoundingClientRect(),box=dock.getBoundingClientRect();
-    if(selected.right>box.right)dock.scrollLeft+=Math.ceil(selected.right-box.right)+2;
-    else {
-     const menu=$('dock-sessions')?.getBoundingClientRect();
-     const left=menu?.width?menu.right+5:box.left;
-     if(selected.left<left)dock.scrollLeft-=Math.ceil(left-selected.left)+2;
-    }
-   };
-   const keyboardTab=()=>dock.contains(doc.activeElement)&&doc.activeElement?.matches('button:not(#dock-sessions):focus-visible')?doc.activeElement:null;
-   const revealSelection=()=>revealTab(keyboardTab()||dock.querySelector('[aria-current=page]'));
-   const revealFocus=event=>{
-    if(event.target===keyboardTab())queueMicrotask(()=>{if(event.target===keyboardTab())revealTab(event.target);});
-   };
-   let revealFrame=0;
-   const scheduleReveal=()=>{
-    if(closed||revealFrame)return;
-    if(typeof win.requestAnimationFrame==='function'){
-     revealFrame=win.requestAnimationFrame(()=>{revealFrame=0;revealSelection();});
-    }else revealSelection();
-   };
-   const observer=new ResizeObserver(scheduleReveal);observer.observe(dock);
-   // The other page listeners finish updating aria-current on this dispatch.
-   let queued=false;
-   const afterChange=()=>{
-    if(!queued){queued=true;queueMicrotask(()=>{queued=false;revealSelection();});}
-   };
-   stopReveal=()=>{
-    if(revealFrame){win.cancelAnimationFrame?.(revealFrame);revealFrame=0;}
-    observer.disconnect();doc.removeEventListener('workspace-view-change',afterChange);
-    dock.removeEventListener('module-order-ready',afterChange);
-    dock.removeEventListener('focusin',revealFocus);
-    win.removeEventListener('pagehide',stopReveal);
-   };
-   doc.addEventListener('workspace-view-change',afterChange);
-   dock.addEventListener('module-order-ready',afterChange,{once:true});
-   dock.addEventListener('focusin',revealFocus);
-   win.addEventListener('pagehide',stopReveal,{once:true});
-  }
+  const stopReveal=bindDockReveal(doc);
   const homeButton=$('dock-home');
   homeButton.onclick=event=>{
    const time=event.timeStamp;

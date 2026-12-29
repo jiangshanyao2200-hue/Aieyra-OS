@@ -308,7 +308,7 @@ async function run(){
   });
   const doc=document,$=id=>doc.getElementById(id);
   const {setupSettingsWindow}=await import('./settings.mjs');
-  const {mountSettingsCanvas}=await import('../../../Program/settings/settings-canvas.mjs');
+  const {bindSettingsScroll}=await import('../../../Program/settings/settings-canvas.mjs');
   const {setupScrollEdges}=await import('./scroll-edges.mjs');
   doc.body.classList.add('settings-extension');
   doc.body.dataset.view='onboarding';doc.body.dataset.desktopPage='settings';
@@ -337,7 +337,7 @@ async function run(){
   const stopEdges=setupScrollEdges(doc);
   const winCtrl=setupSettingsWindow({},extStub,{doc});
   await winCtrl.initialize();
-  const canvas=mountSettingsCanvas(doc);
+  const unbindScroll=bindSettingsScroll(doc);
   $('status-anchor').dataset.ready='true';
   await doc.fonts.ready;
   await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
@@ -345,7 +345,7 @@ async function run(){
   const f6=$('probe-field-6');
   f6.focus();f6.setSelectionRange(1,3);
   window.__settingsStateCb=stateCb;window.__settingsVisCb=visCb;
-  window.__settingsCleanup=()=>{canvas.close();winCtrl.close();stopEdges();};
+  window.__settingsCleanup=()=>{unbindScroll();winCtrl.close();stopEdges();};
  });
 
  async function sampleSettings(label,w,h,zoom=1,overlayBottom=92,vis=null,blurDuringHide=false){
@@ -639,8 +639,13 @@ async function run(){
  let emulated=false;
  const resize9=async(w,h,zoom=1)=>{
   if(emulated){wc9.disableDeviceEmulation();emulated=false;}
-  w8Win.setContentSize(w,h);wc9.setZoomFactor(zoom);
-  await wait(80);await raf2(wc9);
+  wc9.setZoomFactor(zoom);w8Win.setContentSize(w,h);
+  for(let i=0;i<6;i++){
+   await wait(30);await raf2(wc9);
+   const [iw]=await run9(()=>[innerWidth,innerHeight]);
+   if(w===160||Math.abs(iw-Math.round(w/zoom))<=8)break;
+   wc9.setZoomFactor(zoom);
+  }
   // Windows rounds very small frameless windows up. Keep the actual resize,
   // then explicitly exercise the exact 160x28 CSS viewport when that happens.
   const native=await run9(()=>[innerWidth,innerHeight]);
@@ -774,7 +779,403 @@ async function run(){
   ptyMinHit:minBtn.hit,diaryW:diaryBox.w,diaryTitleW:diaryTitle.w,diaryCloseHit:diaryClose.hit,
   planW:panelWidths['plan-pop'],reportFixtureW:panelWidths['report-pop']};
  assert.ok(diaryClose.hit,'initial diary close must also be hittable');
- assert.deepEqual(w8Errors,[],'zero console/RO errors across Wave 8 + Wave 9 checks');
+
+ // 8. Wave 10 real-Chromium narrow/short/zoom/restore checks:
+ //    document-viewer body & close hit, image-crop & round confirm hit,
+ //    exit-ask short confirm hit, profile-settings input operability & focus/selection restore.
+ await resize9(320,560,1.5);
+ const wave10=await run9(async()=>{
+  const $=id=>document.getElementById(id);
+  const sample=el=>{
+   const r=el.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;
+   const t=x>=0&&x<innerWidth&&y>=0&&y<innerHeight?document.elementFromPoint(x,y):null;
+   return {x,y,w:Math.round(r.width),h:Math.round(r.height),l:Math.round(r.left),r:Math.round(r.right),b:Math.round(r.bottom),
+    hit:!!(t&&(el===t||el.contains(t))),
+    inside:r.width>0&&r.height>0&&r.left>=0&&r.top>=0&&r.right<=innerWidth+1&&r.bottom<=innerHeight+1};
+  };
+  // 8a) #document-viewer mounted inside #view-surface/#view-content (real desktop-shell.mjs host) at 320x560@1.5x
+  const vs=$('view-surface'),vc=$('view-content');
+  const dv=$('document-viewer'),dHead=dv.querySelector('.document-header'),dTitle=$('document-title'),dContent=$('document-content');
+  const prevD=$('previous-document'),nextD=$('next-document'),closeD=$('close-document');
+  document.body.dataset.view='document-viewer';document.body.dataset.form='folded';vs.hidden=false;dv.classList.add('workspace-view');vc.append(dv);
+  dv.hidden=false;prevD.hidden=false;nextD.hidden=false;
+  dTitle.textContent='2026年深度架构分析与全链路稳定性验收报告（超长标题窄窗测试）';
+  dContent.innerHTML='<p>'+'窄窗高缩放文档正文可读性与滚动测试内容。'.repeat(30)+'</p>';
+  await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+  const dvCloseBox=sample(closeD),dvBodyW=Math.round(dContent.clientWidth);
+  const dvHeadOverflow=dHead.scrollWidth>dHead.clientWidth+1;
+  dContent.scrollTop=dContent.scrollHeight;
+  const dvScrolled=dContent.scrollTop>0;
+  window.__w10={sample,dvCloseClicked:false};
+  closeD.addEventListener('click',()=>{window.__w10.dvCloseClicked=true;},{once:true});
+
+  // 8b) dialog.image-crop & dialog.image-crop.round at 320x560@1.5x
+  const checkCrop=async round=>{
+   const dlg=document.createElement('dialog');
+   dlg.className=round?'image-crop round':'image-crop';
+   dlg.innerHTML='<h2>裁切图片</h2><div class="crop-body"><div class="crop-stage'+(round?' round':'')+'"><canvas width="320" height="320"></canvas></div>'+
+    (round?'<div class="crop-previews"><figure class="crop-preview"><canvas width="64" height="64"></canvas><figcaption>头像</figcaption></figure></div>':'')+
+    '</div><label class="slider-field"><span>缩放</span><output>100%</output><input type="range"></label><div class="crop-actions"><button type="button" class="quiet">取消</button><button type="button" class="crop-apply">使用这张图片</button></div>';
+   document.body.append(dlg);dlg.showModal();
+   await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+   const dr=dlg.getBoundingClientRect(),apply=dlg.querySelector('.crop-apply'),ab=sample(apply);
+   let applied=false;apply.addEventListener('click',()=>{applied=true;},{once:true});apply.click();
+   const res={overflowX:dlg.scrollWidth>dlg.clientWidth+1||dr.width>innerWidth+1,overflowY:dr.height>innerHeight+1,applyInside:ab.inside,applyHit:ab.hit,applied};
+   dlg.close();dlg.remove();return res;
+  };
+  const cropRect=await checkCrop(false);
+  const cropRound=await checkCrop(true);
+
+  return {vw:innerWidth,vh:innerHeight,dvHeadOverflow,dvBodyW,dvScrolled,dvCloseInside:dvCloseBox.inside,dvCloseHit:dvCloseBox.hit,dvCloseBox,cropRect,cropRound};
+ });
+ await click9(wave10.dvCloseBox);
+ const dvCloseActivated=await run9(()=>{
+  const dv=document.getElementById('document-viewer'),vs=document.getElementById('view-surface');
+  dv.hidden=true;vs.hidden=true;document.body.dataset.view='home';
+  return window.__w10.dvCloseClicked;
+ });
+ assert.equal(wave10.dvHeadOverflow,false,'document-viewer header must not overflow horizontally at 320x560@1.5x');
+ assert.ok(wave10.dvBodyW>=160,`document-viewer body must retain usable width at 320x560@1.5x (got ${wave10.dvBodyW}px)`);
+ assert.equal(wave10.dvScrolled,true,'document-viewer body must remain scrollable');
+ assert.equal(wave10.dvCloseInside,true,'document-viewer close button must stay inside viewport');
+ assert.equal(wave10.dvCloseHit,true,'document-viewer close button must be hittable at 320x560@1.5x');
+ assert.equal(dvCloseActivated,true);
+ for(const [name,r] of [['cropRect',wave10.cropRect],['cropRound',wave10.cropRound]]){
+  assert.equal(r.overflowX,false,`${name} must not overflow horizontally at 320x560@1.5x`);
+  assert.equal(r.overflowY,false,`${name} must not overflow vertically at 320x560@1.5x`);
+  assert.equal(r.applyInside,true,`${name} confirm button must stay inside viewport`);
+  assert.equal(r.applyHit,true,`${name} confirm button must be hittable`);
+  assert.equal(r.applied,true,`${name} confirm button must be clickable`);
+ }
+
+ // 8c) dialog#exit-ask at short 320x240@1.5x (214x161 CSS px): confirm button inside & clickable
+ await resize9(320,240,1.5);
+ const exitShortBox=await run9(async()=>{
+  const dlg=document.getElementById('exit-ask'),all=document.getElementById('exit-all');
+  dlg.showModal();
+  await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+  const dr=dlg.getBoundingClientRect(),ab=window.__w10.sample(all);
+  window.__w10.exitClicked=false;
+  all.addEventListener('click',()=>{window.__w10.exitClicked=true;},{once:true});
+  return {vh:innerHeight,overflowX:dlg.scrollWidth>dlg.clientWidth+1||dr.right>innerWidth+1,allBox:ab};
+ });
+ assert.equal(exitShortBox.overflowX,false,'exit-ask must not overflow horizontally at 320x240@1.5x');
+ assert.ok(exitShortBox.allBox.inside&&exitShortBox.allBox.hit,'exit-ask confirm button must stay inside & hittable at 320x240@1.5x');
+ await click9(exitShortBox.allBox);
+ assert.equal(await run9(()=>{document.getElementById('exit-ask').close();return window.__w10.exitClicked;}),true,'exit-ask confirm click must trigger handler');
+
+ // 8d) #profile-settings at 320x560@1.5x: input inside & operable, focus + selection survive 160x28 -> 1024x720 restore
+ await resize9(320,560,1.5);
+ const profileNarrow=await run9(async()=>{
+  const onb=document.getElementById('onboarding'),prof=document.getElementById('profile-settings'),inp=document.getElementById('display-name');
+  for(const s of onb.querySelectorAll('#settings-body > section'))s.hidden=s!==prof;
+  onb.showModal();
+  await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+  const pr=prof.getBoundingClientRect(),ib=window.__w10.sample(inp);
+  inp.value='AieyraUser';inp.focus({preventScroll:true});inp.setSelectionRange(2,6);
+  return {overflowX:prof.scrollWidth>prof.clientWidth+2,scrollW:prof.scrollWidth,clientW:prof.clientWidth,
+   inputW:ib.w,inputInside:ib.inside,inputHit:ib.hit,inputRightOk:ib.r<=Math.round(pr.right)+2};
+ });
+ assert.equal(profileNarrow.overflowX,false,`profile-settings must not overflow horizontally at 320x560@1.5x (${profileNarrow.scrollW}>${profileNarrow.clientW})`);
+ assert.ok(profileNarrow.inputW>=100,`profile display-name input must stay usable width (got ${profileNarrow.inputW}px)`);
+ assert.equal(profileNarrow.inputInside,true,'profile display-name input must stay inside viewport');
+ assert.equal(profileNarrow.inputHit,true,'profile display-name input must be hittable');
+ assert.equal(profileNarrow.inputRightOk,true,'profile display-name input must not exceed profile-settings right edge');
+
+ await resize9(160,28,1.0);
+ await resize9(1024,720,1.0);
+ const profileRestored=await run9(()=>{
+  const onb=document.getElementById('onboarding'),inp=document.getElementById('display-name'),avatar=document.getElementById('avatar-user');
+  const activeId=document.activeElement?.id||'',val=inp.value,sel=[inp.selectionStart,inp.selectionEnd];
+  const desktopAvatarW=Math.round(avatar.getBoundingClientRect().width);
+  onb.close();delete window.__w10;
+  return {activeId,val,sel,desktopAvatarW};
+ });
+ assert.equal(profileRestored.activeId,'display-name','focus must remain on display-name after 320@1.5x -> 160x28 -> 1024x720 restore');
+ assert.equal(profileRestored.val,'AieyraUser');
+ assert.deepEqual(profileRestored.sel,[2,6],'selection range must survive shrink/restore');
+ assert.ok(profileRestored.desktopAvatarW>=100,`desktop profile avatar must retain normal 112px layout (got ${profileRestored.desktopAvatarW}px)`);
+
+ // 9. Wave 11 real-Chromium narrow/short dialog checks:
+ //    group-editor close & save, theme-viewer close/apply & arrow non-overlap,
+ //    sd-name-dialog short confirm, ce-profile short name input & save + focus restore.
+ const probeW11=async(w,h,z)=>{
+  await resize9(w,h,z);
+  return run9(async()=>{
+   const sample=el=>{
+    const r=el.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;
+    const t=x>=0&&x<innerWidth&&y>=0&&y<innerHeight?document.elementFromPoint(x,y):null;
+    return {w:Math.round(r.width),h:Math.round(r.height),hit:!!(t&&(el===t||el.contains(t))),
+     inside:r.width>0&&r.height>0&&r.left>=0&&r.top>=0&&r.right<=innerWidth+1&&r.bottom<=innerHeight+1};
+   };
+   // 9a) group-editor
+   const gDlg=document.createElement('dialog');gDlg.className='contact-editor group-editor';
+   gDlg.innerHTML='<div class="ce-shell"><div class="ce-id"><div class="ce-face-wrap"><button type="button" class="ge-face ce-avatar"><span class="group-face"></span></button></div><div class="ce-idtext"><input class="ce-name" value="核心架构评审群"><span class="ge-count">3 位成员</span></div><button type="button" class="ce-close" aria-label="关闭">×</button></div><div class="ge-host-row"><span class="ce-label">主持</span><button type="button" class="ge-host">Eyra</button></div><div class="ge-members"><div class="ge-members-head"><input class="ge-search" placeholder="搜索成员"><span class="ge-members-badge">3 / 8</span></div><div class="ge-picks"></div></div><footer class="ce-foot"><span class="ge-foot-hint">已选 3 位成员</span><div class="ce-foot-actions"><button type="button" class="ce-secondary">取消</button><button type="button" class="ce-primary">保存群组</button></div></footer></div>';
+   document.body.append(gDlg);gDlg.showModal();
+   await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+   const gDr=gDlg.getBoundingClientRect(),gClose=sample(gDlg.querySelector('.ce-close')),gSave=sample(gDlg.querySelector('.ce-primary'));
+   const groupEditor={closeHit:gClose.hit&&gClose.inside,saveHit:gSave.hit&&gSave.inside,saveClipped:gDlg.querySelector('.ce-primary').getBoundingClientRect().right>gDr.right+1};
+   gDlg.close();gDlg.remove();
+
+   // 9b) theme-viewer
+   const tDlg=document.createElement('dialog');tDlg.className='theme-viewer';
+   tDlg.innerHTML='<div class="theme-large"><div class="theme-pan-content"></div></div><header><div><h2>清凉玻璃夜间主题预览超长名称</h2><span class="theme-author">by Aieyra</span></div><div class="theme-viewer-tools"><button type="button" class="theme-button ui-round-control">−</button><button type="button" class="theme-button">100%</button><button type="button" class="theme-button ui-round-control">+</button><button type="button" class="theme-button ui-round-control" aria-label="关闭">×</button></div></header><button type="button" class="theme-arrow theme-arrow-left">‹</button><button type="button" class="theme-arrow theme-arrow-right">›</button><footer><button type="button" class="theme-like"><span class="theme-heart">♡</span><span>12</span></button><button type="button" class="theme-button theme-primary">设为壁纸</button></footer>';
+   document.body.append(tDlg);tDlg.showModal();
+   await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+   const tcEl=tDlg.querySelector('[aria-label="关闭"]'),taEl=tDlg.querySelector('.theme-primary'),trEl=tDlg.querySelector('.theme-arrow-right');
+   const tcr=tcEl.getBoundingClientRect(),trr=trEl.getBoundingClientRect();
+   const themeViewer={closeHit:sample(tcEl).hit&&sample(tcEl).inside,applyHit:sample(taEl).hit&&sample(taEl).inside,toolsOverlapArrow:!(tcr.bottom<trr.top||tcr.top>trr.bottom||tcr.right<trr.left||tcr.left>trr.right)};
+   tDlg.close();tDlg.remove();
+
+   // 9c) sd-name-dialog
+   const rDlg=document.createElement('dialog');rDlg.className='sd-name-dialog';
+   rDlg.innerHTML='<form class="sd-name-form"><div class="sd-name-head"><h3>重命名会话</h3><button type="button" class="sd-name-close" aria-label="关闭">×</button></div><input class="sd-name-input" value="Aieyra OS 布局优化"><div class="sd-name-actions"><button type="button" class="ce-secondary">取消</button><button type="submit" class="ce-primary">确定</button></div></form>';
+   document.body.append(rDlg);rDlg.showModal();
+   await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+   const renameDialog={inpHit:sample(rDlg.querySelector('.sd-name-input')).hit,okHit:sample(rDlg.querySelector('.ce-primary')).hit&&sample(rDlg.querySelector('.ce-primary')).inside};
+   rDlg.close();rDlg.remove();
+
+   // 9d) contact-editor ce-profile
+   const cDlg=document.createElement('dialog');cDlg.className='contact-editor ce-profile';
+   cDlg.innerHTML='<div class="ce-shell"><div class="ce-top"><nav class="ce-pages" role="tablist"><button type="button" role="tab" aria-selected="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/></svg><span>资料</span></button><button type="button" role="tab" aria-selected="false"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/></svg><span>外观</span></button><button type="button" role="tab" aria-selected="false"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/></svg><span>模型</span></button><button type="button" role="tab" aria-selected="false"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/></svg><span>工具</span></button></nav><button type="button" class="ce-close" aria-label="关闭">×</button></div><div class="ce-page"><div class="ce-id"><div class="ce-face-wrap"><button type="button" class="ce-avatar"><span class="role-ring"></span></button></div><div class="ce-idtext"><input class="ce-name" value="林夏"><input class="ce-bio" value="架构顾问"></div></div></div><footer class="ce-foot"><button type="button" class="ce-delete">删除联系人</button><div class="ce-foot-actions"><button type="button" class="ce-secondary">取消</button><button type="button" class="ce-primary">保存</button></div></footer></div>';
+   document.body.append(cDlg);cDlg.showModal();
+   await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+   const contactEditor={closeHit:sample(cDlg.querySelector('.ce-close')).hit,nameHit:sample(cDlg.querySelector('.ce-name')).hit,saveHit:sample(cDlg.querySelector('.ce-primary')).hit&&sample(cDlg.querySelector('.ce-primary')).inside};
+   cDlg.close();cDlg.remove();
+   return {groupEditor,themeViewer,renameDialog,contactEditor};
+  });
+ };
+ const w11Narrow=await probeW11(320,560,1.5);
+ const w11Short=await probeW11(320,240,1.5);
+ for(const [tag,r] of [['320x560@1.5x',w11Narrow],['320x240@1.5x',w11Short]]){
+  assert.equal(r.groupEditor.closeHit,true,`group-editor close hittable in ${tag}`);
+  assert.equal(r.groupEditor.saveHit,true,`group-editor save hittable in ${tag}`);
+  assert.equal(r.groupEditor.saveClipped,false,`group-editor save not clipped in ${tag}`);
+  assert.equal(r.themeViewer.closeHit,true,`theme-viewer close hittable in ${tag}`);
+  assert.equal(r.themeViewer.applyHit,true,`theme-viewer apply hittable in ${tag}`);
+  assert.equal(r.themeViewer.toolsOverlapArrow,false,`theme-viewer close must not overlap right arrow in ${tag}`);
+  assert.equal(r.renameDialog.inpHit,true,`sd-name-dialog input hittable in ${tag}`);
+  assert.equal(r.renameDialog.okHit,true,`sd-name-dialog confirm hittable in ${tag}`);
+  assert.equal(r.contactEditor.closeHit,true,`ce-profile close hittable in ${tag}`);
+  assert.equal(r.contactEditor.nameHit,true,`ce-profile name input hittable in ${tag}`);
+  assert.equal(r.contactEditor.saveHit,true,`ce-profile save hittable in ${tag}`);
+ }
+
+ // 10. Wave 12 real-Chromium narrow/short & shrink/restore checks:
+ //     model-picker, model-editor (long title + rename input), contact-confirm,
+ //     task-confirm, program-draft-review, and detached conversation.html window.
+ const w12Modals={};
+ await resize9(1024,720,1.0);
+ await run9(async()=>{
+  document.body.classList.add('settings-extension');
+  window.__w12Hit=el=>{
+   if(!el)return {inside:false,hit:false,w:0,h:0,b:0};
+   const r=el.getBoundingClientRect(),vw=innerWidth,vh=innerHeight;
+   const inside=r.width>1&&r.height>1&&r.left>=-0.5&&r.top>=-0.5&&r.right<=vw+0.5&&r.bottom<=vh+0.5;
+   const cx=Math.max(0,Math.min(vw-1,r.left+r.width/2)),cy=Math.max(0,Math.min(vh-1,r.top+r.height/2));
+   const top=document.elementFromPoint(cx,cy);
+   return {inside,hit:!!(inside&&top&&(top===el||el.contains(top))),w:Math.round(r.width),h:Math.round(r.height),r:Math.round(r.right),b:Math.round(r.bottom)};
+  };
+  const {openModelPicker}=await import('./model-ui.mjs');
+  const onb=document.getElementById('onboarding');if(onb&&!onb.open)onb.showModal();
+  window.__w12Picker=openModelPicker({
+   title:'从 OpenAI 获取模型列表',
+   sources:[{id:'s1',label:'OpenAI',models:[
+    {id:'gpt-5.2-ultra-long',name:'GPT 5.2 Ultra Long Model Name Pro Preview',in_pool:true,free:false,kind:'chat'},
+    {id:'gemini-3-pro',name:'Gemini 3 Pro Experimental',in_pool:false,free:true,kind:'chat'},
+    {id:'claude-4-sonnet',name:'Claude 4 Sonnet Thinking',in_pool:false,free:false,kind:'chat'},
+    {id:'imagen-4',name:'Imagen 4 Studio',in_pool:false,free:false,kind:'image'}
+   ]}],
+   ctx:{add:async()=>{},remove:async()=>{},test:async()=>({ok:true,reply:'Hi',elapsed_ms:80}),onSave:async()=>({ok:true})}
+  });
+  const s=document.querySelector('dialog.model-picker input[type=search]');
+  s.value='gemini';s.focus();s.setSelectionRange(1,4);
+ });
+ for(const [tag,w,h,z] of [['desktop',1024,720,1.0],['narrow',320,560,1.5],['short',320,240,1.5]]){
+  await resize9(w,h,z);
+  w12Modals['picker_'+tag]=await run9(()=>{
+   const d=document.querySelector('dialog.model-picker'),rows=d.querySelector('.picker-rows'),fr=d.querySelector('.picker-row');
+   rows.scrollTop=0;rows.scrollTop=20;const scrolled=rows.scrollTop>0||rows.scrollHeight<=rows.clientHeight;rows.scrollTop=0;
+   const dr=d.getBoundingClientRect();
+   return {w:Math.round(dr.width),h:Math.round(dr.height),overflowX:d.scrollWidth>d.clientWidth+1,overflowY:d.scrollHeight>d.clientHeight+1,
+    rowsH:Math.round(rows.getBoundingClientRect().height),rowsOverflowX:rows.scrollWidth>rows.clientWidth+1,scrolled,
+    search:window.__w12Hit(d.querySelector('input[type=search]')),close:window.__w12Hit(d.querySelector('.picker-x')),
+    save:window.__w12Hit(d.querySelector('.picker-save')),toggle:window.__w12Hit(fr?.querySelector('.picker-toggle')),test:window.__w12Hit(fr?.querySelector('.picker-test'))};
+  });
+ }
+ await resize9(160,28,1.5);await resize9(1024,720,1.0);
+ w12Modals.pickerRestore=await run9(()=>{
+  const s=document.querySelector('dialog.model-picker input[type=search]');
+  const res={activeIsSearch:document.activeElement===s,val:s.value,sel:[s.selectionStart,s.selectionEnd]};
+  window.__w12Picker.close();delete window.__w12Picker;return res;
+ });
+ assert.ok(Math.abs(w12Modals.picker_desktop.w-720)<=2,`desktop model-picker width must remain ~720px (got ${w12Modals.picker_desktop.w})`);
+ assert.ok(w12Modals.picker_narrow.w<=205,`model-picker narrow must run at real 320@1.5x viewport (got ${w12Modals.picker_narrow.w})`);
+ for(const tag of ['narrow','short']){
+  const r=w12Modals['picker_'+tag];
+  assert.equal(r.overflowX,false,`model-picker must not overflow X in ${tag}`);
+  assert.equal(r.overflowY,false,`model-picker must not overflow Y in ${tag}`);
+  assert.equal(r.rowsOverflowX,false,`model-picker rows must not overflow X in ${tag}`);
+  assert.equal(r.scrolled,true,`model-picker rows must remain scrollable in ${tag}`);
+  assert.ok(r.search.hit&&r.search.w>=50,`model-picker search must stay hittable & >=50px wide in ${tag} (got ${r.search.w}px)`);
+  assert.ok(r.close.hit&&r.close.w>=24,`model-picker close must stay hittable & >=24px in ${tag}`);
+  assert.equal(r.save.hit,true,`model-picker save confirm must stay hittable in ${tag}`);
+  assert.equal(r.toggle.hit,true,`model-picker row toggle must stay hittable in ${tag}`);
+  assert.equal(r.test.hit,true,`model-picker row test must stay hittable in ${tag}`);
+ }
+ assert.equal(w12Modals.pickerRestore.activeIsSearch,true,'model-picker search focus must survive 160x28 restore');
+ assert.deepEqual(w12Modals.pickerRestore.sel,[1,4],'model-picker search selection must survive 160x28 restore');
+
+ // 10b. model-editor (long-title short check + rename input & focus restore)
+ await run9(async()=>{
+  const {openModelEditor}=await import('./model-editor.mjs');
+  await openModelEditor({
+   model:{id:'gpt-5.2',name:'GPT 5.2 Pro Max Ultra Long Title Display'},
+   call:async()=>({version:1,editor:{provider:'OpenAI',url:'https://api.openai.com/v1/responses',context:128000,context_default:128000,context_limit:1000000,
+    model:{id:'gpt-5.2',model:'gpt-5.2-pro',name:'GPT 5.2 Pro Max Ultra Long Title Display',kind:'chat',context_min:8192,thinking:{key:'reasoning_effort'},info:{reference:{default_effort:'medium'}}},
+    controls:[{key:'reasoning_effort',type:'enum',values:['low','medium','high'],value:'medium'}],billing:{input_per_million:2.5,output_per_million:10}}})
+  });
+ });
+ await resize9(320,240,1.5);
+ w12Modals.editorLongShort=await run9(()=>{
+  const d=document.querySelector('dialog.model-editor'),p=d.querySelector('.me-panel');
+  p.scrollTop=0;p.scrollTop=24;const scrolled=p.scrollTop>0;p.scrollTop=0;
+  return {panelH:Math.round(p.getBoundingClientRect().height),scrolled,close:window.__w12Hit(d.querySelector('.me-x')),
+   cancel:window.__w12Hit(d.querySelector('.me-foot .text-button:not([hidden])')),save:window.__w12Hit(d.querySelector('button[type=submit]'))};
+ });
+ await resize9(1024,720,1.0);
+ await run9(()=>{
+  document.querySelector('dialog.model-editor .me-icon').click();
+  const inp=document.querySelector('dialog.model-editor .me-title input');
+  inp.value='CustomModel';inp.dispatchEvent(new Event('input',{bubbles:true}));inp.focus();inp.setSelectionRange(2,7);
+ });
+ await resize9(320,240,1.5);
+ w12Modals.editorRenameShort=await run9(()=>{
+  const d=document.querySelector('dialog.model-editor'),p=d.querySelector('.me-panel');
+  return {panelH:Math.round(p.getBoundingClientRect().height),inp:window.__w12Hit(d.querySelector('.me-title input')),
+   close:window.__w12Hit(d.querySelector('.me-x')),save:window.__w12Hit(d.querySelector('button[type=submit]'))};
+ });
+ await resize9(160,28,1.5);await resize9(1024,720,1.0);
+ w12Modals.editorRestore=await run9(()=>{
+  const d=document.querySelector('dialog.model-editor'),inp=d.querySelector('.me-title input');
+  const res={desktopW:Math.round(d.getBoundingClientRect().width),activeIsInput:document.activeElement===inp,val:inp.value,sel:[inp.selectionStart,inp.selectionEnd]};
+  d.close();d.remove();const onb=document.getElementById('onboarding');if(onb?.open)onb.close();return res;
+ });
+ assert.ok(w12Modals.editorLongShort.panelH>=60&&w12Modals.editorLongShort.scrolled,'model-editor panel must stay >=60px & scrollable at 320x240@1.5x');
+ assert.equal(w12Modals.editorLongShort.close.hit,true,'model-editor close hittable in long-title short');
+ assert.equal(w12Modals.editorLongShort.cancel.hit,true,'model-editor cancel hittable in long-title short');
+ assert.equal(w12Modals.editorLongShort.save.hit,true,'model-editor save hittable in long-title short');
+ assert.ok(w12Modals.editorRenameShort.panelH>=60&&w12Modals.editorRenameShort.inp.hit&&w12Modals.editorRenameShort.save.hit,'model-editor rename input & save must stay hittable at 320x240@1.5x');
+ assert.ok(Math.abs(w12Modals.editorRestore.desktopW-440)<=2,`desktop model-editor width must remain ~440px (got ${w12Modals.editorRestore.desktopW})`);
+ assert.equal(w12Modals.editorRestore.activeIsInput,true,'model-editor rename focus must survive 160x28 restore');
+ assert.deepEqual(w12Modals.editorRestore.sel,[2,7],'model-editor rename selection must survive 160x28 restore');
+
+ // 10c. contact-confirm, task-confirm, program-draft-review at 320x240@1.5x (plus desktop baseline check)
+ await resize9(320,240,1.5);
+ w12Modals.confirmsShort=await run9(async()=>{
+  const {confirmDialog}=await import('../../../Program/contacts/contacts.mjs');
+  const cp=confirmDialog({title:'删除智能体“测试助手”？',body:'将移除这名联系人的配置与本地会话列表项，不会删除你的工作区文件。确定要继续吗？',action:'删除',danger:true});
+  await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+  const cd=document.querySelector('dialog.contact-confirm'),cdr=cd.getBoundingClientRect();
+  const contactConfirm={inside:cdr.top>=0&&cdr.bottom<=innerHeight+0.5,bodyHit:window.__w12Hit(cd.querySelector('p')).hit,
+   cancelHit:window.__w12Hit(cd.querySelector('.ce-secondary')).hit,confirmHit:window.__w12Hit(cd.querySelector('.ce-primary')).hit};
+  cd.querySelector('.ce-primary').click();const contactConfirmed=await cp;
+  contactConfirm.clickedConfirmed=contactConfirmed===true;
+
+  const td=document.createElement('dialog');td.className='task-confirm';
+  td.innerHTML='<form method="dialog"><h2>关闭终端？</h2><p>仍有正在运行的任务，关闭后将终止当前会话；也可以选择留在后台继续运行。</p><div class="task-options"><button type="submit" value="">取消</button><button type="submit" value="keep">留在后台</button><button type="submit" value="confirm">关闭终端</button></div></form>';
+  document.body.append(td);td.showModal();
+  await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+  const tdr=td.getBoundingClientRect(),tBtns=[...td.querySelectorAll('.task-options button')];
+  const taskConfirm={noOverflowY:td.scrollHeight<=td.clientHeight+1,
+   cancelHit:window.__w12Hit(tBtns[0]).hit,keepHit:window.__w12Hit(tBtns[1]).hit,
+   confirmHit:window.__w12Hit(tBtns[2]).hit,confirmInsideDialog:tBtns[2].getBoundingClientRect().bottom<=tdr.bottom+0.5};
+  tBtns[2].click();taskConfirm.returnValue=td.returnValue;td.remove();
+
+  const dr=document.createElement('dialog');dr.className='program-draft-review';
+  dr.innerHTML='<header><h2>核对草稿</h2><p>只保留所选草稿。待发消息以最新已存记录为准，不会在此发送。</p></header><div class="program-review-copies"><section class="program-review-copy"><h3>本窗草稿</h3><div class="program-review-text">这是一段在本窗口编写的较长草稿内容，包含上下文与修改建议。</div></section><section class="program-review-copy"><h3>已存草稿</h3><div class="program-review-text">这是另一处已保存的草稿内容，需要用户确认保留哪一份。</div></section></div><footer class="program-review-actions"><button type="button" class="quiet">取消</button><button type="button" class="quiet">保留本窗草稿</button><button type="button" class="quiet">采用已存草稿</button></footer>';
+  document.body.append(dr);dr.showModal();
+  await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+  const drr=dr.getBoundingClientRect(),copies=dr.querySelector('.program-review-copies'),dBtns=[...dr.querySelectorAll('.program-review-actions button')];
+  copies.scrollTop=0;copies.scrollTop=24;const copiesScrolled=copies.scrollTop>0;copies.scrollTop=0;
+  let picked='';dBtns[2].onclick=()=>{picked='saved';};dBtns[2].click();
+  const draftReview={noOverflowY:dr.scrollHeight<=dr.clientHeight+1,copiesH:Math.round(copies.getBoundingClientRect().height),copiesScrolled,
+   cancelHit:window.__w12Hit(dBtns[0]).hit,keepLocalHit:window.__w12Hit(dBtns[1]).hit,useSavedHit:window.__w12Hit(dBtns[2]).hit,
+   useSavedInsideDialog:dBtns[2].getBoundingClientRect().bottom<=drr.bottom+0.5,picked};
+  dr.close();dr.remove();delete window.__w12Hit;
+  return {contactConfirm,taskConfirm,draftReview};
+ });
+ assert.equal(w12Modals.confirmsShort.contactConfirm.inside,true,'contact-confirm must fit inside 320x240@1.5x');
+ assert.equal(w12Modals.confirmsShort.contactConfirm.confirmHit,true,'contact-confirm danger button must be hittable at 320x240@1.5x');
+ assert.equal(w12Modals.confirmsShort.contactConfirm.clickedConfirmed,true,'contact-confirm real click must resolve true');
+ assert.equal(w12Modals.confirmsShort.taskConfirm.noOverflowY,true,'task-confirm must not clip/overflow at 320x240@1.5x');
+ assert.equal(w12Modals.confirmsShort.taskConfirm.confirmHit,true,'task-confirm confirm button must be hittable at 320x240@1.5x');
+ assert.equal(w12Modals.confirmsShort.taskConfirm.confirmInsideDialog,true,'task-confirm confirm button must sit inside dialog');
+ assert.equal(w12Modals.confirmsShort.taskConfirm.returnValue,'confirm','task-confirm real click must submit confirm');
+ assert.equal(w12Modals.confirmsShort.draftReview.noOverflowY,true,'program-draft-review must not clip/overflow at 320x240@1.5x');
+ assert.ok(w12Modals.confirmsShort.draftReview.copiesH>=40&&w12Modals.confirmsShort.draftReview.copiesScrolled,'program-draft-review copies must stay readable & scrollable at 320x240@1.5x');
+ assert.equal(w12Modals.confirmsShort.draftReview.cancelHit,true,'program-draft-review cancel hittable at 320x240@1.5x');
+ assert.equal(w12Modals.confirmsShort.draftReview.keepLocalHit,true,'program-draft-review keepLocal hittable at 320x240@1.5x');
+ assert.equal(w12Modals.confirmsShort.draftReview.useSavedHit,true,'program-draft-review useSaved hittable at 320x240@1.5x');
+ assert.equal(w12Modals.confirmsShort.draftReview.useSavedInsideDialog,true,'program-draft-review useSaved inside dialog at 320x240@1.5x');
+ assert.equal(w12Modals.confirmsShort.draftReview.picked,'saved');
+
+ // 10d. Detached conversation.html window (model popover clamping, body scroll, composer width, send hit, shrink/restore focus)
+ const convWin=new BrowserWindow({show:false,width:1024,height:720,useContentSize:true,frame:false,
+  webPreferences:{offscreen:true,backgroundThrottling:false,contextIsolation:false,nodeIntegration:false}});
+ const convErrors=[];
+ convWin.webContents.on('console-message',e=>{if(e.level==='error'||/ResizeObserver/i.test(e.message))convErrors.push(e.message);});
+ const evalConv=(fn,...args)=>convWin.webContents.executeJavaScript('('+fn.toString()+')(...'+JSON.stringify(args)+')');
+ const resizeConv=async(w,h,z)=>{convWin.setContentSize(w,h);convWin.webContents.setZoomFactor(z);await raf2(convWin.webContents);await wait(40);await raf2(convWin.webContents);};
+ await convWin.loadFile(path.join(uiRoot,'conversation.html'));
+ await evalConv(async()=>{
+  const {mountComposer,composerLayout}=await import('./composer-surface.mjs');
+  window.__cl=composerLayout;mountComposer();
+  document.getElementById('conversation-model').textContent='Gemini 3 Pro Long Model Name';
+  const pop=document.getElementById('conversation-models');
+  for(let i=0;i<6;i++){const b=document.createElement('button');b.type='button';b.role='option';b.textContent='Model Option '+i+' Super Long Display Name';if(i===0)b.setAttribute('aria-selected','true');pop.append(b);}
+  const msgs=document.getElementById('conversation-messages');
+  for(let i=0;i<8;i++){const a=document.createElement('article');a.className='chat-entry '+(i%2?'eyra':'user');a.innerHTML='<div class="chat-main"><div class="chat-text">第 '+(i+1)+' 条对话正文内容，测试窄矮高缩放可读性与滚动。</div></div>';msgs.append(a);}
+  const msg=document.getElementById('message');msg.value='独立窗口草稿测试';msg.focus();msg.setSelectionRange(2,6);composerLayout();
+ });
+ const w12Conv={};
+ for(const [tag,w,h,z] of [['desktop',1024,720,1.0],['narrow',320,560,1.5],['short',320,240,1.5]]){
+  await resizeConv(w,h,z);
+  w12Conv[tag]=await evalConv(()=>{
+   window.__cl();
+   const hit=el=>{const r=el.getBoundingClientRect(),vw=innerWidth,vh=innerHeight;const inside=r.width>1&&r.height>1&&r.left>=-0.5&&r.top>=-0.5&&r.right<=vw+0.5&&r.bottom<=vh+0.5;
+    const cx=Math.max(0,Math.min(vw-1,r.left+r.width/2)),cy=Math.max(0,Math.min(vh-1,r.top+r.height/2));const t=document.elementFromPoint(cx,cy);
+    return {inside,hit:!!(inside&&t&&(t===el||el.contains(t))),w:Math.round(r.width),h:Math.round(r.height)};};
+   const scroll=document.getElementById('conversation-scroll'),pop=document.getElementById('conversation-models');
+   scroll.scrollTop=0;scroll.scrollTop=40;const scrolled=scroll.scrollTop>0;scroll.scrollTop=0;
+   const res={barH:Math.round(document.getElementById('conversation-bar').getBoundingClientRect().height),
+    scrollH:Math.round(scroll.getBoundingClientRect().height),scrolled,
+    modelBtn:hit(document.getElementById('conversation-model')),msg:hit(document.getElementById('message')),send:hit(document.getElementById('send'))};
+   pop.showPopover();const pr=pop.getBoundingClientRect();
+   res.popover={clippedRight:pr.right>innerWidth+0.5,clippedBottom:pr.bottom>innerHeight+0.5,opt0:hit(pop.querySelector('button'))};
+   pop.hidePopover();return res;
+  });
+ }
+ await resizeConv(160,28,1.5);await resizeConv(1024,720,1.0);
+ w12Conv.restore=await evalConv(()=>{const m=document.getElementById('message');return {activeIsMsg:document.activeElement===m,val:m.value,sel:[m.selectionStart,m.selectionEnd]};});
+ assert.deepEqual(convErrors,[],'zero console/RO errors in conversation.html shrink checks');
+ convWin.destroy();
+ assert.equal(w12Conv.desktop.barH,48,'desktop conversation bar must stay 48px');
+ assert.ok(w12Conv.desktop.msg.w>=600,'desktop conversation composer must stay wide');
+ for(const tag of ['narrow','short']){
+  const r=w12Conv[tag];
+  assert.equal(r.scrolled,true,`conversation body must remain scrollable in ${tag}`);
+  assert.ok(r.scrollH>=50,`conversation body height must stay >=50px in ${tag} (got ${r.scrollH}px)`);
+  assert.ok(r.msg.hit&&r.msg.w>=90,`conversation input must stay hittable & >=90px wide in ${tag} (got ${r.msg.w}px)`);
+  assert.equal(r.send.hit,true,`conversation send button must stay hittable in ${tag}`);
+  assert.equal(r.popover.clippedRight,false,`conversation model popover must not clip right in ${tag}`);
+  assert.equal(r.popover.clippedBottom,false,`conversation model popover must not clip bottom in ${tag}`);
+  assert.equal(r.popover.opt0.hit,true,`conversation model popover option must be hittable in ${tag}`);
+ }
+ assert.equal(w12Conv.restore.activeIsMsg,true,'conversation input focus must survive 160x28 restore');
+ assert.deepEqual(w12Conv.restore.sel,[2,6],'conversation input selection must survive 160x28 restore');
+
+ assert.deepEqual(w8Errors,[],'zero console/RO errors across Wave 8 + Wave 9 + Wave 10 + Wave 11 + Wave 12 checks');
  w8Win.destroy();
 
  console.log(JSON.stringify({
@@ -800,7 +1201,15 @@ async function run(){
   toolPresentations:toolCheck,
   browserShellTransitions:browserResults.length,
   wave8:{...wave8Narrow,shortSendClipped:wave8Short.sendClipped,shortSendHit:wave8Short.sendHit},
-  wave9:{...wave9Narrow,...wave9Shrink160}
+  wave9:{...wave9Narrow,...wave9Shrink160},
+  wave10:{
+   dvHeadOverflow:wave10.dvHeadOverflow,dvBodyW:wave10.dvBodyW,dvScrolled:wave10.dvScrolled,dvCloseHit:wave10.dvCloseHit,
+   cropRect:wave10.cropRect,cropRound:wave10.cropRound,
+   exitShortHit:exitShortBox.allBox.hit,
+   profileNarrow,profileRestored
+  },
+  wave11:{narrow:w11Narrow,short:w11Short},
+  wave12:{modals:w12Modals,conversation:w12Conv}
  },null,2));
 }
 

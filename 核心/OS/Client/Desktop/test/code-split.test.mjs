@@ -3,10 +3,11 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import {tmpdir} from 'node:os';
 import {mkdtemp,readFile,writeFile,rm} from 'node:fs/promises';
+import fsp from 'node:fs/promises';
 import {createWorkspaceProgram} from '../../../Program/workspace/desktop.cjs';
 import {duplicateOrder} from '../../../Program/workspace/studio-status.mjs';
 import {checkAdmission,updateIndex} from '../../../Program/workspace/order-policy.cjs';
-import {projectIndex} from '../host/project-index.cjs';
+import {projectIndex,atomic} from '../host/project-index.cjs';
 import {createCanvasStore} from '../../../Program/workspace/desktop-store.cjs';
 import {programForView} from '../ui/program-agent-surface.mjs';
 import {containerGrid} from '../../../Program/workspace/scene.mjs';
@@ -81,6 +82,17 @@ test('only Iris can start new orders and changing the model rewrite does not byp
  assert.throws(()=>checkAdmission(index,next,true,turns),/核对/);
  updateIndex(index,{...first,state:'completed'});
  assert.doesNotThrow(()=>checkAdmission(index,next,true,turns));
+ // Batch generation with trailing/leading whitespace on user prompt and null turns must not spuriously reject or throw TypeError.
+ const batchIndex=new Map();
+ const b0={id:'canvas-b0',state:'completed',prompt:'Mountain poster'};
+ const b1={id:'canvas-b1',state:'queued',prompt:'Mountain poster'};
+ updateIndex(batchIndex,b0);
+ const batchTurns=[
+  {orderId:'canvas-b0',prompt:' 生成两张山景海报 \n',batch:{id:'batch-1',index:0,generate:true}},
+  {orderId:'canvas-b1',prompt:' 生成两张山景海报 \n',batch:{id:'batch-1',index:1,generate:true}},
+ ];
+ assert.doesNotThrow(()=>checkAdmission(batchIndex,b1,true,batchTurns));
+ assert.doesNotThrow(()=>checkAdmission(new Map(),b1,true,null));
 });
 
 test('Iris interprets batch, reading and composite requests without a workflow picker',()=>{
@@ -89,4 +101,44 @@ test('Iris interprets batch, reading and composite requests without a workflow p
   ['不要批量修改，只比较两张图','sheet'],['只看画布布局，不要编辑','layout'],
   ['把图 A 的树换成图 B 的树','compose'],['逐张看看哪张更合适','sheet']
  ])assert.equal(irisWorkflowFor(prompt),mode,prompt);
+});
+
+test('project-index catalog rejects null JSON without TypeError and atomic retries transient locks with CAS guard',async t=>{
+ const dataRoot=await mkdtemp(path.join(tmpdir(),'aieyra-pindex-w12-'));
+ t.after(()=>rm(dataRoot,{recursive:true,force:true}));
+ const idxFile=path.join(dataRoot,'projects.json');
+ const pi=projectIndex(dataRoot);
+ for(const raw of ['null','[]','{"version":1,"projects":[null]}']){
+  await writeFile(idxFile,raw);
+  await assert.rejects(()=>pi.catalog(),err=>{
+   assert(!(err instanceof TypeError),`expected domain error for ${raw}, got TypeError: ${err.message}`);
+   assert.match(err.message,/项目目录需要恢复/);
+   return true;
+  });
+ }
+
+ const target=path.join(dataRoot,'sample.json');
+ await writeFile(target,'{"v":1}');
+ const origRename=fsp.rename;
+ let attempts=0;
+ fsp.rename=async function(from,to){
+  if(to===target&&++attempts===1)throw Object.assign(Error('busy'),{code:'EBUSY'});
+  return origRename.call(this,from,to);
+ };
+ t.after(()=>{fsp.rename=origRename;});
+ await atomic(target,'{"v":2}');
+ assert.equal(attempts,2);
+ assert.equal(await readFile(target,'utf8'),'{"v":2}');
+
+ // Concurrent external edit during transient EBUSY retry must abort CAS instead of overwriting.
+ let casCalls=0;
+ fsp.rename=async function(from,to){
+  if(to===target&&++casCalls===1){
+   await writeFile(target,'{"v":"external"}');
+   throw Object.assign(Error('busy'),{code:'EBUSY'});
+  }
+  return origRename.call(this,from,to);
+ };
+ await assert.rejects(()=>atomic(target,'{"v":"stale"}'),/别处更新/);
+ assert.equal(await readFile(target,'utf8'),'{"v":"external"}');
 });

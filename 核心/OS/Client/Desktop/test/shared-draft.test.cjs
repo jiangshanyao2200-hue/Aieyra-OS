@@ -259,3 +259,17 @@ test('uncommitted local requests block the choice and stale review refreshes can
  assert.equal(a.review.view.blocked,'');
  assert.equal(a.review.view.local.text,'本窗改稿');
 });
+
+test('stale ordinary save() cannot clear a prior save failure from the close() barrier',async t=>{
+ const {host}=fixture(t);
+ const {token}=await host.open();
+ await assert.rejects(host.save({token,sequence:1,draft:{}}),/草稿/);
+ // Stale save (sequence <= 0 or wrong token) returns {ok:true,stale:true},
+ // but MUST NOT mask the prior failure from close().
+ const stale=await host.save({token:'wrong-token',sequence:1,draft:draft('ignored')});
+ assert.equal(stale.stale,true);
+ await assert.rejects(host.close(),/草稿/);
+ const ok=await host.save({token,sequence:1,draft:draft('有效草稿')});
+ assert.equal(ok.ok,true);
+ await host.close();
+});

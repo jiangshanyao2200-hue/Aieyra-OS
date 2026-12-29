@@ -4,7 +4,7 @@ import {createHash} from 'node:crypto';
 export const reference=(run,value)=>typeof value==='string'&&value.length?
  createHash('sha256').update(run+'\0'+value).digest('hex').slice(0,24):null;
 const present=v=>typeof v==='string'&&v.trim().length>0;
-const visibleRoles=new Set(['core','center','iris']);
+const visibleRoles=new Set(['core','center','iris','link','workstation']);
 const routes={core:'home/home',workstation:'home/home',executor:'code/project',workspace:'code/project',
  iris:'workspace/canvas',center:'hub/program',center_lab:'hub/program'};
 const tools={
@@ -26,6 +26,13 @@ export function boardVisible(view,target,build){
   view.detail===true&&view.detailCard?.id===target&&present(view.detailCard.title)&&view.visibleNodes>0;
 }
 
+const linkStates={before:'idle',working:'working',after:'idle'};
+export function linkSeatVisible(view,step,build,owner){
+ return view?.ok===true&&view.module==='link'&&view.program==='link'&&view.visible===true&&
+  present(build)&&view.build===build&&Number.isSafeInteger(view.contents_id)&&view.contents_id>0&&
+  (owner===undefined||view.contents_id===owner)&&Object.hasOwn(linkStates,step)&&view.state===linkStates[step];
+}
+
 // Before/after PNG differences can be a clock or spinner. Only a semantic
 // readback establishes a UI outcome. Other roles are explicitly surface-only.
 export function reviewProgramProof({build,run,expected,rows}){
@@ -42,18 +49,31 @@ export function reviewProgramProof({build,run,expected,rows}){
   }
   for(const key of ['sendCall','resultCall','openCall'])increment('callId',row.delegation?.[key]);
   for(const key of ['issued','acceptedOn','returnedOn','opened'])increment('turnId',row.delegation?.[key]);
+  if(row.id==='browser'){
+   increment('callId',row.navigation?.callId);
+   increment('turnId',row.navigation?.receiptTurnId);
+  }
  }
  const checks=expected.map(id=>{
   const row=rows.find(r=>r.id===id)||{},missing=[];
   const require=(valid,reason)=>{if(!valid)missing.push(reason);};
-  const unique=key=>present(row[key])&&counts.get((key==='receiptTurnId'?'turnId':key)+':'+row[key])===1;
+  const valid=(kind,token)=>present(token)&&counts.get(kind+':'+token)===1;
+  const unique=key=>valid(key==='receiptTurnId'?'turnId':key,row[key]);
   require(unique('id'),'identity');
   require(present(build)&&row.build===build&&present(run)&&row.run===run,'run');
   require(row.open===true&&row.module+'/'+row.scope===(routes[id]||id+'/program'),'surface');
   require(unique('sessionRef')&&row.sessionRef===row.confirmedRef,'session');
   require(row.read===true&&unique('requestRef')&&unique('turnId'),'request');
   require(row.authorized===true&&Object.hasOwn(tools,id)&&row.tool===tools[id],'permission');
-  require(row.toolOK===true&&unique('callId')&&row.issuedOn===row.turnId,'tool');
+  const nav=row.navigation;
+  // Navi opens its own tab first. The receipt for that call carries the next
+  // tool request. Retain both turns so neither can be reused by another role.
+  if(id==='browser'){
+   require(nav?.issuedOn===row.turnId&&valid('callId',nav?.callId)&&nav.receiptId===nav.callId&&
+    valid('turnId',nav.receiptTurnId)&&nav.served===true&&nav.title===true,'navigation');
+   require(row.tabCountMatched===true&&row.count===1&&row.localTabMatched===true,'tab-count');
+  }else require(!nav,'unexpected-navigation');
+  require(row.toolOK===true&&unique('callId')&&row.issuedOn===(id==='browser'?nav?.receiptTurnId:row.turnId),'tool');
   if(id==='iris'){
    require(row.receipt==='canvas-commit'&&row.ackId===row.turnId&&Array.isArray(row.numbers)&&
     row.numbers.join(',')==='A-001,A-002,C-001','receipt');
@@ -62,7 +82,6 @@ export function reviewProgramProof({build,run,expected,rows}){
   }
   if(Object.hasOwn(owners,id)){
    const [owner,tool]=owners[id],a=row.delegation;
-   const valid=(kind,token)=>present(token)&&counts.get(kind+':'+token)===1;
    require(a?.owner===owner&&a.tool===tool&&a.verified===true&&present(a.parentRef)&&
     a.parentRef===rows.find(o=>o.id===owner)?.sessionRef&&a.ack===a.returnedOn&&
     Number.isSafeInteger(row.generation)&&row.generation>0&&a.generation===row.generation&&
@@ -72,9 +91,11 @@ export function reviewProgramProof({build,run,expected,rows}){
   }else require(!row.delegation,'unexpected-delegation');
   require(row.response===true&&row.confirmed===true,'confirmation');
   require(['before','working','after'].every(k=>row[k]?.name===id+'-'+k+'.png'&&/^[a-f0-9]{64}$/.test(row[k]?.sha256)),'frames');
-  if(visibleRoles.has(id))require(row.visibleResult===true,'ui-result');
-  if(id==='browser')require(row.tabCountMatched===true,'tab-count');
-  return {id,missing,ui:visibleRoles.has(id)?row.visibleResult===true?'observed':'missing':'surface-only'};
+  const observed=row.visibleResult===true&&
+   (id!=='link'||Object.entries(linkStates).every(([step,state])=>row.seatStates?.[step]===state))&&
+   (id!=='workstation'||row.delegation?.parentReplyVisible===true);
+  if(visibleRoles.has(id))require(observed,'ui-result');
+  return {id,missing,ui:visibleRoles.has(id)?observed?'observed':'missing':'surface-only'};
  });
  const gaps=checks.filter(x=>x.missing.length);
  const passed=expected.length>0&&expected.length===new Set(expected).size&&rows.length===expected.length&&!gaps.length;

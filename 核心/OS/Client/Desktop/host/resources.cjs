@@ -13,11 +13,95 @@ const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypt
 const hash=x=>crypto.createHash('sha256').update(x).digest('hex');
 const idPattern=/^[a-z][a-z0-9_-]{0,47}\.[a-z][a-z0-9_-]{0,63}$/,BUNDLE_MAX=64*1024*1024;
 const consent=p=>{if(p.confirmed!==true)throw Error('这一步会改变用户的电脑：先用 ask_user 说明作者、权限和摘要并征得同意，再带 confirmed=true 调用');};
-function plain(file){for(let p=path.resolve(file);;p=path.dirname(p)){try{const s=fs.lstatSync(p);if(s.isSymbolicLink()||s.isFile()&&s.nlink!==1)throw Error('资源路径不能经过链接');}catch(e){if(e.code!=='ENOENT')throw e;}if(path.dirname(p)===p)break;}return file;}
+const SENSITIVE_PUBLISH_NAME=/^(?:\.env(?:\..+)?|\.npmrc|\.netrc|\.git-credentials|hosts\.yml|credentials(?:\.json)?|kubeconfig|cookies(?:-journal)?|local state|login data|web data|config\.json|auth\.json|companion-profile\.json|id_rsa(?:\.pub)?|id_ed25519(?:\.pub)?|authorized_keys|known_hosts)$/i;
+const SENSITIVE_PUBLISH_EXT=/\.(?:sqlite(?:3)?|db|db-wal|db-shm|db-journal|pem|key|p12|pfx|jks|kdbx)$/i;
+const SENSITIVE_PUBLISH_SEG=/^(?:\.git|\.ssh|\.gnupg|\.aws|\.kube|gcloud|azure|google-chrome|edge|brave-browser|firefox|\.aieyra-updates|desktop_profile|sessions|memory|runtime)$/i;
+const OPEN_NOFOLLOW_RDONLY=(fs.constants?.O_RDONLY??0)|(fs.constants?.O_NOFOLLOW||0);
+function plain(file){
+ if(typeof file!=='string'||!file||file.includes('\x00')||/^\\\\|^\/\//.test(file))throw Error('资源路径无效或不受支持');
+ for(let p=path.resolve(file);;p=path.dirname(p)){try{const s=fs.lstatSync(p);if(s.isSymbolicLink()||s.isFile()&&s.nlink!==1)throw Error('资源路径不能经过链接');}catch(e){if(e.code!=='ENOENT')throw e;}if(path.dirname(p)===p)break;}
+ return file;
+}
+function canonicalPath(target){
+ const resolved=path.resolve(target);
+ try{return fs.realpathSync(resolved);}catch{return resolved;}
+}
+function isWithinRoot(target,root){
+ if(!root)return false;
+ const t=canonicalPath(target),r=canonicalPath(root);
+ const normT=process.platform==='win32'?t.toLowerCase():t,normR=process.platform==='win32'?r.toLowerCase():r;
+ const rel=path.relative(normR,normT);
+ return rel===''||(!rel.startsWith('..')&&!path.isAbsolute(rel));
+}
+function assertPublishableFile(file,privateRoots){
+ plain(file);
+ const resolved=canonicalPath(file);
+ for(const root of privateRoots){if(isWithinRoot(resolved,root))throw Error('不能发布私有数据目录或配置目录中的文件');}
+ const parts=resolved.split(/[\\/]+/).filter(Boolean);
+ const base=parts[parts.length-1]||'';
+ if(SENSITIVE_PUBLISH_NAME.test(base)||SENSITIVE_PUBLISH_EXT.test(base)||parts.some(seg=>SENSITIVE_PUBLISH_SEG.test(seg)))throw Error('不能发布敏感凭据、配置或数据库文件');
+ return resolved;
+}
 function name(value){if(typeof value!=='string'||value.length>240||!value||/[\\:<>"|?*\x00-\x1f]/.test(value)||value.split('/').some(x=>!x||x==='.'||x==='..'||/[. ]$/.test(x)||/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(x)))throw Error('资源文件路径无效');return value;}
-function atomic(file,value){plain(file);fs.mkdirSync(path.dirname(file),{recursive:true,mode:0o700});const tmp=file+'.'+crypto.randomUUID()+'.tmp';try{fs.writeFileSync(tmp,JSON.stringify(value,null,2),{flag:'wx',mode:0o600});fs.renameSync(tmp,file);}finally{if(fs.existsSync(tmp))fs.unlinkSync(tmp);}}
-function digestFile(file){plain(file);const h=crypto.createHash('sha256'),fd=fs.openSync(file,'r'),buffer=Buffer.allocUnsafe(1<<20);let size=0;try{for(let n;(n=fs.readSync(fd,buffer,0,buffer.length,null))>0;size+=n)h.update(buffer.subarray(0,n));}finally{fs.closeSync(fd);}return {size,sha256:h.digest('hex')};}
-function read(file,max=24*1024*1024){plain(file);const s=fs.statSync(file);if(!s.isFile()||s.size>max)throw Error('资源文件过大或无效');return fs.readFileSync(file);}
+function atomicBytes(file,bytes,{exclusive=false}={}){
+ plain(file);
+ fs.mkdirSync(path.dirname(file),{recursive:true,mode:0o700});
+ plain(file);
+ if(exclusive){
+  try{fs.lstatSync(file);return false;}catch(e){if(e?.code!=='ENOENT')throw e;}
+ }
+ const tmp=file+'.'+crypto.randomUUID()+'.tmp';
+ let fd=null,renamed=false;
+ try{
+  fd=fs.openSync(tmp,'wx',0o600);
+  fs.writeFileSync(fd,bytes);
+  fs.fsyncSync(fd);
+  fs.closeSync(fd);fd=null;
+  plain(file);
+  if(exclusive){
+   try{fs.lstatSync(file);return false;}catch(e){if(e?.code!=='ENOENT')throw e;}
+  }
+  fs.renameSync(tmp,file);
+  renamed=true;
+  return true;
+ }finally{
+  if(fd!==null){try{fs.closeSync(fd);}catch{}}
+  if(!renamed){try{fs.unlinkSync(tmp);}catch{}}
+ }
+}
+function atomic(file,value){atomicBytes(file,Buffer.from(JSON.stringify(value,null,2),'utf8'));}
+function openPlainRegular(file,max=512*1024*1024){
+ plain(file);
+ const st=fs.lstatSync(file,{bigint:true});
+ if(!st.isFile()||st.isSymbolicLink()||st.nlink>1n||st.size>BigInt(max))throw Error('资源文件过大或无效');
+ const fd=fs.openSync(file,OPEN_NOFOLLOW_RDONLY);
+ try{
+  const fst=fs.fstatSync(fd,{bigint:true});
+  if(!fst.isFile()||fst.nlink>1n||fst.size>BigInt(max)||(st.ino!==0n&&(fst.dev!==st.dev||fst.ino!==st.ino)))throw Error('资源文件过大或无效');
+  return {fd,size:Number(fst.size)};
+ }catch(e){try{fs.closeSync(fd);}catch{}throw e;}
+}
+function digestFile(file){
+ const {fd}=openPlainRegular(file,512*1024*1024);
+ const h=crypto.createHash('sha256'),buffer=Buffer.allocUnsafe(1<<20);let size=0;
+ try{for(let n;(n=fs.readSync(fd,buffer,0,buffer.length,null))>0;size+=n)h.update(buffer.subarray(0,n));}
+ finally{fs.closeSync(fd);}
+ return {size,sha256:h.digest('hex')};
+}
+function read(file,max=24*1024*1024){
+ const {fd}=openPlainRegular(file,max);
+ const chunks=[],buffer=Buffer.allocUnsafe(Math.min(65536,Math.max(1,max+1)));let total=0;
+ try{
+  for(;;){
+   const n=fs.readSync(fd,buffer,0,Math.min(buffer.length,max+1-total),null);
+   if(n<=0)break;
+   total+=n;
+   if(total>max)throw Error('资源文件过大或无效');
+   chunks.push(Buffer.from(buffer.subarray(0,n)));
+  }
+  return Buffer.concat(chunks,total);
+ }finally{fs.closeSync(fd);}
+}
 function manifest(m){if(m?.schema!=='aieyra-resource/1'||!idPattern.test(m.id||'')||!/^\d+\.\d+\.\d+$/.test(m.version||'')||!['program','tool','role','drawing','prompt','theme'].includes(m.kind)||!Array.isArray(m.permissions)||m.permissions.some(x=>!['files','terminal','network','browser','appearance','clipboard','computer'].includes(x))||!m.artifact||!Number.isSafeInteger(m.artifact.size)||m.artifact.size<1||m.artifact.size>512*1024*1024||!/^[a-f0-9]{64}$/.test(m.artifact.sha256||''))throw Error('中心资源清单无效');name(m.artifact.name);if(m.artifact.name.includes('/'))throw Error('资源包名称无效');if(m.kind==='role'&&!m.artifact.name.endsWith('.zip'))throw Error('角色需要公开 Agent 模板 ZIP');return m;}
 function bundle(bytes,m){
  if(bytes.length>BUNDLE_MAX||bytes.length!==m.artifact.size||hash(bytes)!==m.artifact.sha256)throw Error('资源包摘要不匹配或过大');const b=JSON.parse(bytes);if(b.schema!=='aieyra-bundle/1'||b.kind!==m.kind)throw Error('资源包类型不匹配');
@@ -31,8 +115,9 @@ function bundle(bytes,m){
  }
  return b;
 }
-function createResources({client,directory,core,modPackages}={}){
+function createResources({client,directory,core,modPackages,privateRoots=[]}={}){
  directory=path.resolve(directory);plain(directory);fs.mkdirSync(directory,{recursive:true,mode:0o700});const registryFile=path.join(directory,'installed.json');let busy=false,closed=false;
+ const blockedRoots=[...new Set([directory,...(Array.isArray(privateRoots)?privateRoots:[])].filter(r=>typeof r==='string'&&r))];
  const registry=()=>{try{return JSON.parse(read(registryFile,1024*1024));}catch(e){if(e.code==='ENOENT')return {schema:1,items:{}};throw e;}};
  const folder=(id,version)=>path.join(directory,'installed',id,version),archive=m=>path.join(directory,'downloads',m.id+'-'+m.version+'-'+m.artifact.sha256+(m.kind==='role'?'.zip':'.aieyra'));
  const current=id=>{if(!idPattern.test(id||''))throw Error('资源 ID 无效');const item=registry().items[id];if(!item)throw Error('资源未安装');return item;};
@@ -42,15 +127,35 @@ function createResources({client,directory,core,modPackages}={}){
  function localProgram(id,expected){
   const old=current(id),m=manifest(old.manifest);if(m.kind!=='program'||expected!==m.artifact.sha256)throw Error('旧程序身份或摘要已变化');
   const bytes=read(path.join(old.directory,'bundle.json'),BUNDLE_MAX);bundle(bytes,m);const file=archive(m);plain(file);
-  if(fs.existsSync(file)){if(!read(file,BUNDLE_MAX).equals(bytes))throw Error('本地下载已改变，未覆盖');}else{fs.mkdirSync(path.dirname(file),{recursive:true});fs.writeFileSync(file,bytes,{flag:'wx',mode:0o600});}
+  if(fs.existsSync(file)){if(!read(file,BUNDLE_MAX).equals(bytes))throw Error('本地下载已改变，未覆盖');}else{atomicBytes(file,bytes,{exclusive:true});}
   retainManifest(file,m);return {manifest:m,file};
  }
  async function acquire(id,expected){
   if(!idPattern.test(id||''))throw Error('资源 ID 无效');const value=await client.call({action:'center_read',id}),m=manifest(value.item?.manifest),file=archive(m);
   if(m.id!==id)throw Error('资源身份不一致');if(expected!==undefined&&expected!==m.artifact.sha256)throw Error('请先核对资源作者、权限和摘要，再传 expected_sha256 安装');
   if(fs.existsSync(file)){const local=digestFile(file);if(local.size===m.artifact.size&&local.sha256===m.artifact.sha256){retainManifest(file,m);return {manifest:m,file};}throw Error('本地同名下载已改变，请先处理本地修改');}
-  const {response,assertCurrent}=await client.centerDownload(id);if(!response.ok)throw Error('资源下载失败（'+response.status+'）');fs.mkdirSync(path.dirname(file),{recursive:true,mode:0o700});plain(file);const temp=file+'.'+crypto.randomUUID()+'.part',fd=fs.openSync(temp,'wx',0o600),h=crypto.createHash('sha256');let size=0;
-  try{for await(const bytes of response.body){assertCurrent();size+=bytes.length;if(size>m.artifact.size)throw Error('下载超过声明大小');h.update(bytes);fs.writeSync(fd,bytes);}assertCurrent();if(size!==m.artifact.size||h.digest('hex')!==m.artifact.sha256)throw Error('下载摘要不匹配');fs.fsyncSync(fd);}catch(e){fs.closeSync(fd);fs.unlinkSync(temp);throw e;}fs.closeSync(fd);fs.renameSync(temp,file);atomic(file+'.manifest.json',m);return {manifest:m,file};
+  const {response,assertCurrent}=await client.centerDownload(id);
+  let consumed=false,fd=null,temp=null,renamed=false;
+  try{
+   if(!response.ok)throw Error('资源下载失败（'+response.status+'）');
+   fs.mkdirSync(path.dirname(file),{recursive:true,mode:0o700});
+   plain(file);
+   temp=file+'.'+crypto.randomUUID()+'.part';
+   fd=fs.openSync(temp,'wx',0o600);
+   const h=crypto.createHash('sha256');let size=0;
+   for await(const bytes of response.body){assertCurrent();size+=bytes.length;if(size>m.artifact.size)throw Error('下载超过声明大小');h.update(bytes);fs.writeSync(fd,bytes);}
+   consumed=true;
+   assertCurrent();
+   if(size!==m.artifact.size||h.digest('hex')!==m.artifact.sha256)throw Error('下载摘要不匹配');
+   fs.fsyncSync(fd);
+   fs.closeSync(fd);fd=null;
+   fs.renameSync(temp,file);renamed=true;
+  }finally{
+   if(!consumed)await response?.body?.cancel?.().catch(()=>{});
+   if(fd!==null){try{fs.closeSync(fd);}catch{}}
+   if(temp&&!renamed){try{fs.unlinkSync(temp);}catch{}}
+  }
+  atomic(file+'.manifest.json',m);return {manifest:m,file};
  }
  async function inspectRole(m,file){
   if(!modPackages)throw Error('共同角色包服务不可用');
@@ -74,12 +179,39 @@ function createResources({client,directory,core,modPackages}={}){
   try{
    if(p.action==='center_acquire'){const acquired=await acquire(p.id,p.expected_sha256);return {ok:true,...acquired,...(acquired.manifest.kind==='role'?{inspection:await inspectRole(acquired.manifest,acquired.file)}:{})};}
    if(p.action==='center_publish_file'){
-    const m=manifest(p.manifest);if(p.confirmed!==true||!path.isAbsolute(p.file||'')||typeof p.request_id!=='string'||!/^[A-Za-z0-9._-]{16,90}$/.test(p.request_id))throw Error('请提供已核对的公开文件和稳定提交编号');
-    const bytes=read(p.file,512*1024*1024);if(bytes.length!==m.artifact.size||hash(bytes)!==m.artifact.sha256)throw Error('公开文件与清单不匹配');if(m.artifact.name.endsWith('.aieyra'))bundle(bytes,m);
-    const begin=await client.call({action:'center_begin',request_id:p.request_id,manifest:m,confirmed:true});if(begin.alreadyPublished)return begin;
-    const state=await client.call({action:'center_upload_status',upload_id:begin.uploadId});if(!Number.isSafeInteger(state.received)||state.received<0||state.received>bytes.length)throw Error('上传进度无效');
-    for(let offset=state.received;offset<bytes.length;offset+=512*1024)await client.call({action:'center_chunk',upload_id:begin.uploadId,offset,data:bytes.subarray(offset,offset+512*1024).toString('base64')});
-    return await client.call({action:'center_commit',upload_id:begin.uploadId,request_id:p.request_id+'.commit'});
+    const m=manifest(p.manifest);if(p.confirmed!==true||typeof p.file!=='string'||!path.isAbsolute(p.file)||/^\\\\|^\/\//.test(p.file)||typeof p.request_id!=='string'||!/^[A-Za-z0-9._-]{16,90}$/.test(p.request_id))throw Error('请提供已核对的公开文件和稳定提交编号');
+    const isBundle=m.artifact.name.endsWith('.aieyra');
+    if(m.kind!=='role'&&m.kind!=='program'&&!isBundle)throw Error('该类型资源必须打包为 .aieyra 资源包后发布');
+    if(m.kind==='program'&&!isBundle&&!/\.(?:zip|tgz|tar\.gz|7z)$/i.test(m.artifact.name))throw Error('原生程序资源必须使用受支持的压缩包或 .aieyra 资源包格式');
+    const safeFile=assertPublishableFile(p.file,blockedRoots);
+    if(m.kind==='role'&&modPackages)await inspectRole(m,safeFile);
+    const {fd}=openPlainRegular(safeFile,512*1024*1024);
+    try{
+     const h=crypto.createHash('sha256'),chunkBuf=Buffer.allocUnsafe(512*1024);
+     const bundleChunks=isBundle?[]:null;
+     let total=0;
+     for(;;){
+      const n=fs.readSync(fd,chunkBuf,0,chunkBuf.length,total);
+      if(n<=0)break;
+      total+=n;
+      if(total>512*1024*1024||(isBundle&&total>BUNDLE_MAX))throw Error('公开文件过大或与清单不匹配');
+      const slice=chunkBuf.subarray(0,n);
+      h.update(slice);
+      if(bundleChunks)bundleChunks.push(Buffer.from(slice));
+     }
+     if(total!==m.artifact.size||h.digest('hex')!==m.artifact.sha256)throw Error('公开文件与清单不匹配');
+     if(bundleChunks)bundle(Buffer.concat(bundleChunks,total),m);
+     const begin=await client.call({action:'center_begin',request_id:p.request_id,manifest:m,confirmed:true});if(begin.alreadyPublished)return begin;
+     const state=await client.call({action:'center_upload_status',upload_id:begin.uploadId});if(!Number.isSafeInteger(state.received)||state.received<0||state.received>total)throw Error('上传进度无效');
+     for(let offset=state.received;offset<total;){
+      const toRead=Math.min(chunkBuf.length,total-offset);
+      const n=fs.readSync(fd,chunkBuf,0,toRead,offset);
+      if(n<=0)throw Error('公开文件在上传期间发生变化');
+      await client.call({action:'center_chunk',upload_id:begin.uploadId,offset,data:chunkBuf.subarray(0,n).toString('base64')});
+      offset+=n;
+     }
+     return await client.call({action:'center_commit',upload_id:begin.uploadId,request_id:p.request_id+'.commit'});
+    }finally{fs.closeSync(fd);}
    }
    if(p.action==='center_install'||p.action==='center_migrate'){
     consent(p);if(p.action==='center_migrate'&&p.origin!=='local')throw Error('请明确以本地包迁移（origin=local）');
@@ -107,14 +239,40 @@ function createResources({client,directory,core,modPackages}={}){
      if(old){delete state.items[m.id];atomic(registryFile,state);}
      return {...installed,applied:false,notice:'已转换为本地程序包；在已安装中核对权限并启用。旧程序资料保留。'};
     }
-    if(fs.existsSync(path.join(dir,'bundle.json'))&&hash(read(path.join(dir,'bundle.json')))!==m.artifact.sha256)throw Error('已安装资源有本地修改，先保留并合并');
+    if(fs.existsSync(path.join(dir,'bundle.json'))&&hash(read(path.join(dir,'bundle.json'),BUNDLE_MAX))!==m.artifact.sha256)throw Error('已安装资源有本地修改，先保留并合并');
     // 先查完所有冲突再落盘，半路失败不留下半个版本。
-    const outputs=m.kind==='program'?Object.entries(b.files):m.kind==='prompt'?[['prompt.txt',b.text]]:m.kind==='drawing'?[['drawing.'+b.mime.split('/')[1],Buffer.from(b.data,'base64')]]:[];
+    let drawingBytes=null;
+    if(m.kind==='drawing'){
+     if(typeof b.data!=='string'||!b.data||b.data.length%4!==0||!/^[A-Za-z0-9+/]+={0,2}$/.test(b.data))throw Error('画作数据编码无效');
+     drawingBytes=Buffer.from(b.data,'base64');
+     const isPng=drawingBytes.length>=24&&drawingBytes.subarray(0,8).equals(Buffer.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]));
+     const isJpg=drawingBytes.length>=12&&drawingBytes[0]===0xff&&drawingBytes[1]===0xd8&&drawingBytes[2]===0xff;
+     const isWebp=drawingBytes.length>=12&&drawingBytes.subarray(0,4).toString('latin1')==='RIFF'&&drawingBytes.subarray(8,12).toString('latin1')==='WEBP';
+     if((b.mime==='image/png'&&!isPng)||(b.mime==='image/jpeg'&&!isJpg)||(b.mime==='image/webp'&&!isWebp)||!['image/png','image/jpeg','image/webp'].includes(b.mime))throw Error('画作内容与声明的图片格式不符');
+    }
+    const outputs=m.kind==='program'?Object.entries(b.files):m.kind==='prompt'?[['prompt.txt',b.text]]:m.kind==='drawing'?[['drawing.'+b.mime.split('/')[1],drawingBytes]]:[];
     for(const [n,value]of outputs){const dest=path.join(dir,n);plain(dest);if(fs.existsSync(dest)&&!read(dest).equals(Buffer.from(value)))throw Error('资源文件有本地修改，未覆盖');}
-    fs.mkdirSync(dir,{recursive:true,mode:0o700});if(!fs.existsSync(path.join(dir,'bundle.json')))fs.copyFileSync(file,path.join(dir,'bundle.json'),fs.constants.COPYFILE_EXCL);
-    let toolID='';if(m.kind==='tool'){const result=await checked('tool_factory',{...b.tool,action:'register'});toolID=result.id;}
-    for(const [n,value]of outputs){const dest=path.join(dir,n);fs.mkdirSync(path.dirname(dest),{recursive:true});if(!fs.existsSync(dest))fs.writeFileSync(dest,value,{flag:'wx'});}
-    state.items[m.id]={manifest:m,directory:dir,toolID,previous:old?.manifest.version===m.version?old?.previous:old?{manifest:old.manifest,directory:old.directory,toolID:old.toolID}:null,installedAt:new Date().toISOString()};atomic(registryFile,state);return {ok:true,item:state.items[m.id],applied:false};
+    const bundleBytes=read(file,BUNDLE_MAX);
+    const createdFiles=[];
+    let toolID='';
+    try{
+     fs.mkdirSync(dir,{recursive:true,mode:0o700});
+     const bundleDest=path.join(dir,'bundle.json');
+     if(atomicBytes(bundleDest,bundleBytes,{exclusive:true}))createdFiles.push(bundleDest);
+     if(m.kind==='tool'){const result=await checked('tool_factory',{...b.tool,action:'register'});toolID=result.id;}
+     for(const [n,value]of outputs){
+      const dest=path.join(dir,n);
+      const payload=Buffer.isBuffer(value)?value:Buffer.from(value,'utf8');
+      if(atomicBytes(dest,payload,{exclusive:true}))createdFiles.push(dest);
+     }
+     state.items[m.id]={manifest:m,directory:dir,toolID,previous:old?.manifest.version===m.version?old?.previous:old?{manifest:old.manifest,directory:old.directory,toolID:old.toolID}:null,installedAt:new Date().toISOString()};
+     atomic(registryFile,state);
+     return {ok:true,item:state.items[m.id],applied:false};
+    }catch(error){
+     if(toolID){try{await core('tool_factory',{action:'remove',id:toolID});}catch{}}
+     for(const fpath of createdFiles.reverse()){try{fs.unlinkSync(fpath);}catch{}}
+     throw error;
+    }
    }
    if(p.action==='center_apply'){
     consent(p);const item=current(p.id),m=item.manifest,b=bundle(read(path.join(item.directory,'bundle.json'),BUNDLE_MAX),m);if(m.kind!=='theme')throw Error('仅主题使用 apply；工具安装后直接调用，程序使用 open，提示词由 Agent 按用户要求选用');

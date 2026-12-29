@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	centertool "github.com/aieyra/aieyra-os/tool/base/official/center"
 )
@@ -269,6 +270,29 @@ func TestCenterDelegateDAGSendResultCancel(t *testing.T) {
 	if gen < 1 {
 		t.Fatalf("expected generation >= 1, got %d", gen)
 	}
+	vexID := data["id"].(string)
+	vex, err := cm.Status(cm.owner, vexID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	submitted, err := time.Parse(time.RFC3339Nano, vex.SubmittedAt)
+	budget := vex.activeCenterBudget()
+	if err != nil || budget == nil || budget.DeadlineMS != submitted.Add(120*time.Second).UnixMilli() || budget.ToolLimit != vex.ToolTurns+16 {
+		t.Fatalf("Vex execution budget differs from its receipt: %+v", budget)
+	}
+	clone := copyRecord(vex)
+	if clone.CenterBudget == budget || clone.CenterBudget == nil || *clone.CenterBudget != *budget {
+		t.Fatal("copyRecord did not isolate the Vex budget")
+	}
+	clone.CompactionRun = "maintenance"
+	if clone.activeCenterBudget() != nil {
+		t.Fatal("maintenance inherited the Vex budget")
+	}
+	clone.CompactionRun = ""
+	clone.Generation++
+	if clone.activeCenterBudget() != nil {
+		t.Fatal("another generation inherited the Vex budget")
+	}
 
 	// 2. Idempotent retry with the same request_id must return the same generation without double-dispatch.
 	dupRes := executeCenterTool(novaCtx, ToolCall{
@@ -288,6 +312,10 @@ func TestCenterDelegateDAGSendResultCancel(t *testing.T) {
 	if int(dupData["generation"].(float64)) != gen {
 		t.Fatalf("idempotent send changed generation: want %d got %v", gen, dupData)
 	}
+	replay, err := cm.Status(cm.owner, vexID)
+	if err != nil || replay.CenterBudget == nil || *replay.CenterBudget != *budget {
+		t.Fatalf("replay changed Vex budget: %+v err=%v", replay.CenterBudget, err)
+	}
 
 	// 3. Defense-in-depth max_depth=1: a delegated child record (Hops >= 1) cannot re-delegate even if marked center.
 	nestedRec := novaRunning
@@ -303,6 +331,25 @@ func TestCenterDelegateDAGSendResultCancel(t *testing.T) {
 		t.Fatalf("nested delegation should be blocked by max_depth=1: %+v", nestedRes)
 	}
 
+	// A generation alone cannot override a supplied, mismatched request key.
+	for _, action := range []string{"result", "cancel"} {
+		args, _ := json.Marshal(map[string]any{"action": action, "generation": gen, "request_id": "other"})
+		got := executeCenterTool(novaCtx, ToolCall{
+			ID:       "wrong-" + action,
+			Function: FunctionCall{Name: "center_delegate", Arguments: string(args)},
+		})
+		if got.OK {
+			t.Errorf("center_delegate(%s) accepted an unrelated request_id", action)
+		}
+	}
+	missing := executeCenterTool(novaCtx, ToolCall{
+		ID:       "missing-cancel-key",
+		Function: FunctionCall{Name: "center_delegate", Arguments: string(rawJSON(map[string]any{"action": "cancel", "generation": gen}))},
+	})
+	if missing.OK {
+		t.Error("center_delegate(cancel) accepted a missing request_id")
+	}
+
 	// 4. Cancel delegated Vex generation cleanly.
 	cancelArgs, _ := json.Marshal(map[string]any{"action": "cancel", "generation": gen, "request_id": "req-dag-1"})
 	cancelRes := executeCenterTool(novaCtx, ToolCall{
@@ -311,6 +358,27 @@ func TestCenterDelegateDAGSendResultCancel(t *testing.T) {
 	})
 	if !cancelRes.OK {
 		t.Fatalf("center_delegate cancel failed: %+v", cancelRes)
+	}
+
+	// The parent can stop after the tool checked Nova but before Vex receives
+	// the message. Reproduce this order at the actual locked admission point.
+	stopped, err := cm.Wait(context.Background(), cm.owner, vexID, 5000)
+	if err != nil || activeAgent(stopped.State) {
+		t.Fatalf("Vex did not stop: state=%s err=%v", stopped.State, err)
+	}
+	key := "center-delegate:" + novaRunning.ID + ":"
+	late := context.WithValue(novaCtx, conversationLinkOriginKey{}, stopped.TurnOrigins[key+"req-dag-1"])
+	late = context.WithValue(late, partnerDelegateReopenKey{}, true)
+	late = context.WithValue(late, centerBudgetKey{}, 120)
+	if err := cm.CancelGeneration(cm.owner, novaRunning.ID, novaRunning.Generation); err != nil {
+		t.Fatal(err)
+	}
+	if rec, err := cm.sendGenerationScoped(late, cm.owner, vexID, key+"late", "late", taskMessageHash("late"), gen, nil); err == nil {
+		_ = cm.CancelGeneration(cm.owner, vexID, rec.Generation)
+		t.Fatalf("cancelled Nova revived Vex at generation %d", rec.Generation)
+	}
+	if rec, err := cm.Status(cm.owner, vexID); err != nil || rec.Generation != gen || rec.State != stopped.State {
+		t.Fatalf("rejected dispatch changed Vex: generation=%d state=%s err=%v", rec.Generation, rec.State, err)
 	}
 }
 

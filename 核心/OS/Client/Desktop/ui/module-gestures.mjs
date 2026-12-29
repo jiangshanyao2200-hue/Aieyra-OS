@@ -39,7 +39,7 @@ export function moduleDragDistance(x,y,{left,right,top,bottom}){
  return {progress:Math.min(1,distance),out:distance>=1};
 }
 
-export const reorderOnly=id=>id==='home'||id==='operations';
+export const reorderOnly=id=>id==='home';
 
 // Resolve against the slots at pickup. Moving to either neighbor's center
 // means taking that slot, even while its icon is animating out of the way.

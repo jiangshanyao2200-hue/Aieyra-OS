@@ -107,9 +107,10 @@ func (m *matrixComputer) runToolContainer(ctx context.Context, e matrixEngine, r
 func (p matrixProject) journal() string { return "run-" + p.Backend + ".json" }
 func (m *matrixComputer) recoverRunner(ctx context.Context, e matrixEngine, backend string) error {
 	var p matrixProject
-	file := filepath.Join(m.root, (matrixProject{Backend: backend}).journal())
-	data, err := os.ReadFile(file)
-	if os.IsNotExist(err) {
+	journalName := (matrixProject{Backend: backend}).journal()
+	file := filepath.Join(m.root, journalName)
+	data, err := matrixOptionalFile(m.root, journalName, 64<<10)
+	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
 	if err != nil || len(data) > 64<<10 || json.Unmarshal(data, &p) != nil || !matrixKey.MatchString(p.Owner) || p.Backend != backend {

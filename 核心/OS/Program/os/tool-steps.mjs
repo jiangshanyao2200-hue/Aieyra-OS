@@ -11,12 +11,12 @@ export function toolSteps(row){
  const description=seen?[last.Who,last.State,new Date(last.When).toLocaleString('zh-CN',{hour12:false})].filter(Boolean).join('　'):'暂无执行记录';
  const brief=!seen||last.State==='待核对'?'idle':last.State==='已回执'?'pass':'warn';
  return [
-  ['已登记','pass','接口版本 '+row.version+'，来自'+row.group],
-  [discoverable?'角色已分配':'待分配',discoverable?'pass':'idle',discoverable?'角色范围内可发现，实际权限按任务核验':'当前成员没有此项授权'],
-  [!enabled?'已关闭':usable?'已开启':'依赖关闭',!usable?'blocked':'pass',!enabled?'全局已关闭，保留各成员原有选择':!usable?'需先开启 '+list(paused):'系统开关允许此项，成员仍受项目权限限制'],
-  [active.length?'本轮声明':'待声明',active.length?'pass':'idle',active.length?'当前回合已声明给 '+list(active):'没有正在声明此项的回合'],
-  [row.ready&&usable?'已核验':'待核验',row.ready&&usable?'pass':'idle',row.ready&&usable?(ready.length?list(ready)+' 已通过宿主校验':'本轮调用已通过宿主校验'):'尚无当前回合的宿主校验记录'],
-  [seen?({warn:'上次异常',idle:'待核对',pass:'上次回执'})[brief]:'待回执',brief,description]
+  ['已登记','pass','接口 v'+row.version+' · '+row.group],
+  [discoverable?'已分配':'待分配',discoverable?'pass':'idle',discoverable?'已分配至对应 Agent':'暂无 Agent 持有'],
+  [!enabled?'母体暂停':usable?'可调度':'依赖暂停',!usable?'blocked':'pass',!enabled?'Eyra 母体当前暂停此项调度':!usable?'等待前置能力：'+list(paused):'已纳入 Eyra 母体统一调度'],
+  [active.length?'已声明':'待声明',active.length?'pass':'idle',active.length?'本轮声明：'+list(active):'本轮未声明'],
+  [row.ready&&usable?'已核验':'待核验',row.ready&&usable?'pass':'idle',row.ready&&usable?(ready.length?list(ready)+' 已通过校验':'本轮校验通过'):'尚无校验记录'],
+  [seen?({warn:'异常',idle:'待核对',pass:'已回执'})[brief]:'待回执',brief,description]
  ];
 }
 const shapes={pass:'M4 8l2.5 2.5L12 5',blocked:'M5 8h6',idle:'M8 5v3l2 1',warn:'M8 4v4m0 3v.1'};

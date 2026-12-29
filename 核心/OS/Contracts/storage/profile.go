@@ -130,6 +130,9 @@ func Bind(config string) (Profile, error) {
 	if strings.TrimSpace(config) == "" {
 		return Profile{}, fmt.Errorf("configuration identity is required")
 	}
+	if err := CheckProfilePath(config); err != nil {
+		return Profile{}, err
+	}
 	abs, err := filepath.Abs(config)
 	if err != nil {
 		return Profile{}, err
@@ -169,11 +172,11 @@ func Inspect(config string) (Profile, error) {
 	if strings.TrimSpace(config) == "" {
 		return Profile{}, fmt.Errorf("configuration identity is required")
 	}
-	abs, err := filepath.Abs(config)
-	if err != nil {
+	if err := CheckProfilePath(config); err != nil {
 		return Profile{}, err
 	}
-	if err := CheckProfilePath(abs); err != nil {
+	abs, err := filepath.Abs(config)
+	if err != nil {
 		return Profile{}, err
 	}
 	p := legacyProfile(abs)

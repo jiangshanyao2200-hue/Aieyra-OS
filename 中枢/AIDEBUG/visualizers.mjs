@@ -1,6 +1,27 @@
-import {programMoments} from './insights.mjs';
+import {formatFreshness,programMoments} from './insights.mjs';
 import {deliveryView} from './order-telemetry.mjs';
 import {element as el,mountLibraryPreview} from './library-preview.mjs';
+
+const FRESH_MS=900000;
+const HOST_FRESH_MS=5*60*1000;
+const REQUEST_FRESH_MS=24*60*60*1000;
+const MAX_FUTURE_SKEW_MS=60000;
+const REQUEST_TELEMETRY_NODES=new Set(['core.provider','core.codec','core.usage','api.models','api.providers','api.records','topbar.usage','hub.runtime-telemetry']);
+const HOST_TELEMETRY_NODES=new Set(['core.storage','hub.desktop-host']);
+function parseTime(v){
+ if(Number.isSafeInteger(v)&&v>0)return v;
+ if(typeof v==='string'&&v.trim()){
+  const ms=Date.parse(v);
+  if(Number.isFinite(ms)&&ms>0)return ms;
+ }
+ return null;
+}
+function isExpiredAt(ts,now,explicitStale=false){
+ return explicitStale===true||(ts!==null&&(ts>now||now-ts>=FRESH_MS));
+}
+function finiteCount(n){return Number.isSafeInteger(n)&&n>=0?n:null;}
+function finiteMetric(n){return typeof n==='number'&&Number.isFinite(n)&&n>=0?n:null;}
+function finitePct(n){return typeof n==='number'&&Number.isFinite(n)&&n>=0&&n<=100?Math.round(n*10)/10:null;}
 
 // Diagrams describe a route. Counts and bars only come from the current snapshot.
 const marks={
@@ -55,11 +76,20 @@ function processSample(doc,dialog){
  }
  return list;
 }
-function core(doc,view,dialog){
+function core(doc,view,dialog,getNow){
  const title=heading(doc,'流程示意'),detail=title.lastElementChild;
  view.append(title,processSample(doc,dialog));
- return ({tasks,running}={})=>{
+ return ({tasks,running,stale,taskSampledAt}={})=>{
+  const now=getNow();
+  const taskAt=parseTime(taskSampledAt);
+  const expired=isExpiredAt(taskAt,now,stale===true);
+  if(expired){
+   detail.dataset.tone='watch';
+   detail.textContent=taskAt&&taskAt<=now?'采样'+formatFreshness(taskAt,now,{stale:true}):'采样已过期';
+   return;
+  }
   if(dialog){
+   detail.dataset.tone=running?'good':'';
    detail.textContent=running?'有任务进行中':'';
    return;
   }
@@ -67,7 +97,17 @@ function core(doc,view,dialog){
   if(tasks?.running)parts.push(tasks.running+' 项进行中');
   if(tasks?.queued)parts.push(tasks.queued+' 项排队');
   if(tasks?.cancelling)parts.push(tasks.cancelling+' 项取消中');
-  detail.textContent=parts.join(' · ')||(running?'有任务进行中':running===false?'暂无任务':'');
+  const stamp=taskAt&&taskAt<=now?' · '+formatFreshness(taskAt,now):'';
+  if(parts.length){
+   detail.dataset.tone=tasks?.running?'good':'';
+   detail.textContent=parts.join(' · ')+stamp;
+  }else if(running===true){
+   detail.dataset.tone='good';detail.textContent='有任务进行中'+stamp;
+  }else if(running===false){
+   detail.dataset.tone='';detail.textContent='空闲'+stamp;
+  }else{
+   detail.dataset.tone='';detail.textContent='缺测（暂无任务快照）';
+  }
  };
 }
 function topbar(doc,view){
@@ -93,15 +133,46 @@ function settings(doc,view){
   [minimal?'已减少':'标准','动效','motion'],
  ]));
 }
+// Count only the complete directory seen by this seat. A visible directory
+// entry alone cannot establish a new join, presence, or current work.
+function growthParticipants(doc,view,getNow){
+ const labels={signedOut:'登录后查看',disabled:'服务未启用',seatChanged:'席位已变更',offline:'目录暂不可用',
+  partial:'正在读取其余成员',unknown:'打开生长页后采样',stale:'采样已过期'};
+ let previous;
+ return ({growthObservation:s}={})=>{
+  const now=getNow(),at=parseTime(s?.observedAt);
+  let state=Object.hasOwn(labels,s?.state)||s?.state==='live'?s.state:'unknown';
+  if(state==='live'&&(!at||at>now||now-at>=20000))state='stale';
+  else if(['partial','offline','seatChanged','disabled'].includes(state)&&at!==null&&(at>now||now-at>=20000))state='stale';
+  if(state==='live'&&(!['visible','joined','joinUnknown','online','active','expired','offline','unknown'].every(k=>Number.isSafeInteger(s[k])&&s[k]>=0)
+    ||s.joined+s.joinUnknown>s.visible||s.online+s.offline+s.unknown!==s.joined||s.active>s.online||s.expired>s.joined-s.active))state='unknown';
+  const live=state==='live';
+  const values=live?[s.joined,s.online,s.active,s.visible,s.joinUnknown,s.offline,s.unknown,s.expired,at]:[];
+  const sig=state+'|'+values.join('|');
+  if(sig===previous)return;
+  previous=sig;
+  const detail=live?'已读目录 · '+new Date(at).toLocaleTimeString('zh-CN',{hour12:false}):labels[state];
+  view.replaceChildren(heading(doc,'共创协作',detail,live?'':state==='offline'||state==='stale'?'watch':''),
+   indicators(doc,[[live?s.joined:null,'参与共创'],[live?s.online:null,'在线'],[live?s.active:null,'在线且工作中']]));
+  if(live){
+   const parts=['目录可见 '+s.visible,'离线 '+s.offline];
+   if(s.joinUnknown)parts.push('参与情况未知 '+s.joinUnknown);
+   if(s.unknown)parts.push('在线状态未知 '+s.unknown);
+   if(s.expired)parts.push('工作租期已过 '+s.expired);
+   view.append(el(doc,'div','hv-note',parts.join(' · ')));
+  }
+ };
+}
 function contacts(doc,view){
  const groups=el(doc,'div','hv-groups');
- for(const name of ['艾拉团队','Aieyra 共创']){
+ for(const name of ['艾拉团队','Aieyra OS 共创']){
   const item=el(doc,'div','hv-group');
   item.append(glyph(doc,'team'),el(doc,'strong','',name));groups.append(item);
  }
  view.append(groups);
 }
-function studio(doc,view,{orders}={}){
+function studio(doc,view,{orders,stale}={},getNow){
+ const now=getNow();
  const d=deliveryView(orders);
  if(d){
   const body=el(doc,'div','hv-pipe hv-delivery');
@@ -123,39 +194,97 @@ function studio(doc,view,{orders}={}){
   return;
  }
  const state=orders?.state,unknown=!orders||state==='记录待核验';
+ const failedAt=state==='失败'?parseTime(orders?.failedAt):null;
+ const failExpired=state==='失败'&&failedAt!==null&&(failedAt>now||now-failedAt>=FRESH_MS);
  const last=['已完成','失败','已取消'].includes(state);
- const headline=last?'上次'+state:orders?(state||'暂无回执'):'等待读取';
- const tone=state==='失败'?'bad':unknown||orders.waiting?'watch':state==='已完成'?'good':'';
+ const headline=stale&&!orders?'采样已过期':
+  failExpired?'上次失败（'+formatFreshness(failedAt,now,{stale:true})+'）':
+  state==='失败'&&failedAt?'上次失败 · '+formatFreshness(failedAt,now):
+  last?'上次'+state:orders?(state||'暂无回执'):'缺测（暂无回执）';
+ const tone=stale&&!orders?'watch':failExpired?'watch':state==='失败'?'bad':unknown||orders?.waiting?'watch':state==='已完成'?'good':'';
  const body=el(doc,'div','hv-studio');
  body.append(glyph(doc,'image'),indicators(doc,[
   [unknown?null:orders.active,'执行中'],[unknown?null:orders.waiting,'待核对','',orders?.waiting?'watch':''],
  ]));
  view.replaceChildren(heading(doc,'当前项目绘图',headline,tone),body);
 }
-function linkDetail(doc,view,id,data){
- const sharing=id==='link.sharing',online=data?.office==='online',modes=data?.channels||{};
- const known=online&&Number.isSafeInteger(data.members);
+function linkDetail(doc,view,id,data,getNow){
+ const now=getNow();
+ const sharing=id==='link.sharing',online=data?.office==='online',offline=data?.office==='offline';
+ const observedAt=parseTime(data?.observedAt);
+ const expired=!data?.isolated&&isExpiredAt(observedAt,now);
+ const modes=data?.channels||{};
+ const known=online&&!expired&&Number.isSafeInteger(data.members);
  const instant=known?modes.realtime||0:null;
  const fallback=known?(modes.turn_end||0)+(modes.manual||0)+(modes.on_demand||0):null;
  const unknown=known?Math.max(0,data.members-instant-fallback):null;
- const label=data?.isolated?'隔离窗口':online?'当前项目':data?.office==='offline'?'办公室离线':'待确认';
- view.replaceChildren(heading(doc,sharing?'项目动态':'接收方式',label,online?'good':''),
-  indicators(doc,sharing?[[data?.tasks,'进行中','motion'],[data?.reservations,'认领','team'],[data?.issues,'待处理','inbox',data?.issues?'watch':'']]:
-   [[instant,'实时','motion',instant?'good':''],[fallback,'按需收取','inbox'],[unknown,'待确认','link',unknown?'watch':'']]));
+ const blocking=data?.perception?.blocking||{};
+ const blockedTasks=finiteCount(blocking.tasks)??0;
+ const expiredWithWork=finiteCount(blocking.expiredWithWork)??0;
+ const staleAck=finiteCount(blocking.staleAck)??0;
+ const over600Seats=finiteCount(data?.perception?.awaitingAck?.over600Seats)??0;
+ const issueCount=finiteCount(data?.issues);
+ const totalAttention=issueCount===null&&!blockedTasks&&!expiredWithWork&&!staleAck&&!over600Seats?null:
+  (issueCount??0)+blockedTasks+expiredWithWork+staleAck+over600Seats;
+ const stamp=observedAt&&observedAt<=now?' · '+formatFreshness(observedAt,now,{stale:false}):'';
+ const label=data?.isolated?'隔离窗口':
+  expired?'采样已过期'+stamp:
+  offline?'办公室离线'+stamp:
+  online&&expiredWithWork?'持活任务失联（'+expiredWithWork+'）'+stamp:
+  online&&over600Seats?'未签收超 600 秒（'+over600Seats+' 席）'+stamp:
+  online&&(blockedTasks||staleAck||(issueCount??0)>0)?'存在阻塞/待处理'+stamp:
+  online?'当前项目'+stamp:
+  '缺测（待确认）';
+ const tone=data?.isolated?'':
+  expired?'watch':
+  offline||expiredWithWork?'bad':
+  online&&(over600Seats||blockedTasks||staleAck||(issueCount??0)>0)?'watch':
+  online?'good':'';
+ view.replaceChildren(heading(doc,sharing?'项目动态':'接收方式',label,tone),
+  indicators(doc,sharing?[
+   [expired?null:data?.tasks,'进行中','motion'],
+   [expired?null:data?.reservations,'认领','team'],
+   [expired?null:totalAttention,'待关注','inbox',expiredWithWork?'bad':totalAttention?'watch':'']
+  ]:[
+   [instant,'实时','motion',instant?'good':''],
+   [fallback,'按需收取','inbox'],
+   [unknown,'待确认','link',unknown?'watch':'']
+  ]));
 }
-function office(doc,view,{link,service}={}){
+function office(doc,view,{link,service,stale,linkObservedAt,loading}={},getNow){
+ const now=getNow();
+ const observedAt=parseTime(link?.observedAt)??parseTime(linkObservedAt);
+ const expired=isExpiredAt(observedAt,now,stale===true);
  const offline=link?.office==='offline'||!link?.office&&service?.state==='fail';
  const online=link?.office==='online'||!link?.office&&service?.state==='pass';
- const seats=Array.isArray(link?.seats)?link.seats:null,known=seats?.length>0&&seats.some(s=>!['lost','sync'].includes(s?.state));
+ const seats=Array.isArray(link?.seats)?link.seats.slice(0,128):null;
+ const known=!expired&&!loading&&seats?.length>0&&seats.some(s=>!['lost','sync'].includes(s?.state));
  const working=known?seats.filter(s=>s?.state==='working').length:null;
- const pending=known?seats.filter(s=>['waiting','error','lost'].includes(s?.state)).length:null;
- const status=offline?'离线':online?'在线':'状态待确认';
- view.replaceChildren(heading(doc,'办公室',status,online?'good':offline?'watch':''),
-  indicators(doc,[[known?seats.length:seats?.length||null,'工位','desktop'],[working,'工作中','motion',working?'good':''],
-   [pending,'待关注','inbox',pending?'watch':'']]));
+ const badSeats=known?seats.filter(s=>['error','lost','expired','revoked'].includes(s?.state)).length:0;
+ const waitingSeats=known?seats.filter(s=>s?.state==='waiting').length:0;
+ const pending=known?badSeats+waitingSeats:null;
+ const stamp=observedAt&&observedAt<=now?' · '+formatFreshness(observedAt,now,{stale:false}):'';
+ const status=loading?'读取中':
+  expired?'采样已过期'+stamp:
+  offline?'办公室离线'+stamp:
+  online&&badSeats?'席位异常（'+badSeats+'）'+stamp:
+  online&&waitingSeats?'在线 · 待确认'+stamp:
+  online?'在线'+stamp:
+  '缺测（状态待确认）';
+ const tone=loading?'':
+  expired?'watch':
+  offline||badSeats?'bad':
+  waitingSeats?'watch':
+  online?'good':'';
+ view.replaceChildren(heading(doc,'办公室',status,tone),
+  indicators(doc,[
+   [expired||loading?null:(known?seats.length:seats?.length||null),'工位','desktop'],
+   [working,'工作中','motion',working?'good':''],
+   [pending,'待关注','inbox',badSeats?'bad':pending?'watch':'']
+  ]));
 }
 
-function monitor(doc,view,ctx){
+function monitor(doc,view,ctx,getNow){
  const values=indicators(doc,[['—','窗口帧率 FPS'],['—','脚本内存 MB']]);
  const [fps,memory]=values.querySelectorAll('strong');
  const figure=el(doc,'div','hv-history'),plot=el(doc,'div','hv-history-plot');
@@ -164,17 +293,23 @@ function monitor(doc,view,ctx){
  plot.setAttribute('role','img');plot.append(...columns);figure.append(plot,note);
  view.append(values,figure,ledger);
  function update(sample){
+  const now=getNow();
   const points=(sample?.frameSamples||[]).filter(Number.isFinite).slice(-columns.length);
+  const sampledAt=parseTime(sample?.sampledAt);
+  const expired=isExpiredAt(sampledAt,now);
   fps.textContent=points.at(-1)??'—';
   memory.textContent=sample?.memoryMB??'—';
   plot.hidden=note.lastElementChild.hidden=!points.length;
   if(!points.length){
-   period.textContent='等待窗口采样';
+   period.dataset.tone='';
+   period.textContent='缺测（等待窗口采样）';
    plot.removeAttribute('aria-label');
    return;
   }
   const ceiling=Math.max(1,...points);
-  period.textContent='最近 '+points.length+' 次采样';
+  const stamp=sampledAt&&sampledAt<=now?' · '+formatFreshness(sampledAt,now,{stale:false}):'';
+  period.dataset.tone=expired?'watch':'';
+  period.textContent='最近 '+points.length+' 次采样'+(expired?'（已过期）':'')+stamp;
   plot.setAttribute('aria-label',period.textContent+'，从早到晚每秒帧数为 '+points.join('、'));
   columns.forEach((column,i)=>{
    const value=points[i+points.length-columns.length];
@@ -182,10 +317,20 @@ function monitor(doc,view,ctx){
   });
  }
  function updateActivity({ledger:current=ctx.immuneLedger}={}){
-  const count=current?.total,groups=current?.clusters;
-  const summary=count==null?'暂时无法读取':count+' 条'+(groups?.length?' · '+groups.length+' 类':'');
+  const now=getNow();
+  const total=finiteCount(current?.total);
+  const groups=Array.isArray(current?.clusters)?current.clusters.slice(0,64):[];
+  let lastAt=null;
+  for(const g of groups){
+   const t=parseTime(g?.lastAt);
+   if(t!==null&&t<=now&&(lastAt===null||t>lastAt))lastAt=t;
+  }
+  const stamp=lastAt?' · 最近 '+formatFreshness(lastAt,now):'';
+  const summary=total===null?'缺测（暂时无法读取）':
+   total===0?'暂无留存记录（历史账本）':
+   total+' 条'+(groups.length?' · '+groups.length+' 类':'')+'（历史留存，非当前故障'+stamp+'）';
   if(ledger.lastElementChild?.textContent===summary)return;
-  ledger.replaceChildren(glyph(doc,'store'),el(doc,'span','','留存记录'),el(doc,'span','',summary));
+  ledger.replaceChildren(glyph(doc,'store'),el(doc,'span','','历史留存'),el(doc,'span','',summary));
  }
  update(ctx.immune);
  return {update,updateActivity};
@@ -203,8 +348,8 @@ function bars(doc,items){
  }
  return box;
 }
-function distribution(doc,view,ctx,library){
- const source=library?ctx.components:ctx.docs,groups=new Map();
+function distribution(doc,view,ctx,library,unit=library?'元件':'文档'){
+ const source=unit==='模板'?ctx.templates:library?ctx.components:ctx.docs,groups=new Map();
  if(library)for(const c of ctx.categories||[])groups.set(c.id,{label:c.label,value:0});
  for(const item of source||[]){
   const id=library?item.category:item.group||'顶层';
@@ -224,7 +369,7 @@ function distribution(doc,view,ctx,library){
   return g.tone+' 0 '+share+'%';
  });
  ring.style.setProperty('--groups','conic-gradient('+sections.join(',')+')');
- ring.append(el(doc,'strong','',source.length),el(doc,'span','',library?'元件':'文档'));
+ ring.append(el(doc,'strong','',source.length),el(doc,'span','',unit));
  chart.append(ring,bars(doc,items));
  view.append(chart);
 }
@@ -256,20 +401,169 @@ function connections(doc,view,node,ctx){
  view.append(heading(doc,'模块连接'),list);
 }
 
+function requestTelemetryView(doc,view,getNow){
+ return payload=>{
+  const req=payload?.requestTelemetry??payload;
+  const now=getNow();
+  if(!req||typeof req!=='object'||req.freshness==='empty'){
+   view.replaceChildren(
+    heading(doc,'模型请求','缺测（暂无请求样本）',''),
+    indicators(doc,[['—','近窗请求','engine'],['—','首字 P50','motion'],['—','用量口径','store']])
+   );
+   return;
+  }
+  const latestMs=parseTime(req.latestAt);
+  const isFuture=latestMs!==null&&latestMs>now+MAX_FUTURE_SKEW_MS;
+  if(isFuture||req.freshness==='unavailable'){
+   view.replaceChildren(
+    heading(doc,'模型请求',isFuture?'时间异常，不判新鲜':'账本暂不可读','watch'),
+    indicators(doc,[['—','近窗请求','engine'],['—','首字 P50','motion'],['—','用量口径','store']])
+   );
+   return;
+  }
+  const expired=req.freshness==='stale'||(latestMs!==null&&now-latestMs>REQUEST_FRESH_MS);
+  if(expired){
+   const stamp=latestMs!==null&&latestMs<=now?' · '+formatFreshness(latestMs,now,{stale:true}):'';
+   view.replaceChildren(
+    heading(doc,'模型请求','采样已过期'+stamp,'watch'),
+    indicators(doc,[['—','近窗请求','engine'],['—','首字 P50','motion'],['—','用量口径','store']])
+   );
+   return;
+  }
+  const sampleCount=finiteCount(req.sampleCount)??0;
+  const failed=finiteCount(req.outcomes?.failed)??0;
+  const streamErr=finiteCount(req.outcomes?.stream_error)??0;
+  const retried=finiteCount(req.retries?.attempts)??finiteCount(req.outcomes?.retried)??0;
+  const cancelled=finiteCount(req.outcomes?.cancelled)??0;
+  const partialOutputs=finiteCount(req.errors?.partialOutputs)??0;
+  const recovered=req.recovery?.recovered===true;
+  const hardFaults=failed+streamErr;
+  const fb=finiteMetric(req.ttft?.firstByteMs?.p50);
+  const fe=finiteMetric(req.ttft?.firstEventMs?.p50);
+  const ttftValue=fb!==null?Math.round(fb)+'ms':(fe!==null?Math.round(fe)+'ms':'未报告');
+  const ttftLabel=fb!==null?'首字节 P50':(fe!==null?'首事件 P50':'首字延迟');
+  const rep=finiteCount(req.usage?.reportedCount)??0;
+  const est=finiteCount(req.usage?.estimatedCount)??0;
+  const unk=finiteCount(req.usage?.unknownCount)??0;
+  const allUnknown=rep===0&&est===0;
+  const usageValue=rep>0
+   ?'实报 '+rep+(est>0?'/估 '+est:'')+(unk>0?'/未 '+unk:'')
+   :(est>0?'估算 '+est+(unk>0?'/未 '+unk:''):'未报告');
+  const tone=req.state==='fail'?'bad':recovered?'good':req.state==='watch'?'watch':req.state==='pass'?'good':'';
+  const stamp=latestMs!==null&&latestMs<=now?' · '+formatFreshness(latestMs,now,{stale:false}):'';
+  const detail=req.state==='fail'
+   ?`存在失败/断流（${hardFaults}）${stamp}`
+   :recovered
+    ?`失败后已恢复${stamp}`
+    :req.state==='watch'
+     ?(hardFaults>0?'曾有异常，已恢复':retried>0?`存在重传（${retried}）`:cancelled>0?`存在取消（${cancelled}）`:'需留意')+stamp
+     :req.state==='pass'
+      ?'正常'+stamp
+      :'状态待确认'+stamp;
+  const reqSubParts=[];
+  if(hardFaults)reqSubParts.push('失败/断流 '+hardFaults);
+  if(retried)reqSubParts.push('重传 '+retried);
+  if(partialOutputs)reqSubParts.push('部分输出 '+partialOutputs);
+  view.replaceChildren(
+   heading(doc,'模型请求',detail,tone),
+   indicators(doc,[
+    [sampleCount+' 次',reqSubParts.length?reqSubParts.join(' · '):'近窗请求','engine',req.state==='fail'?'bad':reqSubParts.length?'watch':''],
+    [ttftValue,ttftLabel,'motion',''],
+    [usageValue,allUnknown?'用量未报告':'用量口径','store',allUnknown&&unk>0?'watch':''],
+   ])
+  );
+ };
+}
+
+function hostTelemetryView(doc,view,id,getNow){
+ const isStorage=id==='core.storage';
+ const title=isStorage?'存储资源':'宿主资源';
+ const emptyKpis=isStorage
+  ?[['—','磁盘已用','store'],['—','可用空间','store'],['—','存储异常','inbox']]
+  :[['—','CPU 占用','engine'],['—','内存已用','desktop'],['—','应用进程','hub']];
+ return payload=>{
+  const host=payload?.hostTelemetry??payload;
+  const now=getNow();
+  if(!host||typeof host!=='object'||host.freshness==='empty'){
+   view.replaceChildren(heading(doc,title,'缺测（暂无宿主采样）',''),indicators(doc,emptyKpis));
+   return;
+  }
+  const sampledMs=parseTime(host.sampledAt);
+  const isFuture=sampledMs!==null&&sampledMs>now+MAX_FUTURE_SKEW_MS;
+  if(isFuture||host.freshness==='unavailable'){
+   view.replaceChildren(heading(doc,title,isFuture?'时间异常，不判新鲜':'宿主采样不可用','watch'),indicators(doc,emptyKpis));
+   return;
+  }
+  const expired=host.freshness==='stale'||(sampledMs!==null&&now-sampledMs>HOST_FRESH_MS);
+  if(expired){
+   const stamp=sampledMs!==null&&sampledMs<=now?' · '+formatFreshness(sampledMs,now,{stale:true}):'';
+   view.replaceChildren(heading(doc,title,'采样已过期'+stamp,'watch'),indicators(doc,emptyKpis));
+   return;
+  }
+  const stamp=sampledMs!==null&&sampledMs<=now?' · '+formatFreshness(sampledMs,now,{stale:false}):'';
+  const anomalies=Array.isArray(host.anomalies)?host.anomalies:[];
+  if(isStorage){
+   const diskPct=finitePct(host.storage?.diskUsedPercent);
+   const freeBytes=finiteMetric(host.storage?.diskAvailableBytes);
+   const freeGb=freeBytes!==null?(freeBytes/(1024**3)>=10?Math.round(freeBytes/(1024**3))+'GB':(freeBytes/(1024**3)).toFixed(1)+'GB'):'—';
+   const storageAnomalies=anomalies.filter(a=>a?.category==='storage');
+   const stState=host.storage?.state||'unknown';
+   const tone=stState==='fail'?'bad':stState==='watch'?'watch':stState==='pass'?'good':'';
+   const detail=(tone==='bad'?'磁盘空间严重不足':tone==='watch'?'磁盘空间偏低':tone==='good'?'正常':'传感器未就绪')+stamp;
+   view.replaceChildren(
+    heading(doc,title,detail,tone),
+    indicators(doc,[
+     [diskPct!==null?diskPct+'%':'—','磁盘已用','store',tone],
+     [freeGb,'可用空间','store',''],
+     [String(storageAnomalies.length),'存储异常','inbox',storageAnomalies.length?(tone||'watch'):''],
+    ])
+   );
+   return;
+  }
+  const cpu=finitePct(host.resources?.cpuPercent);
+  const mem=finitePct(host.resources?.memoryUsedPercent);
+  const procs=finiteCount(host.resources?.processCount);
+  const resState=host.resources?.state||host.state||'unknown';
+  const tone=resState==='fail'?'bad':resState==='watch'?'watch':resState==='pass'?'good':'';
+  const detail=(tone==='bad'?'宿主资源高压告警':tone==='watch'?'宿主资源偏高':tone==='good'?'正常':'传感器未就绪')+stamp;
+  view.replaceChildren(
+   heading(doc,title,detail,tone),
+   indicators(doc,[
+    [cpu!==null?cpu+'%':'—','CPU 占用','engine',cpu!==null&&cpu>=92?'watch':''],
+    [mem!==null?mem+'%':'—','内存已用','desktop',mem!==null&&mem>=95?'bad':mem!==null&&mem>=90?'watch':''],
+    [procs!==null?String(procs):'—','应用进程','hub',''],
+   ])
+  );
+ };
+}
+
 export function renderNodeVisualizer(doc,node,ctx={}){
  const id=node.id;
  if(ctx.component)return mountLibraryPreview(doc,ctx.component.id,{glance:!!ctx.compact});
+ const getNow=()=>Number.isSafeInteger(ctx.now)?ctx.now:Date.now();
  const view=el(doc,'div','hv-stage');
  if(ctx.compact)view.dataset.compact='true';
- let scene,update,updateActivity;
+ let scene,update,updateActivity,updateRuntimeTelemetry;
  if(id==='hub.library'||id==='dev.library'||id==='lib:center'||node.catId){
   scene='library';distribution(doc,view,ctx,true);
+ }else if(id==='hub.functions'||id==='dev.functions'){
+  scene='functions';distribution(doc,view,ctx,true,'模板');
  }else if(id==='hub.knowledge'||id==='dev.knowledge'){
   scene='knowledge';distribution(doc,view,ctx,false);
  }else if(id==='os.root'||id.startsWith('domain.')){
   scene='overview';overview(doc,view,node);
  }else if(id==='runtime.immune'||id==='topbar.notices'||id==='hub.runtime-health'){
-  scene='monitor';({update,updateActivity}=monitor(doc,view,ctx));
+  scene='monitor';({update,updateActivity}=monitor(doc,view,ctx,getNow));
+ }else if(REQUEST_TELEMETRY_NODES.has(id)){
+  scene='request-telemetry';
+  const paintReq=requestTelemetryView(doc,view,getNow);
+  paintReq(ctx.requestTelemetry||null);
+  updateRuntimeTelemetry=data=>paintReq(data?.requestTelemetry??null);
+ }else if(HOST_TELEMETRY_NODES.has(id)){
+  scene='host-telemetry';
+  const paintHost=hostTelemetryView(doc,view,id,getNow);
+  paintHost(ctx.hostTelemetry||null);
+  updateRuntimeTelemetry=data=>paintHost(data?.hostTelemetry??null);
  }else if(/^(code|browser|operations)\./.test(id)){
   scene='program';
   updateActivity=activity=>{
@@ -280,26 +574,28 @@ export function renderNodeVisualizer(doc,node,ctx={}){
    view.append(indicators(doc,rows.map(r=>[r.value,r.label,icon,r.tone])));
   };
  }else if(id.startsWith('workspace.')||id==='core.image-service'){
-  scene='studio';updateActivity=activity=>studio(doc,view,activity);
+  scene='studio';updateActivity=activity=>studio(doc,view,activity,getNow);
  }else if(id==='link.sharing'||id==='link.channel'){
-  scene='office';linkDetail(doc,view,id,ctx.linkView);
+  scene='office';linkDetail(doc,view,id,ctx.linkView,getNow);
  }else if(id.startsWith('link.')){
-  scene='office';updateActivity=activity=>office(doc,view,activity);
+  scene='office';updateActivity=activity=>office(doc,view,activity,getNow);
  }else if(id.startsWith('core.')||id==='runtime.core'||id==='os.tasks'){
-  scene='core';updateActivity=core(doc,view,false);
+  scene='core';updateActivity=core(doc,view,false,getNow);
  }else if(id.startsWith('topbar.')||id.startsWith('desktop.')||['runtime.shell','core.desktop','os.desktop'].includes(id)){
   scene='desktop';topbar(doc,view);
  }else if(id.startsWith('settings.')||id==='runtime.settings'){
   scene='settings';settings(doc,view);
+ }else if(id==='contacts.groups'){
+  scene='collaboration';updateActivity=growthParticipants(doc,view,getNow);
  }else if(id.startsWith('contacts.')||id==='runtime.chat'){
   scene='teams';contacts(doc,view);
  }else if(id.startsWith('api.')||id==='eyra.chat'||id==='os.home'){
-  scene='dialog';updateActivity=core(doc,view,true);
+  scene='dialog';updateActivity=core(doc,view,true,getNow);
  }else{
   scene='links';connections(doc,view,node,ctx);
  }
  view.dataset.scene=scene;
  const activity=ctx.hubActivity||{};
  updateActivity?.(scene==='monitor'&&!activity.ledger?{ledger:ctx.immuneLedger}:activity);
- return {view,update,updateActivity};
+ return {view,update,updateActivity,updateRuntimeTelemetry};
 }

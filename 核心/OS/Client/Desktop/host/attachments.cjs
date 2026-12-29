@@ -8,8 +8,10 @@
 // </AI-CHAIN>
 
 'use strict';
-const fs=require('node:fs/promises'),path=require('node:path'),crypto=require('node:crypto');
+const fs=require('node:fs/promises'),fsSync=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
 const FILE_LIMIT=32*1024*1024,TOTAL_LIMIT=64*1024*1024,COUNT_LIMIT=10;
+const isUncOrDevicePath=p=>typeof p!=='string'||!p||/[\x00-\x1f\x7f]/.test(p)||/^[\\/]{2}/.test(p);
+const canonical=p=>process.platform==='win32'?path.resolve(p).toLowerCase():path.resolve(p);
 function imageMime(data){
  if(data.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])))return 'image/png';
  if(data[0]===255&&data[1]===216&&data[2]===255)return 'image/jpeg';
@@ -32,15 +34,38 @@ function createAttachmentStore(config,{managed=false,owner,decodeImage}={}){
  const base=path.resolve(require('../src/paths.cjs').privatePath(config,'attachments')),root=managed?path.join(base,'v2'):base;
  const {createAttachmentReferences,ordinaryDirectory}=require('./attachment-references.cjs');
  const references=managed?createAttachmentReferences(config,owner):null;
- async function readBounded(file){
-  const handle=await fs.open(file,'r');
+ async function readBounded(file,maxBytes=FILE_LIMIT,{singleLink=false}={}){
+  if(isUncOrDevicePath(file))throw Error('暂不支持网络共享或设备路径，请添加本机普通文件。');
+  const pre=await fs.lstat(file,{bigint:true});
+  if(!pre.isFile()||pre.isSymbolicLink()||(singleLink&&pre.nlink>1n))throw Error('暂不支持文件夹或链接，请添加普通文件。');
+  if(pre.size>BigInt(maxBytes))throw Error('请选择不超过 32 MiB 的普通文件。');
+  const flags=fsSync.constants.O_RDONLY|(fsSync.constants.O_NOFOLLOW||0)|(fsSync.constants.O_NONBLOCK||0);
+  const handle=await fs.open(file,flags);
   try{
-   const stat=await handle.stat();if(!stat.isFile())throw Error('暂不支持文件夹，请添加普通文件。');if(stat.size>FILE_LIMIT)throw Error('请选择不超过 32 MiB 的普通文件。');
-   const data=Buffer.alloc(stat.size+1);let length=0;
+   const stat=await handle.stat({bigint:true});
+   if(!stat.isFile()||(singleLink&&stat.nlink>1n)||(pre.ino&&stat.ino&&(stat.dev!==pre.dev||stat.ino!==pre.ino)))throw Error('文件在读取期间发生变化，请重新添加。');
+   if(stat.size>BigInt(maxBytes))throw Error('请选择不超过 32 MiB 的普通文件。');
+   const expected=Number(stat.size);
+   const data=Buffer.alloc(expected+1);let length=0;
    while(length<data.length){const {bytesRead}=await handle.read(data,length,data.length-length,null);if(!bytesRead)break;length+=bytesRead;}
-   if(length!==stat.size)throw Error('文件在读取期间发生变化，请重新添加。');
+   if(length!==expected)throw Error('文件在读取期间发生变化，请重新添加。');
    return data.subarray(0,length);
   }finally{await handle.close();}
+ }
+ async function ensureMeta(asset,sha256,bytes){
+  const metaPath=asset+'.json';
+  const metaTemp=path.join(root,'.meta-'+crypto.randomUUID()+'.tmp');
+  const payload=JSON.stringify({version:2,sha256,bytes});
+  try{
+   const f=await fs.open(metaTemp,'wx',0o600);
+   try{await f.writeFile(payload);await f.sync();}finally{await f.close();}
+   await fs.link(metaTemp,metaPath);
+  }catch(error){
+   if(error.code!=='EEXIST')throw error;
+   let existing;
+   try{existing=JSON.parse((await readBounded(metaPath,4096,{singleLink:true})).toString('utf8'));}catch{throw Error('已有附件元数据损坏，请保留证据后处理。');}
+   if(existing?.version!==2||existing.sha256!==sha256||existing.bytes!==bytes)throw Error('已有附件元数据损坏，请保留证据后处理。');
+  }finally{await fs.unlink(metaTemp).catch(()=>{});}
  }
  async function storeData(name,data){
    let mime=imageMime(data),imageUnavailable=false,sourceName='';
@@ -53,15 +78,16 @@ function createAttachmentStore(config,{managed=false,owner,decodeImage}={}){
    if(imageUnavailable)entry.preview_unavailable=true;
    if(sourceName)entry.source_name=sourceName;
    validateSelection([entry]);
-   await ordinaryDirectory(root);let created=false;const temp=path.join(root,'.stage-'+crypto.randomUUID()+'.tmp');
-   try{const f=await fs.open(temp,'wx',0o600);try{await f.writeFile(data);await f.sync();}finally{await f.close();}await fs.link(temp,asset);created=true;}
-   catch(error){if(error.code!=='EEXIST')throw error;const stat=await fs.lstat(asset);if(!stat.isFile()||stat.isSymbolicLink()||!(await readBounded(asset)).equals(data))throw Error('已有附件快照损坏，请保留证据后处理。');}
+   await ordinaryDirectory(base);if(root!==base)await ordinaryDirectory(root);
+   const temp=path.join(root,'.stage-'+crypto.randomUUID()+'.tmp');
+   try{const f=await fs.open(temp,'wx',0o600);try{await f.writeFile(data);await f.sync();}finally{await f.close();}await fs.link(temp,asset);}
+   catch(error){if(error.code!=='EEXIST')throw error;const stat=await fs.lstat(asset,{bigint:true});if(!stat.isFile()||stat.isSymbolicLink()||stat.nlink>1n||!(await readBounded(asset,FILE_LIMIT,{singleLink:true})).equals(data))throw Error('已有附件快照损坏，请保留证据后处理。');}
    finally{await fs.unlink(temp).catch(()=>{});}
-   if(managed&&created){const f=await fs.open(asset+'.json','wx',0o600);try{await f.writeFile(JSON.stringify({version:2,sha256,bytes:data.length}));await f.sync();}finally{await f.close();}}
+   if(managed)await ensureMeta(asset,sha256,data.length);
    return entry;
  }
  async function stage(files){
-  if(!Array.isArray(files)||files.length>COUNT_LIMIT||files.some(f=>typeof f!=='string'||!path.isAbsolute(f)))throw Error('每次最多添加 10 个本地文件。');
+  if(!Array.isArray(files)||files.length>COUNT_LIMIT||files.some(f=>typeof f!=='string'||!path.isAbsolute(f)||isUncOrDevicePath(f)))throw Error('每次最多添加 10 个本机普通文件。');
   const entries=[];
   for(const file of files){
    const data=await readBounded(file),entry=await storeData(path.basename(file),data);
@@ -83,11 +109,13 @@ function createAttachmentStore(config,{managed=false,owner,decodeImage}={}){
  async function readVerified(a){
    validateSelection([a]);
    const asset=require('../../../Contracts/storage/profile.cjs').relocate(config,a.asset);
-   const ownRoot=path.resolve(asset)===path.join(base,'v2',a.sha256)?path.join(base,'v2'):base;
-   if(path.resolve(asset)!==path.join(ownRoot,a.sha256))throw Error('附件不属于当前配置。');
-   const stat=await fs.lstat(asset);if(!stat.isFile()||stat.isSymbolicLink())throw Error('附件快照已失效。');
-   if(await fs.realpath(asset)!==path.join(await fs.realpath(ownRoot),a.sha256))throw Error('附件快照路径已变化。');
-   const data=await readBounded(asset);
+   const ownRoot=canonical(asset)===canonical(path.join(base,'v2',a.sha256))?path.join(base,'v2'):base;
+   if(canonical(asset)!==canonical(path.join(ownRoot,a.sha256)))throw Error('附件不属于当前配置。');
+   await ordinaryDirectory(base);
+   if(ownRoot!==base)await ordinaryDirectory(ownRoot);
+   const stat=await fs.lstat(asset,{bigint:true});if(!stat.isFile()||stat.isSymbolicLink()||stat.nlink>1n)throw Error('附件快照已失效。');
+   if(canonical(await fs.realpath(asset))!==canonical(path.join(await fs.realpath(ownRoot),a.sha256)))throw Error('附件快照路径已变化。');
+   const data=await readBounded(asset,FILE_LIMIT,{singleLink:true});
    if(data.length!==a.bytes||crypto.createHash('sha256').update(data).digest('hex')!==a.sha256||Boolean(imageMime(data))!==(a.kind==='image')||(a.kind==='image'&&imageMime(data)!==a.mime))throw Error('附件快照发生变化，待发送消息已保留。');
    return data;
  }
@@ -100,7 +128,17 @@ function createAttachmentStore(config,{managed=false,owner,decodeImage}={}){
  async function chooseBatch(files){
   if(!Array.isArray(files)||files.length>COUNT_LIMIT)throw Error('每次最多添加 10 个本地文件。');
   const attachments=[],receipts=[],warnings=[];
-  for(const file of files){try{const r=await keep(()=>stage([file]));attachments.push(...r.attachments);if(r.receipt)receipts.push(r.receipt);}catch(e){warnings.push(path.basename(String(file))+': '+e.message);}}
+  for(const file of files){
+   try{
+    const r=await keep(async()=>{
+     const next=await stage([file]);
+     validateSelection([...attachments,...next]);
+     return next;
+    });
+    attachments.push(...r.attachments);
+    if(r.receipt)receipts.push(r.receipt);
+   }catch(e){warnings.push(path.basename(String(file))+': '+e.message);}
+  }
   return {attachments,receipts,warnings};
  }
  const owned=fn=>async(...args)=>{const release=require('../../../Contracts/storage/profile.cjs').enter(config);try{return await fn(...args);}finally{release();}};

@@ -209,10 +209,22 @@ func executeWorkspaceTool(ctx context.Context, call ToolCall) any {
 			return map[string]any{"ok": false, "error": "自动梦境与日记机制已退役；旧资料请用memory packets/history检索。"}
 		}
 		if a["action"] == "recall" {
-			return recallArchive(ctx, a)
+			out := recallArchive(ctx, a)
+			if c.workspace != nil && c.workspace.manager != nil {
+				if row, ok := out.(map[string]any); ok {
+					if recs, ok := row["records"].([]map[string]any); ok {
+						for _, rec := range recs {
+							if ex, ok := rec["excerpt"].(string); ok && ex != "" {
+								rec["excerpt"] = c.workspace.manager.redact(ex)
+							}
+						}
+					}
+				}
+			}
+			return out
 		}
 		// 原文与记忆段只由宿主写入（记忆系统 M-A），模型不能伪造或改写。
-		if action, _ := a["action"].(string); strings.HasPrefix(action, "pac_") || strings.HasPrefix(action, "transcript_") || strings.HasPrefix(action, "fast_") || strings.HasPrefix(action, "continuity_") || strings.HasPrefix(action, "diary_") || strings.HasPrefix(action, "deep_") || action == "dream_write" || action == "dream_state" {
+		if action, _ := a["action"].(string); strings.HasPrefix(action, "pac_") || strings.HasPrefix(action, "transcript_") || strings.HasPrefix(action, "fast_") || strings.HasPrefix(action, "continuity_") || strings.HasPrefix(action, "diary_") || strings.HasPrefix(action, "deep_") || action == "dream_write" || action == "dream_state" || action == "consolidate" || action == "surface" || action == "journal_calendar" {
 			return map[string]any{"ok": false, "error": "这个记忆操作只由宿主执行"}
 		}
 		result, err = c.workspace.memory(ctx, a)
@@ -230,80 +242,99 @@ func executeWorkspaceTool(ctx context.Context, call ToolCall) any {
 		if c.role != WorkspaceMatrix {
 			return map[string]any{"ok": false, "error": "only Matrix manages updates"}
 		}
-		var p struct {
-			Action string `json:"action"`
+		obj, parseErr := decodeStrictJSONObject(json.RawMessage(call.Function.Arguments))
+		if parseErr != nil {
+			return map[string]any{"ok": false, "error": "trusted host operation is not a model tool"}
 		}
-		_ = json.Unmarshal([]byte(call.Function.Arguments), &p)
-		switch p.Action {
+		action, hasAction, actErr := strictCanonicalString(obj, "action")
+		if actErr != nil || !hasAction {
+			return map[string]any{"ok": false, "error": "trusted host operation is not a model tool"}
+		}
+		switch action {
 		case "status", "check", "review", "read_file", "resolve_file", "prepare", "verify", "decide":
 		default:
 			return map[string]any{"ok": false, "error": "trusted host operation is not a model tool"}
 		}
-		result, err = c.workspace.service.CallTool(ctx, "updates", c.workspace.state.ID, json.RawMessage(call.Function.Arguments))
+		obj["action"] = rawJSON(action)
+		result, err = c.workspace.service.CallTool(ctx, "updates", c.workspace.state.ID, rawJSON(obj))
 	case "apps":
 		if c.role != WorkspaceMatrix || c.workspace.isTerminal() {
 			return map[string]any{"ok": false, "error": "apps requires the desktop Matrix host"}
 		}
-		var p struct {
-			Action string `json:"action"`
-		}
-		if json.Unmarshal([]byte(call.Function.Arguments), &p) != nil {
+		obj, parseErr := decodeStrictJSONObject(json.RawMessage(call.Function.Arguments))
+		if parseErr != nil {
 			return map[string]any{"ok": false, "error": "invalid apps arguments"}
 		}
-		switch p.Action {
+		action, hasAction, actErr := strictCanonicalString(obj, "action")
+		if actErr != nil || !hasAction {
+			return map[string]any{"ok": false, "error": "invalid apps arguments"}
+		}
+		switch action {
 		case "list", "status", "resolve", "acquire", "install":
 		default:
 			return map[string]any{"ok": false, "error": "unknown apps action"}
 		}
-		result, err = c.workspace.service.CallTool(ctx, "apps", c.workspace.state.ID, json.RawMessage(call.Function.Arguments))
+		obj["action"] = rawJSON(action)
+		result, err = c.workspace.service.CallTool(ctx, "apps", c.workspace.state.ID, rawJSON(obj))
 	case "team":
 		result, err = c.workspace.team(ctx, c.role, json.RawMessage(call.Function.Arguments))
 	case "project":
 		result, err = c.workspace.project(ctx, c.role, json.RawMessage(call.Function.Arguments))
 	case "report":
-		var p struct {
-			Action string `json:"action"`
-		}
-		if json.Unmarshal([]byte(call.Function.Arguments), &p) != nil {
+		obj, parseErr := decodeStrictJSONObject(json.RawMessage(call.Function.Arguments))
+		if parseErr != nil {
 			return map[string]any{"ok": false, "error": "invalid report arguments"}
 		}
-		if !reportAction(p.Action) {
+		action, hasAction, actErr := strictCanonicalString(obj, "action")
+		if actErr != nil || !hasAction {
+			return map[string]any{"ok": false, "error": "invalid report arguments"}
+		}
+		if !reportAction(action) {
 			return map[string]any{"ok": false, "error": "unknown report action"}
 		}
 		if !c.workspace.reportViewerAvailable() {
 			return map[string]any{"ok": false, "error": "report requires the OS desktop viewer; write the full answer in assistant content"}
 		}
-		result, err = c.workspace.reportCall(p.Action, json.RawMessage(call.Function.Arguments))
+		obj["action"] = rawJSON(action)
+		result, err = c.workspace.reportCall(action, rawJSON(obj))
 	case "workspace":
-		var p struct {
-			Action string `json:"action"`
+		obj, parseErr := decodeStrictJSONObject(json.RawMessage(call.Function.Arguments))
+		if parseErr != nil {
+			return map[string]any{"ok": false, "error": "invalid workspace arguments"}
 		}
-		_ = json.Unmarshal([]byte(call.Function.Arguments), &p)
-		if c.workspace.isTerminal() && !terminalWorkspaceAction(p.Action) {
+		action, hasAction, actErr := strictCanonicalString(obj, "action")
+		if actErr != nil {
+			return map[string]any{"ok": false, "error": "invalid workspace arguments"}
+		}
+		if hasAction {
+			obj["action"] = rawJSON(action)
+		}
+		canonical := rawJSON(obj)
+		if c.workspace.isTerminal() && !terminalWorkspaceAction(action) {
 			return map[string]any{"ok": false, "error": "workspace action unavailable in CLI; output complete answers directly in assistant content"}
 		}
-		if p.Action == "new_session" || p.Action == "open_session" {
+		if action == "new_session" || action == "open_session" {
 			return map[string]any{"ok": false, "error": "请由用户在界面中切换会话；当前任务继续在原会话执行"}
 		}
-		if workspaceDesktopAction(p.Action) {
+		if workspaceDesktopAction(action) {
 			if c.role != WorkspaceMatrix || c.workspace.Mode() != HostOS || c.workspace.isTerminal() {
 				return map[string]any{"ok": false, "error": "embedded desktop tools require the OS Matrix host"}
 			}
-			result, err = c.workspace.service.CallTool(ctx, "desktop", c.workspace.state.ID, json.RawMessage(call.Function.Arguments))
-		} else if strings.HasPrefix(p.Action, "collaboration_") {
-			result, err = c.workspace.collaborationCall(ctx, c.role, json.RawMessage(call.Function.Arguments))
-		} else if strings.HasPrefix(p.Action, "workflow_") {
+			result, err = c.workspace.service.CallTool(ctx, "desktop", c.workspace.state.ID, canonical)
+		} else if strings.HasPrefix(action, "collaboration_") {
+			result, err = c.workspace.collaborationCall(ctx, c.role, canonical)
+		} else if strings.HasPrefix(action, "workflow_") {
 			if c.role != WorkspaceMatrix {
 				return map[string]any{"ok": false, "error": "only Matrix maintains task delivery"}
 			}
-			result, err = c.workspace.workflow(ctx, json.RawMessage(call.Function.Arguments))
-		} else if reportAction(p.Action) {
+			result, err = c.workspace.workflow(ctx, canonical)
+		} else if reportAction(action) {
 			if !c.workspace.reportViewerAvailable() {
 				return map[string]any{"ok": false, "error": "report requires the OS desktop viewer; write the full answer in assistant content"}
 			}
-			result, err = c.workspace.reportCall(p.Action, json.RawMessage(call.Function.Arguments))
+			result, err = c.workspace.reportCall(action, canonical)
 		} else {
-			result, err = c.workspace.configure(c.role, json.RawMessage(call.Function.Arguments))
+			result, err = c.workspace.configure(c.role, canonical)
 		}
 	}
 	if err != nil {

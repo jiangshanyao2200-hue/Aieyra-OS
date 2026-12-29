@@ -25,7 +25,7 @@ function createCloudUpdates({requestExit,window,root,config,initial,descriptor,c
  const call=async args=>{const result=await core('workspace.updates',args);if(result.ok===false)throw Error(result.error);return result;};
  async function quiesce(){
   const target=window();
-  if(!uiReady||!target||!canHandoff())return false;
+  if(!uiReady||!target||target.isDestroyed?.()||target.webContents?.isDestroyed?.()||!canHandoff())return false;
   const id=crypto.randomUUID();
   return new Promise(resolve=>{
    const timeout=setTimeout(()=>{reply=null;resolve(false);},5000);
@@ -35,9 +35,9 @@ function createCloudUpdates({requestExit,window,root,config,initial,descriptor,c
    catch(error){clearTimeout(timeout);reply=null;throw error;}
   });
  }
- function acknowledge(p){if(reply&&p.id===reply.id)reply.resolve(p.ready===true);return {ok:true};}
+ function acknowledge(p){if(reply&&p?.id===reply.id)reply.resolve(p.ready===true);return {ok:true};}
  function ready({bootstrapEnabled=true}={}){uiReady=true;const health=process.env.AIEYRA_UPDATE_HEALTH;delete process.env.AIEYRA_UPDATE_HEALTH;
-  if(health){const url=new URL(health);if(url.protocol==='http:'&&url.hostname==='127.0.0.1'&&/^\/[a-f0-9]{64}$/.test(url.pathname))void fetch(url,{method:'POST',redirect:'error',signal:AbortSignal.timeout(5000)}).catch(()=>{});}
+  if(health){try{const url=new URL(health);if(url.protocol==='http:'&&url.hostname==='127.0.0.1'&&/^\/[a-f0-9]{64}$/.test(url.pathname))void fetch(url,{method:'POST',redirect:'error',signal:AbortSignal.timeout(5000)}).then(r=>r?.body?.cancel?.()).catch(()=>{});}catch{}}
   if(bootstrapEnabled&&!bootstrapTimer){bootstrapTimer=setTimeout(()=>{bootstrapTimer=null;void bootstrap();},750);bootstrapTimer.unref();}
   return {ok:true};
  }
@@ -99,16 +99,90 @@ function createCloudUpdates({requestExit,window,root,config,initial,descriptor,c
    let armed=false;
    async function arm(){
     if(closed||!canHandoff())throw Error('交接条件已变化，请重新确认更新');
+    const badPath=v=>typeof v!=='string'||!v||/[\x00-\x1f\x7f]/.test(v)||/^[\\/]{2}/.test(v);
+    if(badPath(plan.helper)||badPath(plan.plan))throw Error('更新交接路径无效，请重新确认更新');
+    const insideDir=(base,target)=>{
+     const b=path.resolve(base),t=path.resolve(target);
+     const rel=process.platform==='win32'?path.relative(b.toLowerCase(),t.toLowerCase()):path.relative(b,t);
+     return !!rel&&!rel.startsWith('..')&&!path.isAbsolute(rel);
+    };
+    const assertNoSymlinkChain=(base,target)=>{
+     let cur=path.resolve(base);
+     const rel=path.relative(cur,path.resolve(target));
+     if(!rel||rel.startsWith('..')||path.isAbsolute(rel))throw Error('更新交接路径无效，请重新确认更新');
+     for(const seg of rel.split(path.sep).filter(Boolean)){
+      cur=path.join(cur,seg);
+      const st=fs.lstatSync(cur,{bigint:true});
+      if(st.isSymbolicLink())throw Error('更新交接路径不能经过符号链接');
+     }
+    };
+    if(path.isAbsolute(root)){
+     const updatesDir=path.resolve(root,'.aieyra-updates');
+     if(!path.isAbsolute(plan.helper)||!path.isAbsolute(plan.plan)||
+        !insideDir(updatesDir,plan.helper)||!insideDir(updatesDir,plan.plan)||
+        path.basename(plan.helper).toLowerCase()!=='update-helper.exe'||
+        path.basename(plan.plan).toLowerCase()!=='apply.json'){
+      throw Error('更新交接路径无效，请重新确认更新');
+     }
+     if(typeof fs.lstatSync==='function'){
+      assertNoSymlinkChain(root,plan.helper);
+      assertNoSymlinkChain(root,plan.plan);
+      const hst=fs.lstatSync(plan.helper,{bigint:true});
+      const pst=fs.lstatSync(plan.plan,{bigint:true});
+      if(hst.isSymbolicLink()||!hst.isFile()||hst.nlink>1n||pst.isSymbolicLink()||!pst.isFile()||pst.nlink>1n){
+       throw Error('更新交接文件状态异常，请重新确认更新');
+      }
+      if(typeof fs.realpathSync==='function'){
+       const realBase=fs.realpathSync(updatesDir);
+       if(!insideDir(realBase,fs.realpathSync(plan.helper))||!insideDir(realBase,fs.realpathSync(plan.plan))){
+        throw Error('更新交接路径无效，请重新确认更新');
+       }
+      }
+     }
+    }
     const readyFile=path.join(path.dirname(plan.plan),'helper-ready.json');
-    if(fs.existsSync(readyFile))fs.unlinkSync(readyFile);
-    helper=spawn(plan.helper,['-apply-update',plan.plan,'-update-parent',String(initial.parent_pid)],{cwd:root,windowsHide:true,detached:true,stdio:'ignore',env:{...process.env,ELECTRON_RUN_AS_NODE:''}});
+    if(typeof fs.unlinkSync==='function'){
+     let removable=true;
+     if(typeof fs.lstatSync==='function'){
+      try{
+       const rst=fs.lstatSync(readyFile,{bigint:true});
+       if(rst.isSymbolicLink()||!rst.isFile()||rst.nlink>1n)throw Error('交接状态文件路径异常');
+      }catch(e){if(e?.code==='ENOENT')removable=false;else throw e;}
+     }
+     if(removable){try{fs.unlinkSync(readyFile);}catch(e){if(e?.code!=='ENOENT')throw e;}}
+    }
+    const helperEnv=Object.fromEntries(Object.entries(process.env).filter(([k])=>!['NODE_OPTIONS','ELECTRON_RUN_AS_NODE','AIEYRA_WORKSPACE_BRIDGE','AIEYRA_UPDATE_HEALTH'].includes(k)&&!k.startsWith('NODE_TEST_')&&!k.startsWith('AIEYRA_OS_OWNER_')));
+    helper=spawn(plan.helper,['-apply-update',plan.plan,'-update-parent',String(initial.parent_pid)],{cwd:root,windowsHide:true,detached:true,stdio:'ignore',env:{...helperEnv,ELECTRON_RUN_AS_NODE:''}});
     let failure;helper.once('error',error=>{failure=error});
     const deadline=Date.now()+10000;
     while(!fs.existsSync(readyFile)&&!failure&&!helperExited(helper)&&!closed&&Date.now()<deadline)await new Promise(r=>setTimeout(r,100));
     if(helperExited(helper))throw Error('更新助手已退出，请重新确认更新');
     if(failure||!fs.existsSync(readyFile))throw failure||Error('更新助手没有确认交接');
-    const receipt=JSON.parse(fs.readFileSync(readyFile,'utf8'));
-    if(receipt.pid!==helper.pid||receipt.parent!==initial.parent_pid||!state.release?.id||receipt.release!==state.release.id)throw Error('交接身份不匹配');
+    let receiptText;
+    if(typeof fs.lstatSync==='function'&&typeof fs.openSync==='function'&&typeof fs.fstatSync==='function'&&typeof fs.readSync==='function'){
+     const st=fs.lstatSync(readyFile,{bigint:true});
+     if(st.isSymbolicLink()||!st.isFile()||st.nlink>1n||st.size>65536n)throw Error('交接身份不匹配');
+     const rfd=fs.openSync(readyFile,(fs.constants?.O_RDONLY??0)|(fs.constants?.O_NOFOLLOW||0)|(fs.constants?.O_NONBLOCK||0));
+     try{
+      const fst=fs.fstatSync(rfd,{bigint:true});
+      if(!fst.isFile()||fst.nlink>1n||fst.dev!==st.dev||fst.ino!==st.ino||fst.size>65536n)throw Error('交接身份不匹配');
+      const chunks=[];let total=0;const buf=Buffer.allocUnsafe(8192);
+      for(;;){
+       const n=fs.readSync(rfd,buf,0,buf.length,null);
+       if(n<=0)break;
+       total+=n;
+       if(total>65536)throw Error('交接身份不匹配');
+       chunks.push(Buffer.from(buf.subarray(0,n)));
+      }
+      receiptText=Buffer.concat(chunks,total).toString('utf8');
+     }finally{fs.closeSync(rfd);}
+    }else{
+     receiptText=fs.readFileSync(readyFile,'utf8');
+     const byteLen=typeof Buffer==='function'?Buffer.byteLength(receiptText,'utf8'):receiptText.length*3;
+     if(byteLen>65536)throw Error('交接身份不匹配');
+    }
+    const receipt=JSON.parse(receiptText);
+    if(!receipt||typeof receipt!=='object'||Array.isArray(receipt)||receipt.pid!==helper.pid||receipt.parent!==initial.parent_pid||!state.release?.id||receipt.release!==state.release.id)throw Error('交接身份不匹配');
     if(closed||!canHandoff())throw Error('交接条件已变化，请重新确认更新');
     helper.unref();armed=true;
    }
@@ -128,7 +202,8 @@ function createCloudUpdates({requestExit,window,root,config,initial,descriptor,c
      await resume();
      // 一次短重试，仍忙时沿用已有轮询；期间不发起第二次冻结。
      if(resumePending&&!closed){
-      resumeTimer=setTimeout(()=>{if(resumePending)void tick();},500);
+      clearTimeout(resumeTimer);
+      resumeTimer=setTimeout(()=>{resumeTimer=null;if(resumePending)void tick();},500);
       resumeTimer.unref();
      }
     }

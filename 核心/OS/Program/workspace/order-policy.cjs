@@ -37,12 +37,13 @@ function intent(job){
 // Keep no image bytes or prompt text in the in-memory admission index.
 // Only the serial writer may update it. Replay of the same id is handled first.
 function checkAdmission(index,job,agent,turns=[]){
+  const list=Array.isArray(turns)?turns:[];
   const next=intent(job);
   // Unreferenced requests have no source version to lock. Match the saved
   // user message as well, before accepting another tool-generated rewrite.
-  const turn=agent&&!next.source&&turns.at(-1);
+  const turn=agent&&!next.source&&list.at(-1);
   const original=turn?.orderId===job.id&&turn.prompt?.trim();
-  const relatedIds=original?new Set(turns.filter(t=>t.orderId&&!t.reference&&t.prompt?.trim()===original).map(t=>t.orderId)):null;
+  const relatedIds=original?new Set(list.filter(t=>t?.orderId&&!t.reference&&t.prompt?.trim()===original).map(t=>t.orderId)):null;
   let previous;
   for(const saved of index.values()){
     if(saved.recordUnavailable)throw Error('此画布有绘图记录无法核对，暂未提交');
@@ -58,7 +59,7 @@ function checkAdmission(index,job,agent,turns=[]){
     }
     if(agent&&saved.key===next.key&&saved.state==='completed'){
       const batch=turn?.batch;
-      const earlier=batch?.generate&&turns.find(t=>t.orderId===saved.id&&t.batch?.id===batch.id&&t.batch.index<batch.index&&t.prompt===original);
+      const earlier=batch?.generate&&list.find(t=>t?.orderId===saved.id&&t.batch?.id===batch.id&&t.batch.index<batch.index&&t.prompt?.trim()===original);
       if(!earlier)throw Error('已有相同重绘结果 '+saved.id+'，请核对原任务。如需再次重绘，请从画布发起');
     }
   }

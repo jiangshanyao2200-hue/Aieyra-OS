@@ -631,9 +631,9 @@ func TestShellUnsettledStopsRestoreAsInterrupted(t *testing.T) {
 
 func TestShellSlotsReleaseAfterFailedStartAndConcurrentClose(t *testing.T) {
 	m := shellTestManager(t)
-	invalid := filepath.Join(m.root, "invalid-shell.exe")
+	invalid := filepath.Join(m.root, "pwsh.exe")
 	if runtime.GOOS != "windows" {
-		invalid = filepath.Join(m.root, "invalid-shell")
+		invalid = filepath.Join(m.root, "sh")
 	}
 	if err := os.WriteFile(invalid, []byte("not an executable"), 0700); err != nil {
 		t.Fatal(err)

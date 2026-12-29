@@ -26,18 +26,24 @@ function openLease({maxPeers=64,handshakeMs=3000}={}){
   const server=net.createServer(peer=>{
    peer.on('error',()=>{});
    if(closed||peers.size>=maxPeers){peer.destroy();return;}
-   peers.add(peer);peer.once('close',()=>peers.delete(peer));
+   peers.add(peer);
    let buffer=Buffer.alloc(0),authenticated=false;
-   const timer=setTimeout(()=>{if(!authenticated)peer.destroy();},handshakeMs);
+   const clearBuffer=()=>{if(buffer){buffer.fill(0);buffer=null;}};
+   const timer=setTimeout(()=>{if(!authenticated){clearBuffer();peer.destroy();}},handshakeMs);
+   timer.unref?.();
+   peer.once('close',()=>{clearTimeout(timer);clearBuffer();peers.delete(peer);});
    peer.on('data',chunk=>{
     // 鉴权后的字节只用于保持连接，全部丢弃。
-    if(authenticated)return;
+    if(authenticated||!buffer)return;
+    if(buffer.length+chunk.length>128){clearTimeout(timer);clearBuffer();peer.destroy();return;}
     buffer=Buffer.concat([buffer,chunk]);
     const at=buffer.indexOf(10);
-    if(at<0){if(buffer.length>=128)peer.destroy();return;}
+    if(at<0){if(buffer.length>=128){clearTimeout(timer);clearBuffer();peer.destroy();}return;}
     clearTimeout(timer);
     const line=buffer.subarray(0,at+1);
-    if(line.length!==expected.length||!crypto.timingSafeEqual(line,expected)){peer.destroy();return;}
+    const matched=line.length===expected.length&&crypto.timingSafeEqual(line,expected);
+    clearBuffer();
+    if(!matched){peer.destroy();return;}
     authenticated=true;peer.write(ACK);
    });
   });

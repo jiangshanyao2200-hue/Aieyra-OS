@@ -37,6 +37,7 @@ const classifications={
 // These cases check lifecycle, focus or input at runtime. Bind only the axes
 // asserted by the probe. A 'ui' receipt alone does not measure geometry or speed.
 const exercised=new Map([
+ ['hubreturn.reading',['recovery']],
  ['foundation.desktop',['state']],
  ['foundation.storage',['stable','isolation']],
  ['foundation.tooltip',['layout','state']],
@@ -60,7 +61,8 @@ const grade=n=>n==null?'—':n>=90?'A':n>=80?'B':n>=70?'C':n>=60?'D':'E';
 const decided=s=>s==='pass'||s==='fail';
 const visual=new Set(['layout','input','motion','frames','clarity','access']);
 const isUI=n=>!n.id.startsWith('core.')&&!n.id.startsWith('api.')&&(!n.id.startsWith('hub.')||/^hub\.(map|visualizers|library|knowledge|desktop-host|library-preview|cultivation)/.test(n.id));
-const staticOnly=r=>r.basis==='static'||r.source==='static'||/^(map\.|edition\.)/.test(r.id);
+export const ratingRequirements=Object.freeze({scenes:2,coverage:70});
+export const staticOnly=r=>r.basis==='static'||r.source==='static'||/^(map\.|edition\.)/.test(r.id);
 function classify(row){
  const result=[];
  // Structural evidence can attest to dependencies, never an interaction.
@@ -77,21 +79,40 @@ function status(rows){
  const states=rows.map(r=>r.state);
  return order.find(s=>states.includes(s))||'unknown';
 }
+// Match the live view's tie order. A later recovery retires the earlier
+// reading for both correlations and the review queue.
+const signalRank={alert:3,watch:2,learning:1,steady:0};
+function currentSignals(series,time){
+ const active=new Map();
+ for(const t of Array.isArray(series)?series:[]){
+  if(!t||typeof t.node!=='string'||!Number.isSafeInteger(t.at)||t.at<0||t.at>time||time-t.at>=900000||
+     typeof t.status!=='string'||!Object.hasOwn(signalRank,t.status))continue;
+  const normalized=t.awaitingSample===true&&t.status!=='learning'?{...t,status:'learning'}:t;
+  const key=normalized.node+'/'+(normalized.kind||''),old=active.get(key);
+  if(!old||old.at<normalized.at||old.at===normalized.at&&signalRank[normalized.status]>signalRank[old.status])active.set(key,normalized);
+ }
+ return [...active.values()];
+}
 // Summarise only while a person or the local reviewer asks for an assessment.
 // Never infer a causal direction from the order of two UI observations.
 export function signalSummary(network,series=[],time=Date.now()){
+ return summarizeCurrent(network,currentSignals(series,time));
+}
+function summarizeCurrent(network,series){
  const catalog=new Map(Object.values(network?.nodes||{}).map(n=>[n.id,n]));
  const edges=new Set(),key=(a,b)=>a<b?a+'|'+b:b+'|'+a;
  for(const e of Object.values(network?.edges||{}))if(e?.from&&e.to&&!e.membership&&e.from!==e.to)edges.add(key(e.from,e.to));
  const fresh=[],trends=[],pairs=[],priority=new Map();
- for(const item of Array.isArray(series)?series:[]){
-  if(!item||!catalog.has(item.node)||!Number.isSafeInteger(item.at)||item.at<0||time<item.at||time-item.at>=900000||
-    !['watch','alert','steady','learning'].includes(item.status))continue;
+ for(const item of series){
+  if(!catalog.has(item.node))continue;
   if(item.status==='alert'||item.status==='watch')fresh.push(item);
   // Count sampling intervals, not wall time, since this monitor runs only on interactions.
-  if(!Number.isFinite(item.last)||!(item.ceiling>0)||item.kind==='busy'||item.status!=='steady')continue;
-  const tail=Array.isArray(item.recent)?item.recent.slice(-8):null;
-  if(tail?.length!==8||tail.some(x=>!Number.isFinite(x)||x<0))continue;
+  if(item.kind==='busy'||item.status!=='steady'||!Number.isFinite(item.ceiling)||item.ceiling<=0||
+    !Number.isInteger(item.accepted)||item.accepted<8||item.accepted>32||
+    !Array.isArray(item.recent)||item.recent.length!==8||item.last!==item.recent[7])continue;
+  // Array methods skip holes. All eight observations must actually exist.
+  const tail=[...item.recent];
+  if(tail.some(x=>!Number.isFinite(x)||x<0))continue;
   const median=a=>{const v=a.slice().sort((a,b)=>a-b);return (v[1]+v[2])/2;};
   const before=median(tail.slice(0,4)),after=median(tail.slice(4));
   const change=after-before;
@@ -101,7 +122,7 @@ export function signalSummary(network,series=[],time=Date.now()){
   const points=Math.ceil(4*(item.ceiling-item.last)/change);
   if(points>=1&&points<=8)trends.push({node:item.node,kind:item.kind,label:item.label,unit:item.unit,before,after,points});
  }
- fresh.sort((a,b)=>b.at-a.at||a.node.localeCompare(b.node));
+ fresh.sort((a,b)=>b.at-a.at||signalRank[b.status]-signalRank[a.status]||a.node.localeCompare(b.node)||String(a.kind||'').localeCompare(String(b.kind||'')));
  const seen=new Set();
  for(const [i,a] of fresh.entries())for(let j=i+1;j<fresh.length;j++){
   const b=fresh[j],delay=a.at-b.at;
@@ -160,17 +181,10 @@ function observed(rows=[],node){
 const publicCheck=({state,at,source})=>({state,at:at||null,source:typeof source==='string'?source:'registered'});
 export function assessQuality(network,checks,{signals=[],buildId='',previous={},time=Date.now()}={}){
  const indexed=evidenceIndex(checks,buildId,time);
- const active=new Map();
- for(const t of Array.isArray(signals)?signals:[]){
-  if(!t||typeof t.node!=='string'||!Number.isSafeInteger(t.at)||t.at<0||t.at>time||time-t.at>=900000||
-     !['watch','alert','steady','learning'].includes(t.status))continue;
-  const key=t.node+'/'+(t.kind||''),old=active.get(key);
-  if(!old||old.at<t.at||old.at===t.at&&t.status==='alert')active.set(key,t);
- }
- const current=[...active.values()];
+ const current=currentSignals(signals,time);
  const list=Array.isArray(network?.nodes)?network.nodes:Object.values(network?.nodes||{});
  const modules=new Map((network?.modules||[]).map(m=>[m.id||m.key,{id:m.id||m.key,label:m.title||m.id,items:[]}]));
- const correlations=signalSummary(network,current,time);
+ const correlations=summarizeCurrent(network,current);
  const byNode={},activity=new Map();
  for(const entry of current)if(entry.status==='watch'||entry.status==='alert'){
   if(!activity.has(entry.node))activity.set(entry.node,[]);
@@ -232,17 +246,25 @@ export function assessQuality(network,checks,{signals=[],buildId='',previous={},
   const next=rows.find(r=>r.state==='fail')?.id||signal.find(s=>s.status==='alert')?.label||
    rows.find(r=>r.state!=='pass')?.id||(trend?'复测'+trend.label+'上升趋势':signal[0]?.label)||(!rows.length?'登记入口检查':applicable.find(r=>r.score==null)?.guide||'复查近期变化');
   const lowConfidence=score!==null&&confidence<=25;
+  // Registered scenarios and assertions describe what could be verified.
+  // They never contribute to scores or to the count of observed scenes.
+  const declared=new Set(rows.filter(r=>!staticOnly(r)).map(r=>r.scene).filter(Boolean));
+  const coveredAxes=applicable.filter(axis=>axis.checks.length).length;
+  const ceiling=pct(coveredAxes,applicable.length)??0;
+  const unmapped=rows.filter(r=>!staticOnly(r)&&!r.scene).length;
+  const design={scenes:declared.size,coveredAxes,applicableAxes:applicable.length,ceiling,unmapped,
+   needsScenes:declared.size<ratingRequirements.scenes,needsAxes:ceiling<ratingRequirements.coverage};
   const credibility=failures.length?'failed':!known.length?'unmeasured':
-   incomplete||confidence<70||scenes<2||alert?'partial':'verified';
+   incomplete||confidence<ratingRequirements.coverage||scenes<ratingRequirements.scenes||alert?'partial':'verified';
   const gapReason=failures.length?failures.length+' 项检查失败，先修复 '+failures[0].id:
    !known.length&&rows.some(r=>r.state==='blocked')?'同版检查受阻，先核对运行条件':
    !known.length&&rows.some(r=>r.state==='expired')?'旧版证据已过期，需在当前构建复验':
    !known.length?'尚无当前构建的直接判定证据':incomplete?'部分登记检查尚未产生同版结果':
    structural?'仅有静态绑定，缺少真实运行入口复验':alert?'存在实时异常，需在相同入口复现':
-   scenes<2?'尚缺独立场景对照':confidence<70?'已测维度覆盖偏低，尚不能评级':null;
+   scenes<ratingRequirements.scenes?'尚缺独立场景对照':confidence<ratingRequirements.coverage?'已测维度覆盖偏低，尚不能评级':null;
   const result={id:node.id,label:node.label,module:mod,buildId,basis,scenes,evidenceLabel,critical,alert,score,grade:credibility==='verified'?grade(score):'—',confidence,lowConfidence,gapReason,priority,next,
    related,trend:trend||null,
-   credibility,failedChecks:failures.length,credibleHighScore:credibility==='verified'&&score>=90,
+   design,credibility,failedChecks:failures.length,credibleHighScore:credibility==='verified'&&score>=90,
    evidence:Object.fromEntries(rows.map(r=>[r.id,publicCheck(r)])),
    delta:comparable?score-old.score:null,checks:rows.length,measured:known.length,missing:incomplete,
    state:all.length&&!rows.length?'na':status(rows),signals:signal.length,dimensions};

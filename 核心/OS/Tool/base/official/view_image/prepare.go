@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"github.com/aieyra/aieyra-os/contracts/storage"
 	"github.com/aieyra/aieyra-os/tool/base/official/view_image/contract"
 	_ "golang.org/x/image/webp"
 	"image"
@@ -13,6 +14,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strings"
 )
 
 const ByteLimit = 8 << 20
@@ -105,9 +108,41 @@ func Prepare(ctx context.Context, root string, req contract.Request) (contract.R
 	r.Path, r.Width, r.Height, r.MIME, r.Detail = path, cfg.Width, cfg.Height, "image/"+format, req.Detail
 	return r, PreparedImage{Data: data, Format: format}
 }
+var reservedImageDevice = regexp.MustCompile(`(?i)^(?:con|prn|aux|nul|conin\$|conout\$|com[0-9]|lpt[0-9])$`)
+
+func isUnsafeImagePath(p string) bool {
+	if len(p) >= 2 && (p[0] == '\\' || p[0] == '/') && (p[1] == '\\' || p[1] == '/') {
+		return true
+	}
+	if strings.HasPrefix(p, `\??\`) || strings.HasPrefix(p, `/??/`) {
+		return true
+	}
+	for _, r := range p {
+		if r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	for _, seg := range strings.FieldsFunc(p, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if seg == "" {
+			continue
+		}
+		stem := seg
+		if dot := strings.IndexByte(stem, '.'); dot >= 0 {
+			stem = stem[:dot]
+		}
+		if reservedImageDevice.MatchString(strings.TrimRight(stem, " ")) {
+			return true
+		}
+	}
+	return false
+}
+
 func readToolImage(root, raw string, headerOnly ...bool) (path string, data []byte, cfg image.Config, format, code, message string) {
 	if raw == "" || len(raw) > 4096 {
 		return "", nil, cfg, "", "invalid_arguments", "请提供有效的本地图片路径"
+	}
+	if isUnsafeImagePath(raw) {
+		return "", nil, cfg, "", "invalid_path", "不支持网络共享、设备名或含控制字符的图片路径"
 	}
 	path = raw
 	if !filepath.IsAbs(path) {
@@ -116,13 +151,29 @@ func readToolImage(root, raw string, headerOnly ...bool) (path string, data []by
 		}
 		path = filepath.Join(root, path)
 	}
+	if isUnsafeImagePath(path) {
+		return "", nil, cfg, "", "invalid_path", "不支持网络共享、设备名或含控制字符的图片路径"
+	}
+	if err := storage.CheckProfilePath(path); err != nil {
+		return "", nil, cfg, "", "invalid_path", "图片路径不能经过符号链接或重解析点"
+	}
+	lst, err := os.Lstat(path)
+	if err != nil {
+		return "", nil, cfg, "", "image_unavailable", err.Error()
+	}
+	if storage.IsRedirectedEntry(path, lst) || !lst.Mode().IsRegular() {
+		return "", nil, cfg, "", "invalid_image", "图片必须是普通文件"
+	}
+	if lst.Size() > ByteLimit {
+		return "", nil, cfg, "", "image_too_large", "图片超过 8 MiB，请先缩小图片"
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return "", nil, cfg, "", "image_unavailable", err.Error()
 	}
 	defer f.Close()
 	st, err := f.Stat()
-	if err != nil || !st.Mode().IsRegular() {
+	if err != nil || !st.Mode().IsRegular() || !os.SameFile(lst, st) {
 		return "", nil, cfg, "", "invalid_image", "图片必须是普通文件"
 	}
 	data, err = io.ReadAll(io.LimitReader(f, ByteLimit+1))

@@ -12,9 +12,9 @@ test('Cold starts, unreported cache and independent web requests have distinct d
  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
  const data=[
   {input_tokens:6901,cached_tokens:0,output_tokens:285},
-  {input_tokens:59240,cached_tokens:57472,server_tool_use:{tool_fetch:1,tool_search:2},safety_tokens:3,adapter:{base:'base.responses@1.0.0',enhancement:'deepseek.flash.responses@1.0.0',other:'omit'}},
-  {input_tokens:48},
-  {input_tokens:16,cached_tokens:1024},
+  {input_tokens:59240,cached_tokens:57472,output_tokens:0,server_tool_use:{tool_fetch:1,tool_search:2},safety_tokens:3,adapter:{base:'base.responses@1.0.0',enhancement:'deepseek.flash.responses@1.0.0',other:'omit'}},
+  {input_tokens:48,output_tokens:0},
+  {input_tokens:16,cached_tokens:1024,output_tokens:0},
   {kind:'deepseek_fetch',service_requests:1,usage_reported:false}
  ];
  fs.writeFileSync(path.join(dir,'usage.jsonl'),data.map(usage=>JSON.stringify({usage:{at:new Date().toISOString(),usage_reported:true,kind:'model',...usage}})).join('\n'));

@@ -147,8 +147,9 @@ class StationNotifications:
             now = time.time()
             phase = re.match(r"^工单\s+([\w.:-]+)\s*(?:·\s*)?(待验收|已交付|执行工位已自验完工|联动执行方已自验|阻塞)(?=[\s，。]|$)", body)
             kind = ("blocker" if phase[2] == "阻塞" else "progress") if phase else "handoff"
+            if self.app.local_link:
+                priority = priority or "normal"
             if self.app.local_link and phase:
-                priority = "urgent" if kind == "blocker" else priority or "normal"
                 previous = db.execute("""SELECT body,brief FROM station_notifications
                     WHERE sender=? AND leader=? AND binding_version=? AND instr(body,?)=1
                     ORDER BY created DESC,id DESC LIMIT 1""",
@@ -606,7 +607,7 @@ class StationNotifications:
             stage = {"native_session_id": row["native_session_id"], "version": row["binding_version"]}
             source = self.access.native_bindings(include_versions=True).get(row["sender"], {})
             body = f"[Link 负责人通知 {row['id']}]\n{row['body']}\n阅读后可用工位通知入口记录处理结果。"
-            priority = row["priority"] or ("normal" if row["message_kind"] == "progress" else "urgent")
+            priority = row["priority"] or "normal"
             # Do not hold the acknowledgement lock over office.send and its adapter I/O.
             if not self._ready(row, self.app.hub.registry()):
                 continue

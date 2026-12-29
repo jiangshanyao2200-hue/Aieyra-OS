@@ -79,21 +79,26 @@ async function startSocksProxy(profile, connect) {
     upstream.destroy();
     return;
    }
+   const requestAgent = new http.Agent({keepAlive: false});
+   requestAgent.createConnection = () => upstream;
    const forwarded = http.request({
+    agent: requestAgent,
     host: destination.hostname, port: destination.port, path: destination.path, method: request.method,
     headers: {...forwardedHeaders(request.headers), host: destination.host},
-    createConnection: () => upstream,
    }, result => {
     response.writeHead(result.statusCode, forwardedHeaders(result.headers));
-    result.on('error', () => response.destroy());
+    result.on('error', () => { upstream.destroy(); requestAgent.destroy(); response.destroy(); });
+    result.once('end', () => requestAgent.destroy());
     result.pipe(response);
    });
    forwarded.once('error', () => {
+    upstream.destroy();
+    requestAgent.destroy();
     if (response.headersSent) response.destroy();
     else response.writeHead(502).end();
    });
-   response.once('close', () => forwarded.destroy());
-   request.once('error', () => forwarded.destroy());
+   response.once('close', () => { forwarded.destroy(); upstream.destroy(); requestAgent.destroy(); });
+   request.once('error', () => { forwarded.destroy(); upstream.destroy(); requestAgent.destroy(); });
    request.pipe(forwarded);
   } catch {
    upstream?.destroy();

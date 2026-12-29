@@ -20,6 +20,33 @@ import (
 	"testing"
 )
 
+func TestMatrixReplyLoadsSecretsOncePerResponse(t *testing.T) {
+	loads := 0
+	for _, key := range []string{"sample<&>/one", "different<&>/two"} {
+		row := map[string]any{key: []any{key, "DeepSeek", json.Number("9007199254740993")}}
+		rows := make([]any, 1500)
+		for i := range rows {
+			rows[i] = row
+		}
+		raw, err := json.Marshal(rows)
+		if err != nil {
+			t.Fatal(err)
+		}
+		loads = 0
+		got, err := redactMatrixReply(raw, func() ([]string, error) {
+			loads++
+			return []string{key}, nil
+		})
+		if err != nil || loads != 1 || !json.Valid(got) || strings.Count(string(got), "[redacted]") != 2*len(rows) ||
+			strings.Count(string(got), "DeepSeek") != len(rows) || !strings.Contains(string(got), "9007199254740993") {
+			t.Fatalf("unexpected redaction result: loads=%d err=%v", loads, err)
+		}
+	}
+	if got, err := redactMatrixReply([]byte("private"), func() ([]string, error) { return nil, os.ErrPermission }); err == nil || got != nil {
+		t.Fatal("unverified response must not be returned")
+	}
+}
+
 func TestMatrixControlAuthenticationAndRedaction(t *testing.T) {
 	m, _ := matrixTestManager(t, func(w http.ResponseWriter, r *http.Request) { t.Error("unexpected model request") })
 	c, err := NewMatrixControl(m)

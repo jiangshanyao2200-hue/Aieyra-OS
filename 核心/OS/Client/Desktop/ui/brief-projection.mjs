@@ -3,13 +3,24 @@ import {OperationTranscript} from './operation-terminal.mjs';
 import {createTerminalView} from './desktop/terminal-view.mjs';
 import {createToolProjection, projectionKind, projectionLabel, projectionState} from '../../../Tool/presentation/projection.mjs';
 import {setupSearchView} from '../../../Tool/base/official/web_search/presentation/desktop.mjs';
-import {roleIdentity} from '../../../../../中枢/UI/role-identity.mjs';
+import {DOCK_TABS} from './dock-agents.mjs';
 import {motionAllowed} from './motion.mjs';
 import {groupActivityState,activityStates,activeOperation} from '../../../Tool/presentation/state.mjs';
 import {createReceiptPreview} from './receipt-preview.mjs';
 import {middleEllipsis} from './tool-digest.mjs';
 import {createPatchView} from '../../../Tool/base/official/apply_patch/presentation/desktop.mjs';
 import {createReceiptReader} from '../../../Tool/presentation/receipt-reader.mjs';
+
+// A partner has an independent receipt, but its program owns the visible tab.
+// Only known programs can supply a navigation target, including archived names.
+const handoffViews=new Map([
+ ['executor',['workspace','Aria','Code']],['coding',['workspace','Code','Code']],
+ ['workspace',['workspace','Mira','Code']],['center',['center','中枢','中枢']],
+ ['center_lab',['center','Vex','中枢']],['settings',['settings','设置','设置']],
+ ['contacts',['contacts','联系人','联系人']],['link',['link','Link','Link']],
+ ['browser',['browser','浏览器','浏览器']],['iris',['iris','Iris','Workspace']],
+ ['workstation',[null,'Vera']],['operations',[null,'运营']]
+]);
 
 function handoffStatus(op,data){
  if(op.action==='program_result')return projectionState(data.state||'unknown');
@@ -25,7 +36,7 @@ function readingResult(op,kind){
  const envelope=typeof op.preview==='string'?parseInput(op.preview):op.preview;
  const state=op.state,code=data.exit_code;
  if(['interrupted_unknown','persistence_failed','timed_out','interrupted','cancelled','blocked'].includes(state))return {text:projectionState(state),attention:true};
- if(kind==='terminal'&&Number.isInteger(code)&&code!==0)return {text:'命令失败，退出码 '+code,attention:true};
+ if(kind==='terminal'&&Number.isInteger(code)&&code!==0)return {text:'命令未通过',attention:true};
  if(state==='failed'||envelope?.ok===false||raw.ok===false||data.ok===false||['failed','spawn_failed','rejected'].includes(data.state))return {text:'未成功',attention:true};
  if(activeOperation(state)||state==='pending')return {text:projectionState(state)};
  if(kind==='handoff'){
@@ -139,21 +150,19 @@ export function createBriefDisclosure(text, readers = {}) {
  }
  function handoff(current){
   const data=activityData(current),args=typeof current.input_preview==='string'?parseInput(current.input_preview):current.input_preview||{};
-  const program=String(args.program||data.program||'').toLowerCase(),coding=program==='coding';
-  const recipient=coding?roleIdentity(readers.getProfile?.()||{},'execution'):null;
-  const name=recipient?.name||({settings:'设置',center:'中枢',contacts:'联系人'}[program])||program||'程序 Agent';
+  const program=String(args.program||data.program||data.result?.program||'').toLowerCase();
+  const [page,name,label]=handoffViews.get(program)||[null,'程序 Agent'];
+  const opener=page&&doc.getElementById(DOCK_TABS[page]);
   const state=readingResult(current,kind).text;
   const brief=String(args.brief||current.brief||entryText);
   if(title.textContent!==brief)title.textContent=brief;
-  const key=JSON.stringify([name,recipient?.avatar,state,program]);
+  const key=JSON.stringify([name,state,program,!!opener]);
   if(body.dataset.handoff===key)return;
   body.dataset.handoff=key;
   const face=make('span','handoff-face',Array.from(name)[0]);
-  if(recipient?.avatar){const img=make('img');img.src=recipient.avatar;img.alt='';face.replaceChildren(img);}
   const by=make('div','handoff-owner');by.append(make('strong','handoff-name',name),make('span','handoff-state',state));
   body.replaceChildren(face,by);
-  const opener=doc.getElementById(coding?'dock-coding':({settings:'api-bubble',contacts:'dock-contacts',center:'dock-center'}[program]||''));
-  if(opener){const button=make('button','handoff-open',coding?'打开 Coding':'打开工作区');button.type='button';
+  if(opener){const button=make('button','handoff-open','打开'+(page==='workspace'||page==='link'||page==='iris'?' ':'')+label);button.type='button';
    const arrow=make('span','handoff-arrow','↗');arrow.setAttribute('aria-hidden','true');button.append(arrow);button.onclick=()=>opener.click();body.append(button);}
  }
 
@@ -163,7 +172,6 @@ export function createBriefDisclosure(text, readers = {}) {
   const current=preview.resolve(item,kind),result=readingResult(current,kind);
   if(outcome.textContent!==result.text)outcome.textContent=result.text;
   outcome.hidden=!result.attention||!result.text||entryText.includes(result.text);
-  outcome.title=result.text;
   details.dataset.attention=String(!!result.attention);
   if (!details.open || !visible || doc.hidden) { release(); return; }
   const state=(result.attention||kind==='terminal'&&result.text)?result.text:projectionState(current.state);

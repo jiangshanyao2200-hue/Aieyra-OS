@@ -57,9 +57,14 @@ function withoutOfficial(view){
 }
 // AI-NODE: api.models | 服务商与模型连接 | #link-matrix | eyra.model, eyra.chat, models.controls, models.key-switch, foundation.save
 export function setupConnection(api,check,onSaved){
- let mediaOwner='eyra',view=null,version='',loading=null,busy=false,contextSaving=null,accountID='',accountRevision=0;
+ let view=null,version='',loading=null,busy=false,contextSaving=null,accountID='',accountRevision=0;
  const contextPending=new Map(),contextFailures=new Map();
  const pages={};
+ let linkDisposers=[];
+ function disposeLinks(){
+  for(const fn of linkDisposers){try{fn?.();}catch{}}
+  linkDisposers=[];
+ }
  function receive(r,paint,notify){
   const mainBefore=view?.roles.matrix_profile;
   view=accountID?r:withoutOfficial(r);version=r.version;
@@ -86,7 +91,7 @@ export function setupConnection(api,check,onSaved){
    check(r);
    // Reopening a retained pane must discover writes from other OS surfaces.
    // An unchanged version keeps live inputs, focus and unsaved edits intact.
-   if(!refresh||!view||r.version!==baseline||JSON.stringify(r.media_roles)!==JSON.stringify(view.media_roles))receive(r,paint,false);
+   if(!refresh||!view||r.version!==baseline)receive(r,paint,false);
   }).finally(()=>{if(loading===task)loading=null;});
   loading=task;return task;
  }
@@ -106,20 +111,29 @@ export function setupConnection(api,check,onSaved){
  async function save(statusId){
   try{while(contextSaving)await contextSaving;if(contextFailures.size)throw Error([...contextFailures.values()][0]);await load();setStatus(statusId,'');void onSaved?.({quiet:true});return true;}catch(e){setStatus(statusId,e.message,true);return false;}
  }
- const ctx={view:()=>view,call,remove,save,accountChanged,editModel:model=>openModelEditor({model,call,
+ const ctx={view:()=>view,call,remove,save,accountChanged,refreshPool:()=>load(true,true),editModel:model=>openModelEditor({model,call,
   opener:()=>document.querySelector('.pool-chip[data-profile="'+CSS.escape(model.id)+'"] .pool-edit'),onSaved:()=>onSaved?.({quiet:true})})};
- for(const button of document.querySelectorAll('[data-clear-source]'))button.onclick=async()=>{
-  if(button.disabled)return;const source=button.dataset.clearSource,status=source==='aieyra'?'aieyra-status':'providers-status';
-  const count=view?.models.filter(m=>m.source===source).length||0;if(!count){setStatus(status,'模型池已为空');return;}
-  button.disabled=true;
-  try{
-   const {confirmDialog}=await import('./contacts.mjs');
-   if(!await confirmDialog({title:'清空'+(source==='aieyra'?' Aieyra ':'服务商')+'模型池？',body:'移出 '+count+' 个模型，保留账号、Key 和连接。',action:'清空'}))return;
-   while(contextSaving)await contextSaving;
-   await call({op:'clear',source});setStatus(status,'已清空模型池');void onSaved?.({quiet:true});
-  }catch(error){setStatus(status,error.message,true);}finally{button.disabled=false;}
- };
- for(const button of document.querySelectorAll('#onboarding .settings-save[data-save]'))button.addEventListener('click',()=>saveWithFeedback(button,save));
+ const disposers=[];
+ for(const button of document.querySelectorAll('[data-clear-source]')){
+  const onClear=async()=>{
+   if(button.disabled)return;const source=button.dataset.clearSource,status=source==='aieyra'?'aieyra-status':'providers-status';
+   const count=view?.models.filter(m=>m.source===source).length||0;if(!count){setStatus(status,'模型池已为空');return;}
+   button.disabled=true;
+   try{
+    const {confirmDialog}=await import('./contacts.mjs');
+    if(!await confirmDialog({title:'清空'+(source==='aieyra'?' Aieyra ':'服务商')+'模型池？',body:'移出 '+count+' 个模型，保留账号、Key 和连接。',action:'清空'}))return;
+    while(contextSaving)await contextSaving;
+    await call({op:'clear',source});setStatus(status,'已清空模型池');void onSaved?.({quiet:true});
+   }catch(error){setStatus(status,error.message,true);}finally{button.disabled=false;}
+  };
+  button.onclick=onClear;
+  disposers.push(()=>{if(button.onclick===onClear)button.onclick=null;});
+ }
+ for(const button of document.querySelectorAll('#onboarding .settings-save[data-save]')){
+  const onSave=()=>saveWithFeedback(button,save);
+  button.addEventListener('click',onSave);
+  disposers.push(()=>button.removeEventListener('click',onSave));
+ }
  pages.account=setupAccount(api,check,ctx);
  // AI-CHAIN: api.models -> api.providers | 装配服务商列表
  pages.providers=setupProviders(ctx);
@@ -162,26 +176,26 @@ export function setupConnection(api,check,onSaved){
  async function apply(patch,text){
   if(busy)return;busy=true;await contextSaving;
   const host=$('links-body');if(host)host.dataset.busy='true';
-  try{await call({op:'roles',...patch},!patch.role_id,false);setStatus('links-status',text||'已保存');}catch(e){setStatus('links-status',e.message,true);}
+  try{await call({op:'roles',...patch},true,false);setStatus('links-status',text||'已保存');}catch(e){setStatus('links-status',e.message,true);}
   finally{busy=false;if(host)delete host.dataset.busy;paintLinks();}
  }
  // AI-SPEC: model.parameter-paint | 参数切换就地更新并静默同步，不在读回前重建整树 | 知识库/共识/模块/M06-模型连接服务商与API账本.md
  async function saveParam(op,model,key,value,kind,{inPlaceGroup=null,inPlaceValue=null}={}){
   if(busy)return;
-  if(contextSaving)await contextSaving;
+  busy=true;
+  const host=$('links-body');if(host)host.dataset.busy='true';
   const focused=document.activeElement,label=focused?.matches('#links-body input')?focused.getAttribute('aria-label'):null;
   let moved=false;
   const leave=()=>{moved=true;};
   if(label){document.addEventListener('focusin',leave);document.addEventListener('pointerdown',leave);document.addEventListener('keydown',leave);}
-  busy=true;
-  const host=$('links-body');if(host)host.dataset.busy='true';
   let prevChecked=null;
-  if(inPlaceGroup){
-   prevChecked=[...inPlaceGroup.querySelectorAll('[role=radio]')].map(b=>[b,b.getAttribute('aria-checked')]);
-   for(const [b] of prevChecked)b.setAttribute('aria-checked',String(b.dataset.value===String(inPlaceValue??'')));
-  }
   let ok=false;
   try{
+   if(contextSaving)await contextSaving;
+   if(inPlaceGroup){
+    prevChecked=[...inPlaceGroup.querySelectorAll('[role=radio]')].map(b=>[b,b.getAttribute('aria-checked')]);
+    for(const [b] of prevChecked)b.setAttribute('aria-checked',String(b.dataset.value===String(inPlaceValue??'')));
+   }
    // Defer full DOM rebuild until after save; for in-place radio groups, avoid destroying DOM at all if structure is unchanged.
    await call({op,id:model.id,key,value,...(kind?{kind}:{})},true,!inPlaceGroup);
    ok=true;
@@ -241,7 +255,8 @@ export function setupConnection(api,check,onSaved){
   const step=f.type==='integer'?1:max-min<=2?.01:.1,current=num(f.value);
   const range=el('input',{type:'range',min:String(min),max:String(max),step:String(step),value:String(current??min),'aria-label':label,disabled:busy});
   // AI-CHAIN: api.models -> lib.range | 连接参数滑条
-  bindTidyRange(range,{integer:f.type==='integer'});
+  const tidy=bindTidyRange(range,{integer:f.type==='integer'});
+  linkDisposers.push(()=>tidy.close());
   if(f.key==='reasoning_budget'){
    const exact=el('input',{type:'number',min:String(min),max:String(max),step:String(step),value:current===null?'':String(current),placeholder:'默认','aria-label':label+' token 数',disabled:busy});
    const fill=()=>range.style.setProperty('--fill',((Number(range.value)-min)/(max-min||1)*100)+'%');fill();
@@ -369,6 +384,7 @@ export function setupConnection(api,check,onSaved){
   const controls=el('div',{class:'model-role-controls',dataset:{template:String(enabled)}},
    slot,toggle);
   let closeTimer=0;
+  linkDisposers.push(()=>{clearTimeout(closeTimer);closeTimer=0;});
   function showTemplate(){
    const template=modelSelect({id:templateId,label:title+' 套用参数',empty:'选择参数模型',disabled:busy,
     models:candidates.map(m=>({...m,provider_name:providerName(m)})),value:current,onChange:saveTemplate});
@@ -396,11 +412,13 @@ export function setupConnection(api,check,onSaved){
    templateChoices.delete(key);
    slot.dataset.open='false';
    slot.inert=true;
+   // Persist clearing the template immediately while !busy is guaranteed rather
+   // than deferring behind the 320ms collapse transition where busy/re-render can drop it.
+   if(current)void saveTemplate('');
    const reduced=document.body.classList.contains('reduce-motion')||matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
    const finish=()=>{
-    if(slot.dataset.open==='true')return;
+    if(!slot.isConnected||slot.dataset.open==='true')return;
     slot.hidden=true;slot.inert=false;slotInner.replaceChildren();
-    if(current)void saveTemplate('');
    };
    if(reduced){finish();return;}
    let done=false;
@@ -415,65 +433,11 @@ export function setupConnection(api,check,onSaved){
   return el('div',{class:'links-area role-box'},roleRow,
    params.length?el('div',{class:'link-params'},...params):null);
  }
- function rolePicker(){
-  const roles=view.media_roles||[{id:'eyra',name:'Eyra'}];
-  const selected=roles.find(x=>x.id===mediaOwner)||roles[0];
-  mediaOwner=selected.id;
-  let slot=$('link-owner-slot');
-  if(!slot&&syncButton){
-   slot=el('div',{id:'link-owner-slot'});
-   syncButton.before(slot);
-  }
-  if(slot){
-   const pick=el('select',{id:'link-media-owner','aria-label':'配置角色',disabled:busy});
-   for(const row of roles){
-    const same=roles.some(other=>other.id!==row.id&&other.name===row.name);
-    pick.append(new Option(row.name+(same?' · '+row.id.slice(0,6):''),row.id));
-   }
-   pick.value=mediaOwner;
-   pick.addEventListener('change',()=>{
-    if(busy)return;
-    mediaOwner=pick.value;setStatus('links-status','');paintLinks();
-   });
-   slot.replaceChildren(pick);
-  }
-  return selected;
- }
- function memberMediaBox(owner,kind,media){
-  const actual=owner.effective[kind],title=kind==='image'?'生图模型':'视频模型';
-  const chosen=actual.mode==='custom'?actual.profile_id:'';
-  const candidates=media;
-  const value=actual.mode==='follow'?'follow':chosen?'model/'+chosen:'off';
-  const select=el('select',{id:'link-role-'+kind,'aria-label':owner.name+' '+title,disabled:busy});
-  const primary=byId(kind==='image'?view.roles.image_profiles[0]:view.roles.video_profile);
-  select.append(new Option('跟随 Eyra · '+(primary?.name||'未配置'),'follow'),new Option('未配置','off'));
-  const custom=el('optgroup',{label:'自定义'});
-  for(const m of candidates)custom.append(new Option(m.name+(m.provider_name?' · '+m.provider_name:''),'model/'+m.id));
-  if(chosen&&!candidates.some(m=>m.id===chosen)){
-   const unavailable=new Option('已失效 · 重新选择',value);
-   unavailable.disabled=true;custom.prepend(unavailable);
-  }
-  if(custom.children.length)select.append(custom);
-  select.value=value;
-  select.addEventListener('change',()=>{
-   const v=select.value;
-   const item=v.startsWith('model/')?{mode:'custom',profile_id:v.slice(6)}:{mode:v};
-   void apply({op:'role_media',role_id:owner.id,patch:{[kind]:item}},owner.name+' · '+title+'已保存');
-  });
-  const note=actual.mode==='follow'?(primary?'':'Eyra 尚未选择'):actual.mode==='off'?'':actual.state==='selected'&&candidates.some(m=>m.id===chosen)?'自定义':'连接不可用';
-  return el('div',{class:'links-area role-box media-member'},el('div',{class:'link-row'},
-   el('span',{class:'link-name',text:title}),el('div',{class:'link-control'},select,el('span',{class:'member-media-origin',text:note}))));
- }
  function paintLinks(){
   if(!view)return;
+  disposeLinks();
   const chats=selectableModels(),media=chats,r=view.roles,main=byId(r.matrix_profile);
-  const owner=rolePicker();
-  if(syncButton)syncButton.hidden=owner.id!=='eyra'||!media.length;
-  if(owner.id!=='eyra'){
-   const kinds=owner.id==='artist-default'?['image']:['image','video'];
-   $('links-body').replaceChildren(...kinds.map(kind=>memberMediaBox(owner,kind,media)));
-   return;
-  }
+  if(syncButton)syncButton.hidden=!media.length;
   const mainSelect=chats.length?modelSelect({id:'link-matrix',label:'Eyra 模型',models:chats,value:r.matrix_profile,placeholder:'选择模型',disabled:busy,onChange:id=>{if(id)void apply({matrix_profile:id});}}):null;
   const imageSelect=media.length?modelSelect({id:'link-image-default',label:'生图模型',models:media,value:r.image_profiles[0]||'',empty:'未配置',disabled:busy,onChange:id=>apply({image_profiles:id?[id]:[]},id?'生图模型已保存':'已取消生图模型')}):null;
   const videoSelect=media.length?modelSelect({id:'link-video-default',label:'视频模型',models:media,value:r.video_profile||'',empty:'未配置',disabled:busy,onChange:id=>apply({video_profile:id},id?'视频模型已保存':'已取消视频模型')}):null;
@@ -489,8 +453,20 @@ export function setupConnection(api,check,onSaved){
   );
  }
  function paintAll(){pages.account.paint();pages.providers.paint();paintLinks();}
+ let closed=false;
+ const close=()=>{
+  if(closed)return;
+  closed=true;
+  disposeLinks();clearTimeout(syncReset);
+  pages.account?.close?.();
+  pages.providers?.reset?.();
+  for(const fn of disposers.splice(0)){try{fn();}catch{}}
+  window.removeEventListener?.('pagehide',close);
+ };
+ window.addEventListener?.('pagehide',close,{once:true});
  return {
   initialize(_providers,accountState,initialAvatar){pages.account.initialize(accountState,initialAvatar);},
+  close,
   async open({refresh=false}={}){
    try{await load(true,refresh);}
    catch(e){

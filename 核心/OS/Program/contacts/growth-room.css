@@ -1,8 +1,8 @@
-/* 原生嵌入式 Eyra 共创群，复用 #group-view 的通透玻璃与聊天列语言 */
-.gr-room-icon svg{width:58%;height:58%}
+/* Aieyra OS 共创群，复用 #group-view 的通透玻璃与聊天列语言 */
+.gr-room-icon svg{width:72%;height:72%}
 .group-face .gr-room-icon{
  place-items:center;
- background:linear-gradient(142deg,#427c8e,#2f4d78);
+ background:radial-gradient(ellipse at 30% 10%,#38777e,#253e68 64%,#1e2b48);
  color:#e4fff5;box-shadow:inset 0 0 0 1px rgba(155,244,212,.34);
 }
 #growth-room-view{
@@ -13,11 +13,6 @@
 }
 #growth-room-view[hidden],#growth-room-view [hidden]{display:none!important}
 #growth-room-view.gr-standalone{position:fixed;inset:0}
-body[data-session-overlay=true] #growth-room-view .gv-title{display:none}
-.gr-back{margin-right:auto}
-.gr-head [data-members]{margin-inline-start:auto}
-.gr-head [data-members][aria-expanded=true]{background:color-mix(in srgb,var(--gr-accent) 16%,transparent);color:var(--gr-accent)}
-.gr-head [data-members] svg{width:19px;height:19px}
 .gr-error{max-height:3.6em;overflow:auto;overflow-wrap:anywhere;margin-inline:var(--gv-left) var(--gv-right);color:var(--ui-text-2)}
 .gr-conflict{display:flex;align-items:center;justify-content:center;gap:6px;flex-wrap:wrap;color:var(--ui-text-2);font-size:12px}
 .gr-conflict button{border:0;border-radius:var(--ui-radius-control);padding:6px 8px;background:var(--ui-control-hover);color:var(--ui-text);font:inherit;cursor:pointer}
@@ -28,47 +23,38 @@ body[data-session-overlay=true] #growth-room-view .gv-title{display:none}
 .gr-retry,.gr-history{border:0;background:none;color:var(--gr-accent);cursor:pointer}
 .gr-login-btn{padding:8px 18px;border:1px solid color-mix(in srgb,var(--gr-accent) 44%,transparent);border-radius:999px;background:color-mix(in srgb,var(--gr-accent) 14%,transparent);color:var(--ui-text,#edf4ff);font:inherit;font-size:13px;font-weight:500;cursor:pointer;transition:background-color .16s ease,border-color .16s ease}
 .gr-login-btn:hover{background:color-mix(in srgb,var(--gr-accent) 24%,transparent);border-color:color-mix(in srgb,var(--gr-accent) 70%,transparent)}
-#growth-room-view .chat-name .gr-badge{margin-inline-start:8px;color:var(--ui-text-2);font-size:11.5px;font-weight:500;letter-spacing:0}
+#growth-room-view .chat-name .gr-badge{margin-inline-start:8px;color:var(--ui-text-2);font-size:11.5px;font-weight:500;letter-spacing:0;white-space:nowrap}
+#growth-room-view [data-growth-self=true][data-voice=owner] .gr-badge{color:var(--gr-accent)}
 .gr-history{display:block;margin:0 auto 12px}
 .gr-error:empty,.gr-drawer-sub:empty{display:none}
 /* A sender owns the public portrait. The reader owns text metrics and
    spacing. Reserve a safe track when the sidebar narrows the reader. */
 #growth-room-view .gr-scroll{
- --chat-axis:clamp(48px,15cqi,156px);
- --chat-safe-gap:calc(12px + var(--chat-gap,5px));
+ --chat-axis:clamp(48px,14cqi,68px);
 }
 @container group-room (max-width:760px){
  #growth-room-view .gr-messages .chat-entry{column-gap:min(var(--eyra-byline-gap),2.4cqi)}
 }
 #growth-room-view .gr-messages .growth-face{
- --gr-size:clamp(28px,calc((var(--chat-axis) - 6px) * var(--public-ratio,1)),var(--public-avatar,var(--eyra-avatar)));
+ --gr-size:clamp(min(42px,var(--chat-axis)),calc(var(--chat-axis) * var(--public-ratio,1)),var(--public-avatar,var(--eyra-avatar)));
  width:var(--gr-size);height:var(--gr-size);justify-self:center
 }
 #growth-room-view .growth-face .role-face{font-size:clamp(11px,calc(var(--gr-size) * .28),24px)}
-#growth-room-view .gr-messages .chat-main{padding-top:calc(var(--chat-axis) * .12)}
-#growth-room-view .gr-messages .chat-name{overflow-wrap:anywhere}
-#growth-room-view .gr-messages .chat-text{max-width:100%;overflow-wrap:anywhere}
-#growth-room-view .gr-messages .chat-text pre{overflow:auto;max-width:100%}
-#growth-room-view .gr-messages .chat-text img{max-width:100%;height:auto}
-.gr-directory{min-height:0;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin}
-.gr-dismiss{position:absolute;inset:0;z-index:6;background:var(--glass-veil,#080d161a)}
-#growth-room-view #growth-members.gr-drawer{
- position:absolute;z-index:8;inset:0 var(--gv-right) auto auto;box-sizing:border-box;
- width:min(352px,calc(100% - var(--gv-inset) * 2));max-height:calc(100% - 12px);overflow:hidden;
- border-radius:var(--ui-radius,16px);border:1px solid var(--gr-line);
- background:var(--s-glass-popup,var(--ui-glass,#191e28f7));
- background-color:rgb(from var(--ui-glass,#171e29) r g b / .97)!important;
- backdrop-filter:blur(24px);box-shadow:var(--ui-shadow);animation:none
+.gr-dismiss{position:absolute;inset:0;z-index:6;background:transparent}
+.gr-drawer-sub{font-size:12px;color:var(--ui-text-3)}
+#growth-members .gr-member{
+ display:grid;align-items:center;width:100%;box-sizing:border-box;gap:12px;
+ grid-template-columns:42px minmax(0,1fr) auto;padding:5px 10px;
+ text-align:left;font:inherit;color:var(--ui-text);border:0;border-radius:var(--ui-radius-menu);
+ background:none;box-shadow:none;cursor:pointer;
 }
-#growth-members.gr-drawer header{display:flex;align-items:center;gap:10px;flex:none;padding:10px 10px 8px 18px}
-.gr-drawer-title{margin:0;font-size:15px}
-.gr-drawer-sub{color:var(--ui-text-2);flex:1}
-.gr-drawer [data-drawer-close]{margin-left:auto}
-#growth-members .gr-directory{padding:0 10px 12px;flex:0 1 auto}
-.gr-member{display:grid;align-items:center;grid-template-columns:clamp(38px,16cqi,64px) minmax(0,1fr) max-content;gap:10px;padding:7px 8px;border-radius:var(--ui-radius-menu,8px)}
-.gr-member .role-ring{--gr-size:min(var(--public-size,44px),clamp(38px,16cqi,64px));width:var(--gr-size);height:var(--gr-size);justify-self:center}
+#growth-members .gr-member:is(:hover,:focus-visible,[aria-expanded=true]){
+ background:var(--ui-control-hover)
+}
+.gr-member .role-ring{width:42px;height:42px;justify-self:center}
 #growth-members .gr-member .chat-name{font-size:14px;font-weight:530;line-height:1.45;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.gr-member small{color:var(--ui-text-2);font-size:11.5px}
+.gr-member small{font-size:12px;color:var(--ui-text-3);white-space:nowrap}
+.gr-member[data-growth-self=true] .chat-name{color:var(--gr-accent)}
 .gr-member small::before,[data-growth-seat] :is(.sd-last,.cp-desc)::before{content:"";display:inline-block;width:5px;height:5px;border-radius:50%;background:currentColor;vertical-align:.16em;margin-right:6px}
 [data-growth-seat][data-online=true] :is(.sd-last,.cp-desc)::before,.gr-member[data-online=true] small{color:var(--ui-accent,#8bdfcd)}
 .gr-member:focus{outline:1px solid var(--gr-accent);outline-offset:-2px;background:color-mix(in srgb,var(--gr-accent) 8%,transparent)}

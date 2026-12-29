@@ -102,17 +102,31 @@ func ValidValue(f Spec, value any) bool {
 		}
 		return false
 	case "strings":
-		v, ok := value.([]any)
-		if !ok || len(v) > 4 {
-			return false
-		}
-		for _, x := range v {
-			t, ok := x.(string)
-			if !ok || t == "" || len(t) > 1024 {
+		switch v := value.(type) {
+		case []any:
+			if len(v) > 4 {
 				return false
 			}
+			for _, x := range v {
+				t, ok := x.(string)
+				if !ok || t == "" || len(t) > 1024 {
+					return false
+				}
+			}
+			return true
+		case []string:
+			if len(v) > 4 {
+				return false
+			}
+			for _, t := range v {
+				if t == "" || len(t) > 1024 {
+					return false
+				}
+			}
+			return true
+		default:
+			return false
 		}
-		return true
 	case "number", "integer":
 		v, ok := Number(value)
 		return ok && !math.IsNaN(v) && !math.IsInf(v, 0) && v >= f.Min && v <= f.Max && (f.Type != "integer" || math.Trunc(v) == v)
@@ -123,7 +137,13 @@ func Number(value any) (float64, bool) {
 	switch v := value.(type) {
 	case float64:
 		return v, true
+	case float32:
+		return float64(v), true
 	case int:
+		return float64(v), true
+	case int64:
+		return float64(v), true
+	case int32:
 		return float64(v), true
 	case json.Number:
 		n, e := v.Float64()

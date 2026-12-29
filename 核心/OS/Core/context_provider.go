@@ -18,6 +18,9 @@ import (
 	"github.com/aieyra/aieyra-os/agent/official"
 	contextpolicy "github.com/aieyra/aieyra-os/agent/official/Eyra/context"
 	contextport "github.com/aieyra/aieyra-os/contracts/context"
+	"github.com/aieyra/aieyra-os/CORE/internal/privatefile"
+	"github.com/aieyra/aieyra-os/contracts/storage"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -215,6 +218,9 @@ func (w *Workspace) switchContextProvider(ctx context.Context, source string, re
 	if fresh != current {
 		return nil, fmt.Errorf("迁移期间上下文已变化，原会话未切换")
 	}
+	if provider.Describe().Storage == "memory" && (w.contextMemoryOff.Load() || w.service == nil) {
+		return nil, fmt.Errorf("迁移期间记忆状态已变化，原会话未切换")
+	}
 	if compactionPending(freshView.Compaction) || w.contextClean != nil && w.contextClean.State == "running" {
 		return nil, fmt.Errorf("迁移期间开始了上下文维护，原会话未切换")
 	}
@@ -228,9 +234,29 @@ func (w *Workspace) switchContextProvider(ctx context.Context, source string, re
 			target = &book.Sessions[i]
 		}
 	}
-	prior, err := os.ReadFile(w.contextArchivePath(target.Archive))
-	if err != nil {
-		return nil, err
+	if target == nil {
+		return nil, fmt.Errorf("当前上下文会话不存在")
+	}
+	ctxDir := w.contextDirectory()
+	if err = storage.CheckProfilePath(ctxDir); err != nil {
+		return nil, fmt.Errorf("上下文目录无效或存在重定向：%w", err)
+	}
+	archivePath := w.contextArchivePath(target.Archive)
+	if err = storage.CheckProfilePath(archivePath); err != nil {
+		return nil, fmt.Errorf("上下文归档路径无效或存在重定向：%w", err)
+	}
+	var prior []byte
+	if af, openErr := privatefile.OpenSnapshot(archivePath); openErr == nil {
+		prior, err = io.ReadAll(io.LimitReader(af, (64<<20)+1))
+		_ = af.Close()
+		if err != nil {
+			return nil, err
+		}
+		if len(prior) > 64<<20 {
+			return nil, fmt.Errorf("上下文归档超过大小上限")
+		}
+	} else if !os.IsNotExist(openErr) {
+		return nil, openErr
 	}
 	a := &SessionArchive{ephemeral: true, memory: prior}
 	migration := contextProviderMigration{State: nextState, Source: contextProviderSource(r.Messages, r.Checkpoint), Checkpoint: cp}
@@ -242,7 +268,7 @@ func (w *Workspace) switchContextProvider(ctx context.Context, source string, re
 		return nil, err
 	}
 	version := workspaceID()
-	if err = atomicWorkspaceFile(w.contextDirectory(), version+".jsonl", a.memory); err != nil {
+	if err = atomicWorkspaceFile(ctxDir, version+".jsonl", a.memory); err != nil {
 		return nil, err
 	}
 	if target.VersionMemory == nil {
@@ -253,8 +279,15 @@ func (w *Workspace) switchContextProvider(ctx context.Context, source string, re
 	target.Archive = version
 	target.Messages = append([]workspaceMessage{}, w.state.Messages...)
 	book.Revision++
-	if err = os.MkdirAll(filepath.Join(w.contextDirectory(), "workflow-"+version), 0700); err != nil {
+	workflowDir := filepath.Join(ctxDir, "workflow-"+version)
+	if err = storage.CheckProfilePath(workflowDir); err != nil {
+		return nil, fmt.Errorf("工作流目录无效或存在重定向：%w", err)
+	}
+	if err = os.MkdirAll(workflowDir, 0700); err != nil {
 		return nil, err
+	}
+	if err = storage.CheckProfilePath(workflowDir); err != nil {
+		return nil, fmt.Errorf("工作流目录无效或存在重定向：%w", err)
 	}
 	if err = ctx.Err(); err != nil {
 		return nil, err

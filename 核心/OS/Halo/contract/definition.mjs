@@ -46,12 +46,12 @@ export function validateHalo(value){
    if(motion.frames[0].offset!==0||motion.frames.at(-1).offset!==1)throw Error('光圈动画须含首尾帧');
   }
  }
- if(JSON.stringify(value).length>65536)throw Error('光圈定义过大');
+ if(new TextEncoder().encode(JSON.stringify(value)).length>65536)throw Error('光圈定义过大');
  return value;
 }
 export function validateSelection(value){
  if(value===null)return null;
  object(value,['id','digest','version','name','definition']);
- if(typeof value.id!=='string'||!/^[a-z][a-z0-9_-]{0,47}(?:\.[a-z][a-z0-9_-]{0,63})+$/.test(value.id)||value.id.length>200||typeof value.version!=='string'||!/^\d+\.\d+\.\d+$/.test(value.version)||typeof value.digest!=='string'||!/^[a-f0-9]{64}$/.test(value.digest)||typeof value.name!=='string'||!value.name||value.name.length>160)throw Error('光圈包身份无效');
+ if(typeof value.id!=='string'||!/^[a-z][a-z0-9_-]{0,47}(?:\.[a-z][a-z0-9_-]{0,63})+$/.test(value.id)||value.id.length>200||typeof value.version!=='string'||!/^\d+\.\d+\.\d+$/.test(value.version)||typeof value.digest!=='string'||!/^[a-f0-9]{64}$/.test(value.digest)||typeof value.name!=='string'||!value.name||value.name.length>160||/[\x00-\x1f\x7f]/.test(value.name))throw Error('光圈包身份无效');
  validateHalo(value.definition);return structuredClone(value);
 }

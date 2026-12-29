@@ -12,11 +12,13 @@ package CORE
 import (
 	"context"
 	"encoding/json"
+	"github.com/aieyra/aieyra-os/CORE/internal/privatefile"
 	apiimages "github.com/aieyra/aieyra-os/api/images"
 	"github.com/aieyra/aieyra-os/contracts/protocol"
+	"github.com/aieyra/aieyra-os/contracts/storage"
 	"github.com/aieyra/aieyra-os/tool/toolbox/official/imagegen"
+	"io"
 	"net/http"
-	"os"
 	"slices"
 	"strings"
 )
@@ -68,8 +70,16 @@ func readImageGenKeys(path string) (profiles []string, enabled bool) {
 	var raw struct {
 		ImageProfiles []json.RawMessage `json:"image_profiles"`
 	}
-	data, err := os.ReadFile(path)
-	if err != nil || json.Unmarshal(data, &raw) != nil {
+	if storage.CheckProfilePath(path) != nil {
+		return nil, false
+	}
+	f, err := privatefile.OpenSnapshot(path)
+	if err != nil {
+		return nil, false
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, (16<<20)+1))
+	if err != nil || len(data) > 16<<20 || json.Unmarshal(data, &raw) != nil {
 		return nil, false
 	}
 	for _, row := range raw.ImageProfiles {
@@ -142,12 +152,13 @@ func resolveImageGenSettings(s *Settings, profiles []string, _ bool, selected ..
 			result.Reason = "所选生图模型的 Key 已停用"
 			return result
 		}
-		result.baseURL = profile.BaseURL
-		if strings.TrimSpace(result.baseURL) == "" {
-			result.baseURL = c.BaseURL
+		candidateBase := profile.BaseURL
+		if strings.TrimSpace(candidateBase) == "" {
+			candidateBase = c.BaseURL
 		} else if NormalizeBaseURL(c.BaseURL) != NormalizeBaseURL(profile.BaseURL) {
 			continue
 		}
+		result.baseURL = candidateBase
 		result.apiKey = strings.TrimSpace(c.APIKey)
 		break
 	}

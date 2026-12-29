@@ -33,6 +33,13 @@ def field(value, key, limit):
     return item
 
 
+def notice_priority(value):
+    priority = value.get("priority", "normal")
+    if priority not in ("urgent", "normal"):
+        raise Problem("invalid_center_priority","岗位待办可选 urgent 或 normal。")
+    return priority
+
+
 class FixedStations:
     def __init__(self, app):
         self.app = app
@@ -617,11 +624,8 @@ class FixedStations:
         db.execute("INSERT INTO link_fixed_items VALUES(?,?,?,?,?,?,?,?,1,?,?,?)",
                    (item,duty,kind,project,title,body,actor,state,now,now,json.dumps(meta,ensure_ascii=False)))
         if state == "open":
-            priority = "urgent" if human else value.get("priority", "normal")
-            if priority not in ("urgent", "normal"):
-                raise Problem("invalid_center_priority","岗位待办可选 urgent 或 normal。")
             db.execute("INSERT INTO link_fixed_notices(item,version,audience,priority) VALUES(?,1,'duty',?)",
-                       (item,priority))
+                       (item,notice_priority(value)))
         return self.record(db,item)
 
     def update_item(self, db, role, value, actor, operator, human):
@@ -665,8 +669,8 @@ class FixedStations:
                    (state,title,json.dumps(meta,ensure_ascii=False),version,now,item))
         db.execute("INSERT INTO link_fixed_notes VALUES(?,?,?,?,?,?)", (item,version,actor,action,body,now))
         if notice:
-            db.execute("INSERT INTO link_fixed_notices(item,version,audience,priority) VALUES(?,?,?,'urgent')",
-                       (item,version,notice))
+            db.execute("INSERT INTO link_fixed_notices(item,version,audience,priority) VALUES(?,?,?,?)",
+                       (item,version,notice,notice_priority(value)))
         return self.record(db,item)
 
     def write(self, peer, value, human=False):
@@ -744,7 +748,7 @@ class FixedStations:
         try:
             result = self.app.office.send({"actor_id":"owner","project":"os"},{"native_session_id":None,"version":0},
                 {"target":row["target"], "request_id":"duty-handoff-" + str(row["seq"]), "body":body}, False,
-                registered_only=True, leader=True, default_priority="urgent")
+                registered_only=True, leader=True, default_priority="normal")
         except Problem as error:
             if error.code != "office_target_outside_project":
                 return True
@@ -760,8 +764,8 @@ class FixedStations:
         with self.db() as db:
             row = db.execute("""SELECT n.*,i.duty,i.title,i.sender,i.state,i.kind FROM link_fixed_notices n
                 JOIN link_fixed_items i ON i.id=n.item WHERE n.receipt IS NULL AND n.next_try<=?
-                ORDER BY CASE WHEN n.priority='urgent' OR (n.priority IS NULL AND i.kind='request')
-                              THEN 0 ELSE 1 END,n.next_try,n.rowid LIMIT 1""",(time.time(),)).fetchone()
+                ORDER BY CASE WHEN n.priority='urgent' THEN 0 ELSE 1 END,n.next_try,n.rowid LIMIT 1""",
+                (time.time(),)).fetchone()
             if not row:
                 return False
         role = next(r for r in self.overview(self.app.registry()) if r["id"]==row["duty"])
@@ -785,7 +789,7 @@ class FixedStations:
             try:
                 delivery = self.app.office.send({"actor_id":"owner","project":"os"},{"native_session_id":None,"version":0},
                     {"target":target,"request_id":rid,"body":body},False,registered_only=True,leader=True,
-                    default_priority=row["priority"] or ("urgent" if row["kind"]=="request" else "normal"))
+                    default_priority=row["priority"] or "normal")
                 receipt = delivery["id"]
             except Problem:
                 return True

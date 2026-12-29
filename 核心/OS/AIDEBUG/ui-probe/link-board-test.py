@@ -296,10 +296,16 @@ class BoardTest(unittest.TestCase):
             with patch.object(owner,"state",return_value={**owner.state(),"finish":{"result":"done"}}):
                 self.assertFalse(station_mail.resume_expired(owner,"window",reporting=True))
             self.assertTrue(station_mail.resume_expired(owner,"window",reporting=True))
+            self.assertTrue(station_mail.resume_expired(owner,"window",communication=True))
+            with patch.dict(station_mail.os.environ,{"CODEX_THREAD_ID":"another"}):
+                self.assertFalse(station_mail.resume_expired(owner,"window",communication=True))
             for state in ("revoked","disconnected","closed","connected"):
                 old["state"]=state
                 self.assertFalse(station_mail.resume_expired(owner,"window",reporting=True))
-        self.assertEqual(calls,[{"coordination_read":False,"require_existing_binding":True}])
+                self.assertFalse(station_mail.resume_expired(owner,"window",communication=True))
+        # Reachability alone cannot assert "idle" or refresh the last turn.
+        self.assertEqual(calls,[{"coordination_read":False,"require_existing_binding":True,
+                                 "working":None} for _ in range(2)])
 
     def test_finished_turn_is_not_unreachable(self):
         runtime={"runtime_reported_at":1000,"last_reported_state":"idle","session_state":"expired","bound":False}
@@ -471,16 +477,22 @@ class BoardTest(unittest.TestCase):
         sender={"actor_id":"member-b","project":"os"}
         probe=office.switch.self_test(peer,binding,{"host":"generic","receive_mode":"auto"})
         self.assertEqual((probe["receipt"],probe["communication"]),("accepted","on_demand"))
-        def send(key):
-            return office.send(sender,binding,{"target":"member-a","body":"test","request_id":key},False)
+        def send(key,priority="urgent"):
+            return office.send(sender,binding,{"target":"member-a","body":"test","request_id":key,"priority":priority},False)
         self.assertEqual(send("before")["state"],"awaiting_read")
         self.assertEqual(len(packets),1)
         with self.assertRaises(Problem):
             office.ack("member-b",binding,packets[0]["receipt"])
         office.ack("member-a",binding,packets[0]["receipt"])
         self.assertTrue(office.switch.verified_window("member-a",binding,adapter))
-        self.assertEqual(send("after")["state"],"accepted")
-        self.assertEqual(send("after")["state"],"accepted")
+        ordinary=send("ordinary","normal")
+        self.assertEqual(ordinary["state"],"awaiting_read")
+        read=office.receive("member-a",binding,ordinary["id"])
+        self.assertEqual(read["body"],"test")
+        office.ack("member-a",binding,read["receipt"])
+        self.assertEqual(len(packets),1)
+        self.assertEqual(send("after","urgent")["state"],"accepted")
+        self.assertEqual(send("after","urgent")["state"],"accepted")
         self.assertEqual(len(packets),2)
         outstanding = packets[-1]
         office.switch.recover_unread(time.time()+590)
@@ -530,12 +542,16 @@ class BoardTest(unittest.TestCase):
         self.assertEqual(office.ack("member-a",binding,pending["receipt"])["state"],"acknowledged")
         test=office.switch.self_test(peer,binding,{"host":"generic","receive_mode":"auto","request_id":"probe-timeout"})
         self.assertEqual((test["communication"],test["receipt"]),("on_demand","awaiting_read"))
-        self.assertIn(test["delivery_id"],office.switch.inbox("member-a",binding)[0])
+        # Self checks have a dedicated receipt. Only human work belongs in the inbox.
+        self.assertNotIn(test["delivery_id"],office.switch.inbox("member-a",binding)[0])
+        self.assertIn("receipt",office.receive("member-a",binding,test["delivery_id"]))
         office.invoke=invoke
         stale=office.switch.self_test(peer,binding,{"host":"generic","receive_mode":"auto","request_id":"unread"})
         office.switch.recover_unread(time.time()+605)
-        original=office.receive("member-a",binding,stale["delivery_id"])
-        office.ack("member-a",binding,original["receipt"])
+        self.assertNotIn(stale["delivery_id"],office.switch.inbox("member-a",binding)[0])
+        with self.assertRaises(Problem) as expired_probe:
+            office.receive("member-a",binding,stale["delivery_id"])
+        self.assertEqual(expired_probe.exception.code,"office_inbox_message_unavailable")
         self.assertFalse(office.switch.verified_window("member-a",binding,adapter))
         manual=office.switch.self_test(peer,binding,{"host":"generic","receive_mode":"manual"})
         packet=office.receive("member-a",binding,manual["delivery_id"])

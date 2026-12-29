@@ -321,6 +321,9 @@ func (w *Workspace) dynamicPromptCall(args map[string]any) (map[string]any, erro
 				scope = state.Entries[index].Scope
 			}
 		}
+		if index >= 0 && state.Entries[index].Scope != scope {
+			return map[string]any{"ok": false, "code": "id_conflict", "version": state.Version}, nil
+		}
 		if scope == "global" {
 			for _, e := range before.Entries {
 				if e.ID == id && e.Scope == "conversation" && e.SessionID != scopeID {
@@ -328,7 +331,16 @@ func (w *Workspace) dynamicPromptCall(args map[string]any) (map[string]any, erro
 				}
 			}
 		}
-		entry := dynamicPromptEntry{ID: id, Scope: scope, SessionID: scopeID, Text: text, Source: "eyra", Origin: memString(args["origin"]), CreatedAt: now, UpdatedAt: now, ExpiresAt: memString(args["expires_at"]), Revision: 1}
+		expiresAt := strings.TrimSpace(memString(args["expires_at"]))
+		if expiresAt != "" {
+			if len(expiresAt) > 64 {
+				return nil, fmt.Errorf("dynamic prompt expires_at must be an RFC3339 timestamp")
+			}
+			if _, err := time.Parse(time.RFC3339Nano, expiresAt); err != nil {
+				return nil, fmt.Errorf("dynamic prompt expires_at must be an RFC3339 timestamp")
+			}
+		}
+		entry := dynamicPromptEntry{ID: id, Scope: scope, SessionID: scopeID, Text: text, Source: "eyra", Origin: memString(args["origin"]), CreatedAt: now, UpdatedAt: now, ExpiresAt: expiresAt, Revision: 1}
 		if scope == "global" {
 			entry.SessionID = ""
 		}
@@ -374,6 +386,16 @@ func (w *Workspace) dynamicPromptCall(args map[string]any) (map[string]any, erro
 		}
 		if restored == nil {
 			return map[string]any{"ok": false, "code": "restore_not_found", "version": state.Version}, nil
+		}
+		for _, restoredEntry := range restored.Entries {
+			if restoredEntry.Scope != "global" {
+				continue
+			}
+			for _, existing := range before.Entries {
+				if existing.ID == restoredEntry.ID && existing.Scope == "conversation" && existing.SessionID != scopeID {
+					return map[string]any{"ok": false, "code": "id_conflict", "version": state.Version}, nil
+				}
+			}
 		}
 		state.Entries = cloneDynamicEntries(restored.Entries)
 	default:

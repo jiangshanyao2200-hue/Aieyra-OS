@@ -34,17 +34,21 @@ async function startServer(configFile) {
   res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
   const reject=(code,text)=>{res.writeHead(code);res.end(text);};
   if(req.headers.host!==origin.slice(7)||req.headers.origin&&req.headers.origin!==origin||req.headers['sec-fetch-site']==='cross-site')return reject(403,'Forbidden');
-  if(!req.url.startsWith(prefix))return reject(404,'Not found');
-  const route=req.url.slice(prefix.length);
+  const url=String(req.url||'');
+  const urlBuf=Buffer.from(url,'utf8'),prefixBuf=Buffer.from(prefix,'utf8');
+  if(urlBuf.length<prefixBuf.length||!crypto.timingSafeEqual(urlBuf.subarray(0,prefixBuf.length),prefixBuf))return reject(404,'Not found');
+  const route=url.slice(prefix.length);
   try {
    if(req.method==='GET'&&files.has(route)){
     res.setHeader('Content-Type',files.get(route));res.end(fs.readFileSync(path.join(root,route)));return;
    }
    if(req.method!=='POST'||route!=='rpc')return reject(404,'Not found');
    if(!String(req.headers['content-type']||'').startsWith('application/json'))return reject(415,'JSON required');
-   let body='',size=0;
-   for await(const chunk of req){size+=chunk.length;if(size>2*1024*1024)return reject(413,'Too large');body+=chunk;}
-   const {method,payload}=JSON.parse(body);
+   const chunks=[];let size=0;
+   for await(const chunk of req){size+=chunk.length;if(size>2*1024*1024)return reject(413,'Too large');chunks.push(chunk);}
+   const parsed=JSON.parse(Buffer.concat(chunks,size).toString('utf8'));
+   if(!parsed||typeof parsed!=='object'||Array.isArray(parsed))throw Error('请求格式无效');
+   const {method,payload}=parsed;
    let result;
    if(method==='session:list')result={ok:true,sessions:await sessions.list(configFile)};
    else if(method==='session:restore')result=await sessions.restore(configFile,payload);
@@ -55,10 +59,15 @@ async function startServer(configFile) {
     finally{res.removeListener('close',disconnected);}
    }
    res.setHeader('Content-Type','application/json; charset=utf-8');res.end(JSON.stringify(result));
-  }catch(err){res.statusCode=400;res.setHeader('Content-Type','application/json');res.end(JSON.stringify({ok:false,errors:[String(err.message)]}));}
+  }catch(err){if(!res.headersSent){res.statusCode=400;res.setHeader('Content-Type','application/json');res.end(JSON.stringify({ok:false,errors:[String(err.message)]}));}}
  });
  server.once('close',()=>service.close());
- await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
+ try {
+  await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
+ } catch (err) {
+  service.close();
+  throw err;
+ }
  origin='http://127.0.0.1:'+server.address().port;
  return {server,url:origin+prefix+'renderer/index.html',rpc:origin+prefix+'rpc'};
 }

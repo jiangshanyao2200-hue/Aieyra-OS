@@ -13,23 +13,44 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 	"unicode/utf16"
+
+	"github.com/aieyra/aieyra-os/contracts/storage"
 )
 
 //go:embed ocr.ps1
 var ocrScript string
 
 func ocrExecutable() string {
-	return filepath.Join(os.Getenv("SystemRoot"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+	for _, rawRoot := range []string{os.Getenv("SystemRoot"), `C:\Windows`} {
+		root := strings.TrimSpace(rawRoot)
+		if len(root) < 3 || root[1] != ':' || (root[2] != '\\' && root[2] != '/') {
+			continue
+		}
+		drive := root[0]
+		if !((drive >= 'A' && drive <= 'Z') || (drive >= 'a' && drive <= 'z')) {
+			continue
+		}
+		if isUnsafeImagePath(root) {
+			continue
+		}
+		candidate := filepath.Join(filepath.Clean(root), "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+		st, err := os.Lstat(candidate)
+		if err != nil || !st.Mode().IsRegular() || st.Mode()&os.ModeSymlink != 0 || storage.IsRedirectedEntry(candidate, st) {
+			continue
+		}
+		return candidate
+	}
+	return ""
 }
 
 // Availability advertises the local adapter, not the presence of an OCR language.
 // Missing Windows components/languages are reported by the actual operation.
 func OCRAvailable() bool {
-	info, err := os.Stat(ocrExecutable())
-	return err == nil && !info.IsDir()
+	return ocrExecutable() != ""
 }
 
 type OCRResult struct {
@@ -47,6 +68,28 @@ func (b *ocrOutput) Write(p []byte) (int, error) {
 	return b.Buffer.Write(p)
 }
 
+func ocrCommandEnv(exe string) []string {
+	allow := []string{"SystemRoot", "WINDIR", "TEMP", "TMP", "LOCALAPPDATA", "USERPROFILE", "APPDATA", "ComSpec"}
+	env := make([]string, 0, len(allow))
+	hasSystemRoot := false
+	for _, key := range allow {
+		if val := strings.TrimSpace(os.Getenv(key)); val != "" {
+			if strings.EqualFold(key, "SystemRoot") {
+				hasSystemRoot = true
+			}
+			env = append(env, key+"="+val)
+		}
+	}
+	if !hasSystemRoot && exe != "" {
+		// Derive Windows root from <SystemRoot>\System32\WindowsPowerShell\v1.0\powershell.exe
+		root := filepath.Dir(filepath.Dir(filepath.Dir(filepath.Dir(exe))))
+		if root != "" && root != "." {
+			env = append(env, "SystemRoot="+root)
+		}
+	}
+	return env
+}
+
 // OCR consumes the already validated immutable pixels. No user paths or text
 // are interpolated into executable code, and the OS engine makes no API call.
 func OCR(ctx context.Context, data []byte) (OCRResult, error) {
@@ -61,7 +104,13 @@ func OCR(ctx context.Context, data []byte) (OCRResult, error) {
 	for i, u := range units {
 		binary.LittleEndian.PutUint16(encoded[i*2:], u)
 	}
-	cmd := exec.CommandContext(ctx, ocrExecutable(), "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", base64.StdEncoding.EncodeToString(encoded))
+	exe := ocrExecutable()
+	if exe == "" {
+		return result, fmt.Errorf("本机OCR不可用：未找到受信任的 Windows PowerShell")
+	}
+	cmd := exec.CommandContext(ctx, exe, "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", base64.StdEncoding.EncodeToString(encoded))
+	cmd.Dir = filepath.Dir(exe)
+	cmd.Env = ocrCommandEnv(exe)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
 	cmd.Stdin = bytes.NewBufferString(base64.StdEncoding.EncodeToString(data))
 	var output, stderr ocrOutput

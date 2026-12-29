@@ -63,13 +63,20 @@ func opsReadFile(name string, limit int) ([]byte, error) {
 	if e := storage.CheckProfilePath(name); e != nil {
 		return nil, e
 	}
+	linfo, e := os.Lstat(name)
+	if e != nil {
+		return nil, e
+	}
+	if !linfo.Mode().IsRegular() || storage.IsRedirectedEntry(name, linfo) || linfo.Size() > int64(limit) {
+		return nil, errors.New("区块文件无效或过大")
+	}
 	f, e := privatefile.OpenSnapshot(name)
 	if e != nil {
 		return nil, e
 	}
 	defer f.Close()
 	st, e := f.Stat()
-	if e != nil || !st.Mode().IsRegular() || st.Size() > int64(limit) {
+	if e != nil || !st.Mode().IsRegular() || !os.SameFile(linfo, st) || st.Size() > int64(limit) {
 		return nil, errors.New("区块文件无效或过大")
 	}
 	b, e := io.ReadAll(io.LimitReader(f, int64(limit+1)))
@@ -137,7 +144,16 @@ func opsPublishModule(dir string, m *opsModule) error {
 	if _, e = opsReadModule(stage, opsHash(m)); e != nil {
 		return e
 	}
-	return os.Rename(stage, dir)
+	if e = os.Rename(stage, dir); e != nil {
+		// Another concurrent save may have published the exact same content-addressed hash.
+		if _, statErr := os.Lstat(dir); statErr == nil {
+			if _, readErr := opsReadModule(dir, opsHash(m)); readErr == nil {
+				return nil
+			}
+		}
+		return e
+	}
+	return nil
 }
 
 func opsHydrate(root string, b *opsBoard) error {
@@ -169,7 +185,7 @@ func opsHydrate(root string, b *opsBoard) error {
 	return b.validate()
 }
 
-func opsPersist(root string, b *opsBoard, check func() error) error {
+func opsPersist(root, sourceRoot string, b *opsBoard, check func() error) error {
 	if len(rawJSON(b)) > opsMaxBoard {
 		return errors.New("画布内容过多，请按业务拆分或先汇总数据")
 	}
@@ -179,6 +195,7 @@ func opsPersist(root string, b *opsBoard, check func() error) error {
 	if e := os.MkdirAll(root, 0700); e != nil {
 		return e
 	}
+	migrating := sourceRoot != "" && sourceRoot != root
 	stored := opsBoard{Version: b.Version, Revision: b.Revision, Projects: make([]opsProject, len(b.Projects))}
 	for i := range b.Projects {
 		p := &b.Projects[i]
@@ -192,22 +209,37 @@ func opsPersist(root string, b *opsBoard, check func() error) error {
 		q := *p
 		q.Widgets = make([]opsWidget, len(p.Widgets))
 		for j := range p.Widgets {
-			w := &p.Widgets[j]
-			if w.Module != nil {
-				ref := opsHash(w.Module)
-				if ref != w.Ref {
-					dir, e := opsVersionPath(root, p.ID, w.ID, ref)
-					if e != nil {
-						return e
+			// Compute updated Ref/Previous on the copy first so failed check()/WriteSnapshot
+			// never mutates the caller's in-memory board state.
+			wCopy := p.Widgets[j]
+			if wCopy.Module != nil {
+				ref := opsHash(wCopy.Module)
+				dir, e := opsVersionPath(root, p.ID, wCopy.ID, ref)
+				if e != nil {
+					return e
+				}
+				if e = opsPublishModule(dir, wCopy.Module); e != nil {
+					return e
+				}
+				if ref != wCopy.Ref {
+					wCopy.Previous, wCopy.Ref = wCopy.Ref, ref
+				}
+				if migrating && wCopy.Previous != "" {
+					if prevSrc, e := opsVersionPath(sourceRoot, p.ID, wCopy.ID, wCopy.Previous); e == nil {
+						if prevMod, e := opsReadModule(prevSrc, wCopy.Previous); e == nil {
+							if prevDst, e := opsVersionPath(root, p.ID, wCopy.ID, wCopy.Previous); e != nil || opsPublishModule(prevDst, prevMod) != nil {
+								wCopy.Previous = ""
+							}
+						} else {
+							wCopy.Previous = ""
+						}
+					} else {
+						wCopy.Previous = ""
 					}
-					if e = opsPublishModule(dir, w.Module); e != nil {
-						return e
-					}
-					w.Previous, w.Ref = w.Ref, ref
 				}
 			}
-			q.Widgets[j] = *w
-			q.Widgets[j].Module = nil
+			wCopy.Module = nil
+			q.Widgets[j] = wCopy
 		}
 		stored.Projects[i] = q
 	}
@@ -222,36 +254,52 @@ func opsPersist(root string, b *opsBoard, check func() error) error {
 	if e = check(); e != nil {
 		return e
 	}
-	return privatefile.WriteSnapshot(file, data)
+	if e = privatefile.WriteSnapshot(file, data); e != nil {
+		return e
+	}
+	// Commit updated Ref/Previous back to in-memory board only after durable persist succeeded.
+	for i := range b.Projects {
+		for j := range b.Projects[i].Widgets {
+			b.Projects[i].Widgets[j].Ref = stored.Projects[i].Widgets[j].Ref
+			b.Projects[i].Widgets[j].Previous = stored.Projects[i].Widgets[j].Previous
+		}
+	}
+	return nil
 }
 
-func opsLoadBoard(config, root, old string) (opsBoard, error) {
+func opsLoadBoard(config, root, old string) (opsBoard, string, error) {
+	sourceRoot := root
 	file := filepath.Join(root, opsCanvasFile)
 	if storage.CheckProfilePath(file) != nil {
-		return opsBoard{}, errors.New("运营目录指向了其他位置")
+		return opsBoard{}, "", errors.New("运营目录指向了其他位置")
 	}
-	if _, e := os.Lstat(file); os.IsNotExist(e) {
+	if info, e := os.Lstat(file); os.IsNotExist(e) {
 		// An old canvas is imported lazily on the first edit. Its original stays intact.
+		sourceRoot = old
 		file = filepath.Join(old, opsCanvasFile)
 		if storage.CheckProfilePath(file) != nil {
-			return opsBoard{}, errors.New("旧运营目录已重定向")
+			return opsBoard{}, "", errors.New("旧运营目录已重定向")
 		}
-		if _, e = os.Lstat(file); os.IsNotExist(e) {
+		if oldInfo, e := os.Lstat(file); os.IsNotExist(e) {
 			if storage.Bound(config).Unified && opsSummary(old) == nil {
-				return opsBoard{Version: 1, Projects: []opsProject{}}, nil
+				return opsBoard{Version: 1, Projects: []opsProject{}}, root, nil
 			}
-			return opsDefault(), nil
+			return opsDefault(), root, nil
+		} else if e != nil || !oldInfo.Mode().IsRegular() || storage.IsRedirectedEntry(file, oldInfo) {
+			return opsBoard{}, "", errors.New("旧运营画布路径异常")
 		}
+	} else if e != nil || !info.Mode().IsRegular() || storage.IsRedirectedEntry(file, info) {
+		return opsBoard{}, "", errors.New("运营画布路径异常")
 	}
 	var b opsBoard
 	data, e := opsReadFile(file, opsMaxBoard)
 	if e != nil || opsDecode(data, &b) != nil || len(b.Projects) > 32 {
-		return opsBoard{}, errors.New("本机画布无法校验，已保留原文件")
+		return opsBoard{}, "", errors.New("本机画布无法校验，已保留原文件")
 	}
 	for _, p := range b.Projects {
 		if len(p.Widgets) > 32 || strings.TrimSpace(p.ID) == "" {
-			return opsBoard{}, errors.New("画布区域无效")
+			return opsBoard{}, "", errors.New("画布区域无效")
 		}
 	}
-	return b, nil
+	return b, sourceRoot, nil
 }

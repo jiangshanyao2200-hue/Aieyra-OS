@@ -10,10 +10,14 @@
 package CORE
 
 import (
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/aieyra/aieyra-os/CORE/internal/privatefile"
 )
 
 func TestWorkspaceReportReadPinRecallPreservesOriginal(t *testing.T) {
@@ -135,5 +139,81 @@ func TestWorkspaceReportIdempotentDeliveryAndConflict(t *testing.T) {
 		"title": "非法", "format": "md", "content": "x", "delivery_key": "../escape", "delivery_version": 1,
 	})); err == nil {
 		t.Fatal("invalid delivery_key accepted")
+	}
+}
+
+func TestOSReportsSnapshotConcurrentWriteAndVanishedEntry(t *testing.T) {
+	w, _ := testWorkspace(t, func(http.ResponseWriter, *http.Request) { t.Error("unexpected model call") })
+	w.privateAgentScope = true
+	doc := WorkspaceDocument{ID: workspaceID(), Title: "V1", Format: "md", At: "2026-12-26T00:00:00Z", Revision: 1}
+	if err := w.saveReportLocked(doc); err != nil {
+		t.Fatalf("initial saveReportLocked failed: %v", err)
+	}
+	reportPath := filepath.Join(w.reportDirectory(), doc.ID+".json")
+	reader, err := privatefile.OpenSnapshot(reportPath)
+	if err != nil {
+		t.Fatalf("OpenSnapshot failed: %v", err)
+	}
+	defer reader.Close()
+
+	// Concurrent snapshot write while reader holds handle open must succeed (Windows FILE_SHARE_DELETE).
+	doc.Title = "V2"
+	doc.Revision = 2
+	if err := w.saveReportLocked(doc); err != nil {
+		t.Fatalf("saveReportLocked failed while OpenSnapshot reader held handle: %v", err)
+	}
+	if err := w.refreshReportsLocked(); err != nil {
+		t.Fatalf("refreshReportsLocked failed: %v", err)
+	}
+	if len(w.state.Documents) != 1 || w.state.Documents[0].Title != "V2" {
+		t.Fatalf("expected refreshed V2 document, got %+v", w.state.Documents)
+	}
+	if _, ok := w.reportFileCache[doc.ID]; !ok {
+		t.Fatal("expected reportFileCache stamp from handle Stat")
+	}
+}
+
+func TestPublishRedactedSystemEvictionRespectsLockAndPinnedDiskState(t *testing.T) {
+	w, _ := testWorkspace(t, func(http.ResponseWriter, *http.Request) { t.Error("unexpected model call") })
+	w.privateAgentScope = true
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	docs := make([]WorkspaceDocument, 0, 60)
+	for i := 0; i < 60; i++ {
+		d, err := w.publishRedactedLocked(workspaceID(), "system", fmt.Sprintf("notice-%d", i), "md", fmt.Sprintf("body-%d", i), "", 0)
+		if err != nil {
+			t.Fatalf("publish %d failed: %v", i, err)
+		}
+		docs = append(docs, d)
+	}
+	// Hold lock on docs[0] (simulating concurrent window edit) and mark docs[1] Pinned on disk.
+	reportDir := w.reportDirectory()
+	unlock0, err := lockSession(filepath.Join(reportDir, docs[0].ID+".lock"))
+	if err != nil {
+		t.Fatalf("lock docs[0]: %v", err)
+	}
+	defer unlock0()
+
+	pinned1 := docs[1]
+	pinned1.Pinned = true
+	pinned1.Revision++
+	raw1, _ := json.Marshal(pinned1)
+	if err := os.WriteFile(filepath.Join(reportDir, docs[1].ID+".json"), raw1, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Publish notice #61 — must skip locked docs[0] and disk-pinned docs[1], evicting docs[2] instead.
+	if _, err := w.publishRedactedLocked(workspaceID(), "system", "notice-60", "md", "body-60", "", 0); err != nil {
+		t.Fatalf("publish 60 failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(reportDir, docs[0].ID+".json")); err != nil {
+		t.Fatalf("locked notice docs[0] was evicted: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(reportDir, docs[1].ID+".json")); err != nil {
+		t.Fatalf("disk-pinned notice docs[1] was evicted: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(reportDir, docs[2].ID+".json")); !os.IsNotExist(err) {
+		t.Fatalf("eligible unpinned notice docs[2] should have been evicted, err=%v", err)
 	}
 }

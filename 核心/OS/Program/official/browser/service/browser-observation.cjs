@@ -13,7 +13,8 @@ function createTimeline({origin,frame,task,now=Date.now}){
  function stop(){ended=true;pending.clear();key.fill(0);}
  const live=()=>!ended&&now()<expires;
  function finish(row,ts,state){
-  row.state=state;row.duration_ms=Math.max(0,Math.round((ts-row.begin)*1000));
+  row.state=state;
+  if(Number.isFinite(ts)&&Number.isFinite(row.begin))row.duration_ms=Math.max(0,Math.round((ts-row.begin)*1000));
  }
  function event(type,p){
   if(!live()||!p?.requestId)return;
@@ -21,7 +22,7 @@ function createTimeline({origin,frame,task,now=Date.now}){
   if(type==='Network.requestWillBeSent'){
    const prior=pending.get(id);
    if(prior){finish(prior,ts,'redirect');pending.delete(id);}
-   if(p.frameId!==frame||!kinds.has(p.type)||!Number.isFinite(ts))return;
+   if(p.frameId!==frame||!kinds.has(p.type)||!Number.isFinite(ts)||!p.request||typeof p.request.url!=='string')return;
    let u;try{u=new URL(p.request.url);}catch{return;}
    if(u.origin!==origin)return;
    // Equal route IDs correlate repeated loads within this observation only.
@@ -56,6 +57,21 @@ function createTimeline({origin,frame,task,now=Date.now}){
    pending.delete(id);
   }
  }
+ // Summarize only retained evidence since the most recent main-document
+ // request. Pending requests may fail after a consumer has advanced its cursor.
+ // Never infer that a missing document event means navigation succeeded.
+ function diagnostics(){
+  const last=rows.findLastIndex(r=>r.kind==='Document');
+  const current=rows.slice(Math.max(0,last));
+  const data=current.filter(r=>r.kind==='Fetch'||r.kind==='XHR');
+  const failures=data.filter(r=>r.status>=400||r.state==='failed'||r.state==='http_error');
+  const evidence=r=>r?{index:r.index,state:r.state,...(r.status!==undefined?{status:r.status}:{}),
+   ...(r.failure?{failure:r.failure}:{})}:null;
+  return {scope:last<0?'retained_without_document':'since_last_document',
+   document:evidence(last<0?null:rows[last]),dropped_before_window:dropped>0,
+   data:{observed:data.length,errors:failures.length,pending:data.filter(r=>r.state==='pending').length,
+    last_error:evidence(failures.at(-1))}};
+ }
  function read(after=0,limit=20,filter='all'){
   if(!Number.isSafeInteger(after)||after<0||!Number.isSafeInteger(limit)||limit<1||limit>40||!['all','data','errors'].includes(filter))
    throw Error('Invalid observation range');
@@ -63,7 +79,8 @@ function createTimeline({origin,frame,task,now=Date.now}){
   const selected=rows.filter(r=>r.index>after&&match(r));
   const events=selected.slice(0,limit).map(({begin,...row})=>row);
   return {active:live(),expires,scope:'same_origin_main_frame',started:start,dropped,unobserved_before_start:true,
-   seen:counter,pending:pending.size,has_more:selected.length>limit,cursor:events.at(-1)?.index??after,events};
+   seen:counter,pending:pending.size,has_more:selected.length>limit,cursor:events.at(-1)?.index??after,events,
+   diagnostics:diagnostics()};
  }
  return {event,read,stop,live,task,origin,frame};
 }
@@ -74,6 +91,7 @@ function describe(a){
  const show=e=>e?.isConnected&&e.getClientRects().length&&!e.closest('[hidden],[inert],[aria-hidden=true]')&&getComputedStyle(e).visibility==='visible';
  const box=e=>{const r=e.getBoundingClientRect();return {x:Math.round(r.x),y:Math.round(r.y),width:Math.round(r.width),height:Math.round(r.height)};};
  const label=e=>clean(e.getAttribute('aria-label')||e.caption?.innerText||e.title||e.placeholder||'');
+ const editableOrForm=e=>Boolean(e?.isContentEditable||e?.closest?.('[contenteditable]')||e?.matches?.('input,textarea,select,[contenteditable]')||e?.querySelector?.('input,textarea,select,[contenteditable]'));
  const viewport={width:innerWidth,height:innerHeight,scroll_x:scrollX,scroll_y:scrollY,
   page_height:document.scrollingElement?.scrollHeight||0};
  const selected=a.element_id!==undefined;
@@ -84,7 +102,7 @@ function describe(a){
   result.target={tag:root.localName,name:label(root),box:r,focused:root.matches(':focus'),
    in_view:r.x<innerWidth&&r.y<innerHeight&&r.x+r.width>0&&r.y+r.height>0,center_hit:globalThis.__aieyraHit(root,r.x+r.width/2,r.y+r.height/2),scroll_top:root.scrollTop,
    scroll_height:root.scrollHeight,scroll_width:root.scrollWidth};
-  if(!root.matches('input,textarea,select,[contenteditable]')&&!root.querySelector('input,textarea,[contenteditable]'))
+  if(!editableOrForm(root))
    result.target.text=clean(root.innerText);
  }
  const roots=[root];let budget=2400;
@@ -92,7 +110,7 @@ function describe(a){
   const walk=document.createTreeWalker(roots[i],NodeFilter.SHOW_ELEMENT);
   for(let el=walk.nextNode();el;el=walk.nextNode()){
    if(--budget<0){result.truncated=true;return result;}
-   if(el.shadowRoot&&show(el))roots.push(el.shadowRoot);
+   if(el.shadowRoot&&show(el)){if(roots.length<256)roots.push(el.shadowRoot);else result.truncated=true;}
    if(!el.matches('h1,h2,h3,h4,main,nav,aside,section[aria-label],article,form,table,iframe,canvas,svg[aria-label],img[alt],[role]'))continue;
    const tag=el.getAttribute('role')||el.localName;
    const key=/^(h[1-4]|heading)$/.test(tag)?'headings':
@@ -102,7 +120,7 @@ function describe(a){
    if(!key||!show(el))continue;
    const list=result[key];if(list.length>=12){result.truncated=true;continue;}
    const item={role:tag,name:label(el)||clean(el.alt),box:box(el)};
-   if(key==='headings'||key==='messages')item.name||=clean(el.innerText);
+   if((key==='headings'||key==='messages')&&!editableOrForm(el))item.name||=clean(el.innerText);
    if(key==='tables'){
     item.columns=[...el.querySelectorAll('thead th,[role=columnheader]')].slice(0,12).map(c=>clean(c.innerText));
     item.reported=Number(el.getAttribute('aria-rowcount'))||null;

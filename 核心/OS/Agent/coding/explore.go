@@ -2,6 +2,7 @@ package coding
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -73,18 +74,20 @@ func RunExplore(ctx context.Context, req ExploreRequest, complete ExploreComplet
 	touchedSet := map[string]bool{}
 	var touched []string
 	recordPath := func(rawArgs string) {
-		if idx := strings.Index(rawArgs, `"path"`); idx >= 0 {
-			rest := rawArgs[idx+6:]
-			if q1 := strings.Index(rest, `"`); q1 >= 0 {
-				rest = rest[q1+1:]
-				if q2 := strings.Index(rest, `"`); q2 > 0 {
-					p := rest[:q2]
-					if !touchedSet[p] {
-						touchedSet[p] = true
-						touched = append(touched, p)
-					}
-				}
-			}
+		var obj struct {
+			Path     string `json:"path"`
+			FilePath string `json:"file_path"`
+		}
+		if json.Unmarshal([]byte(rawArgs), &obj) != nil {
+			return
+		}
+		p := strings.TrimSpace(obj.Path)
+		if p == "" {
+			p = strings.TrimSpace(obj.FilePath)
+		}
+		if p != "" && !touchedSet[p] {
+			touchedSet[p] = true
+			touched = append(touched, p)
 		}
 	}
 
@@ -111,7 +114,10 @@ func RunExplore(ctx context.Context, req ExploreRequest, complete ExploreComplet
 					Role:       "tool",
 					ToolCallID: call.ID,
 					Name:       call.Function.Name,
-					Content:    fmt.Sprintf(`{"ok":false,"error":"explore subagent is read-only; %q is not available"}`, call.Function.Name),
+					Content: marshalCompactJSON(map[string]any{
+						"ok":    false,
+						"error": fmt.Sprintf("explore subagent is read-only; %q is not available", call.Function.Name),
+					}),
 				})
 				continue
 			}
@@ -126,6 +132,9 @@ func RunExplore(ctx context.Context, req ExploreRequest, complete ExploreComplet
 		}
 	}
 	// If maxRounds hit, ask once more with tools disabled to synthesize findings.
+	if ctx.Err() != nil {
+		return ExploreResult{OK: false, Rounds: maxRounds, FilesTouched: touched, Error: ctx.Err().Error()}
+	}
 	messages = append(messages, protocol.Message{
 		Role:    "user",
 		Content: "Reached exploration step limit. Summarize what you found so far with exact file paths and line numbers.",

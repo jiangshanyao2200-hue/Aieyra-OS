@@ -15,12 +15,12 @@ const {createAppearanceStore}=require('../src/os-appearance.cjs');
 const sharedWatchers=new Map();
 
 function createWindowTheme(config){
- const dir=path.dirname(config),key=path.resolve(dir);
+ const dir=path.dirname(config),resolvedDir=path.resolve(dir),key=process.platform==='win32'?resolvedDir.toLowerCase():resolvedDir;
  const profile=createProfileStore(config),appearance=createAppearanceStore(config);
  const files=['companion-profile.json','os-appearance.json'].map(name=>path.join(dir,name));
  let stamp='',cached=null;
  function read(){
-  const next=files.map(file=>{try{const s=fs.statSync(file);return s.mtimeMs+':'+s.size;}catch{return 'missing';}}).join('|');
+  const next=files.map(file=>{try{const s=fs.lstatSync(file);if(s.isSymbolicLink()||!s.isFile())return 'link';return s.mtimeMs+':'+s.size+':'+s.ino;}catch{return 'missing';}}).join('|');
   if(!cached||stamp!==next){
    const p=profile.read(),a=appearance.read();
    const {background,backgroundBlur,backgroundOpacity,chatBlur,chatOpacity,userRingColor}=p;

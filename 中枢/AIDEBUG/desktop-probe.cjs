@@ -116,7 +116,8 @@ function readSurface(request,known){
 function instrument(begin){
  const key=Symbol.for('aieyra.diagnostic.frames');
  if(!begin){const s=window[key];if(!s)return null;s.stop();delete window[key];return s.value;}
- window[key]?.stop();const value={frameCount:0,maxFrameMs:0,over32ms:0,longTasks:0,layoutShift:0},observers=[];let last=0,id=0;
+ window[key]?.stop();const began=performance.now();
+ const value={frameCount:0,maxFrameMs:0,over32ms:0,longTasks:0,layoutShift:0},observers=[];let last=0,id=0;
  let windowStats=null;const measure=phase=>{if(phase==="begin"){windowStats={frameCount:0,maxFrameMs:0,over32ms:0};return null;}const result=windowStats;windowStats=null;return result;};
  const meter={value,measure,track:null,finishWheel:null,stop:()=>stop()};
  const frame=at=>{
@@ -145,7 +146,13 @@ function instrument(begin){
   frames.push({ms:round(e.duration),blockingMs:round(e.blockingDuration),renderMs:e.renderStart?round(end-e.renderStart):null,styleLayoutTailMs:e.styleAndLayoutStart?round(end-e.styleAndLayoutStart):null,scripts});
  }};
  for(const type of ['longtask','layout-shift','long-animation-frame'])if(PerformanceObserver.supportedEntryTypes.includes(type)){const o=new PerformanceObserver(list=>collect(type,list.getEntries()));o.observe({type});observers.push({type,o});}
- const stop=()=>{clearTimeout(watchdog);cancelAnimationFrame(id);meter.finishWheel?.();for(const {type,o} of observers){collect(type,o.takeRecords());o.disconnect();}};
+ const stop=()=>{
+  // A watchdog sample can be collected later. Do not add the unobserved gap.
+  if(value.sampleMs!=null)return;
+  value.sampleMs=Math.round(performance.now()-began);
+  clearTimeout(watchdog);cancelAnimationFrame(id);meter.finishWheel?.();
+  for(const {type,o} of observers){collect(type,o.takeRecords());o.disconnect();}
+ };
  const watchdog=setTimeout(stop,30000);id=requestAnimationFrame(frame);window[key]=meter;
 }
 async function inspect(wc,request={},known=controls){return wc.executeJavaScript('('+readSurface+')('+JSON.stringify(request)+','+JSON.stringify(known)+')');}
@@ -314,9 +321,9 @@ async function walk(wc,win,{known=controls,tip=()=>null,profileHub=false}={}){
 async function frameSample(wc,start){
  const value=await wc.executeJavaScript('('+instrument+')('+(start?'true':'false')+')');
  if(!value)return null;
- const {frameCount,maxFrameMs,longTasks,longFrames=[],hubPaints=[]}=value;
+ const {frameCount,maxFrameMs,over32ms,sampleMs,longTasks,longFrames=[],hubPaints=[]}=value;
  const paints=hubPaints.slice(0,8).map(({readMs,drawMs,rebuilt,layoutMs,elementsMs,mountMs})=>
   ({readMs,drawMs,rebuilt,layoutMs,elementsMs,mountMs}));
- return {frameCount,maxFrameMs,longTasks,longFrames:longFrames.slice(0,8),hubPaints:paints};
+ return {frameCount,maxFrameMs,over32ms,sampleMs,longTasks,longFrames:longFrames.slice(0,8),hubPaints:paints};
 }
 module.exports={inspect,walk,controls,frameSample};

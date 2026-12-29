@@ -32,7 +32,7 @@ from coordination_core.core import Fault
 import canvas_history
 from coordination_core.task_policy import public
 from coordination_core.organization import work_project
-from os_scope import accepts
+from os_scope import accepts, local_root
 from paths import relocated_os_root
 
 
@@ -50,6 +50,7 @@ class LocalClient:
     # @chain-region LocalClient.__init__ | calls: db.execute, db.execute('SELECT version FROM registered_projects WHERE id=?', (project['id'],)).fetchone, engine.Store, secrets.token_hex, secrets.token_urlsafe, self.call, self.store.db, self.store.init
     def __init__(self, data_dir, projects, *, os_only=False):
         self.os_only = os_only
+        self.project_roots = {p["id"]:root for p in projects if os_only and (root:=local_root(p))}
         self.store = engine.Store(data_dir / "office.sqlite")
         try:
             self.store.init(secrets.token_urlsafe(32))
@@ -62,6 +63,12 @@ class LocalClient:
             db.execute("INSERT OR IGNORE INTO link_office_identity VALUES(1,?)", (secrets.token_hex(16),))
             self.office_id = db.execute("SELECT value FROM link_office_identity WHERE id=1").fetchone()[0]
             canvas_history.install(db)
+            # canvas_work looks up both timestamps for each task. Keep unrelated
+            # station events out of these indexes, including on an existing office.
+            db.execute("CREATE INDEX IF NOT EXISTS canvas_task_activity ON events(object_id,created DESC) "
+                       "WHERE topic='task' AND action!='task-claim'")
+            db.execute("CREATE INDEX IF NOT EXISTS canvas_task_claim ON events(actor,object_id,created) "
+                       "WHERE topic='task' AND action='task-claim'")
             db.execute(
                 "CREATE TABLE IF NOT EXISTS local_identities(alias TEXT PRIMARY KEY,actor_id TEXT NOT NULL REFERENCES actors(id))"
             )
@@ -80,7 +87,7 @@ class LocalClient:
             )
         for project in [
             {"id": "coordination", "name": "本地群聊", "root": "", "source": ""},
-            *(p for p in projects if not os_only or accepts(p["id"])),
+            *(p for p in projects if not os_only or accepts(p["id"]) or p["id"] in self.project_roots),
         ]:
             with self.store.db() as db:
                 old = db.execute(
@@ -103,6 +110,13 @@ class LocalClient:
             })
 
     # @chain-region LocalClient.load | calls: FileNotFoundError, db.execute, db.execute('SELECT actor_id FROM local_identities WHERE alias=?', (identity,)).fetchone, self.store.db
+    def local_project(self, key):
+        if not isinstance(key,str) or key not in self.project_roots:
+            return False
+        with self.store.db() as db:
+            row = db.execute("SELECT id,root FROM registered_projects WHERE id=?",(key,)).fetchone()
+        return bool(row and local_root(dict(row))==self.project_roots[key])
+
     def load(self, identity):
         with self.store.db() as db:
             row = db.execute(
@@ -138,9 +152,11 @@ class LocalClient:
                         if isinstance(value,str) and (value=="eyra-team" or value.startswith(("program:","team-"))):
                             raise Fault("reserved_team_identity",403)
                 if action in ("task-create", "task-publish", "register", "seat-create"):
-                    if not accepts(body.get("project")):
+                    if not (accepts(body.get("project")) or self.local_project(body.get("project"))):
                         raise Fault("project_scope_denied", 403)
-                if action == "project-register" and not (accepts(body.get("id")) or body.get("id") == "coordination"):
+                if action == "project-register" and not (accepts(body.get("id")) or body.get("id") == "coordination"
+                        or isinstance(body.get("id"),str) and body["id"] in self.project_roots
+                        and local_root(body)==self.project_roots[body["id"]]):
                     raise Fault("project_scope_denied", 403)
             return (
                 self.store.read(
@@ -158,7 +174,7 @@ class LocalClient:
     def start(self):
         return {"local": True}
 
-    def canvas_work(self):
+    def canvas_work(self, *, include_contacts=True):
         with self.store.db() as db:
             db.execute("BEGIN")
             rows = db.execute(
@@ -206,8 +222,8 @@ class LocalClient:
                     for key, (at, summary, kind) in zip(("latest_progress","previous_progress"), events):
                         task[key] = {"at": at, "summary": summary, "kind": kind}
             contacts = [dict(row) for row in db.execute(
-                "SELECT source,target,project,reason,at FROM canvas_history ORDER BY at DESC"
-            )]
+                "SELECT source,target,project,kind,reason,at FROM canvas_history WHERE kind<>'work' ORDER BY at DESC"
+            )] if include_contacts else []
             # Keep the last change of assignment even after its task leaves the open board.
             starts = dict(db.execute("""
                 SELECT actor,max(at) FROM (

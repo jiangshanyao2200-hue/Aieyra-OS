@@ -28,42 +28,74 @@ const readline = require('node:readline');
 const release = require('../../package.json').version;
 const { spawn } = require('node:child_process');
 
+function isInsideSoftware(softwareRoot, targetPath) {
+  const normRoot = path.resolve(softwareRoot);
+  const normTarget = path.resolve(targetPath);
+  const a = process.platform === 'win32' ? normRoot.toLowerCase() : normRoot;
+  const b = process.platform === 'win32' ? normTarget.toLowerCase() : normTarget;
+  const relative = path.relative(a, b);
+  return !relative || (!relative.startsWith('..' + path.sep) && !path.isAbsolute(relative));
+}
+
+function tokenMatches(actual, expected) {
+  const a = Buffer.from(actual, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
 /* @chain-region health | calls: Promise, http.get, response.resume, response.on, resolve, reject, Error, response.setEncoding … */ function health(origin, expectedScope) {
   return new Promise((resolve, reject) => {
+    let settled = false;
+    const done = (error) => {
+      if (settled) return;
+      settled = true;
+      error ? reject(error) : resolve();
+    };
     const request = http.get(origin + '/api/health', { timeout: 5000 }, response => {
+      response.on('error', done);
       if (response.statusCode !== 200 || !expectedScope) {
         response.resume();
-        response.on('end', () => response.statusCode === 200 ? resolve() : reject(new Error('health_unavailable')));
+        response.on('end', () => response.statusCode === 200 ? done() : done(new Error('health_unavailable')));
         return;
       }
       let body = '';
       response.setEncoding('utf8');
       response.on('data', chunk => {
+        if (settled) return;
         body += chunk;
-        if (body.length > 8192) request.destroy(new Error('invalid_health_response'));
+        if (body.length > 8192) {
+          done(new Error('invalid_health_response'));
+          request.destroy();
+        }
       });
       response.on('end', () => {
+        if (settled) return;
         try {
           const value = JSON.parse(body);
           if (value?.service === 'aieyra-together-link' && value.profile_scope === expectedScope) {
-            resolve();
+            done();
             return;
           }
         } catch {
-          reject(new Error('invalid_health_response'));
+          done(new Error('invalid_health_response'));
           return;
         }
-        reject(new Error('legacy_office_scope_mismatch'));
+        done(new Error('legacy_office_scope_mismatch'));
       });
     });
-    request.on('timeout', () => request.destroy(new Error('health_timeout')));
-    request.on('error', reject);
+    request.on('timeout', () => {
+      done(new Error('health_timeout'));
+      request.destroy();
+    });
+    request.on('error', done);
   });
 }
 
 // Own one local office. Closing the lease requests a drained shutdown, never a kill.
 /* @chain-region ServiceHost */ class ServiceHost {
   /* @chain-region ServiceHost.constructor | calls: some, path.isAbsolute, Error, test, URL, path.resolve, map, path.relative … */ constructor({ linkRoot, dataRoot, runtimeRoot, nodeExecutable, legacyOffice, localLink = false, aiDebug = false, verifyCanvas = false, port = 0, onExit = () => {} }) {
+    if (typeof linkRoot !== 'string' || !path.isAbsolute(linkRoot)) throw new Error('absolute_paths_required');
+    linkRoot = path.resolve(linkRoot);
     if (legacyOffice) {
       const { configFile, stateRoot, origin, scope, hubRoot } = legacyOffice;
       if ([legacyOffice.dataRoot, legacyOffice.runtimeRoot, stateRoot, configFile, hubRoot].some(value =>
@@ -79,8 +111,7 @@ const { spawn } = require('node:child_process');
       runtimeRoot = path.resolve(legacyOffice.runtimeRoot);
       const privatePaths = [runtimeRoot, stateRoot, configFile, hubRoot].map(value => path.resolve(value));
       for (const value of [dataRoot, ...privatePaths]) {
-        const relative = path.relative(linkRoot, value);
-        if (!relative || (!relative.startsWith('..' + path.sep) && !path.isAbsolute(relative))) {
+        if (isInsideSoftware(linkRoot, value)) {
           throw new Error('private_data_must_be_outside_software');
         }
       }
@@ -92,10 +123,9 @@ const { spawn } = require('node:child_process');
       this.legacyOffice = { origin, configFile, stateRoot, scope, hubRoot: path.resolve(hubRoot), port: url.port };
     }
     for (const value of [linkRoot, dataRoot, runtimeRoot]) {
-      if (!path.isAbsolute(value)) throw new Error('absolute_paths_required');
+      if (typeof value !== 'string' || !path.isAbsolute(value)) throw new Error('absolute_paths_required');
     }
-    const relative = path.relative(linkRoot, dataRoot);
-    if (!relative || (!relative.startsWith('..' + path.sep) && !path.isAbsolute(relative))) {
+    if (isInsideSoftware(linkRoot, dataRoot)) {
       throw new Error('private_data_must_be_outside_software');
     }
     Object.assign(this, { linkRoot, dataRoot, runtimeRoot, nodeExecutable, localLink, aiDebug, verifyCanvas, port, onExit });
@@ -124,7 +154,7 @@ const { spawn } = require('node:child_process');
         if (buffer.length > 128) return socket.destroy();
         if (!buffer.includes('\n')) return;
         // The office and its native Link children share this authenticated owner.
-        if (this.stopping || this.peers.size > 64 || buffer !== this.token + '\n') return socket.destroy();
+        if (this.stopping || this.peers.size > 64 || !tokenMatches(buffer, this.token + '\n')) return socket.destroy();
         socket.removeListener('data', handshake);
         socket.setTimeout(0);
         socket.write('aieyra-os-owner/1\n');
@@ -196,6 +226,8 @@ const { spawn } = require('node:child_process');
         settled = true;
         clearTimeout(timeout);
         lines.removeListener('line', onLine);
+        lines.close();
+        this.child?.stdout?.resume();
         error ? reject(error) : resolve(result);
       };
       const /* @chain-region ServiceHost.start.onLine | calls: finish, Error, JSON.parse, URL */ onLine = line => {
@@ -236,15 +268,43 @@ const { spawn } = require('node:child_process');
     if (this.listener?.listening) this.listener.close();
   }
 
-  /* @chain-region ServiceHost.stop | calls: child.stdin.end, JSON.stringify, closeLease */ async stop() {
+  /* @chain-region ServiceHost.stop | calls: child.stdin.end, JSON.stringify, closeLease */ async stop(graceMs = 5000) {
     if (!this.stopping) {
       this.stopping = true;
-      if (this.child?.stdin.writable) {
+      if (this.child?.stdin?.writable) {
         this.child.stdin.end(JSON.stringify({ type: 'owner.shutdown', owner_id: this.ownerID }) + '\n');
       }
       this.closeLease();
     }
-    return this.exited ? this.exited : { code: 0, signal: null };
+    if (!this.exited) return { code: 0, signal: null };
+    if (!this.child || this.exitCode !== null || this.signal) return this.exited;
+    const waitMs = Number.isFinite(graceMs) && graceMs > 0 ? graceMs : 5000;
+    let termTimer = null, killTimer = null;
+    try {
+      return await new Promise(resolve => {
+        let settled = false;
+        const finish = value => {
+          if (settled) return;
+          settled = true;
+          resolve(value);
+        };
+        this.exited.then(finish);
+        termTimer = setTimeout(() => {
+          if (settled) return;
+          try { this.child?.kill('SIGTERM'); } catch {}
+          killTimer = setTimeout(() => {
+            if (settled) return;
+            try { this.child?.kill('SIGKILL'); } catch {}
+            finish({ code: this.exitCode, signal: this.signal || 'SIGKILL' });
+          }, Math.min(1500, waitMs));
+          killTimer.unref?.();
+        }, waitMs);
+        termTimer.unref?.();
+      });
+    } finally {
+      clearTimeout(termTimer);
+      clearTimeout(killTimer);
+    }
   }
 }
 module.exports = { ServiceHost, health };

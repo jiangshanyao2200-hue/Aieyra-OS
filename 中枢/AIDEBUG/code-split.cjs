@@ -14,18 +14,28 @@ module.exports=async function checkCode({click,expect,view,picture,wire,phase,ho
   await click('#dock-code');await expect('#code-module-view .code-viewport');
   const project=await wire.waitFor('Code 加载项目元数据',()=>view(()=>document.querySelector('#code-module-view').dataset.projectId),4500);
   assert(await view(()=>document.body.dataset.view==='code-module-view'&&document.getElementById('workspace-module-view').hidden&&!document.querySelector('#code-module-view .ws-artist')));
-  const camera=()=>view(()=>document.querySelector('.code-world').style.transform);
+  // The current Code surface owns a real collaboration graph. The boundary
+  // is project identity without borrowing Workspace's drawing surface.
+  const camera=()=>view(()=>document.querySelector('#code-module-view .code-world .map-network')?.style.transform);
+  await wire.waitFor('Code 协作地图就绪',camera,4500);
   const before=await camera();
   await view(()=>document.querySelector('.code-viewport').focus());
   home.sendInputEvent({type:'keyDown',keyCode:'Right'});
   home.sendInputEvent({type:'keyUp',keyCode:'Right'});
   await delay(200);
   assert.equal(await camera(),before);
-  assert(await view(()=>{
-    const map=document.querySelector('.code-world');
-    return map.childElementCount===0&&!document.querySelector('.code-zoom,.code-grid')&&
-      getComputedStyle(document.querySelector('.code-viewport')).backgroundImage==='none';
-  }));
+  const split=await view(()=>{
+    const root=document.getElementById('code-module-view'),map=root.querySelector('.code-world .map-network');
+    const visible=key=>{
+      const node=map?.querySelector('[data-node="'+key+'"]');
+      if(!node?.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}))return false;
+      const r=node.getBoundingClientRect();
+      return r.width>0&&r.height>0&&r.right>0&&r.bottom>0&&r.left<innerWidth&&r.top<innerHeight;
+    };
+    return {project:visible('project'),reviewer:visible('role:workspace'),executor:visible('role:executor'),
+      drawing:!!root.querySelector('.workspace-world,.ws-card,.ws-artist,.ws-studio')};
+  });
+  assert.deepEqual(split,{project:true,reviewer:true,executor:true,drawing:false});
   const shot=await picture();
-  return {geometry,project,shot};
+  return {geometry,project,shot,split};
 };

@@ -14,16 +14,35 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/aieyra/aieyra-os/contracts/storage"
 )
 
 // Reuse report storage, revisions and rendering handles, with the persistent
 // conversation as owner. A project artifact is never promoted to a report.
 func (m *AgentManager) conversationReportScope(id string) (*Workspace, error) {
+	if !sessionIDPattern.MatchString(id) {
+		return nil, fmt.Errorf("报告会话不可用")
+	}
 	r, _, err := m.receiptRecord(id)
 	if err != nil || r.Spec.Kind != "conversation" {
 		return nil, fmt.Errorf("报告会话不可用")
 	}
-	return &Workspace{privateAgentScope: true, config: m.config, dir: filepath.Join(m.dir, "reports", id), manager: m,
+	reportsRoot := filepath.Join(m.dir, "reports")
+	scopeDir := filepath.Join(reportsRoot, id)
+	if err := storage.CheckProfilePath(scopeDir); err != nil {
+		return nil, fmt.Errorf("报告目录异常")
+	}
+	for _, checkDir := range []string{reportsRoot, scopeDir} {
+		if _, err := os.Lstat(checkDir); err == nil {
+			if !ordinaryRuntimeDirectory(checkDir) {
+				return nil, fmt.Errorf("报告目录异常")
+			}
+		} else if !os.IsNotExist(err) {
+			return nil, err
+		}
+	}
+	return &Workspace{privateAgentScope: true, config: m.config, dir: scopeDir, manager: m,
 		state: workspaceState{ID: id, Roles: map[string]string{WorkspaceMatrix: id}}}, nil
 }
 
@@ -32,10 +51,14 @@ func (m *AgentManager) conversationReports(id string) ([]WorkspaceDocument, erro
 	if err != nil {
 		return nil, err
 	}
-	if _, err = os.Stat(w.reportDirectory()); os.IsNotExist(err) {
+	dir := w.reportDirectory()
+	if _, err = os.Lstat(dir); os.IsNotExist(err) {
 		return []WorkspaceDocument{}, nil
 	} else if err != nil {
 		return nil, err
+	}
+	if !ordinaryRuntimeDirectory(dir) {
+		return nil, fmt.Errorf("报告目录异常")
 	}
 	if err = w.refreshReportsLocked(); err != nil {
 		return nil, err
@@ -59,6 +82,19 @@ func (m *AgentManager) conversationDocument(id string, raw json.RawMessage) (any
 	}
 	if !sessionIDPattern.MatchString(p.DocumentID) {
 		return nil, fmt.Errorf("报告编号无效")
+	}
+	dir := w.reportDirectory()
+	if err := storage.CheckProfilePath(dir); err != nil {
+		return nil, fmt.Errorf("报告目录异常")
+	}
+	if _, err := os.Lstat(dir); os.IsNotExist(err) {
+		if p.Action == "document_read" {
+			return nil, fmt.Errorf("报告不存在")
+		}
+	} else if err != nil {
+		return nil, err
+	} else if !ordinaryRuntimeDirectory(dir) {
+		return nil, fmt.Errorf("报告目录异常")
 	}
 	if p.Action == "document_read" {
 		return w.readDocument(p.DocumentID)

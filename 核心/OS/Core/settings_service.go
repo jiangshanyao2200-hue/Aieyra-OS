@@ -22,6 +22,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -68,19 +69,35 @@ func (s *SettingsService) SetCommunityBridge(raw string) error {
 }
 
 func (s *SettingsService) Community(ctx context.Context, args json.RawMessage) (json.RawMessage, error) {
-	var request struct {
-		Action string `json:"action"`
-	}
-	if err := json.Unmarshal(args, &request); err != nil || strings.HasPrefix(request.Action, "_") {
+	obj, err := decodeStrictJSONObject(args)
+	if err != nil {
 		return nil, fmt.Errorf("分享操作无效")
 	}
+	action, hasAction, err := strictCanonicalString(obj, "action")
+	if err != nil || strings.HasPrefix(action, "_") {
+		return nil, fmt.Errorf("分享操作无效")
+	}
+	if hasAction {
+		obj["action"] = rawJSON(action)
+	}
+	if communityMutations[action] {
+		var confirmed bool
+		if rawConfirmed, ok := obj["confirmed"]; ok {
+			if err := json.Unmarshal(rawConfirmed, &confirmed); err != nil {
+				confirmed = false
+			}
+		}
+		if !confirmed {
+			return nil, fmt.Errorf("这一步以用户名义对外发布：先用 ask_user 征得同意，再带 confirmed=true 调用")
+		}
+	}
 	timeout := 90 * time.Second
-	switch request.Action {
+	switch action {
 	// 资源包最大 512 MiB，下载和上传不能按普通论坛请求的时限中断。
 	case "center_acquire", "center_install", "center_publish_file":
 		timeout = 30 * time.Minute
 	}
-	return s.callCommunity(ctx, args, timeout, "")
+	return s.callCommunity(ctx, rawJSON(obj), timeout, "")
 }
 
 func (s *SettingsService) callCommunity(ctx context.Context, args json.RawMessage, timeout time.Duration, tool string) (json.RawMessage, error) {
@@ -239,7 +256,8 @@ func (s *SettingsService) startAddress(ctx context.Context, root string) (string
 	runtime := platform.ElectronPath(root)
 	cmd := exec.Command(runtime, "--use-env-proxy", script, "--config", s.config)
 	for _, entry := range os.Environ() {
-		if !strings.HasPrefix(entry, "AIEYRA_SETTINGS_HOST=") && !strings.HasPrefix(entry, "ELECTRON_RUN_AS_NODE=") && !strings.HasPrefix(entry, "AIEYRA_CORE_EXECUTABLE=") {
+		key, _, _ := strings.Cut(entry, "=")
+		if !strings.EqualFold(key, "AIEYRA_SETTINGS_HOST") && !strings.EqualFold(key, "ELECTRON_RUN_AS_NODE") && !strings.EqualFold(key, "AIEYRA_CORE_EXECUTABLE") {
 			cmd.Env = append(cmd.Env, entry)
 		}
 	}
@@ -252,26 +270,48 @@ func (s *SettingsService) startAddress(ctx context.Context, root string) (string
 	if err != nil {
 		return "", err
 	}
-	output, err := cmd.StdoutPipe()
+	outR, outW, err := os.Pipe()
 	if err != nil {
 		input.Close()
 		return "", err
 	}
+	cmd.Stdout = outW
 	if err = cmd.Start(); err != nil {
 		input.Close()
+		_ = outW.Close()
+		_ = outR.Close()
 		return "", fmt.Errorf("共享设置服务无法启动")
 	}
+	// Close the parent's write end immediately so EOF propagates on child exit
+	// and cmd.Wait never races with the scanner reading outR.
+	_ = outW.Close()
 	ready := make(chan string, 1)
 	go func() {
-		scanner := bufio.NewScanner(output)
-		scanner.Buffer(make([]byte, 4096), 32<<10)
+		defer outR.Close()
+		const maxReadyLineBytes = 32 << 10
+		br := bufio.NewReaderSize(outR, 4096)
+		var first bytes.Buffer
+		for {
+			chunk, isPrefix, readErr := br.ReadLine()
+			if first.Len() <= maxReadyLineBytes {
+				remain := maxReadyLineBytes + 1 - first.Len()
+				if len(chunk) > remain {
+					chunk = chunk[:remain]
+				}
+				first.Write(chunk)
+			}
+			if !isPrefix || readErr != nil {
+				break
+			}
+		}
 		line := ""
-		if scanner.Scan() {
-			line = scanner.Text()
+		if first.Len() <= maxReadyLineBytes {
+			line = first.String()
 		}
 		ready <- line
-		for scanner.Scan() {
-		}
+		// Keep draining stdout unconditionally so >32 KiB diagnostic lines from
+		// the Node daemon never close the pipe and trigger EPIPE crashes.
+		_, _ = io.Copy(io.Discard, br)
 	}()
 	var line string
 	select {
@@ -288,7 +328,7 @@ func (s *SettingsService) startAddress(ctx context.Context, root string) (string
 		s.startupStopErr = err
 		s.mu.Unlock()
 	}
-	if ctx.Err() != nil || json.Unmarshal([]byte(line), &info) != nil || !strings.HasPrefix(info.URL, "http://127.0.0.1:") {
+	if ctx.Err() != nil || json.Unmarshal([]byte(line), &info) != nil || func() bool { _, ok := validLocalSettingsURL(info.URL); return !ok }() {
 		stop(nil)
 		if ctx.Err() != nil {
 			return "", ctx.Err()
@@ -296,7 +336,23 @@ func (s *SettingsService) startAddress(ctx context.Context, root string) (string
 		return "", fmt.Errorf("共享设置服务未就绪")
 	}
 	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
+	go func() {
+		waitErr := cmd.Wait()
+		done <- waitErr
+		// Clear dead endpoint when the managed child exits unexpectedly so the
+		// next address(ctx) call can cleanly respawn instead of failing forever.
+		s.mu.Lock()
+		if s.cmd == cmd && !s.closed {
+			deadInput := s.input
+			s.cmd, s.input, s.endpoint, s.processDone = nil, nil, "", nil
+			s.mu.Unlock()
+			if deadInput != nil {
+				_ = deadInput.Close()
+			}
+			return
+		}
+		s.mu.Unlock()
+	}()
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -432,6 +488,11 @@ func (s *SettingsService) CallTool(ctx context.Context, name, session string, ar
 		if embedded {
 			return s.callBrowser(ctx, session, args)
 		}
+		cleanArgs, err := validateBrowserCallArgs(s.config, args)
+		if err != nil {
+			return nil, err
+		}
+		return s.callMethod(ctx, "agent:"+name, session, "", cleanArgs)
 	}
 	if name == "memory" {
 		return s.callMemory(ctx, session, args)
@@ -485,8 +546,8 @@ func (s *SettingsService) callMethod(ctx context.Context, method, session, actio
 		return nil, err
 	}
 	{
-		u, err := url.Parse(raw)
-		if err != nil || u.Scheme != "http" || u.Hostname() != "127.0.0.1" || !strings.HasSuffix(u.Path, "renderer/index.html") {
+		u, ok := validLocalSettingsURL(raw)
+		if !ok {
 			return nil, fmt.Errorf("本地设置服务地址无效")
 		}
 		u.Path = strings.TrimSuffix(u.Path, "renderer/index.html") + "rpc"
@@ -505,12 +566,24 @@ func (s *SettingsService) callMethod(ctx context.Context, method, session, actio
 			return nil, fmt.Errorf("设置服务不可用或请求已取消")
 		}
 		defer resp.Body.Close()
-		result, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
-		if err != nil || !json.Valid(result) {
+		result, err := io.ReadAll(io.LimitReader(resp.Body, (2<<20)+1))
+		if err != nil || resp.StatusCode != http.StatusOK || len(result) > 2<<20 || !json.Valid(result) {
 			return nil, fmt.Errorf("设置服务响应无效")
 		}
 		return result, nil
 	}
+}
+
+func validLocalSettingsURL(raw string) (*url.URL, bool) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "http" || u.Hostname() != "127.0.0.1" || u.Port() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || !strings.HasSuffix(u.Path, "renderer/index.html") {
+		return nil, false
+	}
+	port, err := strconv.Atoi(u.Port())
+	if err != nil || port < 1 || port > 65535 || strconv.Itoa(port) != u.Port() {
+		return nil, false
+	}
+	return u, true
 }
 
 type settingsServiceKey struct{}

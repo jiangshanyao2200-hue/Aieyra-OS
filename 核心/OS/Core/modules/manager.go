@@ -374,16 +374,7 @@ func (m *Manager) Call(ctx context.Context, p Request) (Result, error) {
 			return Result{OK: false, Revision: s.Revision, Manifest: &pkg.Manifest, Digest: pkg.Digest, Compatibility: &report}, nil
 		}
 		if exists && item.Enabled {
-			kept := []Permission{}
-			for _, want := range pkg.Manifest.Permissions {
-				for _, prior := range item.Grants {
-					if want.Capability == prior.Capability && want.Scope == prior.Scope {
-						kept = append(kept, want)
-						break
-					}
-				}
-			}
-			item.Grants = kept
+			item.Grants = pruneGrants(pkg.Manifest.Permissions, item.Grants)
 			if err = granted(pkg.Manifest, item.Grants); err != nil {
 				return Result{}, fmt.Errorf("update requests new permissions: disable, inspect and explicitly grant first: %w", err)
 			}
@@ -418,14 +409,21 @@ func (m *Manager) Call(ctx context.Context, p Request) (Result, error) {
 			if pkg.Digest != item.Digest {
 				return Result{}, fmt.Errorf("installed package changed")
 			}
-			report := m.check(pkg, s)
+			simulated := registry{Schema: s.Schema, Revision: s.Revision, Items: make(map[string]Installed, len(s.Items))}
+			for k, v := range s.Items {
+				simulated.Items[k] = v
+			}
+			candidate := item
+			candidate.Enabled = true
+			simulated.Items[item.Manifest.ID] = candidate
+			report := m.check(pkg, simulated)
 			if !report.Compatible {
 				return Result{OK: false, Compatibility: &report}, nil
 			}
 			if err = granted(item.Manifest, p.Grants); err != nil {
 				return Result{}, err
 			}
-			item.Grants = append([]Permission(nil), p.Grants...)
+			item.Grants = append([]Permission(nil), item.Manifest.Permissions...)
 			item.Enabled = true
 		case "disable":
 			item.Enabled = false
@@ -452,6 +450,7 @@ func (m *Manager) Call(ctx context.Context, p Request) (Result, error) {
 			if !report.Compatible {
 				return Result{OK: false, Compatibility: &report}, nil
 			}
+			item.Grants = pruneGrants(item.Manifest.Permissions, item.Grants)
 			if item.Enabled {
 				if err = granted(item.Manifest, item.Grants); err != nil {
 					return Result{}, err
@@ -481,27 +480,41 @@ func (m *Manager) Call(ctx context.Context, p Request) (Result, error) {
 	return result, nil
 }
 
-func granted(m Manifest, grants []Permission) error {
-	for _, want := range m.Permissions {
-		found := false
-		for _, got := range grants {
-			if got.Capability == want.Capability && got.Scope == want.Scope {
-				found = true
+func pruneGrants(want, prior []Permission) []Permission {
+	kept := []Permission{}
+	for _, w := range want {
+		for _, g := range prior {
+			if w.Capability == g.Capability && w.Scope == g.Scope {
+				kept = append(kept, w)
+				break
 			}
-		}
-		if !found {
-			return fmt.Errorf("permission not granted: %s (%s)", want.Capability, want.Scope)
 		}
 	}
+	return kept
+}
+
+func granted(m Manifest, grants []Permission) error {
+	if len(grants) != len(m.Permissions) {
+		return fmt.Errorf("grants must exactly match requested package permissions")
+	}
+	want := make(map[string]bool, len(m.Permissions))
+	for _, perm := range m.Permissions {
+		want[perm.Capability+"\x00"+perm.Scope] = true
+	}
+	seen := make(map[string]bool, len(grants))
 	for _, got := range grants {
-		found := false
-		for _, want := range m.Permissions {
-			if got.Capability == want.Capability && got.Scope == want.Scope {
-				found = true
-			}
-		}
-		if !found {
+		key := got.Capability + "\x00" + got.Scope
+		if !want[key] {
 			return fmt.Errorf("grant was not requested by this package")
+		}
+		if seen[key] {
+			return fmt.Errorf("duplicate permission grant: %s (%s)", got.Capability, got.Scope)
+		}
+		seen[key] = true
+	}
+	for _, perm := range m.Permissions {
+		if !seen[perm.Capability+"\x00"+perm.Scope] {
+			return fmt.Errorf("permission not granted: %s (%s)", perm.Capability, perm.Scope)
 		}
 	}
 	return nil
@@ -523,6 +536,40 @@ func healthyEnabled(s registry) error {
 			match, e := Satisfies(other.Manifest.Version, d.Version)
 			if e != nil || !match {
 				return fmt.Errorf("update would break dependency %s -> %s", item.Manifest.ID, d.ID)
+			}
+		}
+	}
+	visiting, done := map[string]bool{}, map[string]bool{}
+	var walk func(string) error
+	walk = func(id string) error {
+		if visiting[id] {
+			return fmt.Errorf("enabled dependency cycle: %s", id)
+		}
+		if done[id] {
+			return nil
+		}
+		item, ok := s.Items[id]
+		if !ok || !item.Enabled {
+			return nil
+		}
+		visiting[id] = true
+		for _, d := range item.Manifest.Dependencies {
+			other, ok := s.Items[d.ID]
+			if !ok || !other.Enabled {
+				continue
+			}
+			if err := walk(d.ID); err != nil {
+				return err
+			}
+		}
+		visiting[id] = false
+		done[id] = true
+		return nil
+	}
+	for id, item := range s.Items {
+		if item.Enabled {
+			if err := walk(id); err != nil {
+				return err
 			}
 		}
 	}

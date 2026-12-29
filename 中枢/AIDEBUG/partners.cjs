@@ -80,31 +80,28 @@ async function inspectCodingMap({home,picture,size,phase}){
  key('Escape');await sleep(250);assert(!await inside(detail));assert.equal(fit,await camera());
  await size.set(1180);await sleep(400);
  await read(()=>document.querySelector('.canvas-fit').click());await sleep(550);
- phase('从角落新建隔离项目再切回，检查旧图和焦点');
- const openProjects=async()=>{
-  home.sendInputEvent({type:'mouseMove',...await read(()=>({x:innerWidth-26,y:innerHeight-30}))});
-  await sleep(330);
-  assert(await read(()=>!!document.querySelector('.code-projects path')?.getTotalLength()),'项目图标必须有有效轮廓');
-  await tap(await point('.code-projects'));
-  await wire.waitFor('项目面板',()=>read(()=>!!document.querySelector('.code-chooser:not([hidden]) .code-new')),5000);
- };
- const current=()=>read(()=>document.querySelector('#code-module-view').dataset.projectId);
- const original=await current();
- await openProjects();
- const chooser=await picture();
- await tap(await point('.code-new'));home.insertText('第二项目');
- await sleep(180);await tap(await point('.code-chooser form button'));
+ phase('观察画布没有项目操作入口，后台切换项目时清空旧图和焦点');
+ assert(await read(()=>!document.querySelector('#code-module-view :is(.code-projects,.code-chooser,.code-read-source,.map-network button,.code-desk:not([hidden]))')));
+ const original=await read(()=>document.querySelector('#code-module-view').dataset.projectId);
+ const change=async p=>read(async request=>{
+  const api=window.aieyraCanvas||window.aieyra;
+  const result=await api.codeProject(request);
+  if(!result?.ok||!result.value?.id)throw Error('测试项目切换失败');
+  document.dispatchEvent(new CustomEvent('code-map-refresh'));
+  return result.value.id;
+ },p);
+ const secondary=await change({action:'create',name:'第二项目',current:original});
  await wire.waitFor('独立项目画布',()=>read(id=>{
   const root=document.querySelector('#code-module-view');
-  return root.dataset.projectId&&root.dataset.projectId!==id&&!root.querySelector('.map-file')&&root.querySelector('.code-detail').hidden;
- },original),5500);
- await openProjects();
- await tap(await point('.code-chooser button:not([aria-current])'));
+  return root.dataset.projectId===id&&!root.querySelector('.map-file')&&root.querySelector('.code-detail').hidden;
+ },secondary),5500);
+ const empty=await picture();
+ await change({action:'select',id:original,current:secondary});
  await wire.waitFor('切回原项目回执',()=>read(id=>{
   const root=document.querySelector('#code-module-view');
   return root.dataset.projectId===id&&root.querySelectorAll('.map-step[data-file="address.mjs"]').length===2&&root.querySelector('.map-network').style.transform;
  },original),8500);
- return {hover,opened,agreement,narrow,chooser};
+ return {hover,opened,agreement,narrow,empty};
 }
 module.exports=async({home,config,probe,check,picture,rpc,size,loopback,core})=>{
  const {webContents}=require('electron'),cmd=p=>probe.command(p);

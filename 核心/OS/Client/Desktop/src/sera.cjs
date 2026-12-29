@@ -44,9 +44,11 @@ function connectionEdit(s,id,patch){
  const keys=[...new Set([...(original.api_key_history||[]),original.api_key].filter(Boolean))];
  if(!Number.isInteger(desired.key_slot)||desired.key_slot<(keys.length?1:0)||desired.key_slot>keys.length)throw Error('请选择此连接已有的 Key 序号');
  if(!Number.isInteger(desired.request_timeout_seconds)||desired.request_timeout_seconds<1||desired.request_timeout_seconds>86400)throw Error('超时秒数超出范围');
- if(typeof desired.name!=='string'||!desired.name.trim()||desired.name.length>120)throw Error('连接名称无效');
- const u=new URL(desired.base_url);
- if(u.origin!==new URL(original.base_url).origin||u.username||u.password||u.search||u.hash)throw Error('新服务地址需在服务商页单独绑定 Key');
+ if(typeof desired.name!=='string'||!desired.name.trim()||desired.name.length>120||/[\x00-\x1f\x7f]/.test(desired.name))throw Error('连接名称无效');
+ if(typeof desired.base_url!=='string'||/[?#\\\x00-\x1f\x7f]/.test(desired.base_url.trim()))throw Error('新服务地址需在服务商页单独绑定 Key');
+ let u,orig;
+ try{u=new URL(desired.base_url.trim());orig=new URL(original.base_url);}catch{throw Error('新服务地址需在服务商页单独绑定 Key');}
+ if(u.origin!==orig.origin||u.username||u.password||u.search||u.hash)throw Error('新服务地址需在服务商页单独绑定 Key');
  let out=s;
  if(desired.name!==before.name||desired.base_url!==before.base_url)
   out=require('./agent-connections.cjs').edit(s,{id,patch:{name:desired.name,base_url:desired.base_url}});
@@ -62,6 +64,61 @@ const pages={
  '服务商':['connections','connection'],'模型连接':['roles','media','models','model','adapters'],
  '请求记录':['requests','diagnostics'],'提示词':['eyra_prompt'],'更新':['update_status','update_check','update_review']
 };
+// Disk evidence and live consumption are independent. Only acknowledge the
+// specific windows that reported this exact version. A saved model mapping
+// alone says nothing about an already running request.
+async function delivery(self,action,p,r){
+ const write=action==='apply'||action==='restore';
+ const current=write?await self.call('inspect',{scope:p.scope,resource:p.resource}):r;
+ const expected=write?r.version:p.expected_version;
+ const storage=r.verification==='superseded'?'superseded':!current.ok||!current.version||write&&!expected?'unknown':
+  expected===undefined?'read_current':current.version===expected?'verified':'superseded';
+ const receipt={storage,current_version:current.version,loaded_version:null};
+ r.delivery=receipt;
+ if(write)r.application=current.application;
+ if(storage==='unknown'||storage==='superseded'){
+  receipt.activation='unknown';
+  receipt.next='重新读取该对象，对比写后版本。不要重复提交。';
+  return;
+ }
+ const app=current.application;
+ const consumers=(app?.consumers||[]).filter(c=>c.version===current.version);
+ const fields=write?r.fields||[]:p.fields||Object.keys(current.settings||{});
+ if(p.scope==='runtime'){
+  const schema=require('./settings-runtime.cjs').fields;
+  const groups={};
+  for(const key of fields){
+   if(!Object.hasOwn(schema,key))continue;
+   const when=schema[key].effect;
+   (groups[when]??=[]).push(key);
+  }
+  receipt.boundaries=groups;
+  const events=Object.keys(groups);
+  receipt.activation=events.length===1?events[0]:events.length?'mixed':'unknown';
+  if(groups.restart?.length&&write&&r.changed&&!r.replayed)receipt.activation=events.length===1?'pending_restart':'mixed';
+  receipt.next=groups.restart?.length?'重启后核对运行实例。保存版本无法证明当前进程已加载。':'按字段生效时机在对应消费程序核对。';
+ }else if(['connection','config','model','media','eyra_prompt'].includes(p.scope)){
+  receipt.activation='next_request';
+  receipt.next='下次请求时核对实际使用的配置。当前请求的加载版本未知。';
+ }else{
+  receipt.observed_windows=consumers.length;
+  if(consumers.length){
+   receipt.loaded_version=current.version;
+   receipt.activation='observed';
+   if(p.scope==='interface'){
+    const matches=consumers.filter(c=>Number.isFinite(c.effective_zoom)&&Math.abs(c.effective_zoom-current.settings.zoom)<=.001&&c.zoom_source!=='mismatch');
+    receipt.effective_windows=matches.length;
+    if(matches.length<consumers.length)receipt.activation=matches.length?'partially_effective':'effective_unconfirmed';
+   }
+  }else receipt.activation=app?.state==='unavailable'?'unknown':'pending_observation';
+  if(p.scope==='appearance'&&fields.includes('window')){
+   receipt.next_open=['window'];
+   receipt.activation=fields.length===1?'next_open':'mixed';
+  }
+  if(receipt.activation!=='observed')receipt.next=receipt.next_open?'重新打开窗口后核对尺寸。':'用 verify 查询本次版本及各窗口实际状态，不要重复写入。';
+ }
+ if(write&&r.verification==='pending')receipt.next='设置已保存，恢复记录或通知仍待核验。请先查 history 和 verify，不要重发。';
+}
 async function globalSettings(p,invoke){
  const {mode='inspect',targets}=p;
  if(!['inspect','verify','validate','apply'].includes(mode))throw Error('global 请选择 inspect、verify、validate 或 apply');
@@ -106,9 +163,29 @@ async function globalSettings(p,invoke){
  const items=[];
  for(const row of rows){
   const result=await run(row,'apply');items.push(result);
-  if(!result.ok)return {ok:false,mode,phase:'apply',items,code:result.code,error:result.error,
-   partial:items.some(x=>x.saved&&x.changed),unattempted:rows.length-items.length};
+  if(!result.ok||result.verification==='pending'||result.delivery?.storage!=='verified'){
+   const pending=rows.slice(items.length).map(r=>({...take(r,['scope','resource','operation_id']),state:'not_attempted'}));
+   return {ok:false,mode,phase:'apply',items,code:result.code||'verification_pending',error:result.error||'保存后核验未完成',
+    partial:items.some(x=>x.saved&&x.changed),unattempted:pending.length,remaining:pending,
+    next:'先核对已保存项的写后版本和恢复编号。仅重做尚未执行的项，失败项先读取当前值。'};
+  }
  }
+ // Each write has its own CAS. A later write can take long enough for
+ // another window to supersede an earlier one. Re-read those versions
+ // without replaying any mutation or returning the new settings.
+ let issue;
+ for(let i=0;i<items.length-1;i++){
+  const item=items[i];
+  const check=await run({...take(rows[i],['scope','resource','actor']),expected_version:item.version},'verify');
+  item.version_matches=check.ok?check.version_matches:null;
+  if(item.version_matches===true)continue;
+  delete item.application;
+  item.delivery=check.delivery||{storage:'unknown',activation:'unknown',loaded_version:null};
+  issue??=check.ok?'version_conflict':'verification_pending';
+ }
+ if(issue)return {ok:false,mode,phase:'verify',code:issue,items,partial:items.some(x=>x.saved&&x.changed),unattempted:0,remaining:[],
+  error:'部分设置在后续保存期间已变化或无法核验。',
+  next:'请按各项保存版本和恢复编号重新核对。不要重发整批设置或覆盖其他窗口的改动。'};
  return {ok:true,mode,phase:'apply',saved:true,items};
 }
 function createSera(options){
@@ -121,6 +198,7 @@ function createSera(options){
    let folder;
    return {read(){
     const r=editor.call({builtin:'eyra',action:'read'}),item=r.prompts.find(x=>x.id===(id||'self'));
+    if(!item)throw Error('未知提示词分区：'+String(id));
     folder=r.prompt_directory;
     return {version:item.version,settings:{text:item.text}};
    },merge:(_,patch)=>{
@@ -205,7 +283,7 @@ function createSera(options){
   if(action==='diagnostics'||action==='history'){
    const d=await self.call('diagnostics',{});
    if(!d.ok)return d;
-   if(action==='history')return {ok:true,...page(d.revisions.filter(x=>scopes.includes(x.scope)&&(!scope||x.scope===scope)&&(!p.resource||p.resource===x.resource)),p)};
+   if(action==='history')return {ok:true,...page(d.revisions.filter(x=>scopes.includes(x.scope)&&(!scope||x.scope===scope)&&(!p.resource||p.resource===x.resource)&&!(x.scope==='config'&&(!Array.isArray(x.fields)||x.fields.some(k=>!permitted(k))))),p)};
    const {settings:s}=cfg.load(file);
    const warnings=[];
    for(const r of media.contacts(file)){
@@ -233,9 +311,18 @@ function createSera(options){
    if(!object(p.patch)||!Object.keys(p.patch).length)throw Error('patch 不能为空');
    if(scope==='config'&&Object.keys(p.patch).some(k=>!permitted(k)))throw Error('请使用专用区域修改模型、连接或提示词');
   }
+  if(action==='restore'&&scope==='config'){
+   if(typeof p.recovery_id!=='string'||!p.recovery_id)throw Error('恢复记录无效');
+   const history=require('./settings-recovery.cjs').createRecovery(require('./paths.cjs').privatePath(file,'settings_revisions'));
+   const row=history.read(p.recovery_id);
+   if(row.scope!=='config'||row.resource!==(p.resource||''))throw Error('恢复记录不属于当前设置');
+   const keys=[...(Array.isArray(row.fields)?row.fields:[]),...Object.keys(row.before?.settings||{})];
+   if(!keys.length||keys.some(k=>!permitted(k)))throw Error('请使用专用区域修改模型、连接或提示词');
+  }
   const r=await self.call(action==='verify'?'inspect':action,p);
   if(!r.ok)return {ok:false,code:r.code||'invalid_settings',error:r.error||r.errors?.[0]||'设置操作失败',version:r.version,saved:false};
   if(action==='verify')r.version_matches=p.expected_version===undefined?null:r.version===p.expected_version;
+  if(action!=='validate')await delivery(self,action,p,r);
   if(r.settings){
    if(scope==='config')r.settings=take(r.settings,Object.keys(r.settings).filter(k=>permitted(k)&&Object.hasOwn(defaults,k)));
    if(p.fields){

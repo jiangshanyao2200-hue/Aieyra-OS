@@ -309,3 +309,39 @@ test('recent activity keeps verified navigation and tools visible alongside timi
  assert.equal(model.events.filter(r=>r.source==='sense').length,4);
  assert.equal(recentActivity(buildCoreStatusModel({senseState:{enabled:false,outcomes,rows},now})).length,0);
 });
+
+test('cold hub navigation waits for real geometry after loading, without swallowing an empty map',()=>{
+ for(const end of ['visible','blank','hidden','away','cancel','background','close','timeout']){
+  const doc=new EventTarget(),win=new EventTarget(),timers=new Map(),seen=[];
+  let serial=0,busy=true,visible=false,hidden=false,clock=0;
+  const box={isConnected:true,getBoundingClientRect:()=>({height:32,width:30})};
+  const tab={...box,id:'dock-hub',closest:s=>s==='#desktop-dock button'?tab:null};
+  const rings=()=>visible?[{...box,hidden:true},box]:[];
+  const surface={...box,checkVisibility:()=>!hidden,getAttribute:k=>k==='aria-busy'&&busy?'true':null,
+   querySelector:()=>rings()[0]||null,querySelectorAll:rings};
+  Object.assign(doc,{body:{dataset:{view:'home'}},defaultView:win,querySelector:()=>null,
+   getElementById:id=>({'dock-hub':tab,'hub-view':surface})[id]});
+  Object.assign(win,{document:doc,performance:{now:()=>clock},
+   setTimeout(fn,delay){timers.set(++serial,{fn,delay});return serial;},clearTimeout:id=>timers.delete(id)});
+  const monitor={enabled:true,snapshot:()=>({outcomes:[]}),recordOutcome:(...r)=>seen.push(r),subscribe:()=>()=>{}};
+  const fire=type=>doc.dispatchEvent(Object.defineProperty(new Event(type),'target',{value:tab}));
+  const tick=()=>{const work=[...timers.values()];timers.clear();for(const {fn,delay} of work){clock+=delay;fn();}};
+  const close=observeUIOutcomes(win,monitor,body=>body.dataset.view==='home'?'os.home':'hub.map');
+  fire('click');doc.body.dataset.view='hub-view';fire('workspace-view-change');
+  tick();tick();
+  assert.equal(seen.length,0,end+' reported a result before map settled');
+  if(end==='cancel')fire('pointerdown');
+  if(end==='away'){doc.body.dataset.view='home';fire('workspace-view-change');}
+  if(end==='close')close();
+  if(end==='background'){doc.hidden=true;fire('visibilitychange');}
+  if(end!=='timeout'){
+   busy=false;visible=end!=='blank';hidden=end==='hidden';
+   fire('hub-map-settled');
+  }
+  tick();tick();tick();
+  const result={visible:'ok',blank:'empty',hidden:'hidden',timeout:'empty'}[end];
+  assert.deepEqual(seen,result?[['hub.map','navigation',result,'os.home']]:[],end);
+  if(end!=='close')close();
+  assert.equal(timers.size,0);
+ }
+});

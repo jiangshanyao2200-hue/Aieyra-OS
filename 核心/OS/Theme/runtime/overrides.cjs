@@ -91,7 +91,7 @@ function editTheme(profiles,id,command){
   const known=command.base.digest===p.base.digest?p.base:p.history[command.base.digest];
   if(known&&!equal(known.definition,command.base.definition))throw Error('预设声明的原始主题与已有版本不一致');
   p.overrides=difference({base:command.base,overrides:[]},command.definition);
-  if(command.base.digest!==p.base.digest)p.history[command.base.digest]=clone(command.base);
+  if(command.base.digest!==p.base.digest&&p.overrides.length>0)p.history[command.base.digest]=clone(command.base);
  }
  else if(command.action==='reset'){if(Object.keys(command).length!==1)throw Error('无效主题重置参数');p.overrides=[];}
  else if(command.action==='undo'){if(Object.keys(command).length!==1||!p.previous)throw Error('没有可撤销的主题修改');p.overrides=clone(p.previous.overrides);}
@@ -100,7 +100,7 @@ function editTheme(profiles,id,command){
   const index=p.overrides.findIndex(e=>equal(e.path,command.path));if(index<0)throw Error('该主题覆盖已变化，请刷新');
   if(command.choice==='default')p.overrides.splice(index,1);else {p.overrides[index].before=valueAt(p.base.definition,command.path);p.overrides[index].source=p.base.digest;}
  }else throw Error('未知主题修改操作');
- if(command.action!=='undo'&&equal(p.overrides,prior.overrides))return {profiles:next,selection:selected(id,p),...materialize(p)};
+ if(command.action!=='undo'&&equal(p.overrides,prior.overrides)){prune(p);validateProfiles(next);return {profiles:next,selection:selected(id,p),...materialize(p)};}
  p.previous=prior;prune(p);validateProfiles(next);const result=materialize(p);
  // Edits must be usable now; updates may retain suspended old overrides so
  // the user can inspect and resolve them without losing the original values.

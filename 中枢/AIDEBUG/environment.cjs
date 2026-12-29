@@ -44,8 +44,8 @@ async function direct({home,click,call,shellId,second,picture}){
    const id=await shellId();
    return id&&id!==second&&await wire.evaluate(home,()=>{
     const term=document.getElementById('system-terminal-view');
-    return term.closest('.os-float[data-active]')&&term.checkVisibility()&&document.getElementById('pc-target')?.value==='windows'&&
-     !term.querySelector('#pc-stop')?.disabled&&term.querySelector('.xterm-rows')?.textContent.includes('PS');
+    return term.closest('.os-float[data-active]')&&term.checkVisibility()&&term.dataset.target==='windows'&&
+     term.dataset.running==='true'&&term.querySelector('.xterm-rows')?.textContent.includes('PS');
    })&&id;
   },11000);
  };
@@ -59,9 +59,9 @@ async function direct({home,click,call,shellId,second,picture}){
  await home.insertText("Write-Output ('MATRIX-'+(6*7)+'-DIRECT'); exit 11");
  await call({op:'key',key:'Enter',ms:230});
  const receipt=await wire.waitFor('独立终端正常退出',()=>wire.evaluate(home,()=>{
-  const code=document.querySelector('.pc-live')?.textContent;
+  const code=document.getElementById('system-terminal-view')?.dataset.exitCode;
   const text=document.querySelector('.pc-terminal .xterm-rows')?.textContent||'';
-  return text.includes('MATRIX-42-DIRECT')&&code==='退出码 11'&&{code,reused:true};
+  return text.includes('MATRIX-42-DIRECT')&&code==='11'&&{code:'退出码 11',reused:true};
  }),7500);
  return {...receipt,shot:await picture()};
 }
@@ -105,7 +105,9 @@ async function debian({home,click,call,config,core,picture,phase}){
  phase('校验独立资料，按阶段在界面中启用专用 Debian');
  let closed=false;
  try{
+  const openDetail=async sel=>{if(!await wire.evaluate(home,s=>!!document.querySelector(s)?.open,sel))await action(sel+' summary');};
   await click('#launch-environment',365);
+  await openDetail('.pc-installed');
   const install='.pc-debian #pc-install:enabled';
   await ready('仅全新的项目可启用',install);
   await action(install,180);
@@ -115,6 +117,7 @@ async function debian({home,click,call,config,core,picture,phase}){
   }),6000);
   shot.install=await picture();
   await ready('已完成离线装配与引擎自检','.pc-stage[data-ready=true]',40000);
+  await openDetail('.pc-detail');
   await ready('专用引擎选中','#pc-prepare:enabled');
   const state=await current();
   assert.equal(state.Distro,'ready');assert.equal(state.Projects[project].Backend,'debian');
@@ -130,14 +133,14 @@ async function debian({home,click,call,config,core,picture,phase}){
   await click('#pc-enter',360);
   await wire.waitFor('进入专用 Debian 的 PTY',()=>wire.evaluate(home,()=>{
    const pane=document.getElementById('system-terminal-view');
-   return pane.closest('.os-float[data-active]')&&pane.checkVisibility()&&pane.querySelector('#pc-target')?.value==='debian'&&
-    pane.querySelector('#pc-stop:enabled')&&pane.querySelector('.xterm-rows')?.textContent.includes('$');
+   return pane.closest('.os-float[data-active]')&&pane.checkVisibility()&&pane.dataset.target==='debian'&&
+    pane.dataset.running==='true'&&pane.querySelector('.xterm-rows')?.textContent.includes('$');
   }),16000);
   await click('.pc-terminal',160);
   await home.insertText(". /etc/os-release; printf '%s-%s %s UI-%d\\n' \"$ID\" \"$VERSION_ID\" \"$PWD\" $((6*7)) | tee /output/native.txt; exit 13");
   await call({op:'key',key:'Enter',ms:200});
   await wire.waitFor('终端回显 Debian 版本和工作路径',()=>wire.evaluate(home,()=>{
-   return document.querySelector('.pc-terminal .xterm-rows')?.textContent.includes('debian-13 /work UI-42')&&document.querySelector('.pc-live')?.innerText==='退出码 13';
+   return document.querySelector('.pc-terminal .xterm-rows')?.textContent.includes('debian-13 /work UI-42')&&document.getElementById('system-terminal-view')?.dataset.exitCode==='13';
   }),13000);
   const before=inspect();
   shot.shell=await picture();
@@ -145,6 +148,7 @@ async function debian({home,click,call,config,core,picture,phase}){
   await ready('环境更新','#pc-hibernate');
   phase('休眠和恢复同一项目，核对持久输出后回收');
   await action('#pc-hibernate');
+  await openDetail('.pc-detail');
   await ready('单个项目休眠完成','#pc-prepare:enabled');
   const sleeping=await sample();
   assert(await wire.evaluate(home,()=>!document.querySelector('.pc-guest')));
@@ -154,22 +158,28 @@ async function debian({home,click,call,config,core,picture,phase}){
   const after=inspect(),resumed=(await current()).Projects[project];
   assert.equal(resumed.Container,p.Container);assert.equal(resumed.Status,'运行中');
   await action('#pc-remove');await click('.pc-confirm [type=submit]',300);
+  await openDetail('.pc-detail');
   await ready('刚才的项目已回收','#pc-prepare:enabled');
   assert(!(await current()).Projects[project].Container);assert.equal(inspect(),before);
-  await action('.pc-detail summary');await action('#pc-uninstall');
+  await openDetail('.pc-detail');await action('#pc-uninstall');
   await click('.pc-confirm [type=submit]',340);
+  await openDetail('.pc-installed');
   await ready('确认已移除本次专用实例','#pc-install:enabled',32000);
   const end=await current();assert(!end.Distro&&!end.Images.debian&&!end.Images.local);
   assert.equal(inspect(),before);closed=true;
+  await openDetail('.pc-detail');
   assert(await wire.evaluate(home,()=>document.getElementById('pc-prepare').disabled),'不得在移除内置系统后隐式改用本机 Docker');
   phase('移除测试系统，旧日志仍可查，转回同一个项目的 Windows 进程');
-  assert(await wire.evaluate(home,()=>document.getElementById('pc-start')?.disabled&&document.querySelector('.pc-terminal .xterm-rows')?.textContent.includes('debian-13 /work UI-42')));
+  assert(await wire.evaluate(home,()=>document.getElementById('system-terminal-view')?.dataset.running==='false'&&document.querySelector('.pc-terminal .xterm-rows')?.textContent.includes('debian-13 /work UI-42')));
   await action('#pc-native-terminal',400);
-  await wire.waitFor('返回同一项目的 Windows 终端',()=>wire.evaluate(home,()=>!!document.querySelector('[data-window=terminal][data-active] #pc-stop:enabled')&&document.getElementById('pc-target')?.value==='windows'&&document.querySelector('.xterm-rows')?.textContent.includes('PS')),9600);
+  await wire.waitFor('返回同一项目的 Windows 终端',()=>wire.evaluate(home,()=>{
+   const pane=document.getElementById('system-terminal-view');
+   return !!pane?.closest('[data-window=terminal][data-active]')&&pane.dataset.running==='true'&&pane.dataset.target==='windows'&&pane.querySelector('.xterm-rows')?.textContent.includes('PS');
+  }),9600);
   await click('.pc-terminal',170);
   await home.insertText("Write-Output ('MATRIX-'+(6*7)+'-RESTORED'); exit 14");
   await call({op:'key',key:'Enter',ms:250});
-  await wire.waitFor('退出返回的 Windows 终端',()=>wire.evaluate(home,()=>document.querySelector('.pc-live')?.innerText==='退出码 14'),7600);
+  await wire.waitFor('退出返回的 Windows 终端',()=>wire.evaluate(home,()=>document.getElementById('system-terminal-view')?.dataset.exitCode==='14'),7600);
   return {progress,started,sleeping,version:'debian-13',cwd:'/work',before,after,sameContainer:true,removed:true,shot};
  }finally{
   // Never stop an active terminal. Do not switch engines to recover an error.

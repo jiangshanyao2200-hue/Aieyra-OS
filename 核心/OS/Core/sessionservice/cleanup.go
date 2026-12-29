@@ -11,6 +11,8 @@ package sessionservice
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -60,14 +62,28 @@ func readCleanup(root *os.Root, id string) (*CleanupReceipt, error) {
 	if err != nil {
 		return nil, err
 	}
+	st, err := root.Lstat(file)
+	if err != nil {
+		return nil, err
+	}
+	if !st.Mode().IsRegular() || st.Size() > 1<<20 {
+		return nil, fmt.Errorf("会话清理回执不是普通文件或超过上限，原件已保留")
+	}
 	f, err := root.Open(file)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	b, err := io.ReadAll(io.LimitReader(f, 1<<20))
+	opened, err := f.Stat()
+	if err != nil || !opened.Mode().IsRegular() || !os.SameFile(st, opened) || opened.Size() > 1<<20 {
+		return nil, fmt.Errorf("会话清理回执已变更或不是普通文件，原件已保留")
+	}
+	b, err := io.ReadAll(io.LimitReader(f, (1<<20)+1))
 	if err != nil {
 		return nil, err
+	}
+	if len(b) > 1<<20 {
+		return nil, fmt.Errorf("会话清理回执超过上限，原件已保留")
 	}
 	var r CleanupReceipt
 	if json.Unmarshal(b, &r) != nil || r.Schema != 1 || r.Session != id || !slices.Contains([]string{"pending", "failed", "completed"}, r.State) {
@@ -76,6 +92,9 @@ func readCleanup(root *os.Root, id string) (*CleanupReceipt, error) {
 	return &r, nil
 }
 func ReadCleanup(directory, id string) (*CleanupReceipt, error) {
+	if isUnsafeDirPath(directory) {
+		return nil, fmt.Errorf("会话清理目录无效")
+	}
 	root, err := os.OpenRoot(directory)
 	if err != nil {
 		return nil, err
@@ -96,16 +115,12 @@ func saveCleanup(root *os.Root, r *CleanupReceipt) error {
 	if err != nil {
 		return err
 	}
-	temp := file + ".tmp"
-	f, err := root.OpenFile(temp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if os.IsExist(err) {
-		// A crash may leave the prior temporary receipt. The durable receipt is
-		// authoritative; remove only this exact temporary path inside the root.
-		if err = root.Remove(temp); err != nil {
-			return err
-		}
-		f, err = root.OpenFile(temp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	var nonce [16]byte
+	if _, err = rand.Read(nonce[:]); err != nil {
+		return err
 	}
+	temp := file + "." + hex.EncodeToString(nonce[:]) + ".tmp"
+	f, err := root.OpenFile(temp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return err
 	}
@@ -129,8 +144,15 @@ func saveCleanup(root *os.Root, r *CleanupReceipt) error {
 func validateTargets(targets []Target) error {
 	seen := map[string]bool{}
 	for _, t := range targets {
+		if t.ID == "" || hasControlChar(t.ID) || hasControlChar(t.Path) || strings.ContainsRune(t.Path, ':') {
+			return fmt.Errorf("无效会话清理目标")
+		}
 		p := filepath.Clean(t.Path)
-		if t.ID == "" || seen[t.ID] || p != t.Path || !filepath.IsLocal(p) || p == "." || p == cleanupDir || strings.HasPrefix(p, cleanupDir+string(os.PathSeparator)) {
+		first := p
+		if idx := strings.IndexAny(p, `/\`); idx >= 0 {
+			first = p[:idx]
+		}
+		if seen[t.ID] || p != t.Path || !filepath.IsLocal(p) || p == "." || strings.EqualFold(first, cleanupDir) {
 			return fmt.Errorf("无效会话清理目标")
 		}
 		seen[t.ID] = true
@@ -146,6 +168,9 @@ func validateTargets(targets []Target) error {
 // and stop all writers before entering; Root prevents redirected sidecars from
 // traversing outside the authorized directory.
 func Cleanup(ctx context.Context, directory, id string, targets []Target, retained []Retained) (*CleanupReceipt, error) {
+	if isUnsafeDirPath(directory) {
+		return nil, fmt.Errorf("会话清理目录无效")
+	}
 	if err := validateTargets(targets); err != nil {
 		return nil, err
 	}

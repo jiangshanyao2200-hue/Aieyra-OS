@@ -109,7 +109,7 @@ export class OperationTranscript extends TerminalTranscript{
   if(this.readingSerial===this.serial||!this.scope||!isCurrent())return;
   const serial=this.serial,now=Date.now();this.readingSerial=serial;
   try{
-   const queue=this.rows().filter(e=>e.page||e.needsRead||live(e.state)&&now-e.readAt>=500)
+   const queue=this.rows().filter(e=>(!e.retryAt||now>=e.retryAt)&&(e.page||e.needsRead||live(e.state)&&now-e.readAt>=500))
     .sort((a,b)=>Number(live(b.state))-Number(live(a.state))||a.readAt-b.readAt).slice(0,4);
    for(const entry of queue){
     if(serial!==this.serial||!isCurrent())return;
@@ -131,6 +131,7 @@ export class OperationTranscript extends TerminalTranscript{
       this.notes(entry);
       entry.logOffset=row.next_offset;this.processes.set(process,row.next_offset);entry.receiptSeen=true;
       while(this.processes.size>400)this.processes.delete(this.processes.keys().next().value);
+      entry.failures=0;entry.retryAt=0;
       entry.needsRead=row.next_offset<row.logged_bytes;this.project(entry,{...entry.item,state:row.state,preview:{...row,state:row.state==='exited'&&(!row.ok||row.exit_code!=null&&row.exit_code!==0)?'failed':row.state,output:''}});
       if(entry.readError){this.write(entry,'\n[记录读取已恢复]\n');entry.readError='';}onChange();continue;
      }
@@ -143,7 +144,7 @@ export class OperationTranscript extends TerminalTranscript{
      page.version=result.receipt_version;page.input+=result.input;page.output+=result.output;
      const more=!!(result.next_input||result.next_output),bounded=page.input.length+page.output.length>=LIMIT;
      if(more&&!bounded){page.inputOffset=result.next_input||result.input_size;page.outputOffset=result.next_output||result.output_size;entry.page=page;continue;}
-     entry.page=null;entry.needsRead=!!result.pending;
+     entry.page=null;entry.needsRead=!!result.pending;entry.failures=0;entry.retryAt=0;
      const data=parse(page.output),input=parse(page.input),item={...entry.item,state:result.state||entry.item.state,input_preview:input||entry.item.input_preview,preview:data||{text:page.output}};
      entry.receiptSeen=true;this.project(entry,item);
      if(bounded&&more&&!entry.bounded){this.write(entry,'\n[终端显示部分输出，完整内容可在原始记录中分页查看]\n');entry.bounded=true;}
@@ -152,7 +153,9 @@ export class OperationTranscript extends TerminalTranscript{
     }catch(error){
      if(serial!==this.serial||!isCurrent())return;
      entry.page=null;entry.readAt=Date.now();entry.needsRead=true;
-     if(error.changed)continue;
+     if(error.changed){entry.failures=0;entry.retryAt=0;continue;}
+     entry.failures=(entry.failures||0)+1;
+     entry.retryAt=entry.readAt+Math.min(30000,1000*2**Math.min(entry.failures-1,5));
      if(entry.readError!==error.message){entry.readError=error.message;this.write(entry,'\n[记录读取失败：'+plain(error.message)+']\n');onChange();}
     }
    }

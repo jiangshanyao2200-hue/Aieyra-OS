@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -153,10 +154,15 @@ func (m *matrixComputer) bootstrap(ctx context.Context) error {
 	}
 	m.installStep(4)
 	// Private distro only. Keep a failed import available to resume without a download.
+	const matrixEngineArchiveSHA = "a6a3eb67a283624a5d4afcc67a1912b4fc8b2b03af06e2bbde677d00631c15cf"
 	const install = `export DEBIAN_FRONTEND=noninteractive
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
-tar -xf - -C "$dir"
+archive="$dir/engine.tar"
+cat >"$archive"
+printf '%s  %s\n' "` + matrixEngineArchiveSHA + `" "$archive" | sha256sum -c - >/dev/null
+tar -xf "$archive" -C "$dir"
+rm -f "$archive"
 dpkg --unpack "$dir"/*.deb >/dev/null
 dpkg --configure -a >/dev/null
 test -z "$(dpkg --audit)"
@@ -175,7 +181,7 @@ systemctl start docker
 		if err = ctx.Err(); err != nil {
 			return err
 		}
-		if _, err = matrixCommand(context.WithoutCancel(ctx), 10*time.Minute, f, m.wslCommand("/bin/sh", "-ec", install)...); err != nil {
+		if _, err = matrixCommand(context.WithoutCancel(ctx), 10*time.Minute, io.LimitReader(f, matrixEngineArchive+1), m.wslCommand("/bin/sh", "-ec", install)...); err != nil {
 			return fmt.Errorf("已保留 Debian，可重试安装引擎。%w", err)
 		}
 		if err = m.checkpoint("engine"); err != nil {
@@ -218,20 +224,29 @@ func (m *matrixComputer) sleepDistro(ctx context.Context) error {
 	return nil
 }
 
+var psSingleQuoteEscaper = strings.NewReplacer(
+	"'", "''",
+	"\u2018", "\u2018\u2018",
+	"\u2019", "\u2019\u2019",
+	"\u201a", "\u201a\u201a",
+	"\u201b", "\u201b\u201b",
+)
+
 func matrixQuote(s string) string {
 	if runtime.GOOS == "windows" {
-		return "'" + strings.ReplaceAll(s, "'", "''") + "'"
+		return "'" + psSingleQuoteEscaper.Replace(s) + "'"
 	}
 	return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'"
 }
 func matrixShell(args ...string) string {
+	quoted := make([]string, len(args))
 	for i, s := range args {
-		args[i] = matrixQuote(s)
+		quoted[i] = matrixQuote(s)
 	}
 	if runtime.GOOS == "windows" {
-		return "& " + strings.Join(args, " ") + "; exit $LASTEXITCODE"
+		return "& " + strings.Join(quoted, " ") + "; exit $LASTEXITCODE"
 	}
-	return "exec " + strings.Join(args, " ")
+	return "exec " + strings.Join(quoted, " ")
 }
 
 func (m *matrixComputer) uninstall(ctx context.Context, confirm string) error {

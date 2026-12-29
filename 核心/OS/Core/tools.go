@@ -81,6 +81,24 @@ func (e *PlanEngine) apply(call ToolCall, invocation string) (ToolReceipt, bool)
 }
 
 func (e *PlanEngine) applyContext(ctx context.Context, call ToolCall, invocation string) (ToolReceipt, bool) {
+	return e.applyContextOptions(ctx, call, invocation, true)
+}
+
+func syncPlanDocIfNeeded(ctx context.Context, state *PlanState) {
+	if state == nil || state.PlanDoc == "" {
+		return
+	}
+	baseDir := ""
+	if am, ok := ctx.Value(agentManagerKey{}).(agentManagerContext); ok && am.shell != nil {
+		baseDir = am.shell.root
+	}
+	if baseDir == "" {
+		return
+	}
+	_ = plantool.SyncPlanDocument(baseDir, state)
+}
+
+func (e *PlanEngine) applyContextOptions(ctx context.Context, call ToolCall, invocation string, syncDoc bool) (ToolReceipt, bool) {
 	key := invocation + ":" + call.ID
 	sum := sha256.Sum256([]byte(call.Function.Name + "\x00" + call.Function.Arguments))
 	hash := hex.EncodeToString(sum[:])
@@ -144,12 +162,8 @@ func (e *PlanEngine) applyContext(ctx context.Context, call ToolCall, invocation
 			if len(transition.Changes) > 0 && transition.Changes[0].Kind == "create" {
 				result.State = ClonePlan(e.State)
 			}
-			if e.State != nil && e.State.PlanDoc != "" {
-				baseDir := ""
-				if am, ok := ctx.Value(agentManagerKey{}).(agentManagerContext); ok && am.shell != nil {
-					baseDir = am.shell.root
-				}
-				_ = plantool.SyncPlanDocument(baseDir, e.State)
+			if syncDoc {
+				syncPlanDocIfNeeded(ctx, e.State)
 			}
 		}
 		if e.State != nil {
@@ -202,7 +216,7 @@ func executePlanTools(ctx context.Context, e *PlanEngine, response Message, invo
 				return ToolTurn{}, fmt.Errorf("工具调用身份冲突，已拒绝且未写入会话")
 			}
 		}
-		receipt, replayed := candidate.applyContext(ctx, call, invocation)
+		receipt, replayed := candidate.applyContextOptions(ctx, call, invocation, false)
 		result := Message{Role: RoleTool, ToolCallID: call.ID, Name: call.Function.Name, Content: receipt.Output}
 		turn.Messages = append(turn.Messages, result)
 		if replayed {
@@ -226,6 +240,12 @@ func executePlanTools(ctx context.Context, e *PlanEngine, response Message, invo
 		return ToolTurn{}, fmt.Errorf("工具结果保存失败，计划未应用：%w", err)
 	}
 	*e = *candidate
+	for _, receipt := range turn.Receipts {
+		if receipt.Transition != nil {
+			syncPlanDocIfNeeded(ctx, e.State)
+			break
+		}
+	}
 	return turn, nil
 }
 func (e *PlanEngine) Replay(receipt ToolReceipt) error {
@@ -289,7 +309,12 @@ func ValidateToolTurn(t ToolTurn) error {
 		}
 		seen[c.ID] = true
 	}
+	seenReceipts := map[string]bool{}
 	for _, r := range t.Receipts {
+		if r.Key == "" || seenReceipts[r.Key] {
+			return fmt.Errorf("工具事务收据重复或无效")
+		}
+		seenReceipts[r.Key] = true
 		if r.Patch != nil && patchtool.PatchModelOutput(*r.Patch) != r.Output {
 			return fmt.Errorf("补丁事务摘要与差异不匹配")
 		}

@@ -1,0 +1,173 @@
+/* Both entry points keep the editor and its section tabs in charge. */
+.ce-profile .ce-prompt-head,.ce-profile .ce-prompt-tools{
+  display:flex;align-items:center;gap:8px;
+}
+.ce-profile .ce-prompt-head{flex-wrap:wrap;justify-content:space-between}
+.ce-profile .ce-prompt-head .ce-prompt-layer{flex:1 1 auto;min-width:0;max-width:100%}
+.ce-profile .ce-prompt-tools{margin-inline:auto -7px;flex:none;gap:4px}
+body #onboarding #prompt-settings .prompt-actions button{
+  display:inline-flex;align-items:center;justify-content:center;
+  box-sizing:border-box;min-height:32px;padding-block:0;white-space:nowrap;
+}
+body #onboarding #prompt-settings .prompt-actions [role=status]:empty{display:none}
+body :is(.ce-profile .ce-prompt-tools,#onboarding #prompt-settings .prompt-actions)>button[aria-haspopup=dialog]{
+  display:inline-flex;align-items:center;justify-content:center;gap:6px;
+  padding:0 7px;min-width:0;height:32px;min-height:32px;
+  border:0;border-radius:var(--ui-radius-control,6px);box-shadow:none;background:transparent;
+  font:500 13px/1.4 var(--os-interface-font,"Segoe UI",sans-serif);white-space:nowrap;
+  color:color-mix(in srgb,var(--ui-text) 84%,transparent);
+  transition:color var(--ui-fast),background-color var(--ui-fast);
+}
+body :is(.ce-profile .ce-prompt-tools,#onboarding #prompt-settings .prompt-actions)>button[aria-haspopup=dialog]::before{
+  content:"";display:block;flex:none;width:15px;height:15px;
+  background:currentColor;mask:var(--pl-icon) center/contain no-repeat;
+}
+.ce-prompt-tools .ce-prompt-history,#prompt-settings [id^=history-]{
+  --pl-icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='black' stroke-width='1.65' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.6 3.6v4.2h4.2M3 7.6a7.25 7.25 0 1 1 .65 6.15M10 5.8v4.45l2.9 1.8'/%3E%3C/svg%3E");
+}
+.ce-prompt-tools .ce-prompt-templates,#prompt-settings [id^=templates-]{
+  --pl-icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='black' stroke-width='1.55' stroke-linejoin='round'%3E%3Crect x='2.75' y='2.75' width='14.5' height='14.5' rx='2.25'/%3E%3Cpath d='M3 7.6h14M8.1 7.6V17'/%3E%3C/svg%3E");
+}
+body :is(.ce-profile .ce-prompt-tools,#onboarding #prompt-settings .prompt-actions)>button[aria-haspopup=dialog]:enabled:is(:hover,:focus-visible){
+  color:var(--ui-text);background:color-mix(in srgb,currentColor 7%,transparent);box-shadow:none;filter:none;
+}
+body :is(.ce-profile .ce-prompt-tools,#onboarding #prompt-settings .prompt-actions)>button[aria-haspopup=dialog]:focus-visible{
+  outline:2px solid var(--ui-accent);outline-offset:-2px;
+}
+
+/* Native modal placement and theme materials work in both windows. */
+body dialog.prompt-library{
+  --pl-accent:var(--ui-accent,#a2cfe0);
+  --pl-line:color-mix(in srgb,var(--ui-text) 12%,transparent);
+  --pl-soft:color-mix(in srgb,var(--ui-text) 6%,transparent);
+  --pl-muted:color-mix(in srgb,var(--ui-text) 72%,transparent);
+  --pl-pad:22px;
+  box-sizing:border-box;position:fixed;inset:0;margin:auto;
+  width:min(860px,calc(100vw - 32px));height:min(604px,calc(100dvh - 40px));
+  max-width:none;max-height:none;min-width:0;min-height:0;padding:0;overflow:hidden;
+  color:var(--ui-text,#edf1fa);background:var(--ui-popup-glass,var(--ui-glass,#1b2028));
+  border:0;border-radius:var(--ui-radius,12px);box-shadow:var(--ui-popup-shadow,var(--ui-shadow));
+  backdrop-filter:var(--ui-popup-filter,var(--glass-filter));
+  font:14px/1.55 var(--os-interface-font,"Segoe UI","Microsoft YaHei",sans-serif);
+  text-align:left;letter-spacing:normal;-webkit-app-region:no-drag;
+}
+body dialog.prompt-library[open]{display:grid;grid-template-rows:auto minmax(0,1fr) auto}
+.prompt-library::backdrop{background:var(--glass-veil);backdrop-filter:blur(5px)}
+.prompt-library [hidden]{display:none!important}
+.prompt-library *{box-sizing:border-box;min-width:0}
+.prompt-library :is(.pl-header,.pl-footer,.pl-info,.pl-buttons,.pl-confirm){display:flex;align-items:center;gap:8px}
+.prompt-library .pl-header{padding:13px calc(var(--pl-pad) - 7px) 13px var(--pl-pad);border-bottom:1px solid var(--pl-line)}
+.prompt-library h2{flex:none;font-size:17px;line-height:1.4;font-weight:600;margin:0}
+.prompt-library .pl-section{flex:1;font-size:13px;color:var(--pl-muted);overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.prompt-library .pl-section:not(:empty)::before{content:"/";margin-inline-end:8px;opacity:.6}
+body .prompt-library button{
+  display:inline-flex;align-items:center;justify-content:center;gap:5px;
+  font:500 13px/1.4 var(--os-interface-font,"Segoe UI",sans-serif);color:inherit;
+  padding:0 14px;min-height:34px;white-space:nowrap;text-align:center;border:0;
+  border-radius:var(--ui-radius-control,6px);background:transparent;box-shadow:none;
+  transition:background-color var(--ui-fast),color var(--ui-fast);cursor:pointer;
+}
+body .prompt-library button:disabled{opacity:.48;cursor:default}
+body .prompt-library .pl-header button{flex:none;padding:0 8px;min-height:32px}
+body .prompt-library button.pl-close{width:32px;padding:0;color:var(--pl-muted)}
+body .prompt-library button:is(.pl-save,.pl-back){background:var(--pl-soft)}
+body .prompt-library button:is(.pl-use,.pl-ok){
+  font-weight:600;background:color-mix(in srgb,var(--pl-accent) 24%,transparent);
+}
+body .prompt-library button:enabled:hover{background:color-mix(in srgb,var(--ui-text) 10%,transparent);color:var(--ui-text)}
+body .prompt-library button:is(.pl-use,.pl-ok):enabled:hover{background:color-mix(in srgb,var(--pl-accent) 36%,transparent)}
+body .prompt-library button.pl-delete:enabled:hover{background:color-mix(in srgb,var(--ui-error) 18%,transparent)}
+body .prompt-library button:enabled:active{background:color-mix(in srgb,var(--pl-accent) 28%,transparent)}
+body .prompt-library button:focus-visible{outline:2px solid var(--pl-accent);outline-offset:-2px}
+.prompt-library .pl-main{display:grid;min-height:0;grid-template-columns:clamp(204px,29%,248px) minmax(0,1fr)}
+.prompt-library .pl-side{display:flex;flex-direction:column;min-height:0;border-right:1px solid var(--pl-line);padding:12px 6px 12px 10px}
+body .prompt-library .pl-side :is(.pl-prev,.pl-next){display:none;flex:none;width:26px;padding:0;height:40px}
+.prompt-library .pl-list{display:flex;flex-direction:column;gap:3px;overflow:auto;overscroll-behavior:contain;padding-right:4px;scrollbar-width:thin}
+body .prompt-library button.pl-item{
+  position:relative;flex-direction:column;align-items:stretch;text-align:left;gap:4px;flex:none;
+  width:100%;min-height:61px;padding:9px 12px;
+}
+body .prompt-library button.pl-item[aria-pressed=true]{background:color-mix(in srgb,var(--pl-accent) 15%,transparent)}
+body .prompt-library button.pl-item[aria-pressed=true]::before{
+  content:"";position:absolute;left:0;top:13px;bottom:13px;width:3px;
+  border-radius:2px;background:var(--pl-accent);
+}
+.prompt-library .pl-item :is(strong,span){overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.prompt-library .pl-item strong{font-weight:550;font-variant-numeric:tabular-nums}
+.prompt-library .pl-item span,.prompt-library .pl-info{font-size:12px;font-weight:400;color:var(--pl-muted)}
+.prompt-library .pl-content{display:flex;flex-direction:column;min-height:0;padding:14px var(--pl-pad)}
+.prompt-library .pl-main:has(.pl-list:empty){grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr)}
+.prompt-library .pl-side:has(.pl-list:empty){display:none}
+.prompt-library .pl-version{margin:auto;color:var(--pl-muted)}
+body .prompt-library :is(.pl-name,.pl-text){
+  width:100%;min-height:0;margin:0;padding:0;color:inherit;caret-color:var(--pl-accent);
+  font:inherit;letter-spacing:normal;user-select:text;cursor:text;text-align:left;
+  background:transparent;border:0;border-radius:0;box-shadow:none;outline:none;
+}
+body .prompt-library .pl-name{
+  flex:none;height:38px;font-size:15px;font-weight:600;padding-bottom:6px;margin-bottom:10px;
+  border-bottom:1px solid var(--pl-line);
+}
+body .prompt-library .pl-name:focus-visible{border-color:var(--pl-accent)}
+body .prompt-library :is(.pl-text,.pl-name)::placeholder{color:var(--pl-muted);font-weight:400}
+body .prompt-library .pl-text{
+  flex:1 1 0;min-height:0;resize:none;padding:4px 0;line-height:1.8;overflow:auto;
+  overscroll-behavior:contain;scrollbar-width:thin;
+}
+body .prompt-library .pl-text:focus-visible{outline:1px solid color-mix(in srgb,var(--pl-accent) 50%,transparent);outline-offset:5px}
+.prompt-library .pl-info{margin-right:auto;white-space:nowrap}
+.prompt-library .pl-count{font-variant-numeric:tabular-nums}
+.prompt-library .pl-footer{flex-wrap:wrap;justify-content:flex-end;padding:13px var(--pl-pad);border-top:1px solid var(--pl-line)}
+.prompt-library .pl-message{flex:1 1 10em;font-size:13px;overflow-wrap:anywhere;max-height:4.5em;overflow:auto}
+.prompt-library .pl-message:empty{display:none}
+.prompt-library .pl-message[data-error=true]{color:var(--ui-error,var(--ui-text))}
+.prompt-library .pl-buttons,.prompt-library .pl-confirm{justify-content:flex-end;flex-wrap:wrap}
+
+@media(max-width:630px){
+  body dialog.prompt-library{--pl-pad:14px;width:calc(100vw - 16px);height:min(710px,calc(100dvh - 20px))}
+  .prompt-library .pl-header,.prompt-library .pl-footer{padding-block:9px;gap:6px}
+  .prompt-library .pl-main{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}
+  .prompt-library .pl-side{flex-direction:row;align-items:center;padding:8px 6px;border:0;border-bottom:1px solid var(--pl-line)}
+  body .prompt-library .pl-side:has(.pl-item:nth-child(3)) :is(.pl-prev,.pl-next){display:inline-flex}
+  .prompt-library .pl-list{flex:1;flex-direction:row;padding:0;scroll-snap-type:x mandatory;scrollbar-width:none}
+  body .prompt-library button.pl-item{width:calc((100% - 3px)/2);min-height:48px;gap:3px;padding:5px 9px;scroll-snap-align:start}
+  body .prompt-library button.pl-item:only-child{width:100%}
+  body .prompt-library button{padding-inline:10px}
+  .prompt-library .pl-content{padding-block:10px}
+  body #onboarding #prompt-settings .prompt-actions{gap:6px}
+  body #onboarding #prompt-settings .prompt-actions button{padding-inline:10px}
+}
+@media(max-height:460px){
+  body dialog.prompt-library{height:calc(100dvh - 10px)}
+  .prompt-library .pl-header,.prompt-library .pl-footer,.prompt-library .pl-side,.prompt-library .pl-content{padding-block:6px;gap:5px}
+  body .prompt-library .pl-name{height:32px;margin-bottom:2px}
+}
+@media(max-height:320px){
+  body dialog.prompt-library[open]{grid-template-rows:auto minmax(144px,1fr) auto;overflow:auto;overscroll-behavior:contain}
+}
+@media(max-width:420px){
+  .prompt-library .pl-buttons,.prompt-library .pl-confirm{gap:4px}
+  .prompt-library .pl-info{font-size:11px;gap:4px}
+  .prompt-library .pl-tip{display:none}
+  body .prompt-library button{padding-inline:8px}
+  body :is(.ce-profile .ce-prompt-tools,#onboarding #prompt-settings .prompt-actions)>button[aria-haspopup=dialog]{
+    min-height:28px;height:28px;font-size:12px;gap:4px;
+  }
+}
+@media(prefers-reduced-motion:reduce){body .prompt-library button{transition:none}}
+/* Keep the editor flexible when an older prompt or a save conflict is open.
+   Very short windows still use the outer scroll area for the action row. */
+body.settings-extension #onboarding #settings-body #prompt-settings:not([hidden]),
+body.settings-extension #onboarding #settings-body #prompt-settings .prompt-panel:not([hidden]){
+  flex:1 1 0;min-height:0;
+}
+body.settings-extension #onboarding #settings-body #prompt-settings .prompt-panel textarea[id$="prompt-editor"]{
+  flex:1 1 0;height:0;min-height:4lh;
+}
+body.settings-extension #onboarding #settings-body #prompt-settings .prompt-actions{
+  flex:none;justify-content:flex-end;padding-block:2px;
+}
+body.settings-extension #onboarding #prompt-settings .prompt-panel > :not(textarea){flex-shrink:0}
+@media(max-width:380px){
+  body.settings-extension #onboarding #prompt-settings .prompt-actions [role=status]:not(:empty){flex:1 0 100%}
+}

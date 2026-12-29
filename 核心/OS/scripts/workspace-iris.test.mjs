@@ -19,7 +19,7 @@ function fake(){
   const config={enabled:true,revision:2};
   const options={model,access:config,iris_models:[{id:'artist-chat'}],models:[{...model,ready:true,edit:true}]};
   const f={s,config,calls,row,options,reads:0,current:s.projectId,result:{text:'可以留白。'}};
-  const agent=createIrisAgent({store:{catalog:async()=>({current:f.current}),scene:async()=>structuredClone(s),read:async()=>{f.reads++;f.onRead?.();return Buffer.from('pixels');}},
+  const agent=createIrisAgent({characters:p=>f.characters(p),store:{catalog:async()=>({current:f.current}),scene:async()=>structuredClone(s),read:async()=>{f.reads++;f.onRead?.();return Buffer.from('pixels');}},
     decodeImage:data=>({data}),imageCall:async q=>{calls.push(q);return f.result;},
     orders:{active:new Map(),models:async()=>options,submit:async(p,resolve,check)=>{await check(s);calls.push(p);return p;}}});
   f.invoke=action=>agent.invoke(action,{projectId:s.projectId,id:row.id,point:{x:500,y:600}});
@@ -250,14 +250,16 @@ test('visual checks never authorize drawing or layout changes and detect a chang
 test('Iris sees actual mosaic bounds and visible, stable placement links only',async()=>{
   const {cardSize,connectCards}=await import('../Program/workspace/scene.mjs');
   const s=createScene('proj-iris');
-  const [a,b,c]=[1,2,3].map(i=>addImage(s,{...media,width:i*120,height:210},{x:270*i,y:140},domainId));
-  makeFolder(s,[a.placementId,b.placementId]);
-  connectCards(s,a.placementId,b.placementId);
-  connectCards(s,b.placementId,c.placementId);
+  const [a,b,c,d]=[1,2,3,4].map(i=>addImage(s,{...media,width:i*120,height:210},{x:270*i,y:140},domainId));
+  assert(connectCards(s,a.placementId,b.placementId));
+  const group=makeFolder(s,[a.placementId,b.placementId]);
+  assert(connectCards(s,b.placementId,c.placementId));
+  assert(connectCards(s,b.placementId,d.placementId));
+  assert(connectCards(s,group.containerId,d.placementId));
   shelve(s,[c.placementId]);
   s.reference=reference(s,b);
   const {view}=await projectView(structuredClone(s));
-  assert.deepEqual(view.links,[['A-001','A-002']]);
+  assert.deepEqual(view.links,[['A-002','A-004'],['C-001','A-004']]);
   assert(!JSON.stringify(view).includes(c.placementId));
   const box=cardSize(s,b);
   assert.deepEqual(view.cards[0].display,[Math.round(box.width),Math.round(box.height)]);
@@ -595,6 +597,11 @@ test('the approved Iris turn supplies output format independently of its rewritt
     ['画两幅正方形的静物，改为竖图','1024x1536'],
     ['生成两张正方形桌子的照片',undefined],
     ['生成一张竖版海报','1024x1536'],
+    ['根据参考图画一张竖屏壁纸','864x1536'],
+    ['请画一张 9:16 手机壁纸','864x1536'],
+    ['请画一张竖版海报，构图 3:4',undefined],
+    ['请画一张 4:3 的海报','1536x1152'],
+    ['画一张桌面壁纸','1536x864'],
     ['画一张正方形桌子的竖版海报','1024x1536'],
     ['画一张正方形的桌子，做成横版海报','1536x1024'],
     ['画一张正方形桌子',undefined],
@@ -645,7 +652,8 @@ test('Iris: slow model leaves the composer usable, groups reviews and stops a co
    if(p.action==='models')return {owner:{project_id:p.project_id,actor_id:'artist-default',region_id:'artist-default',session_id:'fixture'},
     access:{enabled:true,revision:1},iris_models:[{id:'artist-chat'}],models:[{...model,ready:true,edit:true}]};
    if(p.action==='iris_turn'){
-    if(p.message.includes('出图后核对。')){
+    if(p.board.delivery){
+      assert.equal(p.board.read_only,true);assert.equal(p.can_draw,false);assert.equal(p.require_image,false);
       checks.push(p);return {text:'核对本次的 '+p.board.pictures.length+' 张图。'};
     }
     if(p.message.includes('三分法'))return {text:'三分法有两个分割点。'};
@@ -773,4 +781,151 @@ test('image model menu keeps same-name Workbench and account choices distinct an
  assert.deepEqual(groups[1].models.map(m=>m.model_id),['gpt-image-2.6','nano-banana-3','gpt-image-2.6-upscale']);
  assert.match(canvasModelInfo(groups[0].models[0]),/IMAGE图片 · 1.55× · 最高 4K/);
  assert.equal(groups.flatMap(g=>g.models).length,5);
+});
+
+test('Iris selects only a listed library sample, without gallery paths, pixels, source prompts, old selections or image grants',async()=>{
+  const f=fake(),asset={id:'hidden-project-id',name:'澄光',prompt:'独有角色提示词',coverId:'ref-2',samples:[
+    {id:'ref-1',file:'private-path',prompt:'original prompt'},{id:'ref-2'}]};
+  f.characters=async p=>{
+    assert.equal(p.projectId,f.s.projectId);assert.equal(p.op,'list');
+    return {revision:5,folders:[],items:[{...asset,name:'路人'},asset]};
+  };
+  f.row.prompt='从角色库取出澄光的第二张样图放到画布';
+  f.result={tool:{name:'iris_character',index:1,sample:2}};
+  const result=await f.invoke('iris_turn'),call=f.calls.at(-1);
+  assert.deepEqual(result,{tool:'iris_character',character:{projectId:f.s.projectId,id:asset.id,sampleId:'ref-2',revision:5}});
+  assert.equal(call.can_draw,false);assert.equal(call.require_image,false);assert.equal(call.has_reference,false);
+  assert.equal(call.board.characters.length,1);assert.equal(call.board.characters[0].name,asset.name);
+  assert.doesNotMatch(JSON.stringify(call),/路人|hidden-project-id|private-path|original prompt|独有角色提示词|ref-2/);
+  assert.equal(f.reads,0);await assert.rejects(f.invoke('iris_submit'));
+  for(const tool of [{name:'iris_character',index:2},{name:'iris_character',index:1,sample:3},
+    {name:'iris_image',prompt:'绘图'},{name:'iris_canvas',operation:'delete',targets:['A-001']}]){
+    f.result={tool};await assert.rejects(f.invoke('iris_turn'));
+  }
+  f.result={tool:{name:'iris_character',index:1}};
+  f.row.prompt='看看角色库有哪些角色？';
+  await assert.rejects(f.invoke('iris_turn'));assert.equal(f.calls.at(-1).board.read_only,true);
+  f.row.prompt='从角色库挑一个角色放到画布';let revision=0;
+  f.characters=async()=>({revision:revision++,folders:[],items:[asset]});
+  await assert.rejects(f.invoke('iris_turn'),/角色库已变化/);
+});
+test('ordinary and negative turns cannot grant a library copy',async()=>{
+  const f=fake();let reads=0;
+  f.characters=async()=>{++reads;return {folders:[],items:[]};};
+  for(const text of ['给我讲讲配色技巧','不要从角色库选取角色','解释“从角色库挑一个角色”是什么意思']){
+    f.row.prompt=text;f.result={tool:{name:'iris_character',index:1}};
+    await assert.rejects(f.invoke('iris_turn'));assert(!f.calls.at(-1).board.characters);
+  }
+  assert.equal(reads,0);
+});
+
+test('a named library artwork resolves one character, verifies all views and submits one wide order',async()=>{
+  const f=fake(),asset={id:'eyra',name:'艾拉角色建模',samples:[1,2,3,4].map(n=>({file:n+'.png'}))};
+  let revision=8;
+  f.characters=async()=>({revision,items:[{...asset,name:'其他角色'},asset]});
+  f.row.prompt='画一个角色库里面的eyra 根据建模画出一个横屏壁纸，不要文字';
+  const selected=await f.invoke('iris_turn');
+  assert.equal(selected.draw,true);assert.equal(selected.tool,'iris_character');
+  assert.equal(f.calls.length,0);
+  const refs=asset.samples.map((m,i)=>reference(f.s,addImage(f.s,{...media,...m},{x:i*320,y:0})));
+  f.row.character=selected.character;
+  f.row.reference={...refs[0],related:refs.slice(1)};
+  await f.draw();
+  assert.equal(f.calls[0].previews.length,4);
+  assert.equal(f.calls[0].require_image,true);
+  assert.equal(f.s.reference,null);
+  const result=await f.invoke('iris_submit');
+  assert.equal(result.size,'1536x864');
+  assert.equal(result.reference.related.length,3);
+  await assert.rejects(f.invoke('iris_submit'),/失效/);
+  f.row.state='thinking';
+  revision++;await assert.rejects(f.invoke('iris_turn'),/引用已变化/);
+  revision--;f.row.reference.related.pop();await assert.rejects(f.invoke('iris_turn'),/引用已变化/);
+});
+test('a drawing cannot choose an unrelated character, ambiguous names or replace explicit references',async()=>{
+  const f=fake(),asset={id:'character',name:'澄光',samples:[{file:media.file}]};
+  f.characters=async()=>({revision:1,items:[asset]});
+  f.row.prompt='根据角色库里的流萤画一张 16:9 壁纸';
+  await assert.rejects(f.invoke('iris_turn'),/未找到/);
+  f.row.prompt='根据角色库里的澄光画一张 16:9 壁纸';
+  f.characters=async()=>({revision:1,items:[asset,{...asset,id:'other'}]});
+  await assert.rejects(f.invoke('iris_turn'),/不唯一/);
+  f.characters=async()=>({revision:1,items:[asset]});
+  f.s.reference=f.row.reference=reference(f.s,addImage(f.s,media,{x:0,y:0}));
+  await assert.rejects(f.invoke('iris_turn'),/已有画布引用/);
+  f.options.models[0].edit=false;
+  await assert.rejects(f.invoke('iris_turn'),/支持参考图/);
+  assert.equal(f.calls.length,0);assert.equal(f.reads,0);
+});
+
+test('a model switch is a separate text-only action with a live, checked binding',async()=>{
+  const f=fake();
+  const alt={...model,model_id:'image-lake',profile_id:'private-link',ready:true,image_model:true,edit:true};
+  f.options.models.push(alt);
+  f.s.irisParams={profileId:'artist-chat',compactAtTokens:128000,thinkingPatch:{reasoning_effort:'high'}};
+  const p=addImage(f.s,media,{x:10,y:50});
+  f.row.reference=f.s.reference=reference(f.s,p);
+  f.row.prompt='把生图模型换成第2个';
+  f.result={tool:{name:'iris_model',slot:2,brief:'这个模型可以继续使用参考图。'}};
+  const next=await f.invoke('iris_turn');
+  assert.deepEqual(next.binding,{model_id:alt.model_id,profile_id:alt.profile_id,config_revision:model.config_revision});
+  assert.equal(f.calls.length,1);
+  const [q]=f.calls;
+  assert.equal(q.board.model_slots,2);
+  assert.equal(q.can_draw,false);
+  assert.equal(q.require_image,false);
+  assert.equal(q.has_reference,false);
+  assert.equal(f.reads,0);
+  assert.equal(q.chat_parameters.compactAtTokens,128000);
+  assert.doesNotMatch(JSON.stringify(q),/private-link/);
+  f.row.prompt='还有哪些生图模型？';
+  await assert.rejects(f.invoke('iris_turn'),/未切换/);
+  assert.equal(f.calls.at(-1).board.model_slots,undefined);
+  assert.equal(f.reads,0);
+  assert.equal(f.s.model.model_id,'sea');
+});
+
+
+test('moving the same overview keeps the original image order, changing a version never substitutes pixels',async()=>{
+  const {canvasChoice}=await import('../Program/workspace/image-workflow.mjs');
+  const f=fake(),a=addImage(f.s,media,{x:40,y:90});
+  const b=addImage(f.s,{...media,file:'second.png'},{x:160,y:90});
+  const prompt='看看整个画布',auto=canvasChoice(f.s,prompt);
+  Object.assign(f.row,{prompt,workflow:'compose',automatic:auto.reason,reference:auto.reference});
+  b.y=5;
+  // The same two cards are reordered at dispatch, then a card moves during decode.
+  f.onRead=()=>{a.x+=5;};
+  await f.invoke('iris_turn');
+  assert.deepEqual(f.calls[0].board.pictures.map(p=>p.address),['A-001','A-002']);
+  assert.equal(f.calls[0].can_draw,false);
+  f.onRead=undefined;
+  const art=f.s.artifacts[a.artifactId];
+  art.versions.push({...art.versions[0],versionId:'v2',file:'changed.png'});
+  a.activeVersionId='v2';
+  await assert.rejects(f.invoke('iris_turn'),/自动识别的图片已变化/);
+  assert.equal(f.calls.length,1);
+  assert.equal(f.reads,2);
+});
+
+test('a status query preserves manual pins without reading or sending them and reports a disabled connection accurately',async()=>{
+  const f=fake(),p=addImage(f.s,media,{x:40,y:90});
+  f.row.reference=f.s.reference=reference(f.s,p);
+  f.row.prompt='你看看现在你可以进行执行任务了吗';
+  for(const [permission,ready] of [[true,false],[false,true],[true,true]]){
+    f.config.enabled=permission;
+    f.options.models[0].ready=ready;
+    await f.invoke('iris_turn');
+    const q=f.calls.at(-1);
+    assert.equal(q.board.generation_ready,permission&&ready);
+    assert.equal(q.board.drawing_enabled,permission);
+    assert.equal(q.has_reference,false);
+    assert.equal(q.board.count,1);
+    assert.equal(q.preview,undefined);
+    assert.equal(f.reads,0);
+    assert.deepEqual(f.s.reference,reference(f.s,p));
+    assert.equal(q.can_draw,false);
+  }
+  f.result={tool:{name:'iris_image',prompt:'irrelevant'}};
+  await assert.rejects(f.invoke('iris_turn'));
+  await assert.rejects(f.invoke('iris_submit'),/失效/);
 });

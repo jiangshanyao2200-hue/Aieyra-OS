@@ -31,19 +31,19 @@ test('home loads the shell and enabled programs together and mounts once with th
   assert.equal(a,api);assert.equal(p,initial);
   assert.equal(parts.workspaceMod,'canvas');assert.equal(parts.conversationMod,'conversation');
   assert.equal(parts.appsMod,'apps');assert.equal(parts.contactsMod,'contacts');
-  assert.equal(parts.operationsMod,null);assert.equal(parts.browserMod,null);
+  assert(!Object.hasOwn(parts,'operationsMod'));assert.equal(parts.browserMod,null);
   assert(parts.hasModule('link')&&!parts.hasModule('settings'));
  }});
  await mounted;assert.deepEqual(calls.slice(5),['mount']);
 });
 test('a failed enabled program prevents partial desktop setup',async()=>{
  const {mountWorkspace}=await import('../ui/app.mjs');
- const doc={body:{dataset:{modules:'home operations'}},getElementById:id=>id==='dock-operations'};
+ const doc={body:{dataset:{modules:'home code'}},getElementById:id=>id==='dock-code'};
  let mounted=false;
  await assert.rejects(mountWorkspace({},Promise.resolve({}),{doc,load:{
   shell:async()=>({mountWorkspace(){mounted=true;}}),
-  operations:async()=>{throw Error('operations unavailable');},
- }}),/operations unavailable/);
+  code:async()=>{throw Error('code unavailable');},
+ }}),/code unavailable/);
  assert.equal(mounted,false);
 });
 test('typing cancels pending motion, a late transfer cannot play, and foreground changes stop playback',async()=>{
@@ -412,4 +412,59 @@ test('a real network downgrade cancels once; stale bytes cannot start after chan
  assert.equal(f.plays.length,0);assert.equal(f.calls.filter(c=>c.action==='motion_cancel').length,3);
  f.visibility(true);await f.advance(3000);releases.at(-1)();await new Promise(setImmediate);
  assert.equal(f.plays.length,1);assert.match(f.plays[0],/^official\.bg-two\//);
+});
+
+test('cached 24fps and 48fps encodings for the same slot never crash chosen()/fallback() after restart',async t=>{
+ const f=make(t,1),alt=alternate(f);
+ const first=await f.ask({smooth:true});
+ assert.equal(first.fps,48);
+ await f.start(first.token);
+ // Also cache the 24fps cut for the same slot by dropping smooth.
+ f.state.clock+=92000;
+ f.state.transfer=c=>c.sha===f.clips[0].sha?f.data[0]:alt;
+ // Force download of 24fps cut by opening a fresh service that asks smooth:false.
+ f.service.close();
+ const secondService=createWallpaperMotion({client:{
+  status:()=>({signedIn:true}),
+  async themeRequest({id,clip}){
+   if(!clip)return {id,digest:hash('revision'),source:hash('source'),clips:f.clips,smooth:f.state.smooth};
+   return f.data[0];
+  }
+ },directory:f.directory,profile:{read:()=>f.value},now:()=>f.state.clock,random:()=>0});
+ t.after(()=>secondService.close());
+ const r24=await secondService.call({action:'motion',key:selection(f.value),smooth:false});
+ assert.equal(r24.fps,24);
+ secondService.close();
+
+ // Restart offline with both 48fps and 24fps entries in recent.json sharing the same slot.
+ const offline=createWallpaperMotion({client:{
+  status:()=>({signedIn:true}),themeRequest:()=>assert.fail('must stay offline')
+ },directory:f.directory,profile:{read:()=>f.value},now:()=>f.state.clock,random:()=>0});
+ t.after(()=>offline.close());
+ const p1=await offline.call({action:'motion',key:selection(f.value),smooth:true,cacheOnly:true});
+ assert.ok(p1.bytes);
+ await offline.call({action:'motion_started',token:p1.token});
+ const p2=await offline.call({action:'motion',key:selection(f.value),smooth:true,cacheOnly:true});
+ assert.ok(p2.bytes,'second cacheOnly replay for single slot with dual fps encodings must not throw TypeError');
+});
+
+test('wallpaper-motion refuses symlinked/junctioned cache directory without creating motion-v1 inside target',async t=>{
+ const outer=fs.mkdtempSync(path.join(os.tmpdir(),'aieyra-motion-outer-'));
+ const target=fs.mkdtempSync(path.join(os.tmpdir(),'aieyra-motion-target-'));
+ t.after(()=>{fs.rmSync(outer,{recursive:true,force:true});fs.rmSync(target,{recursive:true,force:true});});
+ const linked=path.join(outer,'cache-link');
+ fs.symlinkSync(target,linked,process.platform==='win32'?'junction':'dir');
+ const data=Buffer.alloc(2048,7);data.write('ftyp',4);
+ const clip={sha:hash(data),size:data.length,width:1280,height:720,fps:24,frames:240,crop:0};
+ const value={background:'selected',mediaRotation:{background:{mode:'theme',id:'official.bg-link',digest:hash('rev')}}};
+ const svc=createWallpaperMotion({
+  client:{
+   status:()=>({signedIn:true}),
+   async themeRequest({id,clip:req}){return req?data:{id,digest:hash('rev'),source:hash('src'),clips:[clip]};}
+  },
+  directory:linked,profile:{read:()=>value},now:()=>100000000
+ });
+ t.after(()=>svc.close());
+ await svc.call({action:'motion',key:selection(value)});
+ assert.deepEqual(fs.readdirSync(target),[],'must not create motion-v1 or write files through symlink/junction');
 });

@@ -12,6 +12,7 @@ package structured_test
 import (
 	"context"
 	"encoding/json"
+	budget "github.com/aieyra/aieyra-os/agent/context"
 	"github.com/aieyra/aieyra-os/agent/context/contract"
 	"github.com/aieyra/aieyra-os/agent/context/structured"
 	"github.com/aieyra/aieyra-os/agent/context/summary"
@@ -78,5 +79,10 @@ func TestStructuredProviderCompactsWithoutPACOrMutableInputAliases(t *testing.T)
 	}
 	if called != 1 {
 		t.Fatal("cancelled request reached model")
+	}
+	// Regression: Evaluate with nil TokenMeter must fall back to EstimateMessages without panicking.
+	assess := p.Evaluate(budget.Budget{Window: 8192, Output: 1024, Percent: 75}, original, nil)
+	if assess.Tokens <= 0 || assess.InputLimit <= 0 {
+		t.Fatalf("nil-meter Evaluate returned invalid assessment: %+v", assess)
 	}
 }

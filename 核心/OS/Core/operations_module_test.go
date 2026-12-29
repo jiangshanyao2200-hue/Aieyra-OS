@@ -143,3 +143,61 @@ func TestOperationsLegacyReadThroughAndRevoke(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestOperationsLegacyModuleCanvasHydratesAndMigratesCleanly(t *testing.T) {
+	cfg := filepath.Join(t.TempDir(), "config.json")
+	old, _ := storage.Root(DataDir(cfg), "operations")
+	if err := os.MkdirAll(old, 0700); err != nil {
+		t.Fatal(err)
+	}
+	mod := &opsModule{
+		Columns: []string{"品名", "余量"},
+		Rows:    [][]string{{"鲜奶", "8"}},
+		HTML:    `<p data-each="rows">{{品名}}: {{余量}}</p>`,
+	}
+	ref := opsHash(mod)
+	modDir, err := opsVersionPath(old, "new-api", "mod-1", ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := opsPublishModule(modDir, mod); err != nil {
+		t.Fatal(err)
+	}
+	board := opsDefault()
+	board.Revision = 3
+	board.Projects[0].Widgets = append(board.Projects[0].Widgets, opsWidget{
+		ID: "mod-1", Title: "库存", Kind: "module", Ref: ref,
+	})
+	before := rawJSON(board)
+	legacyCanvas := filepath.Join(old, opsCanvasFile)
+	if err := os.WriteFile(legacyCanvas, before, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1) Read legacy canvas containing a custom module widget without modifying legacy dir
+	readRes, err := operationsCanvas(context.Background(), cfg, json.RawMessage(`{"action":"read"}`), true, nil)
+	if err != nil {
+		t.Fatalf("read legacy module canvas failed: %v", err)
+	}
+	if readRes.(map[string]any)["board"].(*opsBoard).Revision != 3 {
+		t.Fatalf("unexpected legacy revision: %#v", readRes)
+	}
+
+	// 2) First unrelated edit migrates canvas AND publishes unchanged module into new root
+	if _, err := operationsCanvas(context.Background(), cfg, json.RawMessage(`{"action":"add_project","revision":3,"name":"东店"}`), true, nil); err != nil {
+		t.Fatalf("first edit migration failed: %v", err)
+	}
+	if got, e := os.ReadFile(legacyCanvas); e != nil || string(got) != string(before) {
+		t.Fatal("legacy canvas was altered during migration")
+	}
+
+	// 3) Subsequent read and read_rows from migrated root must succeed cleanly
+	afterRead, err := operationsCanvas(context.Background(), cfg, json.RawMessage(`{"action":"read"}`), true, nil)
+	if err != nil || afterRead.(map[string]any)["board"].(*opsBoard).Revision != 4 {
+		t.Fatalf("post-migration read failed: %v %#v", err, afterRead)
+	}
+	rowsRes, err := operationsCanvas(context.Background(), cfg, json.RawMessage(`{"action":"read_rows","project_id":"new-api","widget_id":"mod-1","index":0}`), false, func() error { return nil })
+	if err != nil || rowsRes.(map[string]any)["total"] != 1 {
+		t.Fatalf("post-migration read_rows failed: %v %#v", err, rowsRes)
+	}
+}

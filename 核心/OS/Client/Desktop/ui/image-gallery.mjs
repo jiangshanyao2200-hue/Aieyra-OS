@@ -21,6 +21,14 @@ const ICON={
  close:'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>',
 };
 const check=r=>{if(r?.ok===false)throw Error(r.error||'图片操作未完成');return r;};
+export function parseDraggedImageIds(raw){
+ if(typeof raw!=='string'||!raw.trim())return [];
+ try{
+  const parsed=JSON.parse(raw);
+  if(!Array.isArray(parsed))return [];
+  return parsed.filter(id=>typeof id==='string'&&id.length>0&&id.length<=256).slice(0,500);
+ }catch{return [];}
+}
 function el(tag,cls,text){const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;}
 function iconButton(cls,label,icon){const b=el('button',cls);b.type='button';b.setAttribute('aria-label',label);b.title=label;b.innerHTML=icon;return b;}
 
@@ -42,9 +50,9 @@ export function setupImageGallery(api,{navigation,attachments,openInput,onError}
  let records=[],folders=[],folder='',next=null,request=0,isOpen=false,settle=0,signature='';
 
  const {viewer,show,close:closeViewer}=setupImageViewer({call,attachItems:items=>quote(items),editImage:item=>quote([item],'请按这张图片修改：'),reveal:item=>call({action:'reveal',id:item.id}),beforeOpen:()=>{},onError});
- async function thumbnail(item){const key=item.id||item.sha256;if(thumbs.has(key))return thumbs.get(key);const r=await call(item.asset?{action:'attachment',attachment:item,size:256,thumbnail:true}:{action:'preview',id:item.id,size:320,thumbnail:true});if(thumbs.size>=120)thumbs.delete(thumbs.keys().next().value);thumbs.set(key,r);return r;}
+ async function thumbnail(item){const key=item.id||item.sha256;if(thumbs.has(key))return thumbs.get(key);const r=await call(item.asset?{action:'attachment',attachment:item,size:256,thumbnail:true}:{action:'preview',id:item.id,size:320,thumbnail:true});if(typeof r?.data==='string'&&r.data.length>0){if(thumbs.size>=120)thumbs.delete(thumbs.keys().next().value);thumbs.set(key,r);}return r;}
  const observer=new IntersectionObserver(entries=>{for(const e of entries){if(!e.isIntersecting)continue;observer.unobserve(e.target);const node=e.target,id=node.dataset.cover||node.dataset.id;if(!id){node.classList.add('loaded');continue;}
-  thumbnail({id}).then(r=>{if(node.isConnected){node.querySelector('img').src=r.data;node.classList.add('loaded');}}).catch(()=>{if(node.isConnected)node.classList.add('unavailable');});}},{root:scroller,rootMargin:'200px'});
+  thumbnail({id}).then(r=>{const img=node.isConnected?node.querySelector('img'):null;if(img&&typeof r?.data==='string'&&r.data){img.src=r.data;node.classList.add('loaded');}else if(node.isConnected){node.classList.add('unavailable');}}).catch(()=>{if(node.isConnected)node.classList.add('unavailable');});}},{root:scroller,rootMargin:'200px'});
 
  // ---------- Room on the right, like the sidebar on the left ----------
  // On narrow/zoomed viewports (<520px), expand cleanly to usable width instead of squeezing header buttons below 140px.
@@ -85,7 +93,7 @@ export function setupImageGallery(api,{navigation,attachments,openInput,onError}
   // Images dropped on a folder move into it.
   n.ondragover=e=>{if(e.dataTransfer.types.includes('application/x-aieyra-images')){e.preventDefault();n.dataset.drop='true';}};
   n.ondragleave=()=>{delete n.dataset.drop;};
-  n.ondrop=e=>{e.preventDefault();delete n.dataset.drop;const ids=JSON.parse(e.dataTransfer.getData('application/x-aieyra-images')||'[]');if(ids.length)void moveTo(ids,f.id);};
+  n.ondrop=e=>{e.preventDefault();delete n.dataset.drop;const ids=parseDraggedImageIds(e.dataTransfer?.getData('application/x-aieyra-images'));if(ids.length)void moveTo(ids,f.id);};
   if(!f.cover)n.classList.add('loaded');else observer.observe(n);return n;
  }
  function imageTile(item){
@@ -149,7 +157,7 @@ export function setupImageGallery(api,{navigation,attachments,openInput,onError}
   animateUI(grid,[{opacity:0,translate:(id?18:-18)+'px 0'},{opacity:1,translate:'0 0'}],{kind:'enter',key:'enter'});}
  q('.al-back').onclick=()=>enter('');q('.al-more').onclick=()=>refresh({append:true});
  q('.al-back').ondragover=e=>{if(e.dataTransfer.types.includes('application/x-aieyra-images'))e.preventDefault();};
- q('.al-back').ondrop=e=>{e.preventDefault();const ids=JSON.parse(e.dataTransfer.getData('application/x-aieyra-images')||'[]');if(ids.length)void moveTo(ids,'');};
+ q('.al-back').ondrop=e=>{e.preventDefault();const ids=parseDraggedImageIds(e.dataTransfer?.getData('application/x-aieyra-images'));if(ids.length)void moveTo(ids,'');};
 
  // ---------- Actions ----------
  // Referenced images become attachments of the next message; the input takes focus.
@@ -216,7 +224,7 @@ export function setupImageGallery(api,{navigation,attachments,openInput,onError}
  // Images dragged from the album onto the input become references too.
  const composer=document.getElementById('composer');
  composer?.addEventListener('dragover',e=>{if(e.dataTransfer?.types.includes('application/x-aieyra-images')){e.preventDefault();e.dataTransfer.dropEffect='copy';}});
- composer?.addEventListener('drop',e=>{const raw=e.dataTransfer?.getData('application/x-aieyra-images');if(!raw)return;e.preventDefault();e.stopPropagation();const ids=JSON.parse(raw);void quote(ids.map(id=>records.find(x=>x.id===id)||{id}));},true);
+ composer?.addEventListener('drop',e=>{const raw=e.dataTransfer?.getData('application/x-aieyra-images');if(!raw)return;e.preventDefault();e.stopPropagation();const ids=parseDraggedImageIds(raw);if(ids.length)void quote(ids.map(id=>records.find(x=>x.id===id)||{id}));},true);
 
  document.addEventListener('eyra-attachment',e=>{const all=(e.detail.attachments||[e.detail.attachment]).filter(x=>x.kind==='image');void show(all,Math.max(0,all.findIndex(x=>x.sha256===e.detail.attachment.sha256))).catch(report);});
  addEventListener('beforeunload',()=>{clearTimeout(settle);observer.disconnect();thumbs.clear();},{once:true});

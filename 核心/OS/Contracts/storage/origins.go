@@ -10,6 +10,7 @@
 package storage
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -19,6 +20,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"unicode/utf8"
 )
 
 const OriginsFile = ".aieyra-origins.json"
@@ -42,12 +44,37 @@ type originSet struct {
 	identityConfig string
 }
 
-func originKey(value string, windows bool) string {
+func cleanOriginPath(value string, windows, foldCase bool) string {
+	unc := false
 	if windows {
 		value = strings.ReplaceAll(value, "\\", "/")
-		value = strings.ToLower(value)
+		if foldCase {
+			value = strings.ToLower(value)
+		}
+		unc = strings.HasPrefix(value, "//")
 	}
-	return path.Clean(value)
+	cleaned := path.Clean(value)
+	if unc && cleaned != "/" && !strings.HasPrefix(cleaned, "//") {
+		cleaned = "/" + cleaned
+	}
+	return cleaned
+}
+
+func originKey(value string, windows bool) string {
+	return cleanOriginPath(value, windows, true)
+}
+
+func hasASCIIControl(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+func isNTObjectPrefix(s string) bool {
+	return len(s) >= 3 && (s[0] == '\\' || s[0] == '/') && s[1] == '?' && s[2] == '?' && (len(s) == 3 || s[3] == '\\' || s[3] == '/')
 }
 
 func ValidateOrigins(d OriginDocument, id string) error {
@@ -56,9 +83,13 @@ func ValidateOrigins(d OriginDocument, id string) error {
 	}
 	seen := map[string]bool{}
 	for _, m := range d.Mappings {
+		if hasASCIIControl(m.From) || hasASCIIControl(m.To) || isNTObjectPrefix(m.From) {
+			return fmt.Errorf("invalid migration path mapping")
+		}
 		from := originKey(m.From, m.Windows)
-		absolute := strings.HasPrefix(from, "/") || len(from) > 3 && from[1:3] == ":/"
-		if !absolute || from == "/" || len(from) == 3 && from[1:] == ":/" || strings.ContainsAny(from, "\x00\r\n") || m.To == "" || m.To == "." && !m.Directory || path.Clean(m.To) != m.To || strings.HasPrefix(m.To, "/") || strings.ContainsAny(m.To, "\\:\x00\r\n") || strings.HasPrefix(m.To, "../") || m.To == ".." || seen[from] {
+		drive := len(from) > 3 && (('a' <= from[0] && from[0] <= 'z') || ('A' <= from[0] && from[0] <= 'Z')) && from[1:3] == ":/"
+		absolute := strings.HasPrefix(from, "/") || drive
+		if !absolute || from == "/" || len(from) == 3 && from[1:] == ":/" || hasASCIIControl(from) || m.To == "" || m.To == "." && !m.Directory || path.Clean(m.To) != m.To || strings.HasPrefix(m.To, "/") || strings.ContainsAny(m.To, "\\:") || strings.HasPrefix(m.To, "../") || m.To == ".." || seen[from] {
 			return fmt.Errorf("invalid migration path mapping")
 		}
 		seen[from] = true
@@ -112,13 +143,20 @@ func readOrigins(root, id string) (*originSet, error) {
 		return nil, err
 	}
 	var d OriginDocument
-	if len(data) > 8<<20 || json.Unmarshal(data, &d) != nil {
+	if len(data) > 8<<20 || !utf8.Valid(data) {
+		return nil, fmt.Errorf("invalid migration path mapping file")
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&d); err != nil || dec.Decode(new(any)) != io.EOF {
 		return nil, fmt.Errorf("invalid migration path mapping file")
 	}
 	if err = ValidateOrigins(d, id); err != nil {
 		return nil, err
 	}
-	sort.SliceStable(d.Mappings, func(i, j int) bool { return len(d.Mappings[i].From) > len(d.Mappings[j].From) })
+	sort.SliceStable(d.Mappings, func(i, j int) bool {
+		return len(originKey(d.Mappings[i].From, d.Mappings[i].Windows)) > len(originKey(d.Mappings[j].From, d.Mappings[j].Windows))
+	})
 	return &originSet{mappings: d.Mappings, identityConfig: d.IdentityConfig}, nil
 }
 
@@ -130,18 +168,29 @@ func (p Profile) Relocate(value string) string {
 	}
 	for _, m := range p.origins.mappings {
 		from, v := originKey(m.From, m.Windows), originKey(value, m.Windows)
+		base := filepath.Join(p.Root, filepath.FromSlash(m.To))
 		if v == from {
-			return filepath.Join(p.Root, filepath.FromSlash(m.To))
+			return base
 		}
 		if m.Directory && strings.HasPrefix(v, from+"/") {
 			// Keep original suffix case even when comparing Windows identities.
-			raw := value
-			if m.Windows {
-				raw = strings.ReplaceAll(raw, "\\", "/")
+			raw := cleanOriginPath(value, m.Windows, false)
+			parts := strings.Split(raw, "/")
+			prefixParts := strings.Split(from, "/")
+			if len(parts) <= len(prefixParts) {
+				continue
 			}
-			raw = path.Clean(raw)
-			suffix := strings.Join(strings.Split(raw, "/")[len(strings.Split(from, "/")):], "/")
-			return filepath.Join(p.Root, filepath.FromSlash(m.To), filepath.FromSlash(suffix))
+			suffix := strings.Join(parts[len(prefixParts):], "/")
+			// Always reject NTFS ADS (':') and ASCII control characters in relocated suffixes regardless of platform.
+			if strings.ContainsRune(suffix, ':') || hasASCIIControl(suffix) || (!m.Windows && strings.Contains(suffix, "\\")) {
+				continue
+			}
+			dest := filepath.Join(base, filepath.FromSlash(suffix))
+			rel, err := filepath.Rel(base, dest)
+			if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+				continue
+			}
+			return dest
 		}
 	}
 	return value
@@ -160,16 +209,15 @@ func (p Profile) Origins() []Origin {
 // Multiple moves can yield multiple names, so the owner must resolve ambiguity
 // against its durable records instead of choosing an arbitrary migration order.
 func (p Profile) PreviousPaths(value string) []string {
+	return p.previousPaths(value, runtime.GOOS == "windows")
+}
+
+func (p Profile) previousPaths(value string, windows bool) []string {
 	if !p.Unified || p.origins == nil {
 		return nil
 	}
-	windows := runtime.GOOS == "windows"
 	current := originKey(value, windows)
-	raw := value
-	if windows {
-		raw = strings.ReplaceAll(raw, "\\", "/")
-	}
-	raw = path.Clean(raw)
+	raw := cleanOriginPath(value, windows, false)
 	seen := map[string]bool{}
 	var result []string
 	for _, m := range p.origins.mappings {
@@ -182,10 +230,15 @@ func (p Profile) PreviousPaths(value string) []string {
 			suffix = strings.Join(strings.Split(raw, "/")[len(strings.Split(target, "/")):], "/")
 		}
 		former := m.From
+		unc := false
 		if m.Windows {
 			former = strings.ReplaceAll(former, "\\", "/")
+			unc = strings.HasPrefix(former, "//")
 		}
 		former = path.Join(former, suffix)
+		if unc && !strings.HasPrefix(former, "//") {
+			former = "/" + former
+		}
 		if m.Windows {
 			former = strings.ReplaceAll(former, "/", "\\")
 		}

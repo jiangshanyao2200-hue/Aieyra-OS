@@ -15,18 +15,21 @@ package CORE
 // share the contact's prompt; each session still owns its own context.
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"github.com/aieyra/aieyra-os/CORE/internal/privatefile"
 	"github.com/aieyra/aieyra-os/CORE/sessionservice"
 	programagent "github.com/aieyra/aieyra-os/agent/program"
 	"github.com/aieyra/aieyra-os/contracts/storage"
 	"image"
 	_ "image/jpeg"
 	_ "image/png"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -106,6 +109,36 @@ func conversationPromptID(r AgentRecord) string {
 
 func (m *AgentManager) contactDir() string { return filepath.Join(m.dir, "contacts") }
 
+func readBoundedContactSnapshot(file string, limit int64) ([]byte, error) {
+	info, err := os.Lstat(file)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || storage.IsRedirectedEntry(file, info) {
+		return nil, fmt.Errorf("联系人文件异常")
+	}
+	f, err := privatefile.OpenSnapshot(file)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !opened.Mode().IsRegular() || !os.SameFile(info, opened) || opened.Size() > limit {
+		return nil, fmt.Errorf("联系人文件异常")
+	}
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("联系人文件过大")
+	}
+	return data, nil
+}
+
 func (m *AgentManager) readContact(id string) (conversationContact, error) {
 	if m.linkContacts != nil {
 		source, err := m.linkContacts()
@@ -118,7 +151,7 @@ func (m *AgentManager) readContact(id string) (conversationContact, error) {
 	if !childPromptID.MatchString(id) {
 		return c, fmt.Errorf("联系人标识无效")
 	}
-	data, err := os.ReadFile(filepath.Join(m.contactDir(), id+".json"))
+	data, err := readBoundedContactSnapshot(filepath.Join(m.contactDir(), id+".json"), 1<<20)
 	if os.IsNotExist(err) {
 		return c, nil
 	}
@@ -136,7 +169,7 @@ func (m *AgentManager) writeAvatar(id string, data []byte) error {
 	if err := os.MkdirAll(m.contactDir(), 0700); err != nil {
 		return err
 	}
-	return atomicWorkspaceFile(m.contactDir(), id+".avatar", data)
+	return privatefile.WriteSnapshot(filepath.Join(m.contactDir(), id+".avatar"), data)
 }
 
 // AI-SPEC: contacts.atomic-metadata | 资料单独原子落盘，不以更新个人信息切换会话 | 知识库/共识/模块/M04-联系人通讯录与群聊.md
@@ -149,7 +182,7 @@ func (m *AgentManager) writeContact(c conversationContact) error {
 	if err != nil {
 		return err
 	}
-	if err = atomicWorkspaceFile(m.contactDir(), c.ID+".json", data); err != nil {
+	if err = privatefile.WriteSnapshot(filepath.Join(m.contactDir(), c.ID+".json"), data); err != nil {
 		return err
 	}
 	m.toolDirectoryChanged(c.ID, c.Deleted)
@@ -158,25 +191,35 @@ func (m *AgentManager) writeContact(c conversationContact) error {
 
 // decodeContactAvatar accepts a PNG or JPEG data URL produced by the avatar cropper.
 func decodeContactAvatar(raw string) ([]byte, string, error) {
-	var mime string
+	var mime, wantFormat string
 	switch {
 	case strings.HasPrefix(raw, "data:image/png;base64,"):
-		mime = "image/png"
+		mime, wantFormat = "image/png", "png"
 	case strings.HasPrefix(raw, "data:image/jpeg;base64,"):
-		mime = "image/jpeg"
+		mime, wantFormat = "image/jpeg", "jpeg"
 	default:
 		return nil, "", fmt.Errorf("头像只支持 PNG 或 JPEG")
 	}
-	data, err := base64.StdEncoding.DecodeString(raw[strings.IndexByte(raw, ',')+1:])
+	encoded := raw[strings.IndexByte(raw, ',')+1:]
+	if len(encoded) == 0 {
+		return nil, "", fmt.Errorf("头像内容无效")
+	}
+	if len(encoded) > base64.StdEncoding.EncodedLen(contactAvatarLimit) {
+		return nil, "", fmt.Errorf("头像不能超过 512 KiB")
+	}
+	data, err := base64.StdEncoding.DecodeString(encoded)
 	if err != nil || len(data) == 0 {
 		return nil, "", fmt.Errorf("头像内容无效")
 	}
 	if len(data) > contactAvatarLimit {
 		return nil, "", fmt.Errorf("头像不能超过 512 KiB")
 	}
-	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
-	if err != nil || cfg.Width < 1 || cfg.Height < 1 || cfg.Width > 1024 || cfg.Height > 1024 {
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil || format != wantFormat || cfg.Width < 1 || cfg.Height < 1 || cfg.Width > 1024 || cfg.Height > 1024 {
 		return nil, "", fmt.Errorf("头像需要是 1024×1024 以内的有效图片")
+	}
+	if _, decFormat, err := image.Decode(bytes.NewReader(data)); err != nil || decFormat != wantFormat {
+		return nil, "", fmt.Errorf("头像图片内容无效")
 	}
 	return data, mime, nil
 }
@@ -323,8 +366,11 @@ func validContactWorkdir(dir string) error {
 	if dir == "" {
 		return nil
 	}
+	if storage.IsUnsafeLocalPath(dir) || !filepath.IsAbs(dir) {
+		return fmt.Errorf("工作目录需要是已存在的绝对路径")
+	}
 	info, err := os.Stat(dir)
-	if !filepath.IsAbs(dir) || err != nil || !info.IsDir() {
+	if err != nil || !info.IsDir() {
 		return fmt.Errorf("工作目录需要是已存在的绝对路径")
 	}
 	return nil
@@ -441,7 +487,26 @@ func (m *AgentManager) inboxPresence(r AgentRecord) map[string]any {
 }
 
 func sessionActivity(r AgentRecord) string {
-	return max(r.Updated, r.CompletedAt, r.SubmittedAt, r.Created)
+	// Match the last message shown in the inbox. Saving a model choice or
+	// projecting a contact edit also writes Updated, even on older sessions.
+	if r.Result != "" && !activeAgent(r.State) && r.CompletedAt != "" {
+		return r.CompletedAt
+	}
+	var greeting string
+	if r.Greeting != nil {
+		greeting = r.Greeting.At
+	}
+	return cmp.Or(r.SubmittedAt, r.CompletedAt, greeting, r.Created, r.Updated)
+}
+
+// RFC3339Nano drops trailing zeros, so lexical order can put .1Z after
+// .12Z. Missing or unreadable timestamps tie at the zero time.
+func activityInstant(stamp string) time.Time {
+	if stamp == "" {
+		return time.Time{}
+	}
+	at, _ := time.Parse(time.RFC3339Nano, stamp)
+	return at
 }
 
 func (m *AgentManager) contactView(c conversationContact, sessions []AgentRecord) map[string]any {
@@ -464,7 +529,8 @@ func (m *AgentManager) contactProjection(c conversationContact, sessions []Agent
 		row := agentSummary(r)
 		row["contact_id"] = c.ID
 		row["last"] = m.sessionLast(r)
-		row["activity"] = sessionActivity(r)
+		activity := sessionActivity(r)
+		row["activity"] = activity
 		row["deletion_pending"] = r.DeletionPending
 		if r.DeletionPending {
 			if receipt, e := sessionservice.ReadCleanup(m.dir, r.ID); e == nil {
@@ -485,8 +551,8 @@ func (m *AgentManager) contactProjection(c conversationContact, sessions []Agent
 			}
 			rows = append(rows, row)
 		}
-		if a := sessionActivity(r); a >= latest {
-			latest, model, tools, workdir, params = a, r.Spec.ModelID, r.Spec.Tools, r.Spec.Workdir, r.Spec.ModelParameters
+		if latest == "" || !activityInstant(activity).Before(activityInstant(latest)) {
+			latest, model, tools, workdir, params = activity, r.Spec.ModelID, r.Spec.Tools, r.Spec.Workdir, r.Spec.ModelParameters
 		}
 		if r.ID == c.ID || created == "" {
 			created = r.Created
@@ -650,8 +716,8 @@ func (m *AgentManager) contactList(inbox, includeArchived bool) ([]map[string]an
 func conversationListLess(a, b map[string]any) bool {
 	activityA, _ := a["activity"].(string)
 	activityB, _ := b["activity"].(string)
-	if activityA != activityB {
-		return activityA > activityB
+	if order := activityInstant(activityA).Compare(activityInstant(activityB)); order != 0 {
+		return order > 0
 	}
 	rank := func(row map[string]any) int {
 		for i, name := range builtinContactNames {
@@ -717,6 +783,12 @@ func (h *WorkspaceHost) contactCall(ctx context.Context, m *AgentManager, action
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return nil, err
 	}
+	// session_delete performs blocking CancelGeneration/<-done waits and subtree
+	// cleanup; acquiring conversationContactsMu across the whole call would
+	// deadlock any running turn that calls veraMember/programAgentCall/contactCall.
+	if action == "session_delete" {
+		return m.deleteContactSession(ctx, p.ID, p.RequestID)
+	}
 	conversationContactsMu.Lock()
 	defer conversationContactsMu.Unlock()
 	switch action {
@@ -757,7 +829,7 @@ func (h *WorkspaceHost) contactCall(ctx context.Context, m *AgentManager, action
 		if c.AvatarRev == 0 {
 			return map[string]any{"ok": true, "avatar": ""}, nil
 		}
-		data, err := os.ReadFile(filepath.Join(m.contactDir(), c.ID+".avatar"))
+		data, err := readBoundedContactSnapshot(filepath.Join(m.contactDir(), c.ID+".avatar"), contactAvatarLimit)
 		if err != nil {
 			return nil, fmt.Errorf("头像暂时无法读取")
 		}
@@ -813,13 +885,15 @@ func (h *WorkspaceHost) contactCall(ctx context.Context, m *AgentManager, action
 		}
 		if chatOnly || p.ReuseExisting {
 			var recent *AgentRecord
+			var recentAt time.Time
 			for i := range sessions {
 				r := &sessions[i]
 				if r.DeletionPending || pairedProgram(*r) != "" || (c.Program != "" && r.Spec.RequestID == "program/"+c.Program) {
 					continue
 				}
-				if recent == nil || sessionActivity(*r) > sessionActivity(*recent) || (sessionActivity(*r) == sessionActivity(*recent) && r.ID < recent.ID) {
-					recent = r
+				at := activityInstant(sessionActivity(*r))
+				if recent == nil || at.After(recentAt) || (at.Equal(recentAt) && r.ID < recent.ID) {
+					recent, recentAt = r, at
 				}
 			}
 			if recent != nil {
@@ -888,6 +962,17 @@ func (m *AgentManager) newContactSession(ctx context.Context, c conversationCont
 // 删除一段会话：停下正在进行的回复，聊天和这段会话的记忆一起从磁盘删除。
 // 联系人的提示词、头像和默认设置保留；允许零会话，不自动补建。
 func (m *AgentManager) deleteContactSession(ctx context.Context, id, request string) (any, error) {
+	// Capture admission before waiting for cleanup or contact I/O. A human
+	// reply replaces done without advancing generation, and a queued message
+	// adds a Turn without replacing either. Ordinary completion changes neither.
+	m.mu.Lock()
+	target := m.jobs[id]
+	var generation, turns int
+	var done chan struct{}
+	if target != nil {
+		generation, turns, done = target.record.Generation, len(target.record.Turns), target.done
+	}
+	m.mu.Unlock()
 	m.sessionDeleteMu.Lock()
 	defer m.sessionDeleteMu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -909,16 +994,22 @@ func (m *AgentManager) deleteContactSession(ctx context.Context, id, request str
 	} else if !os.IsNotExist(e) {
 		return nil, e
 	}
+	// Hold conversationContactsMu only across the short contact/group metadata
+	// check and DeletionPending persistence, releasing it before blocking waits.
+	conversationContactsMu.Lock()
 	c, sessions, err := m.liveContact(id)
 	if err != nil {
+		conversationContactsMu.Unlock()
 		return nil, err
 	}
 	if c.Program != "" && slices.ContainsFunc(sessions, func(r AgentRecord) bool {
 		return r.ID == id && (r.Spec.RequestID == "program/"+c.Program || pairedProgram(r) != "")
 	}) {
+		conversationContactsMu.Unlock()
 		return nil, fmt.Errorf("程序会话与程序绑定，不能独立删除")
 	}
 	if !slices.ContainsFunc(sessions, func(r AgentRecord) bool { return r.ID == id }) {
+		conversationContactsMu.Unlock()
 		return nil, fmt.Errorf("会话不存在")
 	}
 	// Keep the contact's defaults before deleting its last context. Deleting
@@ -929,6 +1020,7 @@ func (m *AgentManager) deleteContactSession(ctx context.Context, id, request str
 			c.Name = sessions[len(sessions)-1].Spec.Title
 		}
 		if err = m.writeContact(c); err != nil {
+			conversationContactsMu.Unlock()
 			return nil, err
 		}
 	}
@@ -938,7 +1030,14 @@ func (m *AgentManager) deleteContactSession(ctx context.Context, id, request str
 	if job == nil {
 		m.mu.Unlock()
 		conversationGroupsMu.Unlock()
+		conversationContactsMu.Unlock()
 		return nil, fmt.Errorf("会话不存在")
+	}
+	if job != target || job.record.Generation != generation || job.done != done || len(job.record.Turns) != turns {
+		m.mu.Unlock()
+		conversationGroupsMu.Unlock()
+		conversationContactsMu.Unlock()
+		return nil, fmt.Errorf("会话已收到新的输入或恢复执行，请刷新后重新确认删除")
 	}
 	// Persist intent before touching history. A failed or interrupted cleanup
 	// keeps the session discoverable and prevents a new turn recreating files.
@@ -948,19 +1047,17 @@ func (m *AgentManager) deleteContactSession(ctx context.Context, id, request str
 			job.record.DeletionPending = false
 			m.mu.Unlock()
 			conversationGroupsMu.Unlock()
+			conversationContactsMu.Unlock()
 			return nil, err
 		}
 	}
-	active := job != nil && activeAgent(job.record.State)
-	var done chan struct{}
-	if job != nil {
-		done = job.done
-	}
+	active := activeAgent(job.record.State)
 	m.mu.Unlock()
 	conversationGroupsMu.Unlock()
+	conversationContactsMu.Unlock()
 	// The lead may already have finished while an invited member is still
 	// working. Cancellation must cover its entire collaboration tree.
-	if err = m.CancelGeneration(m.owner, id, 0); err != nil {
+	if err = m.CancelGeneration(m.owner, id, generation); err != nil {
 		return nil, err
 	}
 	if active {
@@ -1485,16 +1582,12 @@ func (m *AgentManager) updateContact(p contactPatch) (any, error) {
 	// Name and model apply to every session from its next turn; running turns keep their frozen spec.
 	// Any profile change, the prompt included, bumps the revision so open session windows reload it.
 	if p.Ring != nil || effectsSet || p.Name != nil || p.ModelUnconfigured || p.ModelID != "" || paramsSet || p.Avatar != nil || p.AvatarRotation != nil || p.Description != nil || p.Tools != nil || p.Workdir != "" || p.PromptText != nil {
-		type saved struct {
-			job *agentJob
-			old AgentRecord
-		}
-		changed := []saved{}
+		changed := []contactSessionProjection{}
 		undo = append(undo, func() {
 			m.mu.Lock()
 			defer m.mu.Unlock()
 			for _, x := range changed {
-				x.job.record = x.old
+				restoreContactSessionProjection(x)
 				_ = m.saveLocked(x.job)
 			}
 		})
@@ -1504,7 +1597,7 @@ func (m *AgentManager) updateContact(p contactPatch) (any, error) {
 			if j.record.Spec.Kind != "conversation" || conversationPromptID(j.record) != c.ID || j.record.DeletionPending {
 				continue
 			}
-			old := copyRecord(j.record)
+			snap := captureContactSessionProjection(j)
 			if p.Name != nil {
 				j.record.Spec.Title = c.Name
 			}
@@ -1537,11 +1630,11 @@ func (m *AgentManager) updateContact(p contactPatch) (any, error) {
 			}
 			j.record.ConversationRevision++
 			if err = m.saveLocked(j); err != nil {
-				j.record = old
+				restoreContactSessionProjection(snap)
 				m.mu.Unlock()
 				return rollback(err)
 			}
-			changed = append(changed, saved{j, old})
+			changed = append(changed, snap)
 		}
 		m.mu.Unlock()
 	}
@@ -1576,6 +1669,39 @@ func (m *AgentManager) updateContact(p contactPatch) (any, error) {
 		return nil, err
 	}
 	return m.contactView(c, sessions), nil
+}
+
+type contactSessionProjection struct {
+	job               *agentJob
+	title, modelID    string
+	modelParams       json.RawMessage
+	tools             []string
+	workdir           string
+	conversationModel string
+	revision          int
+}
+
+func captureContactSessionProjection(j *agentJob) contactSessionProjection {
+	return contactSessionProjection{
+		job:               j,
+		title:             j.record.Spec.Title,
+		modelID:           j.record.Spec.ModelID,
+		modelParams:       slices.Clone(j.record.Spec.ModelParameters),
+		tools:             slices.Clone(j.record.Spec.Tools),
+		workdir:           j.record.Spec.Workdir,
+		conversationModel: j.record.ConversationModel,
+		revision:          j.record.ConversationRevision,
+	}
+}
+
+func restoreContactSessionProjection(x contactSessionProjection) {
+	x.job.record.Spec.Title = x.title
+	x.job.record.Spec.ModelID = x.modelID
+	x.job.record.Spec.ModelParameters = slices.Clone(x.modelParams)
+	x.job.record.Spec.Tools = slices.Clone(x.tools)
+	x.job.record.Spec.Workdir = x.workdir
+	x.job.record.ConversationModel = x.conversationModel
+	x.job.record.ConversationRevision = x.revision
 }
 
 // Work tools use the same executors and permission checks as the main host.

@@ -4,6 +4,7 @@ import {spawnSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {diskBuild,hash,resourceStatus} from './launch-status.mjs';
 import {desktop,osRoot,project,root,sameSources,sourceIdentity} from './project-sources.mjs';
+import {dailyReference} from './daily-probe.mjs';
 import faults from './replay-cases.cjs';
 
 const coreAssembly=project('中枢/Core'),coreBusiness=project(osRoot+'/Core');
@@ -17,7 +18,9 @@ export function suiteSteps(plan,{hubFile,exe,folder,runs,tag}){
  const steps=[];
  if(plan.mode==='full'||plan.mode==='desktop'){
   steps.push(
-   step('aidebug',node,['--test',debugTest('coverage'),debugTest('provenance'),debugTest('verification'),debugTest('deepseek-usage')]),
+   step('aidebug',node,['--test',debugTest('coverage'),debugTest('provenance'),debugTest('verification'),debugTest('deepseek-usage'),
+    ...['observation-audit','daily-evidence','daily-origin','daily-display','daily-agent','daily-conversation',
+     'operation-evidence','link-station-proof','workspace-operation','quality-observation'].map(debugTest)]),
    step('desktop-syntax',node,[desktopCheck,'syntax'],project(desktop)),
    step('desktop-selftest',node,[desktopCheck,'test',path.join(folder,'desktop-tests.json')],project(desktop),path.join(folder,'desktop-tests.json')),
   );
@@ -34,7 +37,7 @@ export function suiteSteps(plan,{hubFile,exe,folder,runs,tag}){
   const args=[hubFile,'replay',scene,'--isolated','--exe',exe,'--out',dir];
   steps.push(step('replay-'+scene,node,args,root,dir,540000));
  }
- for(const scene of plan.scenes)for(const fault of Object.keys(faults[scene]??{})){
+ if(plan.mode!=='repair')for(const scene of plan.scenes)for(const fault of Object.keys(faults[scene]??{})){
   const dir=path.join(runs,tag+'-'+scene+'-'+fault);
   steps.push(step('fault-'+scene+'-'+fault,node,[hubFile,'replay',scene,'--isolated','--exe',exe,'--out',dir,'--fault',fault],root,dir,540000));
  }
@@ -48,7 +51,7 @@ export function suiteSteps(plan,{hubFile,exe,folder,runs,tag}){
  return steps;
 }
 
-export function executeSuite({steps,folder,disk,sources,finishIdentity,spawn=spawnSync,progress=()=>{}}){
+export function executeSuite({steps,folder,disk,sources,finishIdentity,plan,spawn=spawnSync,progress=()=>{}}){
  const file=path.join(folder,'suite.json');
  const report={schema:'aieyra.hub.suite/1',startedAt:new Date().toISOString(),disk,sources,steps:[],state:'running'};
  const save=()=>{
@@ -86,6 +89,8 @@ export function executeSuite({steps,folder,disk,sources,finishIdentity,spawn=spa
  const buildResources=resourceStatus(disk.build??{},sources.runtime,disk);
  report.release={state:disk.state,resources:buildResources};
  report.stable=stable;
+ if(plan)report.daily=dailyReference({buildId:disk.build?.build_id,runtime:sources.runtime,nodes:plan.nodes,
+  scene:plan.mode,stable:stable&&disk.state==='pass'&&buildResources.state==='match'});
  report.state=!stable?'expired':report.steps.some(row=>row.state==='fail')||disk.state==='fail'||buildResources.state==='mismatch'?'fail':
   report.steps.some(row=>row.state==='blocked')||disk.state!=='pass'||buildResources.state!=='match'?'blocked':report.steps.length?'pass':'unknown';
  report.finishedAt=new Date().toISOString();save();
@@ -101,5 +106,5 @@ export function acceptanceSuite(plan,{hubFile,exe,output,base,runs,progress}){
  const tag='suite-'+randomUUID();
  const steps=suiteSteps(plan,{hubFile,exe,folder,runs,tag});
  const disk=diskBuild(exe),sources=sourceIdentity();
- return executeSuite({steps,folder,disk,sources,finishIdentity:()=>({disk:diskBuild(exe),sources:sourceIdentity()}),progress});
+ return executeSuite({steps,folder,disk,sources,plan,finishIdentity:()=>({disk:diskBuild(exe),sources:sourceIdentity()}),progress});
 }

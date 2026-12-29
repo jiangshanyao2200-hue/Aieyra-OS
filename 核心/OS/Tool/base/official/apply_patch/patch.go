@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/aieyra/aieyra-os/contracts/protocol"
+	"github.com/aieyra/aieyra-os/contracts/storage"
 	"github.com/aieyra/aieyra-os/tool/base/official/apply_patch/contract"
 	"io"
 	"os"
@@ -324,22 +325,71 @@ func applyPatchHunks(before []byte, op patchOp) ([]byte, []PatchHunk, error) {
 	return joinPatchText(out, bom), result, nil
 }
 
+func isReservedPatchSegment(seg string) bool {
+	base := seg
+	if dot := strings.IndexByte(base, '.'); dot >= 0 {
+		base = base[:dot]
+	}
+	base = strings.TrimRight(base, " .")
+	switch strings.ToUpper(base) {
+	case "CON", "CONIN$", "CONOUT$", "PRN", "AUX", "NUL",
+		"COM0", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+		"LPT0", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9":
+		return true
+	}
+	return false
+}
+
+func validatePatchRawPath(raw string) error {
+	if storage.IsUnsafeLocalPath(raw) {
+		return fmt.Errorf("文件路径包含控制字符或不受支持的 UNC/设备前缀")
+	}
+	rest := raw
+	if len(rest) >= 2 && ((rest[0] >= 'A' && rest[0] <= 'Z') || (rest[0] >= 'a' && rest[0] <= 'z')) && rest[1] == ':' {
+		if len(rest) == 2 || (rest[2] != '\\' && rest[2] != '/') {
+			return fmt.Errorf("不支持盘符相对路径：%s", raw)
+		}
+		rest = rest[2:]
+	}
+	if strings.ContainsRune(rest, ':') {
+		return fmt.Errorf("文件路径不允许包含冒号或备用数据流：%s", raw)
+	}
+	norm := strings.ReplaceAll(rest, "\\", "/")
+	for _, seg := range strings.Split(norm, "/") {
+		if seg == "" {
+			continue
+		}
+		if isReservedPatchSegment(seg) {
+			return fmt.Errorf("文件路径不允许使用 Windows 保留设备名：%s", seg)
+		}
+	}
+	return nil
+}
+
 func patchPath(root, path string) (string, error) {
-	if strings.ContainsAny(path, "\x00\r\n") {
-		return "", fmt.Errorf("文件路径包含控制字符")
+	if err := validatePatchRawPath(path); err != nil {
+		return "", err
 	}
 	if !filepath.IsAbs(path) {
+		if root != "" {
+			if err := validatePatchRawPath(root); err != nil {
+				return "", err
+			}
+		}
 		path = filepath.Join(root, path)
 	}
 	absolute, err := filepath.Abs(path)
 	if err != nil {
 		return "", err
 	}
-	// 拒绝经符号链接/重解析点写入；让模型明确指定真实路径，避免改到不可见的目标。
+	if err := validatePatchRawPath(absolute); err != nil {
+		return "", err
+	}
+	// 拒绝经符号链接/重解析点（含 Windows NTFS 目录联接）写入；让模型明确指定真实路径，避免改到不可见的目标。
 	for p := absolute; ; p = filepath.Dir(p) {
 		info, e := os.Lstat(p)
-		if e == nil && info.Mode()&os.ModeSymlink != 0 {
-			return "", fmt.Errorf("路径经过符号链接，请使用真实路径：%s", p)
+		if e == nil && (storage.IsRedirectedEntry(p, info) || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0) {
+			return "", fmt.Errorf("路径经过符号链接或重解析点，请使用真实路径：%s", p)
 		}
 		if e != nil && !os.IsNotExist(e) {
 			return "", e
@@ -358,17 +408,32 @@ func readPatchFile(path string) ([]byte, os.FileMode, bool, error) {
 	if err != nil {
 		return nil, 0, false, err
 	}
-	if !info.Mode().IsRegular() || info.Size() > patchFileLimit {
+	if storage.IsRedirectedEntry(path, info) || !info.Mode().IsRegular() || info.Size() > patchFileLimit {
 		return nil, 0, false, fmt.Errorf("只编辑最多 8 MiB 的普通 UTF-8 文件：%s", path)
 	}
-	b, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if err != nil {
 		return nil, 0, false, err
+	}
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil {
+		return nil, 0, false, err
+	}
+	if !opened.Mode().IsRegular() || !os.SameFile(info, opened) || opened.Size() > patchFileLimit {
+		return nil, 0, false, fmt.Errorf("文件在读取时发生变化或超过限制：%s", path)
+	}
+	b, err := io.ReadAll(io.LimitReader(f, patchFileLimit+1))
+	if err != nil {
+		return nil, 0, false, err
+	}
+	if len(b) > patchFileLimit {
+		return nil, 0, false, fmt.Errorf("只编辑最多 8 MiB 的普通 UTF-8 文件：%s", path)
 	}
 	if !utf8.Valid(b) || bytes.IndexByte(b, 0) >= 0 {
 		return nil, 0, false, fmt.Errorf("文件不是 UTF-8 文本：%s", path)
 	}
-	return b, info.Mode().Perm(), true, nil
+	return b, opened.Mode().Perm(), true, nil
 }
 func preparePatch(root string, ops []patchOp) (patchPrepared, error) {
 	p := patchPrepared{}

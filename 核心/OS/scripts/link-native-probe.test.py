@@ -80,6 +80,23 @@ class NativeProbes(unittest.TestCase):
             self.assertEqual(result["state"], "running")
             self.assertNotIn("turn_started_at", result)
 
+    def test_dead_listener_cannot_confirm_an_old_finish(self):
+        from station_recovery import StationRecovery
+        recovery = StationRecovery.__new__(StationRecovery)
+        now = time.time()
+        seat = dict(id="desk", actor_id="lead", membership_state="active", desired_state="active",
+                    identity={"host":"codex"}, station_binding={"native_session_id": self.native, "version":1})
+        runtime = dict(bound=True, seat_id="desk", native_session_id=self.native, session_state="connected",
+                       runtime_reported_at=now-4, work_report={"at":now-4,"summary":"task"}, last_reported_state="idle")
+        recovery.native = Mock()
+        recovery.native.observe.return_value = {"state":"stale", "reason":"codex_window_listener_unavailable","at":now}
+        self.assertEqual(recovery.status(seat, runtime)["state"], "deferred")
+        runtime["last_reported_state"] = "running"
+        self.assertEqual(recovery.status(seat, runtime)["state"], "running")
+        runtime["last_reported_state"] = "idle"
+        recovery.native.observe.return_value = {"state":"unknown","reason":"codex_window_execution_unobserved","at":now}
+        self.assertEqual(recovery.status(seat, runtime)["state"], "idle")
+
     def test_not_loaded_never_promoted_to_running(self):
         for turns, expected in (({"data":[{"status":"inProgress", "startedAt":1000}]}, "stale"),
                                 (WakeError("native_timeout"), "stale"), ({"data":[{"status":"completed"}]}, "idle")):

@@ -148,8 +148,10 @@ function groupScores(rows,key,names){
 function model(training,held){
  const features=r=>({build:r.source.build,scene:r.source.scene,signal:r.signal});
  const input=JSON.stringify({training:training.map(r=>({...features(r),failed:r.failed})),held:held.map(features)});
- const call=spawnSync('python',['-I','-B','-X','utf8',path.join(here,'learning-local.py')],
-  {windowsHide:true,input,encoding:'utf8',timeout:20000,maxBuffer:1048576});
+ const args=['-I','-B','-X','utf8',path.join(here,'learning-local.py')];
+ const opts={windowsHide:true,input,encoding:'utf8',timeout:20000,maxBuffer:1048576};
+ let call=spawnSync('python',args,opts);
+ if(call.error?.code==='ENOENT')call=spawnSync('python3',args,opts);
  if(call.status!==0)throw Error('local-model-unavailable');
  const {model,presence}=JSON.parse(call.stdout);
  if(model.probabilities.length!==held.length)throw Error('local-model-row-count');

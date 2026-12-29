@@ -14,12 +14,28 @@ function waitTransient(attempt){
  while(Date.now()<deadline){}
 }
 function readLibraryUtf8(file){
+ if(typeof file!=='string'||!file||/[\x00-\x1f\x7f]/.test(file)||/^[\\/]{2}/.test(file))return {invalid:true};
+ const maxBytes=384*1024;
  let lastError=null;
  for(let attempt=0;attempt<5;attempt++){
   try{
    const info=fs.lstatSync(file);
-   if(!info.isFile()||info.isSymbolicLink()||info.size>384*1024)return {invalid:true};
-   return {exists:true,raw:fs.readFileSync(file,'utf8')};
+   if(!info.isFile()||info.isSymbolicLink()||info.size>maxBytes)return {invalid:true};
+   const fd=fs.openSync(file,fs.constants.O_RDONLY|(fs.constants.O_NOFOLLOW||0));
+   try{
+    const fst=fs.fstatSync(fd);
+    if(!fst.isFile()||fst.size>maxBytes||(info.ino&&fst.ino&&(fst.dev!==info.dev||fst.ino!==info.ino)))return {invalid:true};
+    const chunks=[],buf=Buffer.allocUnsafe(Math.min(65536,fst.size+1));
+    let total=0;
+    for(;;){
+     const n=fs.readSync(fd,buf,0,Math.min(buf.length,maxBytes+1-total),null);
+     if(n<=0)break;
+     total+=n;
+     if(total>maxBytes)return {invalid:true};
+     chunks.push(Buffer.from(buf.subarray(0,n)));
+    }
+    return {exists:true,raw:Buffer.concat(chunks,total).toString('utf8')};
+   }finally{fs.closeSync(fd);}
   }catch(error){
    if(error?.code==='ENOENT')return {exists:false};
    lastError=error;

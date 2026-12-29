@@ -9,12 +9,198 @@
 package center
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
+	"math"
 	"path"
 	"slices"
 	"strings"
+	"unicode/utf8"
 )
+
+const maxCenterArgsBytes = 128 << 10
+
+func hasControlByte(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+func validateCenterJSONObject(raw []byte) error {
+	if len(raw) > maxCenterArgsBytes || !utf8.Valid(raw) {
+		return fmt.Errorf("参数体超限或不是有效 UTF-8")
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	if tok != json.Delim('{') {
+		return fmt.Errorf("入参必须是 JSON 对象")
+	}
+	var walk func(delim json.Delim, depth int) error
+	walk = func(delim json.Delim, depth int) error {
+		if depth > 32 {
+			return fmt.Errorf("参数嵌套层级过深")
+		}
+		if delim == '{' {
+			seen := map[string]bool{}
+			for dec.More() {
+				kTok, err := dec.Token()
+				if err != nil {
+					return err
+				}
+				key, ok := kTok.(string)
+				if !ok {
+					return fmt.Errorf("JSON 键必须为字符串")
+				}
+				if seen[key] {
+					return fmt.Errorf("参数包含重复键：%s", key)
+				}
+				seen[key] = true
+				vTok, err := dec.Token()
+				if err != nil {
+					return err
+				}
+				if d, ok := vTok.(json.Delim); ok {
+					if err := walk(d, depth+1); err != nil {
+						return err
+					}
+				}
+			}
+			end, err := dec.Token()
+			if err != nil || end != json.Delim('}') {
+				return fmt.Errorf("JSON 对象未正常闭合")
+			}
+			return nil
+		}
+		for dec.More() {
+			vTok, err := dec.Token()
+			if err != nil {
+				return err
+			}
+			if d, ok := vTok.(json.Delim); ok {
+				if err := walk(d, depth+1); err != nil {
+					return err
+				}
+			}
+		}
+		end, err := dec.Token()
+		if err != nil || end != json.Delim(']') {
+			return fmt.Errorf("JSON 数组未正常闭合")
+		}
+		return nil
+	}
+	if err := walk('{', 0); err != nil {
+		return err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return fmt.Errorf("参数包含额外尾随数据")
+	}
+	return nil
+}
+
+func validateSchemaArgs(tool string, args map[string]any) *ActionableError {
+	spec, ok := allSpecs[tool]
+	if !ok {
+		return nil
+	}
+	props, _ := spec.Parameters["properties"].(map[string]any)
+	for k, v := range args {
+		rawProp, allowed := props[k]
+		if !allowed {
+			return &ActionableError{
+				ToolOK:     false,
+				Code:       "UNKNOWN_PARAMETER",
+				Message:    fmt.Sprintf("%s 不支持未声明参数 %q", tool, k),
+				NextAction: "请仅传入工具 Schema 声明的参数字段",
+			}
+		}
+		prop, _ := rawProp.(map[string]any)
+		typ, _ := prop["type"].(string)
+		switch typ {
+		case "string":
+			s, ok := v.(string)
+			if !ok {
+				return &ActionableError{ToolOK: false, Code: "INVALID_TYPE", Message: fmt.Sprintf("%s 参数 %s 必须为字符串", tool, k), NextAction: "请传入合法字符串参数"}
+			}
+			if strings.ContainsRune(s, '\x00') {
+				code := "INVALID_PARAMETER"
+				if k == "path" || k == "current_run" || k == "baseline_run" {
+					code = "PATH_TRAVERSAL_BLOCKED"
+				}
+				return &ActionableError{ToolOK: false, Code: code, Message: fmt.Sprintf("%s 参数 %s 包含非法 NUL 字节", tool, k), NextAction: "请移除控制字符后重试"}
+			}
+			maxLen := 2048
+			switch k {
+			case "content":
+				maxLen = 65536
+			case "detail", "goal":
+				maxLen = 8192
+			case "brief":
+				maxLen = 240
+			case "patch_summary":
+				maxLen = 512
+			case "sandbox_id", "request_id", "to_seat", "base_revision", "scene", "fault":
+				maxLen = 128
+			}
+			if len(s) > maxLen {
+				return &ActionableError{ToolOK: false, Code: "PARAMETER_TOO_LONG", Message: fmt.Sprintf("%s 参数 %s 超过 %d 字节上限", tool, k, maxLen), NextAction: "请精简参数长度后重试"}
+			}
+			if enumVals, ok := prop["enum"].([]string); ok && len(enumVals) > 0 {
+				if err := enumCheck(k, strings.TrimSpace(s), enumVals, tool); err != nil {
+					return err
+				}
+			}
+		case "integer":
+			f, ok := v.(float64)
+			if !ok || math.IsNaN(f) || math.IsInf(f, 0) || math.Trunc(f) != f {
+				return &ActionableError{ToolOK: false, Code: "INVALID_TYPE", Message: fmt.Sprintf("%s 参数 %s 必须为整数", tool, k), NextAction: "请传入范围内的整数值"}
+			}
+			minVal, hasMin := prop["minimum"].(int)
+			maxVal, hasMax := prop["maximum"].(int)
+			if (hasMin && f < float64(minVal)) || (hasMax && f > float64(maxVal)) {
+				return &ActionableError{ToolOK: false, Code: "OUT_OF_RANGE", Message: fmt.Sprintf("%s 参数 %s 超出允许范围 [%d, %d]", tool, k, minVal, maxVal), NextAction: "请将数值调整到允许区间内后重试"}
+			}
+		case "boolean":
+			if _, ok := v.(bool); !ok {
+				return &ActionableError{ToolOK: false, Code: "INVALID_TYPE", Message: fmt.Sprintf("%s 参数 %s 必须为布尔值", tool, k), NextAction: "请传入 true 或 false"}
+			}
+		case "array":
+			list, ok := v.([]any)
+			if !ok {
+				return &ActionableError{ToolOK: false, Code: "INVALID_TYPE", Message: fmt.Sprintf("%s 参数 %s 必须为字符串数组", tool, k), NextAction: "请传入合法数组"}
+			}
+			maxItems, _ := prop["maxItems"].(int)
+			if maxItems <= 0 {
+				maxItems = 32
+			}
+			if len(list) > maxItems {
+				return &ActionableError{ToolOK: false, Code: "TOO_MANY_ITEMS", Message: fmt.Sprintf("%s 参数 %s 超过上限 %d 项", tool, k, maxItems), NextAction: "请精简数组项数后重试"}
+			}
+			for _, elem := range list {
+				s, ok := elem.(string)
+				if !ok || len(s) > 512 || hasControlByte(s) {
+					code := "INVALID_PARAMETER"
+					if k == "targets" {
+						code = "PATH_TRAVERSAL_BLOCKED"
+					}
+					return &ActionableError{ToolOK: false, Code: code, Message: fmt.Sprintf("%s 参数 %s 包含非法数组元素", tool, k), NextAction: "请确保每项为不含控制字符的有界字符串"}
+				}
+			}
+		case "object":
+			if _, ok := v.(map[string]any); !ok {
+				return &ActionableError{ToolOK: false, Code: "INVALID_TYPE", Message: fmt.Sprintf("%s 参数 %s 必须为对象", tool, k), NextAction: "请传入合法 JSON 对象"}
+			}
+		}
+	}
+	return nil
+}
 
 // ActionableError is a self-correcting tool error payload following Anthropic
 // tool contract guidelines so the model can recover in a single turn.
@@ -143,6 +329,10 @@ func objSchema(props map[string]any, required ...string) map[string]any {
 	return out
 }
 
+func mapQueryActions() []string {
+	return []string{"find", "module", "trace", "impact", "city", "context", "subsystems", "source_preview", "heal_plan"}
+}
+
 var allSpecs = map[string]Spec{
 	"center_board_view": {
 		Name:        "center_board_view",
@@ -229,12 +419,14 @@ var allSpecs = map[string]Spec{
 		Title:       "工程拓扑、代码城与源码预览",
 		Description: "Find features by short keyword or node ID. find returns ranked matches, total and truncated. Use module for details, impact for upstream, trace for downstream and city for files. Indexed source_preview reads up to 80 lines by relative path.",
 		Parameters: objSchema(map[string]any{
-			"action":  enumProp("Engineering query action.", "find", "module", "trace", "impact", "city", "context", "subsystems", "source_preview"),
+			"action":  enumProp("Use heal_plan on demand to read issue proposals in result.handoff.proposals. It does not execute or submit them.", mapQueryActions()...),
+			"limit":   intProp("Item limit for heal_plan only. Defaults to 3.", 1, 50),
 			"line":    intProp("1-based anchor line number for action='source_preview'.", 1, 200000),
 			"node_id": strProp("Registered AI-NODE ID for module/trace/impact."),
 			"path":    strProp("Project-relative source file path for action='source_preview'."),
 			"query":   strProp("Search term for action='find' or 'city'."),
 			"targets": strArrayProp("Up to 32 project-relative paths or node IDs for action='context'.", 32),
+			"view":    enumProp("For heal_plan only. Start with summary for live signals. Omit view for full diagnostics when needed.", "summary"),
 		}, "action"),
 		ReadOnly:    true,
 		Destructive: false,
@@ -395,6 +587,9 @@ func SpecByName(name string) (Spec, bool) {
 }
 
 func safeRelPath(raw string) (string, bool) {
+	if hasControlByte(raw) {
+		return "", false
+	}
 	cleaned := strings.TrimSpace(strings.ReplaceAll(raw, "\\", "/"))
 	cleaned = strings.TrimPrefix(cleaned, "./")
 	if cleaned == "" || strings.HasPrefix(cleaned, "/") || len(cleaned) >= 2 && cleaned[1] == ':' {
@@ -410,6 +605,52 @@ func safeRelPath(raw string) (string, bool) {
 		return "", false
 	}
 	return norm, true
+}
+
+func validateTargets(args map[string]any) *ActionableError {
+	list, ok := args["targets"].([]any)
+	if !ok {
+		return nil
+	}
+	if len(list) > 32 {
+		return &ActionableError{ToolOK: false, Code: "TOO_MANY_ITEMS", Message: "targets 数量超过上限 32", NextAction: "请将 targets 精简至 32 项以内"}
+	}
+	normList := make([]string, 0, len(list))
+	for _, item := range list {
+		raw, _ := item.(string)
+		if hasControlByte(raw) || len(raw) > 512 {
+			return &ActionableError{ToolOK: false, Code: "PATH_TRAVERSAL_BLOCKED", Message: "targets 包含非法控制字符或超长项", NextAction: "请使用工程相对路径或 AI-NODE ID"}
+		}
+		s := strings.TrimSpace(raw)
+		if s == "" {
+			continue
+		}
+		if s == "." || s == ".." || strings.HasPrefix(s, "/") || strings.HasPrefix(s, "\\") || (len(s) >= 2 && s[1] == ':') {
+			return &ActionableError{ToolOK: false, Code: "PATH_TRAVERSAL_BLOCKED", Message: "targets 包含非法路径：" + s, NextAction: "请使用工程相对路径或 AI-NODE ID（禁止 .. 或盘符）"}
+		}
+		if strings.Contains(s, "/") || strings.Contains(s, "\\") {
+			n, valid := safeRelPath(s)
+			if !valid {
+				return &ActionableError{ToolOK: false, Code: "PATH_TRAVERSAL_BLOCKED", Message: "targets 包含非法路径：" + s, NextAction: "请使用工程相对路径或 AI-NODE ID"}
+			}
+			normList = append(normList, n)
+		} else {
+			normList = append(normList, s)
+		}
+	}
+	args["targets"] = normList
+	return nil
+}
+
+func safeRunName(raw string) (string, bool) {
+	if hasControlByte(raw) || len(raw) > 64 {
+		return "", false
+	}
+	s := strings.TrimSpace(raw)
+	if s == "" || s == "." || s == ".." || strings.ContainsAny(s, "/\\:") || strings.Contains(s, "..") {
+		return "", false
+	}
+	return s, true
 }
 
 func enumCheck(field, value string, valid []string, tool string) *ActionableError {
@@ -437,7 +678,15 @@ func ValidateArguments(tool string, raw []byte) (map[string]any, *ActionableErro
 		}
 	}
 	args := map[string]any{}
-	if len(strings.TrimSpace(string(raw))) > 0 {
+	if len(bytes.TrimSpace(raw)) > 0 {
+		if err := validateCenterJSONObject(raw); err != nil {
+			return nil, &ActionableError{
+				ToolOK:     false,
+				Code:       "INVALID_JSON",
+				Message:    tool + " 入参无效：" + err.Error(),
+				NextAction: "请检查 JSON 语法、大小上限并移除重复键后传入扁平参数对象",
+			}
+		}
 		if err := json.Unmarshal(raw, &args); err != nil || args == nil {
 			return nil, &ActionableError{
 				ToolOK:     false,
@@ -446,6 +695,9 @@ func ValidateArguments(tool string, raw []byte) (map[string]any, *ActionableErro
 				NextAction: "请检查 JSON 语法并传入扁平参数对象",
 			}
 		}
+	}
+	if err := validateSchemaArgs(tool, args); err != nil {
+		return nil, err
 	}
 	str := func(k string) string { v, _ := args[k].(string); return strings.TrimSpace(v) }
 	switch tool {
@@ -470,8 +722,23 @@ func ValidateArguments(tool string, raw []byte) (map[string]any, *ActionableErro
 	case "center_map_query":
 		action := str("action")
 		args["action"] = action
-		if err := enumCheck("action", action, []string{"find", "module", "trace", "impact", "city", "context", "subsystems", "source_preview"}, tool); err != nil {
+		if err := enumCheck("action", action, mapQueryActions(), tool); err != nil {
 			return nil, err
+		}
+		if action == "heal_plan" {
+			for key := range args {
+				if key != "action" && key != "limit" && key != "view" {
+					return nil, &ActionableError{ToolOK: false, Code: "UNKNOWN_PARAMETER", Message: "heal_plan 只接受 action、limit 和 view", NextAction: "请移除其他查询参数"}
+				}
+			}
+			if _, ok := args["view"]; ok {
+				args["view"] = str("view")
+			}
+			if _, ok := args["limit"]; !ok {
+				args["limit"] = float64(3)
+			}
+		} else if args["limit"] != nil || args["view"] != nil {
+			return nil, &ActionableError{ToolOK: false, Code: "UNKNOWN_PARAMETER", Message: "limit 和 view 仅适用于 heal_plan", NextAction: "请移除 limit 和 view"}
 		}
 		if (action == "find" || action == "city") && str("query") == "" {
 			return nil, &ActionableError{ToolOK: false, Code: "MISSING_QUERY", Message: action + " 需要非空 query", NextAction: "请提供节点名、关键字或源码片段查询词"}
@@ -479,8 +746,14 @@ func ValidateArguments(tool string, raw []byte) (map[string]any, *ActionableErro
 		if (action == "module" || action == "trace" || action == "impact") && str("node_id") == "" {
 			return nil, &ActionableError{ToolOK: false, Code: "MISSING_NODE_ID", Message: action + " 需要 node_id", NextAction: "请先调用 center_map_query(action='find', query=...) 获取已登记节点 ID"}
 		}
+		if action == "context" {
+			if err := validateTargets(args); err != nil {
+				return nil, err
+			}
+		}
 		if action == "source_preview" {
-			norm, ok := safeRelPath(str("path"))
+			rawPath, _ := args["path"].(string)
+			norm, ok := safeRelPath(rawPath)
 			if !ok {
 				return nil, &ActionableError{ToolOK: false, Code: "PATH_TRAVERSAL_BLOCKED", Message: "source_preview 仅允许工程相对路径，已拦截越界路径", NextAction: "请使用 center_map_query(action='find') 返回的相对路径（禁止 .. 或盘符）"}
 			}
@@ -512,25 +785,8 @@ func ValidateArguments(tool string, raw []byte) (map[string]any, *ActionableErro
 			return nil, err
 		}
 	case "center_plan_verify":
-		if list, ok := args["targets"].([]any); ok {
-			normList := make([]string, 0, len(list))
-			for _, item := range list {
-				s, _ := item.(string)
-				s = strings.TrimSpace(s)
-				if s == "" {
-					continue
-				}
-				if strings.Contains(s, "/") || strings.Contains(s, "\\") {
-					n, valid := safeRelPath(s)
-					if !valid {
-						return nil, &ActionableError{ToolOK: false, Code: "PATH_TRAVERSAL_BLOCKED", Message: "targets 包含非法路径：" + s, NextAction: "请使用工程相对路径或 AI-NODE ID"}
-					}
-					normList = append(normList, n)
-				} else {
-					normList = append(normList, s)
-				}
-			}
-			args["targets"] = normList
+		if err := validateTargets(args); err != nil {
+			return nil, err
 		}
 	case "center_link_report":
 		action := str("action")
@@ -577,6 +833,23 @@ func ValidateArguments(tool string, raw []byte) (map[string]any, *ActionableErro
 		if err := enumCheck("stage", stage, []string{"unit", "desktop", "go", "replay", "sandbox_bridge"}, tool); err != nil {
 			return nil, err
 		}
+		if err := validateTargets(args); err != nil {
+			return nil, err
+		}
+		if rawScene, hasScene := args["scene"].(string); hasScene && strings.TrimSpace(rawScene) != "" {
+			scene, ok := safeRunName(rawScene)
+			if !ok {
+				return nil, &ActionableError{ToolOK: false, Code: "INVALID_SCENE", Message: "scene 包含非法路径或控制字符", NextAction: "请使用已登记的单层回放场景名（如 center / models / eyra）"}
+			}
+			args["scene"] = scene
+		}
+		if rawFault, hasFault := args["fault"].(string); hasFault && strings.TrimSpace(rawFault) != "" {
+			fault, ok := safeRunName(rawFault)
+			if !ok {
+				return nil, &ActionableError{ToolOK: false, Code: "INVALID_FAULT", Message: "fault 包含非法路径或控制字符", NextAction: "请使用已登记的故障样本 ID"}
+			}
+			args["fault"] = fault
+		}
 		if stage == "replay" && str("scene") == "" {
 			return nil, &ActionableError{ToolOK: false, Code: "MISSING_SCENE", Message: "stage='replay' 需要指定 scene（如 center / models / eyra）", NextAction: "请先调用 center_plan_verify 确认所需回放场景名"}
 		}
@@ -588,8 +861,21 @@ func ValidateArguments(tool string, raw []byte) (map[string]any, *ActionableErro
 			return nil, err
 		}
 	case "center_diff_evidence":
-		if str("current_run") == "" {
+		rawCur, _ := args["current_run"].(string)
+		if strings.TrimSpace(rawCur) == "" {
 			return nil, &ActionableError{ToolOK: false, Code: "MISSING_RUN", Message: "center_diff_evidence 需要 current_run（或 'latest'）", NextAction: "请传入最近回放目录名或 'latest'"}
+		}
+		cur, ok := safeRunName(rawCur)
+		if !ok {
+			return nil, &ActionableError{ToolOK: false, Code: "PATH_TRAVERSAL_BLOCKED", Message: "current_run 包含非法路径字符", NextAction: "请传入单层回放目录名或 'latest'"}
+		}
+		args["current_run"] = cur
+		if rawBase, hasBase := args["baseline_run"].(string); hasBase && strings.TrimSpace(rawBase) != "" {
+			base, ok := safeRunName(rawBase)
+			if !ok {
+				return nil, &ActionableError{ToolOK: false, Code: "PATH_TRAVERSAL_BLOCKED", Message: "baseline_run 包含非法路径字符", NextAction: "请传入单层回放目录名"}
+			}
+			args["baseline_run"] = base
 		}
 	case "knowledge_propose":
 		norm, ok := safeRelPath(str("doc_path"))

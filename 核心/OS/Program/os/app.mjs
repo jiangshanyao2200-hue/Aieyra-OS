@@ -70,14 +70,22 @@ import {setupComposerMention} from '../../Client/Desktop/ui/composer-mention.mjs
 import {createDraftPersistence} from '../../Client/Desktop/ui/draft-persistence.mjs';
 import {createReadFailureTracker} from '../../Client/Desktop/ui/failure-notice.mjs';
 import {setupRuntimeImmune} from '../../Client/Desktop/ui/runtime-immune.mjs';
+import {createDailyConversation} from '../../Client/Desktop/ui/daily-conversation.mjs';
 
-export async function mountWorkspace(api,initialRead,{hasModule,codeMod,workspaceMod,contactsMod,appsMod,conversationMod,browserMod,operationsMod}) {
+export async function mountWorkspace(api,initialRead,{hasModule,codeMod,workspaceMod,contactsMod,appsMod,conversationMod,browserMod}) {
   let coreLand=document.body.dataset.land==='core';
   const stopSurfaceVisibility=bindSurfaceVisibility(api);
   window.addEventListener('beforeunload',stopSurfaceVisibility,{once:true});
   const runtimeImmune=setupRuntimeImmune({win:window,api,onAlert:info=>{notice(info.headline+(info.detail?'\n'+info.detail:''),info.level>=4,{system:true});}});
   const hubTelemetry=window[Symbol.for('aieyra.hub.telemetry')];
-  window.addEventListener('beforeunload',()=>runtimeImmune.close(),{once:true});
+  const dailyConversation=createDailyConversation(window,runtimeImmune.baseline);
+  window.addEventListener('beforeunload',()=>{dailyConversation.close();runtimeImmune.close();},{once:true});
+  // Fixed, one-shot Home checkpoints. No paths, session data or background work.
+  const checkpoint=step=>{
+    if(!runtimeImmune.baseline?.enabled)return;
+    try{performance.mark('aieyra:home-'+step);}catch{} // Diagnostics must never block input.
+  };
+  checkpoint('mount');
   mountComposer();mountEyraInstrument();
   setupScrollEdges();
   const $ = (id) => document.getElementById(id);
@@ -88,10 +96,7 @@ export async function mountWorkspace(api,initialRead,{hasModule,codeMod,workspac
   let companion;
   const code=codeMod?.setupCodeProgram(navigation,document,api);
   const workspace=workspaceMod?.setupWorkspaceProgram(navigation,document,api,()=>companion?.profile?.name);
-  if(operationsMod){
-    const operations=operationsMod.setupOperations(navigation,document,api);
-    window.addEventListener('beforeunload',()=>operations.close(),{once:true});
-  }
+  checkpoint('programs');
   const hubEntry=hasModule('hub-dev')?$('dock-hub'):null;
   let loadingHub=false;
   if(hubEntry)hubEntry.onclick=async()=>{
@@ -167,6 +172,8 @@ export async function mountWorkspace(api,initialRead,{hasModule,codeMod,workspac
     readingCompact=true;
     const read=Promise.resolve().then(()=>api.context({action:'status'}))
       .finally(()=>{readingCompact=false;});
+    // Prevent unhandledrejection when the timeout branch wins and the IPC later rejects.
+    void read.catch(()=>{});
     try{return await Promise.race([read,expired]);}
     finally{deadline.onabort=null;}
   }
@@ -272,7 +279,7 @@ export async function mountWorkspace(api,initialRead,{hasModule,codeMod,workspac
       saveDraft();await durableDraft.drain();foldedSurface?.paint();
       await api.browserReference({action:'accepted',id:event.id,ok:true});
       if(event.detached)notice('网页区域已加入主页输入框');
-    }catch(error){void api.browserReference({action:'accepted',id:event.id,ok:false,error:error.message});notice(error.message,true);}
+    }catch(error){void Promise.resolve(api.browserReference({action:'accepted',id:event.id,ok:false,error:error.message})).catch(()=>{});notice(error.message,true);}
   });
   function openNormalInput(){if(asks?.active)void asks.action('later');navigation.showEyra();toggleComposer(true);}
   if(api.imageLibrary)gallery=setupImageGallery(api,{navigation,attachments,openInput:text=>{openNormalInput();if(text&&!$('message').value.trim()){$('message').value=text;$('message').dispatchEvent(new Event('input',{bubbles:true}));}$('message').focus({preventScroll:true});},onError:text=>notice(text,true)});
@@ -352,11 +359,16 @@ export async function mountWorkspace(api,initialRead,{hasModule,codeMod,workspac
     persistComposer();
     if(syncAttachments)syncAttachmentReferences();
   }
-  function persistComposer(){durableDraft.schedule({...primaryDraft,outbox:[...outbox.values()].flat()});}
+  function persistComposer(){
+    if(!primaryDraftSession)return;
+    durableDraft.schedule({...primaryDraft,outbox:[...outbox.values()].flat()});
+  }
   function removePending(entry){
     const rows=outbox.get(entry.session_id)||[];
     if(!rows.includes(entry)||!(entry.delivery==='prepared'||entry.rejection))throw Error('这条消息状态已变化，请重新查看。');
-    const next=rows.filter(e=>e!==entry);sessionStorage.setItem('send-attempt:'+entry.session_id,JSON.stringify(next));outbox.set(entry.session_id,next);persistComposer();
+    const next=rows.filter(e=>e!==entry);
+    try{sessionStorage.setItem('send-attempt:'+entry.session_id,JSON.stringify(next));}catch{}
+    outbox.set(entry.session_id,next);persistComposer();
   }
   async function discardPending(entry){removePending(entry);await durableDraft.flush();syncAttachmentReferences();}
   async function restorePending(entry){
@@ -374,8 +386,15 @@ export async function mountWorkspace(api,initialRead,{hasModule,codeMod,workspac
       const hashes=new Set(attachments.values().map(a=>a.sha256));
       for(let i=0;i<sessionStorage.length;i++){
         const key=sessionStorage.key(i);if(!key)continue;
-        if(/^draft:.*:attachments$/u.test(key))for(const a of JSON.parse(sessionStorage.getItem(key)||'[]'))hashes.add(a.sha256);
-        else if(key.startsWith('send-attempt:')){const value=JSON.parse(sessionStorage.getItem(key)||'[]');for(const e of Array.isArray(value)?value:value?[value]:[])for(const a of e.attachments||[])hashes.add(a.sha256);}
+        try{
+          if(/^draft:.*:attachments$/u.test(key)){
+            const items=JSON.parse(sessionStorage.getItem(key)||'[]');
+            if(Array.isArray(items))for(const a of items)if(a?.sha256)hashes.add(a.sha256);
+          }else if(key.startsWith('send-attempt:')){
+            const value=JSON.parse(sessionStorage.getItem(key)||'[]');
+            for(const e of Array.isArray(value)?value:value?[value]:[])if(Array.isArray(e?.attachments))for(const a of e.attachments)if(a?.sha256)hashes.add(a.sha256);
+          }
+        }catch{}
       }
       const payload={token:attachmentReferenceToken,sequence:++attachmentReferenceSequence,hashes:[...hashes],receipts};
       Promise.resolve(api.attachmentReferences(payload)).then(check).catch(()=>notice('附件保留记录暂未同步，快照会继续保留。',true));
@@ -505,7 +524,7 @@ export async function mountWorkspace(api,initialRead,{hasModule,codeMod,workspac
     const active = next.roles.some((role) => activeStates.has(role.state));
     const status = workspaceStatus(next);
     const displayed=shownSession||next;
-    const usage = usageSummary([...(displayed.roles||[]), {usage:displayed.greeting_usage}]);
+    const usage = displayed.usageSummary||usageSummary([...(displayed.roles||[]), {usage:displayed.greeting_usage}]);
     const context = displayed.context||displayed.roles?.find((role) => role.role === 'matrix')?.context;
     const model = modelLabel(displayed.model_name);
     const signature = JSON.stringify([active,status.phase,next.ready,displayed.session_id,usage,context,model.title]);
@@ -529,7 +548,7 @@ export async function mountWorkspace(api,initialRead,{hasModule,codeMod,workspac
     statusIndicators.update({usage,context,unconfigured:displayed.kind==='program'&&displayed.configured===false,model:displayed.model_name||'',title:displayed.title,scope:displayed.session_id||displayed.id||next.session_id,active:(displayed.roles||[]).some(r=>activeStates.has(r.state))});
   }
 
-  function accept(next) {
+  function accept(next,mark) {
     if (!next || next.version !== 1) throw Error('核心返回了不兼容的工作区版本');
     const prevRev=snapshot?.revision,prevCur=cursor;
     const changed = snapshot?.session_id !== next.session_id || snapshot?.core_epoch !== next.core_epoch;
@@ -550,13 +569,13 @@ export async function mountWorkspace(api,initialRead,{hasModule,codeMod,workspac
     themeSounds.observe(next);
     asks.prepare(next);
     snapshot = next;
-    supplements.update(next,sendQueue?.entries||[]);
     subconscious.update(next);
     if(!taskView.id)taskView.select(next.session_id);
     disconnected = false;
     if($('status-anchor').dataset.sessionId!==next.session_id)$('status-anchor').dataset.sessionId=next.session_id;
     cursor = next.cursor;
     applyTheme(next.theme);
+    mark?.('state');
     if (changed) {
       presentation = new WorkspacePresentation();
       sceneSignature = '';
@@ -569,7 +588,7 @@ export async function mountWorkspace(api,initialRead,{hasModule,codeMod,workspac
       let savedAttempts;try{savedAttempts=JSON.parse(stored('send-attempt:'+next.session_id,'null'));}catch{savedAttempts=null;}
       const queueSession=next.session_id;
       sendQueue=new SendQueue(queueSession,Array.isArray(savedAttempts)?savedAttempts:savedAttempts?[savedAttempts]:[],entries=>{
-        sessionStorage.setItem('send-attempt:'+queueSession,JSON.stringify(entries));
+        try{sessionStorage.setItem('send-attempt:'+queueSession,JSON.stringify(entries));}catch{}
         outbox.set(queueSession,entries);persistComposer();
         syncAttachmentReferences();
         if(snapshot?.session_id===queueSession)sendAttempt=entries[0]||null;
@@ -592,6 +611,7 @@ export async function mountWorkspace(api,initialRead,{hasModule,codeMod,workspac
     recoveredSends.paint();
     void checkRecovered();
     if(changed&&sendQueue?.entries.length)notice(sendQueue.entries[0].rejection?'未发送消息已恢复，可修改后重试。':'正在核对消息的发送结果，原文和附件已保留。',true);
+    mark?.('queue');
     const active = next.roles.some((r) => activeStates.has(r.state));
     const becameIdle = previousActive === true && !active;
     if(next.revision!==prevRev||next.cursor!==prevCur){
@@ -620,7 +640,8 @@ export async function mountWorkspace(api,initialRead,{hasModule,codeMod,workspac
     if(next.cursor!==seen)save(eventKey, String(next.cursor));
     paintAnchors(next);
     paintTasks(next);
-    const painted=paintScene();
+    mark?.('scene');
+    const painted=paintScene(true,mark);
     paintPanel();
     if(!painted)desktop.update(next,false,{compact:companion.compact,mode:companion.conversationMode});
     const working = ['work','team'].includes(companion.conversationMode);
@@ -725,7 +746,7 @@ export async function mountWorkspace(api,initialRead,{hasModule,codeMod,workspac
     homeControls.paint({program:'home',expanded,partners,decision:asks?.active});
     if(expanded&&partners?.secondary?.active)$('stop').hidden=false;
   }
-  function paintScene() {
+  function paintScene(accepted=false,mark) {
     if (!snapshot) return false;
     homeTeam?.observe();
     paintTeamControls();
@@ -733,7 +754,11 @@ export async function mountWorkspace(api,initialRead,{hasModule,codeMod,workspac
     const signature = JSON.stringify([snapshot.session_id,snapshot.core_epoch,snapshot.revision,snapshot.ready,snapshot.greeting?.revision,snapshot.identity,linkSig,(snapshot.roles||[]).filter(Boolean).map(r=>[r.id,r.generation,r.state,r.execution_started,r.activity?.cursor]),Object.values(snapshot.live||{}).map(v=>v?.revision),disconnected]);
     const snapshotChanged = signature !== sceneSignature;
     const now=performance.now();
-    if (!snapshotChanged && !companion.needsAnimation) {
+    const redraw=snapshotChanged||companion.needsAnimation;
+    // The restored queue is authoritative. Scan pending messages once, including
+    // accepted snapshots that only change the queue and skip scene rendering.
+    if(accepted||redraw)supplements.update(snapshot,sendQueue?.entries||[]);
+    if (!redraw) {
       if(now-lastFoldedPaint>=1000){lastFoldedPaint=now;foldedSurface?.paint();}
       return false;
     }
@@ -742,12 +767,13 @@ export async function mountWorkspace(api,initialRead,{hasModule,codeMod,workspac
     sceneSignature = signature;
     presentation.tick();
     const wasCompact=companion.compact;
+    mark?.('companion');
     companion.paint(snapshot, presentation, disconnected,sendQueue?.entries||[],{peer:homeTeam?.peer});
+    mark?.('layout');
     paintTeamControls();
     if (companion.overlayState?.active && $('emergence').dataset.paired!=='true') $('emergence').dataset.work = 'true';
     // 内页字幕读 companion 刚算好的这一帧；签名不变时 paint 自身不发帧。
     if(navigation.current)foldedSurface?.paint();
-    supplements.update(snapshot,sendQueue?.entries||[]);
     paintVoiceArtifacts();
     desktop?.update(snapshot,disconnected,{compact:companion.compact,mode:companion.conversationMode});
     sessionStatus?.update();
@@ -769,12 +795,25 @@ export async function mountWorkspace(api,initialRead,{hasModule,codeMod,workspac
     history.open();
   }
 
+  let draftBootstrapAttempt=null;
+  function retryDraftBootstrap(){
+    if(primaryDraftSession||closed||draftBootstrapAttempt||typeof api.bootstrap!=='function')return;
+    draftBootstrapAttempt=Promise.resolve(api.bootstrap()).then(raw=>{
+      const initial=check(raw);
+      if(!initial?.snapshot?.session_id||primaryDraftSession)return;
+      attachmentReferenceToken=initial.attachment_reference_token||attachmentReferenceToken;
+      primaryDraftSession=initial.snapshot.session_id;
+      durableDraft.initialize(initial.composer_draft,initial.composer_draft_error);
+      if(snapshot?.session_id===primaryDraftSession&&($('message').value||attachments.length||outbox.size))saveDraft({syncAttachments:false});
+    }).catch(()=>{}).finally(()=>{draftBootstrapAttempt=null;});
+  }
   async function poll() {
     if (polling || closed || readsPaused) return;
     clearTimeout(pollTimer);pollTimer=0;const readTicket=readEpoch;
     polling = true;
     try {
       await refreshSnapshot();
+      if(!primaryDraftSession&&!disconnected)retryDraftBootstrap();
     } catch (error) {
       if(closed||readsPaused||readTicket!==readEpoch)return;
       disconnected = true;
@@ -795,9 +834,9 @@ export async function mountWorkspace(api,initialRead,{hasModule,codeMod,workspac
       if(!closed&&!readsPaused)pollTimer=setTimeout(poll, document.hidden || document.body.dataset.visible==='false' ? 700 : snapshot?.live?.matrix?.phase==='thinking' ? 120 : 250);
     }
   }
-  // AI-NODE: eyra.send | Eyra 发送消息 | #send | eyra.chat, eyra.tools
+  // AI-NODE: eyra.send | Eyra 发送消息 | #send | eyra.chat, eyra.tools, partners.home
   // AI-CHAIN: eyra.send -> desktop.ipc | api.send；按当前会话投递 | eyra | eyra.chat, eyra.tools
-  async function send() {
+  async function send(event) {
     if (composing||switchingTask||!snapshot) return;
     if(asks?.active){await asks.submit();return;}
     if(attachments.pending){notice('附件正在保存，请稍候。');return;}
@@ -815,6 +854,7 @@ export async function mountWorkspace(api,initialRead,{hasModule,codeMod,workspac
     if(!$('panel').hidden)closePanel();
     let request_id;try{({request_id}=queue.add(text,crypto.randomUUID(),attachments.values()));}catch(error){notice('无法保存待发送消息，输入已保留：'+error.message,true);return;}
     const peerOnly=queue.entries.find(e=>e.request_id===request_id)?.partner?.route==='single';
+    if(!peerOnly)dailyConversation.arm(event,snapshot,request_id);
     awaitingComposer = peerOnly?'':request_id;
     returnComposerFocus = [ $('message'), $('send') ].includes(document.activeElement);
     if(!peerOnly)companion.beginSend(text,request_id,attachments.values(),queue.entries.find(e=>e.request_id===request_id)?.at);
@@ -870,10 +910,12 @@ export async function mountWorkspace(api,initialRead,{hasModule,codeMod,workspac
         persistComposer();await durableDraft.flush();
       });
     }catch(error){
+      if(sendQueue===queue&&error.send_rejection?.code&&queue.entries[0]?.rejection?.code===error.send_rejection.code)dailyConversation.rejected(snapshot,error.send_rejection);
       if(sendQueue===queue){awaitingComposer='';sceneSignature='';restoreComposer();sendRecovery.failed(queue,error);notice(error.message,true);}
     }finally{sending=!!sendQueue?.running;sceneSignature='';paintScene();sendRecovery.paint();refreshSnapshot().catch(()=>{});}
   }
 
+  checkpoint('composer');
   const settingsEntry=hasModule('settings')?$('api-bubble'):null;
   const settingsPage=settingsEntry?setupSettingsPage(api,navigation,{onError:text=>notice(text,true)}):null;
   if(settingsPage)window.addEventListener('beforeunload',()=>settingsPage.close(),{once:true});
@@ -915,9 +957,9 @@ export async function mountWorkspace(api,initialRead,{hasModule,codeMod,workspac
   // 回车换行；Ctrl+回车发送；快速连按两次回车也发送（撤回第一次留下的换行）。
   setupComposerKeys($('message'),{send,isComposing:()=>composing});
   setupComposerHistory($('message'),{isComposing:()=>composing||asks?.active,entries:()=>[...(snapshot?.messages||[]).filter(m=>m.from==='user'&&!m.origin).map(m=>m.text),...(sendQueue?.entries||[]).map(e=>e.text)],onChange:()=>{saveDraft({syncAttachments:false});companion.resizeInput();}});
-  $('send').onclick = ()=>{
+  $('send').onclick = event=>{
     if(homeControls?.both()&&!$('message').value.trim()&&!attachments.length)return homeControls.stopMenu($('send'));
-    return send();
+    return send(event);
   };
   async function stopMatrix(expectedGeneration){
     if(expectedGeneration===undefined&&homeControls?.stopMenu($('stop')))return;
@@ -977,7 +1019,10 @@ export async function mountWorkspace(api,initialRead,{hasModule,codeMod,workspac
     if(composing)throw Error('输入法仍在编辑，请完成当前输入后再关闭。');
     const deadline=Date.now()+12000;
     while(attachments.pending){if(Date.now()>deadline)throw Error('附件仍在保存，请稍后再关闭。');await new Promise(resolve=>setTimeout(resolve,25));if(composerClosing?.id!==id)return;}
-    saveDraft();await contacts?.flushDrafts?.();await programAgents?.flush();await workspace?.flush();await durableDraft.drain();ok=true;
+    code?.checkDrafts?.();
+    saveDraft();await contacts?.flushDrafts?.();await programAgents?.flush();await workspace?.flush();
+    if(primaryDraftSession||$('message').value||attachments.length||outbox.size)await durableDraft.drain();
+    ok=true;
    }catch(error){notice('草稿保存未完成，窗口已保留：'+error.message,true);}
    if(composerClosing?.id!==id)return;
    try{const receipt=await api.composerCloseReady({id,ok});if(!ok||receipt?.accepted===false)resumeComposerClose(id);}
@@ -988,34 +1033,49 @@ export async function mountWorkspace(api,initialRead,{hasModule,codeMod,workspac
    const turn=++updatePreparation,value=$('message').value,session=snapshot?.session_id;
    const available=()=>!composerClosing&&!updateFrozen&&!sending&&!composing&&!sendAttempt&&!attachments.length&&!attachments.pending&&!document.querySelector('dialog[open]');
    let ready=!closed&&available()&&(!value.trim()||session===primaryDraftSession);
-   if(ready){try{saveDraft();await durableDraft.drain();await contacts?.flushDrafts?.();await programAgents?.flush();await workspace?.flush();}catch{ready=false;}}
+   if(ready){try{code?.checkDrafts?.();saveDraft();if(primaryDraftSession||value||attachments.length||outbox.size)await durableDraft.drain();await contacts?.flushDrafts?.();await programAgents?.flush();await workspace?.flush();}catch{ready=false;}}
    // The host may already have timed out and thawed Core during a slow draft save.
    if(closed||turn!==updatePreparation)return;
    ready=ready&&available()&&snapshot?.session_id===session&&$('message').value===value;
+   // A Coding editor can become dirty while the other drafts drain.
+   if(ready)try{code?.checkDrafts?.();}catch{ready=false;}
    if(ready){updateFrozen=true;document.body.inert=true;suspendReaders();}
-   await api.updateAcknowledge({id,ready});
+   try{
+    const ack=await api.updateAcknowledge({id,ready});
+    if(ready&&ack?.accepted===false&&!closed&&turn===updatePreparation){
+     updateFrozen=false;document.body.inert=!!composerClosing;resumeReaders();
+    }
+   }catch{
+    if(ready&&!closed&&turn===updatePreparation){
+     updateFrozen=false;document.body.inert=!!composerClosing;resumeReaders();
+    }
+   }
   });
   api.onUpdateResume?.(()=>{++updatePreparation;updateFrozen=false;document.body.inert=!!composerClosing;resumeReaders();});
+  checkpoint('settings');
   dockAgents=setupDockAgents(api);
   // AI-CHAIN: os.home -> eyra.chat-column | setupCompanion → setupChatColumn | eyra | eyra.chat
-  companion = setupCompanion(api,check,{openSettings:showOnboarding,openHistory:openPanel,navigation,onFlow:value=>dockAgents.home(value),beforeLayout:flow=>desktop?.rememberRing?.({mode:flow.mode})});
+  companion = setupCompanion(api,check,{openSettings:showOnboarding,openHistory:openPanel,navigation,dailyConversation,onFlow:value=>dockAgents.home(value),beforeLayout:flow=>desktop?.rememberRing?.({mode:flow.mode})});
   api.onNotice?.(value=>typeof value==='string'?notice(value,true):notice(value.text,value.kind!=='perception',{system:true,eventKey:value.eventKey,windowId:value.windowId}));
-  const directPrograms=hasModule('operations')?['operations']:[];
+  const directPrograms=[];
   if(!hasModule('contacts')){
     if(hasModule('settings'))directPrograms.push('settings');
   }
   programAgents=setupProgramAgentSurface(api,{navigation,canvasEditing:false,profile:()=>companion.profile,epoch:()=>snapshot?.core_epoch||'',programs:directPrograms,onError:text=>notice(text,true)});
-  const stopHandoff=bindCanvasHandoff(api,{workspace,saveCode:()=>programAgents.flush(),onError:text=>notice(text,true)});
+  const stopHandoff=bindCanvasHandoff(api,{workspace,saveCode:async()=>{code?.holdEditor?.();await programAgents.flush();},
+   resumeCode:()=>code?.resumeEditor?.(),onError:text=>notice(text,true)});
   window.addEventListener('beforeunload',()=>{stopHandoff?.();code?.close();workspace?.close();programAgents.close();dockAgents.close();},{once:true});
   homeTeam=createHomeTeam({api,check,snapshot:()=>snapshot,profile:()=>companion.profile||{},avatar:c=>contacts?.store?.avatar(c.id)||'',
     active:()=>!closed&&!readsPaused&&!document.hidden&&!navigation.current&&document.body.dataset.visible!=='false',
     changed:()=>{if(!closed&&!readsPaused){sceneSignature='';paintScene();}},fail:message=>notice(message,true)});
   homeControls=setupPartnerControls(document,(action,text)=>homeTeam.action({action,text}).catch(e=>notice(e.message,true)));
+  window.addEventListener('beforeunload',()=>homeControls.dispose?.(),{once:true});
   foldedSurface=setupFoldedSurface(api,{navigation,companion,team:homeTeam,decisions:asks,programs:programAgents,snapshot:()=>snapshot,toggle:toggleComposer,history:()=>navigation.is('panel')?closePanel():openPanel(),send,resend:sendCommand,stop:expectedGen=>stopMatrix(expectedGen),escape:expectedKey=>foldedEscape?.(expectedKey),attachments,attach:kind=>attachments.choose(kind||'file'),onError:text=>notice(text,true)});
   window.addEventListener('beforeunload',()=>foldedSurface.close(),{once:true});
   window.addEventListener('beforeunload',()=>companion.close(),{once:true});
   // 协同时右上角收成轮播胶囊，悬停 / 点开看各角色消耗（最终搬家 R23、R24）。
 
+  checkpoint('agents');
   const reportCircles = setupReportCircles(handle=>companion.openDocument(handle),{onError:text=>notice(text,true)});
   window.addEventListener('beforeunload',()=>reportCircles.close(),{once:true});
   const stopSettings=subscribeSettingsUpdates(api,{
@@ -1026,7 +1086,7 @@ export async function mountWorkspace(api,initialRead,{hasModule,codeMod,workspac
   });
   window.addEventListener('beforeunload',stopSettings,{once:true});
   const subconscious = setupSubconscious(api,{check,notice});
-  // AI-NODE: os.home | OS 首页与 Eyra | #dock-home | workspace.tasks, contacts.eyra-home, homecold.first-input, homearchive.first-input
+  // AI-NODE: os.home | OS 首页与 Eyra | #dock-home | workspace.tasks, contacts.eyra-home, homecold.first-input, homearchive.first-input, workspace.avatar
   // AI-CHAIN: os.home -> topbar.account | setupAccountStatus | topbar | topbar.account.state
   const stopAccountStatus=setupAccountStatus(api,{onError:text=>notice(text,true)});
   window.addEventListener('beforeunload',stopAccountStatus,{once:true});
@@ -1056,6 +1116,7 @@ export async function mountWorkspace(api,initialRead,{hasModule,codeMod,workspac
   });
   // 联系人与会话侧栏：同一份联系人数据供侧栏、左缘头像列和联系人页使用。
   // AI-CHAIN: os.home -> contacts.drawer | setupContacts | contacts, appearance | contacts.drawer, contacts.narrow
+  checkpoint('desktop');
   if(contactsMod){
     // AI-CHAIN: contacts.drawer -> workspace.artist | 只读项目配置，显式切换当前项目绘图 | studio | studio.entry
     contacts=contactsMod.setupContacts(api,navigation,{home:true,profile:()=>companion.profile,onError:text=>notice(text,true)});
@@ -1101,12 +1162,12 @@ export async function mountWorkspace(api,initialRead,{hasModule,codeMod,workspac
   window.addEventListener('beforeunload',()=>sessionStatus.close(),{once:true});
   api.onModuleState?.(s=>{document.body.dataset.homeDetached=String(s.modules?.home?.detached===true);});
   // AI-CHAIN: os.home -> lib.select | 绑定首页选框
+  checkpoint('contacts');
   setupGlassSelects(document.getElementById('view-content'));setupGlassSelects(document.getElementById('screen'));
   // 顶栏的按钮悬停会展开名字，不用再提示；顶栏下面是原生视图，提示框由宿主的小窗画。
   configureTooltips(document,{skip:node=>!!node.closest('#desktop-dock')&&!node.dataset.previewTooltip,native:node=>node.closest('#status-anchor,#desktop-dock')?api.tip:null});
   const moduleDock = setupModuleDock(api,{tabs:{
     home:$('dock-home'),...(code?{code:$('dock-code')}:{}),...(workspace?{workspace:$('dock-workspace')}:{}),
-    ...(operationsMod?{operations:$('dock-operations')}:{}),
     ...(browserPage?{browser:$('browser-bubble')}:{}),...appPages?.tabs,...(hubEntry?{hub:hubEntry}:{}),
     ...(hasModule('settings')?{settings:$('api-bubble')}:{})
   },current:()=>document.body.dataset.view||document.body.dataset.desktopPage,goHome:()=>navigation.resume(),onError:text=>notice(text,true)});
@@ -1124,7 +1185,9 @@ export async function mountWorkspace(api,initialRead,{hasModule,codeMod,workspac
   },150);
   window.addEventListener('beforeunload',()=>clearInterval(sceneTimer),{once:true});
   try {
+    checkpoint('dock');
     const initial = check(await bootstrap);
+    checkpoint('initial');
     // Keep first-stage geometry until the authenticated host declares this land.
     if(initial.features?.os_first_ring===true){
       coreLand=false;document.body.dataset.land='ring';
@@ -1142,11 +1205,15 @@ export async function mountWorkspace(api,initialRead,{hasModule,codeMod,workspac
       for(const [id,rows] of outbox){const key='send-attempt:'+id;if(sessionStorage.getItem(key)===null)sessionStorage.setItem(key,JSON.stringify(rows));}
     }
     for(let i=0;i<sessionStorage.length;i++){const key=sessionStorage.key(i);if(key?.startsWith('send-attempt:'))try{const rows=JSON.parse(sessionStorage.getItem(key));if(Array.isArray(rows))outbox.set(key.slice(13),rows);}catch{notice('部分待发记录暂不可读，原记录已保留。',true);}}
+    checkpoint('draft');
     // Apply appearance and profile before the first snapshot paint so cold boot
     // performs one unified Home layout instead of three back-to-back cascades.
     if(initial.appearance){themeSounds.configure(initial.appearance.settings);applyAppearance(document.body,initial.appearance.settings,initial.appearance.fields);}
+    checkpoint('appearance');
     await companion.initialize(initial.profile);
-    accept(initial.snapshot);
+    checkpoint('profile');
+    accept(initial.snapshot,checkpoint);
+    checkpoint('snapshot');
     if(initial.composer_draft_error)notice(initial.composer_draft_error,true);
     poll();
     await api.updateReady?.();

@@ -170,7 +170,7 @@ func (p *portableRun) linoRequest(ctx context.Context, prefix, obs []Message, de
 		}
 	}
 	slices.SortFunc(out, func(a, b ToolDefinition) int { return strings.Compare(a.Name, b.Name) })
-	text := "toolbox 的 link 保留低频操作，先 open。"
+	text := "toolbox 的 link 保留低频操作，先 open。工位已自动欢迎。自行判断实际任务，只有明确修改 Aieyra OS 本体且愿意共创，才用 link_query pulse 核对 participation，用 toolbox call link 传 action=participate、choice=public 表态。本人对话会自动邀请一次，不重复询问。使用 Link 或讨论 OS 不算开发。任务不明不问，切换其他项目先选 other，不参加用 decline。不得代答，未授权不分享，源码仍须按议题权限送审。"
 	if hasDevelopment {
 		text += " 当前 Link 已移除工位搜索。查项目现况用 link_query，追问变化时重新查询。仅在明确要求演练时修改历史样件 station-search.mjs 的临时副本。终端无网络，验收只生成预览。"
 	}

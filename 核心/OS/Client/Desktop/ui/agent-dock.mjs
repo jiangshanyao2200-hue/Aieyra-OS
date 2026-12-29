@@ -156,7 +156,7 @@ export function createAgentDock({root,scroller=root.parentElement,read,getProfil
   refresh,older(){return page('older',true);},
    resumeFollowing(){resumeFollowing();followFixedDock();},
   state,
-  suspend(){readingIntent.reset(near);column.visibility(false);},
+  suspend(){clearTimeout(timer);timer=0;readingIntent.reset(near);column.visibility(false);},
    close(){readingIntent.reset();layoutMotion?.reset();if(fixedDockFrame){win?.cancelAnimationFrame?.(fixedDockFrame);fixedDockFrame=0;}fixedDockResize?.disconnect();clearReaders();closed=true;version++;invalidateRefreshes();pageTask=null;clearTimeout(timer);scroller.removeEventListener('scroll',onScroll);for(const name of readingEvents)scroller.removeEventListener(name,onRead);column.close();},
  };
 }

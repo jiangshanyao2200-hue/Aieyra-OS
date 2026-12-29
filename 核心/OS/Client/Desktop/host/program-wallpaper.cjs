@@ -34,6 +34,7 @@ function projection(p,program){
  return {ok:true,program,values:{...p.programBackgrounds?.[program]},defaults:{blur:p.backgroundBlur,veil:p.backgroundOpacity}};
 }
 function programWallpaper(store,request,notify){
+ if(!record(request))throw Error('背景请求格式无效');
  const {program,key,value,action}=request;
  checkProgram(program);
  if(action==='read')return projection(store.read(),program);
@@ -60,10 +61,11 @@ function corner(owner,sender){
  const result={ok:true,right:14,bottom:14};
  const shell=owner?.host||owner;
  if(!shell||shell.isDestroyed?.()||!sender||sender.isDestroyed?.())return result;
- const views=shell.contentView?.children||[],page=views.find(v=>v.webContents===sender);
+ const views=shell.contentView?.children||[],pageIndex=views.findIndex(v=>v.webContents===sender),page=pageIndex>=0?views[pageIndex]:null;
+ if(pageIndex<0)return result;
  const [width,height]=shell.getContentSize();
  const area=page?.getBounds()||{x:0,y:0,width,height},z=sender.getZoomFactor?.()||1;
- for(const view of views.slice(views.indexOf(page)+1)){
+ for(const view of views.slice(pageIndex+1)){
   const wc=view.webContents;
   if(!view.getVisible?.()||!wc||wc.isDestroyed()||!wc.getURL().endsWith('/folded-overlay.html'))continue;
   const r=view.getBounds(),left=(area.x+area.width-r.x)/z,top=(area.y+area.height-r.y)/z;

@@ -41,11 +41,14 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import time
 import uuid
 
 
 ID = re.compile(r"^[A-Za-z0-9_.:-]{1,100}$")
+RECEIPT = re.compile(r"^delegate-[0-9a-f]{48}\.json\Z")
+MAX_JSON_BYTES = 1 << 20
 TERMINAL = {"accepted", "delivered", "cancelled", "superseded"}
 SENT = {"submitting", "notified", "unknown"}
 
@@ -74,32 +77,80 @@ def digest(value):
     return hashlib.sha256(canonical(value).encode("utf-8")).hexdigest()
 
 
-# @chain-region read | calls: json.loads, path.read_text
+# @chain-region read | calls: json.loads, os.open, os.fstat, os.read
 def read(path):
-    return json.loads(path.read_text(encoding="utf-8-sig"))
+    path = Path(path)
+    if path.is_symlink():
+        raise DelegationError("invalid_task_delegation_file")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    fd = os.open(path, flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink > 1 or st.st_size > MAX_JSON_BYTES:
+            raise DelegationError("invalid_task_delegation_file")
+        chunks = []
+        total = 0
+        while True:
+            chunk = os.read(fd, min(65536, MAX_JSON_BYTES + 1 - total))
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > MAX_JSON_BYTES:
+                raise DelegationError("invalid_task_delegation_file")
+            chunks.append(chunk)
+    finally:
+        os.close(fd)
+    return json.loads(b"".join(chunks).decode("utf-8-sig"))
 
 
-# @chain-region save | calls: canonical, os.fsync, os.replace, output.fileno, output.flush, output.write, path.with_name, temporary.open …
+# @chain-region save | calls: canonical, os.fsync, os.open, os.fdopen, os.replace
 def save(path, value):
+    path = Path(path)
+    if path.is_symlink():
+        raise DelegationError("invalid_task_delegation_file")
     temporary = path.with_name(path.name + ".tmp-" + uuid.uuid4().hex)
     try:
-        with temporary.open("x", encoding="utf-8", newline="\n") as output:
+        fd = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as output:
             output.write(canonical(value))
             output.flush()
             os.fsync(output.fileno())
+        if path.is_symlink():
+            raise DelegationError("invalid_task_delegation_file")
         os.replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
 
 
-# @chain-region exclusive | calls: DelegationError, directory.mkdir, fcntl.flock, handle.fileno, handle.flush, handle.seek, handle.tell, handle.write …
+# @chain-region exclusive | calls: DelegationError, directory.mkdir, fcntl.flock, os.open, os.fdopen
 @contextmanager
 def exclusive(directory):
+    directory = Path(directory)
+    if directory.is_symlink():
+        raise DelegationError("invalid_task_delegation_directory")
     directory.mkdir(parents=True, exist_ok=True)
+    if directory.is_symlink() or not directory.is_dir():
+        raise DelegationError("invalid_task_delegation_directory")
     path = directory / ".delegate.lock"
+    if path.is_symlink():
+        raise DelegationError("invalid_task_delegation_lock")
     # Keep a stable lock file: kernel ownership ends on process death. Unlinking
     # it would allow different processes to lock different files at one path.
-    with path.open("a+b") as handle:
+    flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    fd = os.open(path, flags, 0o600)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink > 1:
+            os.close(fd)
+            raise DelegationError("invalid_task_delegation_lock")
+    except Exception:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        raise
+    with os.fdopen(fd, "r+b") as handle:
+        handle.seek(0, os.SEEK_END)
         if handle.tell() == 0:
             handle.write(b"0")
             handle.flush()
@@ -152,6 +203,16 @@ class TaskDelegator:
         require(isinstance(request_id, str) and ID.fullmatch(request_id), "invalid_task_delegation_request_id")
         return self.directory / ("request-" + digest([self.client.url, actor, request_id]) + ".json")
 
+    # @chain-region TaskDelegator.receipt_path | calls: RECEIPT.fullmatch, isinstance, require
+    def receipt_path(self, reference):
+        require(isinstance(reference, dict), "invalid_task_delegation_receipt_path")
+        name = reference.get("receipt")
+        require(isinstance(name, str) and RECEIPT.fullmatch(name), "invalid_task_delegation_receipt_path")
+        base = self.directory.resolve()
+        candidate = self.directory / name
+        require(not candidate.is_symlink() and candidate.resolve().is_relative_to(base), "invalid_task_delegation_receipt_path")
+        return candidate
+
     # @chain-region TaskDelegator.authorized | calls: any, registry.get, require, row.get, self.client.call
     def authorized(self, actor, project):
         registry = self.client.call("center/registry")
@@ -183,9 +244,9 @@ class TaskDelegator:
     def status(self, request_id):
         actor = self.identity()
         path = self.request_path(actor, request_id)
-        require(path.is_file(), "task_delegation_request_missing")
+        require(path.is_file() and not path.is_symlink(), "task_delegation_request_missing")
         reference = read(path)
-        row = read(self.directory / reference["receipt"])
+        row = read(self.receipt_path(reference))
         self.authorized(actor, row["project"])
         result = dict(row, replayed=True, replay_allowed=False)
         # This is a separate current task observation, not proof the message was read.
@@ -202,7 +263,7 @@ class TaskDelegator:
         actor = self.identity()
         with exclusive(self.directory):
             reference = read(self.request_path(actor, request_id))
-            path = self.directory / reference['receipt']
+            path = self.receipt_path(reference)
             row = read(path)
             self.authorized(actor, row['project'])
             require(row.get('native_send_aborted') is True and row.get('native_send_started') is False,
@@ -234,10 +295,10 @@ class TaskDelegator:
         request_path = self.request_path(actor, arguments["request_id"])
         request_hash = digest(arguments)
         with exclusive(self.directory):
-            if request_path.exists():
+            if request_path.exists() or request_path.is_symlink():
                 reference = read(request_path)
                 require(reference["digest"] == request_hash, "task_delegation_request_id_conflict")
-                row = read(self.directory / reference["receipt"])
+                row = read(self.receipt_path(reference))
                 self.authorized(actor, row["project"])
                 if row["state"] in SENT or row.get('center_dispatch_attempted'):
                     return dict(row, replayed=True, replay_allowed=False)

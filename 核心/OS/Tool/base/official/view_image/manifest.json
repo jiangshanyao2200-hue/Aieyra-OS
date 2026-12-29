@@ -4,7 +4,7 @@
   "kind": "tool",
   "name": "查看图片",
   "summary": "原图与拼图读取、视觉模型转述和本机文字识别",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "publisher": "aieyra",
   "license": "MIT",
   "contracts": {
@@ -43,8 +43,8 @@
   },
   "files": {
     "compose.go": {
-      "sha256": "b892b308d680b73fc006d4b04fca84e83443db591d0567a33023895b07a0fd56",
-      "size": 5666
+      "sha256": "cf1aab009dbb84f8545db9a83d95493537cf793a3aa654f323ac39d44b36f1d4",
+      "size": 5908
     },
     "contract/types.go": {
       "sha256": "1c0fbe9ed878b204327080c5a04105ff039138f6425cbeddadaebd97ca998a7b",
@@ -71,12 +71,12 @@
       "size": 351
     },
     "ocr_windows.go": {
-      "sha256": "90bab919135f35e638cab448e5300e78dd7817dd2d79502ea88dbfaecc75bc53",
-      "size": 2427
+      "sha256": "9ab04fd4d57f1c31c368f38735957afeee1f61b9108fa5d8586288181a05e72d",
+      "size": 3905
     },
     "prepare.go": {
-      "sha256": "953c5802f035558cda56090ed4fc0fb37ca6d232016fdcba7f3ee195a29550c9",
-      "size": 5252
+      "sha256": "c3afdf75d89f169d0876e5c29b0f898b94aad46c81be08fe7d2bce1afa9f3381",
+      "size": 6906
     },
     "presentation/desktop.css": {
       "sha256": "f52d6ed4f867cd24098ea1c635396b321b8e3ffab599bf0e8a990aa290853c3e",

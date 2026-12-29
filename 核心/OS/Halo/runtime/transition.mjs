@@ -16,7 +16,7 @@ export function relocateHalo(surface,from,to,{motion,obstructed=false,quiet=fals
  const doc=surface.ownerDocument;
  if(!from?.width||!to?.width||!motion.motionAllowed(surface))return Object.assign(()=>{},{finished:Promise.resolve()});
  const {animateUI,motionDuration}=motion;
- const simple=quiet||obstructed||!!surface.querySelector('[data-halo-custom]');
+ const simple=quiet||obstructed||Boolean(surface.matches?.('[data-halo-custom]')||surface.dataset?.haloCustom!==undefined||surface.querySelector?.('[data-halo-custom]'));
  const duration=requestedDuration??Math.min(340,Math.max(260,motionDuration(surface,'move')*1.25));
  // The chat portrait is anchored in the compact layer on both legs. Use a
  // single monotone path and retain the last frame until the reader takes over.

@@ -9,12 +9,92 @@ import (
 	"errors"
 	"fmt"
 	"github.com/aieyra/aieyra-os/contracts/protocol"
+	"github.com/aieyra/aieyra-os/contracts/storage"
 	"github.com/aieyra/aieyra-os/tool/toolbox/official/imagegen/contract"
 	"image"
+	"io"
 	"os"
 	"strings"
 	"time"
 )
+
+func decodeStrictImageArgs(raw []byte, out any) error {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return fmt.Errorf("arguments 必须为对象")
+	}
+	scan := json.NewDecoder(bytes.NewReader(trimmed))
+	tok, err := scan.Token()
+	if err != nil {
+		return fmt.Errorf("arguments 必须为对象")
+	}
+	if d, ok := tok.(json.Delim); !ok || d != '{' {
+		return fmt.Errorf("arguments 必须为对象")
+	}
+	seen := make(map[string]string)
+	for scan.More() {
+		kTok, err := scan.Token()
+		if err != nil {
+			return fmt.Errorf("arguments 必须为对象")
+		}
+		key, ok := kTok.(string)
+		if !ok {
+			return fmt.Errorf("arguments 必须为对象")
+		}
+		lower := strings.ToLower(key)
+		if prev, dup := seen[lower]; dup {
+			return fmt.Errorf("arguments 包含重复字段：%s / %s", prev, key)
+		}
+		if key != lower {
+			return fmt.Errorf("arguments 字段名必须为小写：%s", key)
+		}
+		seen[lower] = key
+		var val json.RawMessage
+		if err := scan.Decode(&val); err != nil {
+			return fmt.Errorf("arguments 字段 %s 无效", key)
+		}
+	}
+	endTok, err := scan.Token()
+	if err != nil {
+		return fmt.Errorf("arguments 必须为对象")
+	}
+	if d, ok := endTok.(json.Delim); !ok || d != '}' {
+		return fmt.Errorf("arguments 必须为对象")
+	}
+	if _, err := scan.Token(); err != io.EOF {
+		return fmt.Errorf("arguments 只能包含单个 JSON 对象")
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(out); err != nil {
+		return fmt.Errorf("arguments 无效：%w", err)
+	}
+	if err := dec.Decode(new(any)); err != io.EOF {
+		return fmt.Errorf("arguments 只能包含单个 JSON 对象")
+	}
+	return nil
+}
+
+func readVerifiedSavedImage(path string, expected []byte) bool {
+	if path == "" || strings.ContainsAny(path, "\x00\r\n") || isUNCImagePath(path) {
+		return false
+	}
+	linfo, err := os.Lstat(path)
+	if err != nil || !linfo.Mode().IsRegular() || storage.IsRedirectedEntry(path, linfo) || linfo.Size() != int64(len(expected)) {
+		return false
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() || !os.SameFile(linfo, st) || st.Size() != int64(len(expected)) {
+		return false
+	}
+	got, err := io.ReadAll(io.LimitReader(f, int64(len(expected))+1))
+	return err == nil && bytes.Equal(got, expected)
+}
 
 type Choice struct{ Model, Name, ProfileID string }
 type Host struct {
@@ -76,8 +156,8 @@ func Execute(ctx context.Context, raw json.RawMessage, host Host) (result contra
 	}
 
 	result = contract.Result{Paths: []string{}, Images: []contract.Image{}}
-	if len(bytes.TrimSpace(raw)) == 0 || json.Unmarshal(raw, &args) != nil || bytes.TrimSpace(raw)[0] != '{' {
-		return result, fmt.Errorf("arguments 必须为对象")
+	if err := decodeStrictImageArgs(raw, &args); err != nil {
+		return result, err
 	}
 	if args.Operation == "" {
 		args.Operation = "generate"
@@ -149,6 +229,10 @@ func Execute(ctx context.Context, raw json.RawMessage, host Host) (result contra
 			mask, err := read(args.Mask)
 			if err != nil {
 				return result, err
+			}
+			total += len(mask.Data)
+			if total > protocol.ImageEditByteLimit {
+				return result, fmt.Errorf("编辑参考图合计最多 96 MiB")
 			}
 			img, format, err := image.Decode(bytes.NewReader(mask.Data))
 			if err != nil || format != "png" || mask.Width != request.Images[0].Width || mask.Height != request.Images[0].Height {
@@ -231,10 +315,8 @@ func Execute(ctx context.Context, raw json.RawMessage, host Host) (result contra
 		saved, err := host.Save(data, item)
 		if err != nil {
 			result.Failed = append(result.Failed, contract.Failure{Index: i + 1, State: "persistence_failed", Message: "图片已经返回，请勿重发：" + err.Error()})
-			if saved.Path != "" {
-				if original, readErr := os.ReadFile(saved.Path); readErr == nil && bytes.Equal(original, data) {
-					result.Paths = append(result.Paths, saved.Path)
-				}
+			if saved.Path != "" && readVerifiedSavedImage(saved.Path, data) {
+				result.Paths = append(result.Paths, saved.Path)
 			}
 			break
 		}

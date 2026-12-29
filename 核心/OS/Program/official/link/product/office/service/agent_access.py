@@ -230,6 +230,8 @@ class AgentAccess:
                 CREATE TABLE IF NOT EXISTS agent_requests(
                     credential_id TEXT NOT NULL,id TEXT NOT NULL,digest TEXT NOT NULL,response TEXT NOT NULL,
                     PRIMARY KEY(credential_id,id));
+                CREATE TABLE IF NOT EXISTS agent_heartbeat_requests(
+                    credential_id TEXT PRIMARY KEY,id TEXT NOT NULL,digest TEXT NOT NULL,response TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS agent_station_bindings(
                     actor_id TEXT PRIMARY KEY,seat_id TEXT NOT NULL UNIQUE,
                     native_session_id TEXT NOT NULL,version INTEGER NOT NULL,updated REAL NOT NULL);
@@ -254,6 +256,9 @@ class AgentAccess:
                 db.execute("ALTER TABLE agent_work_reports ADD COLUMN public_title TEXT")
             if "expected_until" not in {r[1] for r in db.execute("PRAGMA table_info(agent_work_reports)")}:
                 db.execute("ALTER TABLE agent_work_reports ADD COLUMN expected_until REAL")
+            # Legacy heartbeat events have no request id or report marker. Neither
+            # their kind nor a connected response proves a plain keepalive. Leave
+            # historic events and receipts intact. New keepalives use one slot.
             for row in db.execute(
                 "SELECT actor_id,seat_id,observed FROM agent_sessions ORDER BY observed DESC"
             ).fetchall():
@@ -331,8 +336,8 @@ class AgentAccess:
         hashed = digest(canonical(document))
         with self.lock:
             if self.app.local_link:
-                from os_scope import accepts
-                if not accepts(project):
+                from os_scope import accepts, collaborates
+                if not collaborates(self.app,project) or (value.get("fixed_station") and not accepts(project)):
                     raise AgentError("project_scope_denied", 403)
             self.app.sync_project_memory(project)
             with self.store.db() as db:
@@ -716,7 +721,14 @@ class AgentAccess:
                 ).fetchone():
                     raise AgentError("agent_unauthorized", 401)
                 self.expire(db)
-                prior = db.execute(
+                prior = (
+                    db.execute(
+                        "SELECT * FROM agent_heartbeat_requests WHERE credential_id=? AND id=?",
+                        (peer["id"], rid),
+                    ).fetchone()
+                    if action == "heartbeat" and report is None
+                    else None
+                ) or db.execute(
                     "SELECT * FROM agent_requests WHERE credential_id=? AND id=?", (peer["id"], rid)
                 ).fetchone()
             if prior:
@@ -912,7 +924,15 @@ class AgentAccess:
                     result = self.receipt(db, peer, session, value)
                 else:
                     raise AgentError("agent_action_not_supported", 404)
-                self.record(db, peer, rid, hashed, result, action, sid)
+                if action == "heartbeat" and report is None:
+                    # Plain keepalives keep one replay slot per credential and never bloat events/agent_requests.
+                    db.execute(
+                        "INSERT OR REPLACE INTO agent_heartbeat_requests VALUES(?,?,?,?)",
+                        (peer["id"], rid, hashed, canonical(result)),
+                    )
+                else:
+                    event = "work_report" if action == "heartbeat" else action
+                    self.record(db, peer, rid, hashed, result, event, sid)
                 return result
 
     # @chain-region AgentAccess.record | calls: canonical, db.execute, self.store.event
@@ -1349,8 +1369,13 @@ class AgentAccess:
             session = self.session(peer, value["session_id"])
             self.validate_center(peer, session)
             if slot:
+                fixed = getattr(self.app, "fixed_stations", None)
+                if not self.app.local_link or fixed is None:
+                    raise AgentError("fixed_stations_unavailable", 404)
                 duty = "maintainer" if slot == "core" else slot
-                station = next(r for r in self.app.fixed_stations.overview(self.app.registry()) if r["id"] == duty)
+                station = next((r for r in fixed.overview(self.app.registry()) if r["id"] == duty), None)
+                if not station:
+                    raise AgentError("fixed_stations_unavailable", 404)
                 if peer["actor_id"] != station["core" if slot=="core" else "actor"]:
                     raise AgentError("center_operator_required",403)
             with self.store.db() as db:

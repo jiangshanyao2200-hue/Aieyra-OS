@@ -28,15 +28,68 @@ const paths = require('./paths.cjs');
 
 /** 本界面负责的字段名集合。 */
 const KNOWN_KEYS = new Set(Object.keys(spec.defaults()));
+const MAX_CONFIG_BYTES = 16 * 1024 * 1024;
+const MAX_PROMPT_BYTES = 256 * 1024;
 
-/** 读取文件修改时间；不存在返回 0。 */
+function assertOrdinaryAncestors(target, message) {
+  if (typeof target !== 'string' || !target || /[\x00-\x1f\x7f]/.test(target) || /^[\\/]{2}/.test(target)) {
+    throw new Error(message);
+  }
+  const parts = [];
+  for (let cur = path.resolve(target); ; cur = path.dirname(cur)) {
+    parts.push(cur);
+    if (path.dirname(cur) === cur) break;
+  }
+  for (let i = parts.length - 1; i >= 0; i--) {
+    let st;
+    try { st = fs.lstatSync(parts[i]); } catch (err) { if (err.code === 'ENOENT') break; throw err; }
+    if (st.isSymbolicLink()) throw new Error(message);
+  }
+}
+
+function readRegularBytes(file, maxBytes, limitMessage) {
+  assertOrdinaryAncestors(file, limitMessage);
+  const st = fs.lstatSync(file, { bigint: true });
+  if (st.isSymbolicLink() || !st.isFile() || st.nlink > 1n || st.size > BigInt(maxBytes)) {
+    throw new Error(limitMessage);
+  }
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0));
+  try {
+    const fst = fs.fstatSync(fd, { bigint: true });
+    if (!fst.isFile() || fst.nlink > 1n || fst.dev !== st.dev || fst.ino !== st.ino || fst.size > BigInt(maxBytes)) {
+      throw new Error(limitMessage);
+    }
+    const chunks = [];
+    const buf = Buffer.allocUnsafe(Math.min(65536, maxBytes + 1));
+    let total = 0;
+    for (;;) {
+      const n = fs.readSync(fd, buf, 0, Math.min(buf.length, maxBytes + 1 - total), null);
+      if (n <= 0) break;
+      total += n;
+      if (total > maxBytes) throw new Error(limitMessage);
+      chunks.push(Buffer.from(buf.subarray(0, n)));
+    }
+    const bytes = Buffer.concat(chunks, total);
+    if (bytes.length > maxBytes || !isUtf8(bytes)) {
+      throw new Error(limitMessage);
+    }
+    return { bytes, stat: fst };
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/** 读取文件修改时间；不存在、非普通文件或符号链接返回 0。 */
 function mtime(file) {
   try {
-    return fs.statSync(file).mtimeMs;
+    const st = fs.lstatSync(file);
+    return !st.isSymbolicLink() && st.isFile() ? st.mtimeMs : 0;
   } catch {
     return 0;
   }
 }
+
+const isPlainObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 
 /**
  * 读取配置。
@@ -52,19 +105,28 @@ function load(configPath) {
   let raw = {};
   let exists = false;
   let revision = 'missing';
-  if (fs.existsSync(file)) {
+  try {
+    const { bytes } = readRegularBytes(file, MAX_CONFIG_BYTES, '配置文件必须是最多 16 MiB 的普通 UTF-8 文件');
     exists = true;
-    const text = fs.readFileSync(file, 'utf8');
-    revision = crypto.createHash('sha256').update(text).digest('hex');
+    revision = crypto.createHash('sha256').update(bytes).digest('hex');
     try {
-      raw = JSON.parse(text);
+      raw = JSON.parse(bytes.toString('utf8'));
     } catch (err) {
       throw new Error('配置文件解析失败 ' + file + '：' + err.message + '。为避免覆盖原内容，已禁止保存。');
     }
+    if (!isPlainObject(raw)) {
+      throw new Error('配置文件解析失败 ' + file + '：根节点必须为 JSON 对象。为避免覆盖原内容，已禁止保存。');
+    }
+  } catch (err) {
+    if (!err || err.code !== 'ENOENT') throw err;
   }
 
-  // 默认值 → 磁盘值：磁盘上有什么用什么，缺的用默认补。
-  const merged = { ...base, ...raw };
+  // 默认值 → 磁盘值：磁盘上有什么用什么，缺的用默认补；过滤 __proto__ 防原型链污染。
+  const merged = { ...base };
+  for (const [k, v] of Object.entries(raw)) {
+    if (k === '__proto__') continue;
+    merged[k] = v;
+  }
   // JSON 里可能有 null，统一当作"未设置"处理，避免污染数值字段。
   for (const k of Object.keys(merged)) {
     if (merged[k] === null) merged[k] = base[k];
@@ -85,6 +147,7 @@ function load(configPath) {
 function pickUnknown(raw) {
   const out = {};
   for (const [k, v] of Object.entries(raw || {})) {
+    if (k === '__proto__') continue;
     if (!KNOWN_KEYS.has(k)) out[k] = v;
   }
   return out;
@@ -134,15 +197,20 @@ function saveUnlockedOwned(configPath, settings) {
   const s = spec.sanitize({ ...spec.defaults(), ...settings });
 
   let unknown = {}, existing = {}, previous = 'missing';
-  if (fs.existsSync(file)) {
+  try {
+    const { bytes } = readRegularBytes(file, MAX_CONFIG_BYTES, '配置文件必须是最多 16 MiB 的普通 UTF-8 文件');
+    previous = crypto.createHash('sha256').update(bytes).digest('hex');
     try {
-      const text = fs.readFileSync(file, 'utf8');
-      previous = crypto.createHash('sha256').update(text).digest('hex');
-      existing = JSON.parse(text);
+      existing = JSON.parse(bytes.toString('utf8'));
     } catch (err) {
       throw new Error('配置文件解析失败 ' + file + '：' + err.message + '。为避免覆盖原内容，已禁止保存。');
     }
+    if (!isPlainObject(existing)) {
+      throw new Error('配置文件解析失败 ' + file + '：根节点必须为 JSON 对象。为避免覆盖原内容，已禁止保存。');
+    }
     unknown = pickUnknown(existing);
+  } catch (err) {
+    if (!err || err.code !== 'ENOENT') throw err;
   }
 
   // 只落盘已知字段，避免把界面内部状态（如 __resolvedPromptDir）写进去。
@@ -152,13 +220,24 @@ function saveUnlockedOwned(configPath, settings) {
   }
   out.api_key_history = Array.isArray(s.api_key_history) ? s.api_key_history : [];
   const payload = { ...unknown, ...out };
+  const serialized = Buffer.from(`${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+  if (serialized.length > MAX_CONFIG_BYTES) {
+    throw new Error('配置文件内容超过 16 MiB 上限，已取消保存');
+  }
 
+  assertOrdinaryAncestors(file, '配置目录路径无效或存在重定向链接');
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   // Each save owns a new exclusive temporary file; stale files are never reused
   // or removed on another writer's behalf. Failure cleans only this save's file.
   const tmp = `${file}.tmp.${process.pid}.${crypto.randomUUID()}`;
   try {
-    fs.writeFileSync(tmp, `${JSON.stringify(payload, null, 2)}\n`, { flag: 'wx', mode: 0o600 });
+    const fd = fs.openSync(tmp, 'wx', 0o600);
+    try {
+      fs.writeFileSync(fd, serialized);
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
     require('../host/center-revisions.cjs').recordChange(file,'config',{before:previous,after:version(tmp),fields:Object.keys(out).filter(key=>!require('node:util').isDeepStrictEqual(existing[key],out[key])),reason:'保存配置'},()=>replaceConfigFile(tmp,file,previous));
   } catch (err) {
     try { fs.rmSync(tmp, { force: true }); } catch { /* 忽略 */ }
@@ -209,13 +288,7 @@ function normalizePrompt(raw) {
 /** 读取提示词各层的装载情况。 */
 function promptStatus(explicitDir, defaultsDir) {
   const dir = paths.resolvePromptDir(explicitDir);
-  const read = file => {
-    const stat = fs.statSync(file);
-    if (!stat.isFile() || stat.size > 256 * 1024) throw Error('提示词必须是最多 256 KiB 的普通 UTF-8 文件');
-    const bytes = fs.readFileSync(file);
-    if (bytes.length > 256 * 1024 || !isUtf8(bytes)) throw Error('提示词过大或不是 UTF-8');
-    return bytes.toString('utf8');
-  };
+  const read = file => readRegularBytes(file, MAX_PROMPT_BYTES, '提示词必须是最多 256 KiB 的普通 UTF-8 文件').bytes.toString('utf8');
   const layers = PROMPT_FILES.map((l) => {
     let file = path.join(dir, l.file), source = 'custom';
     let body = '';

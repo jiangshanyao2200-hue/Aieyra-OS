@@ -53,13 +53,16 @@ function normalize(source,document){
 
 async function download(source,fetcher){
  const response=await fetcher(endpoints[source],{redirect:'error',credentials:'omit',signal:AbortSignal.timeout(18000),headers:{Accept:'application/json'}});
- if(!response.ok)throw Error('HTTP '+response.status);
+ if(!response.ok){try{await response.body?.cancel?.();}catch{}throw Error('HTTP '+response.status);}
+ if(!response.body)throw Error('模型目录响应为空');
  const chunks=[];let size=0;
  for await(const chunk of response.body){
-  size+=chunk.length;if(size>24*1024*1024)throw Error('模型目录超过大小限制');
-  chunks.push(chunk);
+  const buf=Buffer.isBuffer(chunk)?chunk:Buffer.from(chunk);
+  size+=buf.length;
+  if(size>24*1024*1024){try{await response.body.cancel?.();}catch{}throw Error('模型目录超过大小限制');}
+  chunks.push(buf);
  }
- return normalize(source,JSON.parse(Buffer.concat(chunks).toString('utf8')));
+ return normalize(source,JSON.parse(Buffer.concat(chunks,size).toString('utf8')));
 }
 
 function match(profile,records){

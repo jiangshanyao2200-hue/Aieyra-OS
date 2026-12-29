@@ -16,11 +16,25 @@ function waitTransient(attempt){
 }
 function sha256(buf){return crypto.createHash('sha256').update(buf).digest('hex');}
 function snapshotFileOnce(file){
+ if(typeof file!=='string'||!file||/[\x00-\x1f\x7f]/.test(file)||/^[\\/]{2}/.test(file))throw Error('Browser profile path is invalid');
  try{
   const info=fs.lstatSync(file);
-  if(info.isSymbolicLink()||!info.isFile())throw Error('Browser profile path is not a regular file');
-  const raw=fs.readFileSync(file);
-  return {exists:true,raw,sha256:sha256(raw)};
+  if(info.isSymbolicLink()||!info.isFile()||info.size>4*1024*1024)throw Error('Browser profile path is not a regular file');
+  const fd=fs.openSync(file,fs.constants.O_RDONLY|(fs.constants.O_NOFOLLOW||0));
+  try{
+   const fst=fs.fstatSync(fd);
+   if(!fst.isFile()||fst.size>4*1024*1024||(info.ino&&fst.ino&&(fst.dev!==info.dev||fst.ino!==info.ino)))throw Error('Browser profile path is not a regular file');
+   const chunks=[],buf=Buffer.allocUnsafe(Math.min(65536,fst.size+1));let total=0;
+   for(;;){
+    const n=fs.readSync(fd,buf,0,Math.min(buf.length,4*1024*1024+1-total),null);
+    if(n<=0)break;
+    total+=n;
+    if(total>4*1024*1024)throw Error('Browser profile path is not a regular file');
+    chunks.push(Buffer.from(buf.subarray(0,n)));
+   }
+   const raw=Buffer.concat(chunks,total);
+   return {exists:true,raw,sha256:sha256(raw)};
+  }finally{fs.closeSync(fd);}
  }catch(error){
   if(error?.code==='ENOENT')return {exists:false,raw:null,sha256:''};
   throw error;
@@ -46,7 +60,7 @@ function proxyAddress(value=''){
  return address.protocol+'//'+address.hostname+':'+port;
 }
 function proxyConfig(value='',previous){
- if(!value)return {proxy:'',proxy_auth:null};
+ if(!value)return {proxy:'',proxy_auth:null,proxy_auth_encrypted:undefined};
  let url;try{url=new URL(value);}catch{throw Error('代理地址无效');}
  if(!url.username&&!url.password){
   const proxy=proxyAddress(value);
@@ -104,7 +118,9 @@ function createProfiles(storage,defaultUA,safeStorage){
  }
  function save(row){
   fs.mkdirSync(dir,{recursive:true});const dest=path.join(dir,row.file||row.id+'.json'),tmp=dest+'.tmp-'+crypto.randomBytes(6).toString('hex');
-  const payload=Buffer.from(JSON.stringify({schema:1,id:row.id,label:row.label,created_at:row.created_at,fingerprint:row.fingerprint,proxy:row.proxy,proxy_auth_encrypted:row.proxy_auth_encrypted||seal(row.proxy_auth)},null,2)+'\n','utf8');
+  const encrypted=row.proxy_auth_encrypted||seal(row.proxy_auth);
+  const payload=Buffer.from(JSON.stringify({schema:1,id:row.id,label:row.label,created_at:row.created_at,fingerprint:row.fingerprint,proxy:row.proxy,proxy_auth_encrypted:encrypted},null,2)+'\n','utf8');
+  if(!encrypted&&!row.proxy_auth)decodedAuth.delete(row.id);
   const before=snapshotFile(dest);
   let renamed=false;
   try{
@@ -146,7 +162,7 @@ function createProfiles(storage,defaultUA,safeStorage){
  function publicProfile({file,proxy_auth,proxy_auth_encrypted,...row}){return {...row,proxy_authenticated:!!(proxy_auth_encrypted||proxy_auth)};}
  function list(){let names=[];try{names=fs.readdirSync(dir).filter(n=>/^[a-zA-Z0-9_-]{1,48}\.json$/.test(n));}catch(e){if(e.code!=='ENOENT')throw e;}return [...new Set(names.map(n=>n.slice(0,-5).toLowerCase()))].map(id=>publicProfile(read(id)));}
  function update(id,{label,proxy,clear_proxy_auth=false}){
-  const old=read(id);if(!old||id==='aieyra-account')throw Error('此身份不可编辑');
+  const old=read(id);if(!old||old.id==='aieyra-account')throw Error('此身份不可编辑');
   if(typeof label!=='string'||!label.trim()||label.trim().length>80)throw Error('身份名称须为 1–80 个字符');
   const row={...old,label:label.trim(),...proxyConfig(proxy,old)};
   if(clear_proxy_auth){row.proxy_auth=null;row.proxy_auth_encrypted=undefined;}

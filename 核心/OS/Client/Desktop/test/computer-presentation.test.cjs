@@ -10,16 +10,16 @@
 'use strict';
 const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),{EventEmitter}=require('node:events'),{Writable}=require('node:stream');
 function fixture(failPipe=false){
- const calls=[],pending=[],identity={pid:77,handle:'12',path:'C:\\fixture.exe',started:'1'};
+ const calls=[],pending=[],identity={pid:77,handle:'12',path:'C:\\fixture.exe',started:'1',session:1,window_state:{foreground:true}};
  const spawn=()=>{
   const child=new EventEmitter();child.stdout=new EventEmitter();child.stderr=new EventEmitter();
   const finish=data=>{if(child.done)return;child.done=true;child.stdout.emit('data',Buffer.from(JSON.stringify(data)));child.emit('close',0);};
   child.kill=()=>{child.killed=true;setImmediate(()=>{if(!child.done){child.done=true;child.emit('close',1);}});};
-  child.stdin=new Writable({write(raw,_encoding,done){if(failPipe){failPipe=false;done(Object.assign(Error('closed pipe'),{code:'EPIPE'}));return;}const a=JSON.parse(raw);calls.push(a);if(a.action==='list')setImmediate(()=>finish({ok:true,windows:[identity]}));else if(a.action==='inspect')setImmediate(()=>finish({ok:true,elements:[]}));else pending.push({child,finish,args:a});done();}});
+  child.stdin=new Writable({write(raw,_encoding,done){if(failPipe){failPipe=false;done(Object.assign(Error('closed pipe'),{code:'EPIPE'}));return;}const a=JSON.parse(raw);calls.push(a);if(a.action==='list')setImmediate(()=>finish({ok:true,windows:[identity]}));else if(a.action==='inspect')setImmediate(()=>finish({ok:true,identity,elements:[{id:'field'},{id:'protected',password:true}]}));else pending.push({child,finish,args:a});done();}});
   return child;
  };
  const module={exports:{}};vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../src/agent-computer.cjs'),'utf8'),{module,require:name=>name==='node:child_process'?{spawn}:name.startsWith('./')?require('../src/'+name.slice(2)):require(name),__dirname:path.join(__dirname,'../src'),process:{platform:'win32',env:{}},AbortSignal,AbortController,setTimeout,clearTimeout},{filename:'agent-computer.cjs'});
- return {computer:module.exports.createComputer('C:\\fixture-config.json'),calls,pending,identity};
+ return {sibling:()=>module.exports.createComputer('C:\\sibling-config.json'),computer:module.exports.createComputer('C:\\fixture-config.json'),calls,pending,identity};
 }
 test('desktop presentation gates dispatch, consumes observations before async input, and revokes pending input',async()=>{
  const f=fixture(),call=a=>f.computer.call('owner',a);try{
@@ -30,11 +30,202 @@ test('desktop presentation gates dispatch, consumes observations before async in
   await call({action:'presentation',window_id,presentation:'interactive'});
   await assert.rejects(()=>call({action:'click',window_id,revision:observation.revision}),/stale_snapshot/);
   observation=await call({action:'inspect',window_id});
-  const first=call({action:'set_value',window_id,revision:observation.revision,value:'a'});const cancelled=assert.rejects(first,/cancelled/);
+  const first=call({action:'set_value',window_id,revision:observation.revision,element_id:'field',value:'a'});const cancelled=assert.rejects(first,/cancelled/);
   await assert.rejects(()=>call({action:'click',window_id,revision:observation.revision}),/stale_snapshot/);assert.equal(f.pending.length,1);
   await call({action:'presentation',window_id,presentation:'display'});await cancelled;assert.equal(f.pending[0].child.killed,true);
   observation=await call({action:'inspect',window_id});assert.equal(observation.presentation,'display');
   await assert.rejects(()=>f.computer.call('other',{action:'presentation',window_id,presentation:'interactive'}),/Unknown window/);
+ }finally{f.computer.close();}
+});
+
+test('one writer per actual window lifetime including separate service instances and aliases',async()=>{
+ const f=fixture(),second=f.sibling();
+ try{
+  const attach=(host,owner,presentation='interactive')=>host.call(owner,{action:'attach',...f.identity,presentation});
+  const a=await attach(f.computer,'eyra');
+  for(const owner of ['eyra','aria'])await assert.rejects(()=>attach(f.computer,owner),/window_busy/);
+  await assert.rejects(()=>attach(second,'aria'),/window_busy/);
+  const b=await attach(second,'aria','display');
+  const mode=(presentation)=>second.call('aria',{action:'presentation',window_id:b.window_id,presentation});
+  await assert.rejects(()=>mode('interactive'),/window_busy/);
+  await mode('display'); // A reader cannot drop another session's lease.
+  await assert.rejects(()=>mode('interactive'),/window_busy/);
+  assert.equal(f.computer.release('eyra').released,1);
+  assert.equal((await mode('interactive')).presentation,'interactive');
+  f.identity.started='2'; // HWND and PID reused by a different instance.
+  const next=await attach(f.computer,'eyra');
+  assert.notEqual(a.window_id,next.window_id);
+  await f.computer.call('eyra',{action:'detach',window_id:next.window_id});
+  await attach(f.computer,'vera');
+  f.computer.close();
+  await attach(second,'another');
+ }finally{f.computer.close();second.close();}
+});
+
+test('release cancels an in-flight lookup before it can capture the next owner’s window',async()=>{
+ const f=fixture(),attach=owner=>f.computer.call(owner,{action:'attach',...f.identity,presentation:'interactive'});
+ try{
+  const pending=attach('eyra');
+  f.computer.release('eyra');
+  await assert.rejects(pending,/cancelled|closed/);
+  assert.equal((await attach('vera')).state,'bound');
+ }finally{f.computer.close();}
+});
+
+test('ending a session cancels its window enumeration without disturbing another owner',async()=>{
+ const f=fixture();
+ try{
+  const old=f.computer.call('a',{action:'list'}),next=f.computer.call('b',{action:'list'});
+  assert.equal(f.computer.release('a').released,0);
+  const [ended,live]=await Promise.allSettled([old,next]);
+  assert.equal(ended.status,'rejected');assert.match(ended.reason.message,/cancelled|closed/);
+  assert.equal(live.status,'fulfilled');assert.equal(live.value.windows.length,1);
+ }finally{f.computer.close();}
+});
+
+test('desktop input is never queued across windows and observations are host-owned',async()=>{
+ const f=fixture(),call=a=>f.computer.call('eyra',a);
+ try{
+  const attach=()=>call({action:'attach',...f.identity,presentation:'interactive'});
+  const a=await attach();f.identity.handle='13';const b=await attach();
+  const inspect=w=>call({action:'inspect',window_id:w.window_id});
+  const first=await inspect(a),second=await inspect(b);
+  const input=w=>({action:'set_value',window_id:w.window_id,revision:w.revision,element_id:'field',value:'a',observed_foreground:false});
+  for(const element_id of ['protected','unseen'])await assert.rejects(()=>call({...input(second),element_id}),/control not observed/);
+  const sent=call(input(first));
+  assert.equal(f.pending[0].args.observed_foreground,true);
+  await assert.rejects(()=>call(input(second)),/desktop_busy/);
+  assert.equal(f.pending.length,1);
+  f.pending[0].finish({ok:true,performed:'set_value'});
+  const r=await sent;
+  assert.equal(r.target_kind,'windows_window');assert.equal(r.target_id,a.window_id);
+  assert.equal(r.state,'dispatched');assert.equal(r.verified,false);
+  assert.notEqual(r.request_id,first.request_id);
+  await assert.rejects(()=>call(input(second)),/stale_snapshot/);
+  const fresh=await inspect(b),rejected=call(input(fresh));
+  f.pending[1].finish({ok:false,dispatched:false,error:'focus_changed: observe again'});
+  const stopped=await rejected;
+  assert.equal(stopped.state,'rejected');assert.equal(stopped.presentation,'display');
+  await assert.rejects(()=>call(input(fresh)),/display_only/);
+  await attach();
+ }finally{f.computer.close();}
+});
+
+test('cancelled input retains the desktop until native close and cannot resume from a stale revision',async()=>{
+ const f=fixture(),call=a=>f.computer.call('a',a);
+ try{
+  const {window_id}=await call({action:'attach',...f.identity,presentation:'interactive'});
+  const {revision}=await call({action:'inspect',window_id});
+  const input=call({action:'set_value',window_id,revision,element_id:'field',value:'test'});
+  const done=assert.rejects(input,/cancelled/);
+  const other=f.sibling();
+  try{
+   f.identity.handle='22';
+   const b=await other.call('b',{action:'attach',...f.identity,presentation:'interactive'});
+   const ask=()=>other.call('b',{action:'inspect',window_id:b.window_id});
+   const seen=await ask();
+   f.computer.release('a');
+   await assert.rejects(()=>other.call('b',{action:'set_value',window_id:b.window_id,revision:seen.revision,value:'other'}),/desktop_busy/);
+   await done;
+   await assert.rejects(()=>call({action:'inspect',window_id}),/Unknown window/);
+   assert.equal((await ask()).state,'observed');
+  }finally{other.close();}
+ }finally{f.computer.close();}
+});
+
+// Resolve even an unexpected dispatch so a broken guard fails immediately.
+async function mustStop(f,run,pattern){
+ const count=f.pending.length,result=run();
+ if(f.pending.length!==count)f.pending.at(-1).finish({ok:true});
+ await assert.rejects(result,pattern);
+ assert.equal(f.pending.length,count);
+}
+
+test('a completed input invalidates earlier observations even after focus returns to the other window',async()=>{
+ const f=fixture(),call=a=>f.computer.call('eyra',a);
+ try{
+  const attach=()=>call({action:'attach',...f.identity,presentation:'interactive'});
+  const a=await attach();f.identity.handle='33';const b=await attach();
+  const inspect=w=>call({action:'inspect',window_id:w.window_id});
+  const focus=w=>call({action:'focus',window_id:w.window_id,revision:w.revision});
+  const first=await inspect(a),before=await inspect(b);
+  const sent=focus(first);f.pending[0].finish({ok:true,performed:'focus'});
+  assert.equal((await sent).state,'dispatched');
+  await mustStop(f,()=>focus(before),/stale_snapshot/);
+  const fresh=await inspect(b),next=focus(fresh);
+  f.pending[1].finish({ok:true,performed:'focus'});
+  assert.equal((await next).state,'dispatched');
+ }finally{f.computer.close();}
+});
+
+test('a successor cannot use an observation made while the released native writer is winding down',async()=>{
+ const f=fixture(),other=f.sibling(),call=a=>f.computer.call('a',a),next=a=>other.call('b',a);
+ try{
+  const attach={action:'attach',...f.identity,presentation:'interactive'};
+  const a=await call(attach),old=await call({action:'inspect',window_id:a.window_id});
+  const sent=call({action:'click',window_id:a.window_id,revision:old.revision,element_id:'field'});
+  const pending=f.pending[0];pending.child.kill=()=>{}; // hold native close until after inspection
+  const cancelled=assert.rejects(sent,/cancelled/);
+  assert.equal(f.computer.release('a').released,1);await cancelled;
+  const {window_id}=await next(attach),seen=await next({action:'inspect',window_id});
+  pending.finish({ok:true,performed:'click'});
+  const click=revision=>next({action:'click',window_id,revision,element_id:'field'});
+  await mustStop(f,()=>click(seen.revision),/stale_snapshot/);
+  const fresh=await next({action:'inspect',window_id}),accepted=click(fresh.revision);
+  f.pending[1].finish({ok:true,performed:'click'});
+  assert.equal((await accepted).state,'dispatched');
+ }finally{other.close();f.computer.close();}
+});
+
+test('native evidence of human input or target loss releases control even after a partial dispatch',async()=>{
+ const f=fixture(),call=a=>f.computer.call('a',a);
+ try{
+  const {window_id}=await call({action:'attach',...f.identity});
+  for(const error of ['Target is not the foreground window','Release held modifiers and mouse buttons first',
+   'Pointer moved, observe again','Window process changed, attach again','Window changed or hidden, attach again']){
+   await call({action:'presentation',window_id,presentation:'interactive'});
+   const {revision}=await call({action:'inspect',window_id});
+   const sent=call({action:'keypress',window_id,revision,key:'Enter'});
+   f.pending.at(-1).finish({ok:false,dispatched:null,error:'Exception calling "Ready": '+error});
+   const stopped=await sent;
+   assert.equal(stopped.state,'unknown');assert.equal(stopped.presentation,'display',error);
+   const read=await call({action:'inspect',window_id});
+   await mustStop(f,()=>call({action:'focus',window_id,revision:read.revision}),/display_only/);
+   const other=await f.computer.call('b',{action:'attach',...f.identity,presentation:'interactive'});
+   await f.computer.call('b',{action:'detach',window_id:other.window_id});
+  }
+ }finally{f.computer.close();}
+});
+
+test('an omitted set_value cannot be coerced to a native clear, while an explicit empty value is valid',async()=>{
+ const f=fixture(),call=a=>f.computer.call('a',a);
+ try{
+  const {window_id}=await call({action:'attach',...f.identity,presentation:'interactive'});
+  const {revision}=await call({action:'inspect',window_id});
+  const input={action:'set_value',window_id,revision,element_id:'field'};
+  await mustStop(f,()=>call(input),/value/);
+  await mustStop(f,()=>call({...input,value:null}),/value/);
+  const sent=call({...input,value:''});assert.equal(f.pending[0].args.value,'');
+  f.pending[0].finish({ok:true,performed:'set_value'});
+  assert.equal((await sent).state,'dispatched');
+ }finally{f.computer.close();}
+});
+
+test('a named control cannot silently fall back to foreground input or an implicit target',async()=>{
+ const f=fixture(),call=a=>f.computer.call('a',a);
+ try{
+  const {window_id}=await call({action:'attach',...f.identity,presentation:'interactive'});
+  const {revision}=await call({action:'inspect',window_id});
+  const args={window_id,revision};
+  await mustStop(f,()=>call({...args,action:'focus',element_id:'field'}),/element_id/);
+  await mustStop(f,()=>call({...args,action:'type_text',text:'text',element_id:'field'}),/element_id/);
+  await mustStop(f,()=>call({...args,action:'set_value',value:'text'}),/element_id/);
+  await mustStop(f,()=>call({...args,action:'keypress',key:'Enter',element_id:'field',x:1,y:1}),/coordinates/);
+  await mustStop(f,()=>call({...args,action:'keypress',element_id:'field'}),/key/);
+  await mustStop(f,()=>call({...args,action:'click'}),/element_id/);
+  const sent=call({...args,action:'keypress',key:'Enter',element_id:'field'});
+  f.pending[0].finish({ok:true,performed:'keypress'});
+  assert.equal((await sent).state,'dispatched');
  }finally{f.computer.close();}
 });
 
@@ -118,4 +309,31 @@ test('desktop runtime contains all Windows computer dependencies',()=>{
  for(const [,name] of helper.matchAll(/\[AgentInput\]::(\w+)\(/g)){
   assert.match(native,new RegExp('public static (?:extern )?\\w+ '+name+'\\('));
  }
+});
+
+test('agent-computer cleans up abort listener on spawn error and rejects non-array windows without TypeError',async()=>{
+ let mode='error';
+ const spawn=()=>{
+  const child=new EventEmitter();child.stdout=new EventEmitter();child.stderr=new EventEmitter();
+  child.kill=()=>{child.killed=true;};
+  child.stdin=new Writable({write(_raw,_enc,done){
+   if(mode==='error')setImmediate(()=>child.emit('error',Object.assign(Error('ENOENT'),{code:'ENOENT'})));
+   else setImmediate(()=>{child.stdout.emit('data',Buffer.from(JSON.stringify({ok:true,windows:null})));child.emit('close',0);});
+   done();
+  }});
+  return child;
+ };
+ const mod={exports:{}};
+ vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../src/agent-computer.cjs'),'utf8'),{module:mod,require:name=>name==='node:child_process'?{spawn}:name.startsWith('./')?require('../src/'+name.slice(2)):require(name),__dirname:path.join(__dirname,'../src'),process:{platform:'win32',env:{}},AbortSignal,AbortController,setTimeout,clearTimeout},{filename:'agent-computer.cjs'});
+ const computer=mod.exports.createComputer('C:\\fixture-config.json');
+ try{
+  const ac=new AbortController();
+  let removed=0;
+  const origRemove=ac.signal.removeEventListener.bind(ac.signal);
+  ac.signal.removeEventListener=(...args)=>{removed++;return origRemove(...args);};
+  await assert.rejects(()=>computer.call('owner',{action:'list'},ac.signal),/runtime unavailable/);
+  assert.equal(removed,1,'spawn error must invoke cleanup() and remove abort listener');
+  mode='null-windows';
+  await assert.rejects(()=>computer.call('owner',{action:'attach',pid:77,handle:'12',path:'C:\\app.exe'}),/match list/);
+ }finally{computer.close();}
 });

@@ -1,6 +1,6 @@
 'use strict';
 // Declarative, task-local programs only. No filesystem, page scripts or arbitrary entry points.
-const {createHash}=require('node:crypto');
+const {createHash,randomUUID}=require('node:crypto');
 const {development}=require('./browser-development.cjs');
 const hash=source=>createHash('sha256').update(source).digest('hex');
 const fail=reason=>{throw Error('navi_plugin: '+reason);};
@@ -20,16 +20,25 @@ function compile(source,origin){
  if(!Array.isArray(code.tools)||!code.tools.length||code.tools.length>6)fail('invalid_tools');
  // Each independent reduction is declared by its author and bounded by the same column grant.
  for(const tool of code.tools){
-  if(!fields(tool,['op','column','groupBy'])||!['sum_minor','count'].includes(tool.op)||
+  const filtered=tool&&Object.hasOwn(tool,'where');
+  if(!fields(tool,filtered?['op','column','groupBy','where']:['op','column','groupBy'])||!['sum_minor','count'].includes(tool.op)||
     (tool.op==='count'?tool.column!==null:!code.columns.includes(tool.column))||
     (tool.groupBy!==null&&!code.columns.includes(tool.groupBy)))fail('unknown_operation_or_column');
+  // Literal equality only, evaluated locally after reading the granted columns.
+  // No predicates, selectors or user-supplied code reach the page.
+  if(filtered&&(!fields(tool.where,['column','equals'])||!code.columns.includes(tool.where.column)||
+     !label(tool.where.equals)))fail('invalid_filter');
  }
  return {code,source,digest:hash(source)};
 }
 function summarize(code,rows){
- return code.tools.map(({op,column,groupBy})=>{
+ return code.tools.map(({op,column,groupBy,where})=>{
   const groups=new Map();
+  let matched=0;
+  const filter=where?code.columns.indexOf(where.column):-1;
   for(const row of rows){
+   if(where&&row[filter]!==where.equals)continue;
+   matched++;
    const key=groupBy===null?null:row[code.columns.indexOf(groupBy)];
    let value=1n;
    if(op==='sum_minor'){
@@ -39,17 +48,26 @@ function summarize(code,rows){
    }
    groups.set(key,(groups.get(key)||0n)+value);
   }
-  return {op,column,groupBy,results:Array.from(groups,([group,total])=>({group,total:String(total)}))};
+  return {op,column,groupBy,...(where?{where,matched_rows:matched}:{}),
+   results:Array.from(groups,([group,total])=>({group,total:String(total)}))};
  });
 }
 function selfTest(code){
  const rows=Array.from({length:100},(_,i)=>code.columns.map(()=>String(i+1)));
- const results=summarize(code,rows);
- for(const tool of results){
+ let filtered=0;
+ for(const spec of code.tools){
+  const [tool]=summarize({...code,tools:[spec]},rows);
   const total=tool.results.reduce((sum,g)=>sum+BigInt(g.total),0n);
-  if(total!==(tool.op==='count'?100n:5050n))fail('fixture_failed');
+  if(!spec.where){
+   if(total!==(tool.op==='count'?100n:5050n))fail('fixture_failed');
+  }else{
+   const expected=rows.filter(row=>row[code.columns.indexOf(spec.where.column)]===spec.where.equals);
+   const n=expected.reduce((s,row)=>s+(spec.op==='count'?1n:BigInt(row[code.columns.indexOf(spec.column)])),0n);
+   if(tool.matched_rows!==expected.length||total!==n)fail('fixture_failed');
+   filtered++;
+  }
  }
- return {synthetic_rows:rows.length,tools_checked:results.length};
+ return {synthetic_rows:rows.length,tools_checked:code.tools.length,filters_checked:filtered};
 }
 function ranges(total,seen){
  const missing=[];
@@ -63,13 +81,15 @@ function ranges(total,seen){
 // sides of every await, including the last restore, with no automatic retries.
 async function collect(code,adapter,assertCurrent,now=Date.now){
  const end=now()+15000,rows=new Map();
- let total=null,original,previous='',reason='step_limit',unknown=0,steps=0;
+ let total=null,original,previous='',reason='step_limit',unknown=0,steps=0,scrolled=false,restored=false;
  const check=()=>{assertCurrent();if(now()>=end)fail('timeout');};
  const visit=async (op,args={})=>{
-  check();const result=await adapter({op,...args});check();
+  check();if(op==='next')scrolled=true;
+  const result=await adapter({op,...args});check();
   if(!result||result.error)fail(result?.error||'page_unavailable');
   return result;
  };
+ let primaryErr=null;
  try{
   for(;steps<30;){
    steps++;
@@ -85,8 +105,11 @@ async function collect(code,adapter,assertCurrent,now=Date.now){
     if(first.changed)continue;
    }
    const before=rows.size;
+   let lastId=0;
    for(const {id,cells} of page.rows){
     if(!Number.isInteger(id)||id<1){unknown++;continue;}
+    if(id<=lastId)fail('ambiguous_row_index');
+    lastId=id;
     if(total!==null&&id>total)fail('row_outside_range');
     if(!Array.isArray(cells)||cells.length!==code.columns.length||cells.some(c=>typeof c!=='string'||c.length>240))fail('invalid_row');
     if(rows.has(id)&&JSON.stringify(rows.get(id))!==JSON.stringify(cells))fail('row_identity_changed');
@@ -102,14 +125,38 @@ async function collect(code,adapter,assertCurrent,now=Date.now){
    const advanced=await visit('next',{previous});
    if(!advanced.changed){reason='no_progress';break;}
   }
+ }catch(err){
+  primaryErr=err;
+  throw err;
  }finally{
-  // Never write scroll state into a replacement document or after takeover.
-  if(Number.isFinite(original))await visit('restore',{original});
+  // Never write scroll state into a replacement document or after takeover,
+  // and never mask a primary collection failure with a secondary restore error.
+  if(Number.isFinite(original)){
+   if(primaryErr){
+    if(now()<end){
+     try{assertCurrent();await adapter({op:'restore',original});}catch{}
+    }
+   }else{
+    assertCurrent();
+    if(now()<end){
+     const receipt=await adapter({op:'restore',original});
+     assertCurrent();
+     if(!receipt||receipt.error)fail(receipt?.error||'page_unavailable');
+     if(receipt.restored!==true)fail('restore_unconfirmed');
+     if(now()>=end)fail('timeout');
+     restored=true;
+    }else if(scrolled)fail('restore_timeout');
+   }
+  }
  }
- check();
+ assertCurrent();
  const missing=ranges(total??0,rows);
+ const complete=reason==='complete';
+ // A partial read must not look like a usable grand total to its caller.
+ // Keep the per-tool result slots but expose no aggregate until verified.
  const result={rows_read:rows.size,total_reported:total,coverage:reason==='complete'?'complete':'partial',reason,
-  missing_ranges:total===null?null:missing,unidentified_rows:unknown,steps,tools:summarize(code,[...rows.values()])};
+  missing_ranges:total===null?null:missing,unidentified_rows:unknown,steps,restored,
+  tools:summarize(code,complete?[...rows.values()]:[])};
  if(Buffer.byteLength(JSON.stringify(result))>65536)fail('output_limit');
  return result;
 }
@@ -125,8 +172,11 @@ function createPluginWorkspace({task,origin,documentId,now=Date.now}){
   if(revoked||!work||now()>=expires)fail('stale_approval');
   work.approve(id);notify?.();
  }
- function approve(digest){
-  if(revoked||!draft||!draft.test||draft.digest!==digest||now()>=expires)fail('stale_approval');
+ // A digest identifies content, not this particular draft or its document.
+ // Only the native menu receives the per-draft request; never expose it to execute().
+ function approvalRequest(){return draft?.request??null;}
+ function approve(digest,request){
+  if(revoked||!draft||!draft.test||draft.digest!==digest||draft.request!==request||now()>=expires)fail('stale_approval');
   approved=digest;notify?.();
  }
  function status(){return {development:work?.status(),active:identity(active),draft:identity(draft),previous:identity(previous),verified:!!draft?.test,
@@ -161,14 +211,16 @@ function createPluginWorkspace({task,origin,documentId,now=Date.now}){
    delete result.id;
    return result;
   }
-  if(op==='plugin_status')return status();
+  if(op==='plugin_status')return {...status(),capabilities:{schema:'aieyra.browser.plugin/1',
+   operations:['sum_minor','count'],optional_filter:{where:{column:'declared column',equals:'exact literal'}},
+   max_columns:8,max_rows:500,max_tools:6,partial_totals:false}};
   if(op==='plugin_disable'){revoke();return status();}
   if(op==='plugin_create'){
    const v=compile(value,origin),key=v.code.id+'@'+v.code.version;
    if(active&&active.code.id!==v.code.id)fail('different_plugin');
    if(versions.has(key)&&versions.get(key)!==v.digest)fail('version_conflict');
    if(!versions.has(key)&&versions.size>=16)fail('version_limit');
-   versions.set(key,v.digest);approved='';draft=v;
+   versions.set(key,v.digest);approved='';draft={...v,request:randomUUID()};
    return {...status(),diff:{before:active?.source??null,after:v.source}};
   }
   if(op==='plugin_rollback'){
@@ -191,10 +243,13 @@ function createPluginWorkspace({task,origin,documentId,now=Date.now}){
   try{
    const result=await collect(v.code,step=>adapter(v.code,step),check,now);
    check();
-   if(trial&&result.coverage==='complete'){
-    previous=active;active=v;draft=null;approved='';
+   if(trial&&result.coverage==='complete'&&result.restored){
+    // Re-testing the active digest must not overwrite the last distinct rollback target.
+    if(active?.digest!==v.digest)previous=active;
+    active=v;draft=null;approved='';
    }
-   last={version:v.code.version,coverage:result.coverage,rows_read:result.rows_read};
+   last={version:v.code.version,digest:v.digest,coverage:result.coverage,reason:result.reason,
+    rows_read:result.rows_read,total_reported:result.total_reported,restored:result.restored};
    return {plugin:identity(v),trial,activated:active===v,...result};
   }finally{running=false;}
  }
@@ -202,6 +257,6 @@ function createPluginWorkspace({task,origin,documentId,now=Date.now}){
   if(!active||active.digest!==digest||!active.test||running||revoked||now()>=expires)fail('stale_active');
   return active.source;
  }
- return {matches,approve,authorizeSource,status,revoke,execute,exportActive};
+ return {matches,approve,approvalRequest,authorizeSource,status,revoke,execute,exportActive};
 }
 module.exports={compile,collect,createPluginWorkspace};

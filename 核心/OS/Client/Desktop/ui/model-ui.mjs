@@ -7,6 +7,7 @@
 // Rules: follow the linked map and nearest AGENTS; retain semantic/why comments.
 // </AI-CHAIN>
 
+import {modelCardData} from './model-card.mjs';
 import {bindDialog} from './interaction.mjs';
 // 设置 · 模型的三件共用部件（用户 2026-10-16）：
 // 1. 模型悬停卡：价格、介绍、能力，鼠标停在任何模型名上就出现。
@@ -91,8 +92,9 @@ export function openModelPicker({title,sources,ctx,opener}){
  const tool=(label,iconName,run,extra='')=>el('button',{type:'button',class:'picker-tool'+extra,onclick:run},svg(iconName),el('span',{text:label}));
  const allBtn=tool('全选','check',()=>{const rows=visible(),every=rows.length>0&&rows.every(({s,m})=>selected.has(keyOf(s,m)));rows.forEach(({s,m})=>every?selected.delete(keyOf(s,m)):selected.add(keyOf(s,m)));paint();},' picker-all');
  const testBtn=tool('测试','test',()=>{for(const r of chosen())schedule(r);});
- const addBtn=tool('添加','add',async()=>{for(const r of chosen().filter(r=>!r.m.in_pool))await addOne(r);});
- const removeBtn=tool('移除','remove',async()=>{for(const r of chosen().filter(r=>r.m.in_pool))await removeOne(r);},' picker-danger');
+ let batchBusy=false;
+ const addBtn=tool('添加','add',async()=>{if(batchBusy||closed)return;batchBusy=true;addBtn.disabled=removeBtn.disabled=true;try{for(const r of chosen().filter(r=>!r.m.in_pool)){if(closed)break;await addOne(r);}}finally{batchBusy=false;if(!closed){addBtn.disabled=removeBtn.disabled=false;paint();}}});
+ const removeBtn=tool('移除','remove',async()=>{if(batchBusy||closed)return;batchBusy=true;addBtn.disabled=removeBtn.disabled=true;try{for(const r of chosen().filter(r=>r.m.in_pool)){if(closed)break;await removeOne(r);}}finally{batchBusy=false;if(!closed){addBtn.disabled=removeBtn.disabled=false;paint();}}},' picker-danger');
  const list=el('div',{class:'picker-rows',role:'list'});
  const status=el('span',{class:'picker-status',role:'status'});
  const dialogLife=bindDialog(dialog,{opener,canClose:()=>!saving,remove:true,onClose:()=>{closed=true;queue=[];stopTicker();}});
@@ -226,7 +228,33 @@ export function openModelPicker({title,sources,ctx,opener}){
  return {close,refresh:()=>{if(!closed)paint();}};
 }
 
+// Session and canvas pickers share the enabled set, labels and public cards.
+// The caller owns the binding (a session revision or a canvas project).
+export function sessionModelChoices(models,{pool=[],active='',inheritLabel=''}={}){
+ const profiles=new Map(pool.map(p=>[p.id,p])),seen=new Set(),choices=[];
+ if(inheritLabel)choices.push({model:{id:'',name:inheritLabel},label:inheritLabel,selected:!active});
+ for(const model of models){
+  if(!model?.id||seen.has(model.id)||model.enabled===false)continue;
+  const poolEntry=profiles.get(model.id);
+  if(poolEntry?.enabled===false||['image','video'].includes(poolEntry?.kind||model.kind))continue;
+  seen.add(model.id);
+  choices.push({model,poolEntry,label:modelMenuLabel(model.name||model.model||model.id),
+   selected:model.id===active,card:modelCardData(poolEntry||model)});
+ }
+ return choices;
+}
+
 // Formatting is presentation-only: never use this label as a provider model ID.
+export function modelMenuLabel(value){
+ const raw=String(value||'选择模型').trim();
+ // Keep the provider's brand and version together, including namespaced IDs.
+ const ds=raw.match(/^(?:deepseek(?:-ai)?\/)?deep[\s_-]*seek(?=$|[\s_-]|v\d)(.*)$/i);
+ if(ds)return ('DeepSeek '+ds[1].replace(/[_-]+/g,' ').replace(/\bv\s*(\d)/gi,'V$1')
+  .replace(/\b[a-z]/g,c=>c.toUpperCase())).replace(/\s+/g,' ').trim();
+ return raw;
+}
 export function displayModelName(value){
- return String(value||'选择模型').replace(/([a-z])([A-Z])/g,'$1 $2').replace(/([A-Za-z])([0-9])/g,'$1 $2').replace(/([0-9])([A-Za-z])/g,'$1 $2').replace(/[_-]+/g,' ').replace(/\s+/g,' ').trim().split(' ').map(word=>/^(gpt|api|llm|vl)$/i.test(word)?word.toUpperCase():/^[a-z]/.test(word)?word[0].toUpperCase()+word.slice(1):word).join(' ');
+ const label=modelMenuLabel(value);
+ if(/^DeepSeek(?: |$)/.test(label))return label;
+ return label.replace(/([a-z])([A-Z])/g,'$1 $2').replace(/([A-Za-z])([0-9])/g,'$1 $2').replace(/([0-9])([A-Za-z])/g,'$1 $2').replace(/[_-]+/g,' ').replace(/\s+/g,' ').trim().split(' ').map(word=>/^(gpt|api|llm|vl)$/i.test(word)?word.toUpperCase():/^[a-z]/.test(word)?word[0].toUpperCase()+word.slice(1):word).join(' ');
 }

@@ -17,7 +17,7 @@ import (
 
 // ShellWordName normalizes a shell executable path for process selection.
 func ShellWordName(s string) string {
-	return strings.ToLower(strings.TrimSuffix(path.Base(strings.ReplaceAll(s, "\\", "/")), ".exe"))
+	return strings.TrimSuffix(strings.ToLower(path.Base(strings.ReplaceAll(s, "\\", "/"))), ".exe")
 }
 
 type Process interface {

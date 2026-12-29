@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"github.com/aieyra/aieyra-os/CORE/extensionhost"
 	"github.com/aieyra/aieyra-os/contracts"
+	"github.com/aieyra/aieyra-os/contracts/storage"
 	"io"
 	"net"
 	"net/http"
@@ -30,6 +31,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -59,10 +61,33 @@ type updatePlan struct {
 }
 
 var updateBackupName = regexp.MustCompile("^backup-[a-z0-9]{1,32}$")
+var updateHex64 = regexp.MustCompile("^[a-f0-9]{64}$")
 var errUpdateSuperseded = errors.New("update handoff changed or recovery pending")
 var errUpdateTargetChanged = errors.New("file changed during update")
 
-var updateDeviceName = regexp.MustCompile(`(?i)^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)`)
+func hasUpdateControlChar(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+func isUnsafeUpdatePath(p string) bool {
+	return storage.IsUnsafeLocalPath(p)
+}
+
+var updateDeviceName = regexp.MustCompile(`(?i)^(con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)(?:[1-9]|[\x{00b9}\x{00b2}\x{00b3}]))$`)
+
+func isReservedUpdateDeviceName(segment string) bool {
+	base := segment
+	if idx := strings.IndexAny(base, ".:"); idx >= 0 {
+		base = base[:idx]
+	}
+	base = strings.TrimRight(base, " ")
+	return updateDeviceName.MatchString(base)
+}
 var updateMediaPath = regexp.MustCompile(`^(?:runtime/media/(?:runtime-manifest\.json|README\.txt|LICENSE|ffprobe\.exe|ffmpeg\.exe)|scripts/(?:provision-media\.py|media-runtime\.lock\.json))$`)
 var updatePublicPrompt = regexp.MustCompile(`^Prompt/(?:Matrix/(?:默认|运行协定|工具说明|辅助指令|记忆|连接检测|问候)/.+\.txt|(?:Nova|莹|潜意识)/(?:[^/]+/)*[^/]+\.txt|子代/模板/(?:提示词|Eyra会话|对话|看图|工作|群聊|群主持|群工具|附件未观察)\.txt)$`)
 var updateProductPath = regexp.MustCompile(`^(?:Core/|Desktop/|Client/Desktop/|Control/app/(?:service/|web/|scripts/|runtime/python/|config/release-public\.pem$|LICENSE$)|Link/app/(?:link-core/|runtime/link/aieyra-link\.exe$|LICENSE$)|runtime/search/|Aieyra (?:OS|CLI|Link|Browser|Settings|Contacts|Coding|Center|Servers|Workspace)\.exe$|README\.md$|LICENSE$|scripts/(?:build\-provenance\.py|development\-docs\.py|build\-cli\.py|build\-linux\.py|build\-macos\.py|build\-module\-launchers\.ps1|check\-modules\.py|CLI\-README\.md|create\-launchers\.ps1|sync\-cli\-entry\.ps1|create\-module\-shortcuts\.ps1|export\-source\.py|install\-cli\.sh|install\-linux\.sh|link_product\.py|LINUX\-README\.md|package\-link\.py|package\-release\.py|plugins\.py|PLUGINS\.md|provision\-search\.py|public\-privacy\-policy\.json|public\-privacy\.py|PUBLIC\-README\.md|release\-metadata\.json|resources\.py|runtime\-files\.py|search\-runtime\.lock\.json|sign\-link\.cjs|smoke\-macos\.cjs|update\-model\-reference\.py|winres\.py)$)`)
@@ -72,6 +97,43 @@ var updateDatabaseName = regexp.MustCompile(`(?i)\.(?:sqlite(?:3)?|db)(?:-(?:wal
 const spreadsheetThemePath = "Program/official/workspace/node_modules/exceljs/lib/doc/data/theme1.json"
 
 var updatePublicConfig = map[string]bool{"默认设置.json": true, "模型目录.json": true, "模型资料.json": true, "OpenCode模型.json": true, "终端配色.json": true, "提示词索引.json": true, "运行参数.json": true, "official-baseline.json": true, "release.pub.pem": true, "release.json": true}
+
+func isReparseOrLink(info os.FileInfo) bool {
+	return info != nil && info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0
+}
+
+func readUpdateJSONFile(file string, maxBytes int64, tooLargeMsg string) ([]byte, error) {
+	linfo, err := os.Lstat(file)
+	if err != nil {
+		return nil, err
+	}
+	if isReparseOrLink(linfo) || !linfo.Mode().IsRegular() {
+		return nil, fmt.Errorf("links are not update targets")
+	}
+	f, err := os.Open(file)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || !os.SameFile(linfo, info) {
+		return nil, fmt.Errorf("links are not update targets")
+	}
+	if info.Size() > maxBytes {
+		return nil, errors.New(tooLargeMsg)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, errors.New(tooLargeMsg)
+	}
+	return data, nil
+}
 
 func updatePath(root, name string) (string, error) {
 	publicPrompt := updatePublicPrompt.MatchString(name)
@@ -86,7 +148,7 @@ func updatePath(root, name string) (string, error) {
 	parts := strings.Split(name, "/")
 	for index, part := range parts {
 		lower := strings.ToLower(part)
-		if part == "" || part == "." || part == ".." || strings.TrimRight(part, ". ") != part || updateDeviceName.MatchString(part) || strings.IndexFunc(part, func(r rune) bool { return r < 32 }) >= 0 {
+		if part == "" || part == "." || part == ".." || strings.TrimRight(part, ". ") != part || isReservedUpdateDeviceName(part) || strings.IndexFunc(part, func(r rune) bool { return r < 32 }) >= 0 {
 			return "", fmt.Errorf("invalid path component")
 		}
 		switch lower {
@@ -117,7 +179,7 @@ func updatePath(root, name string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if info.Mode()&os.ModeSymlink != 0 {
+		if isReparseOrLink(info) {
 			return "", fmt.Errorf("links are not update targets")
 		}
 		if info.Mode().IsRegular() {
@@ -134,17 +196,34 @@ func updateDigest(file string) (updateFile, error) {
 }
 
 func inspectUpdateFile(file string) (updateFile, os.FileInfo, error) {
+	const maxUpdateFileBytes = 1 << 30
+	linfo, err := os.Lstat(file)
+	if err != nil {
+		return updateFile{}, nil, err
+	}
+	if isReparseOrLink(linfo) || !linfo.Mode().IsRegular() {
+		return updateFile{}, nil, fmt.Errorf("expected regular file")
+	}
+	if linfo.Size() > maxUpdateFileBytes {
+		return updateFile{}, nil, fmt.Errorf("update file exceeds size limit")
+	}
 	f, err := os.Open(file)
 	if err != nil {
 		return updateFile{}, nil, err
 	}
 	defer f.Close()
 	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() {
+	if err != nil || !info.Mode().IsRegular() || !os.SameFile(linfo, info) {
 		return updateFile{}, nil, fmt.Errorf("expected regular file")
 	}
+	if info.Size() > maxUpdateFileBytes {
+		return updateFile{}, nil, fmt.Errorf("update file exceeds size limit")
+	}
 	h := sha256.New()
-	n, err := io.Copy(h, f)
+	n, err := io.Copy(h, io.LimitReader(f, maxUpdateFileBytes+1))
+	if err == nil && n > maxUpdateFileBytes {
+		return updateFile{}, nil, fmt.Errorf("update file exceeds size limit")
+	}
 	return updateFile{hex.EncodeToString(h.Sum(nil)), n}, info, err
 }
 func checkUpdateFiles(root string, files map[string]updateFile) error {
@@ -209,8 +288,35 @@ func writeUpdateJSON(file string, value any) error {
 	if err != nil {
 		return err
 	}
+	dir := filepath.Dir(file)
+	if dirInfo, err := os.Lstat(dir); err == nil && isReparseOrLink(dirInfo) {
+		return fmt.Errorf("links are not update targets")
+	}
+	if info, err := os.Lstat(file); err == nil {
+		if isReparseOrLink(info) || !info.Mode().IsRegular() {
+			return fmt.Errorf("links are not update targets")
+		}
+		if err := rejectUpdateHardlink(file); err != nil {
+			return err
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
 	temp := file + ".next"
-	f, err := os.OpenFile(temp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
+	if info, err := os.Lstat(temp); err == nil {
+		if isReparseOrLink(info) || !info.Mode().IsRegular() {
+			return fmt.Errorf("cannot stage update file: %s", filepath.Base(temp))
+		}
+		if err := rejectUpdateHardlink(temp); err != nil {
+			return fmt.Errorf("%w: %s", err, filepath.Base(temp))
+		}
+		if err := os.Remove(temp); err != nil {
+			return err
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	f, err := os.OpenFile(temp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return err
 	}
@@ -223,21 +329,24 @@ func writeUpdateJSON(file string, value any) error {
 		err = closeErr
 	}
 	if err != nil {
+		_ = os.Remove(temp)
 		return err
 	}
-	return os.Rename(temp, file)
+	if err := os.Rename(temp, file); err != nil {
+		_ = os.Remove(temp)
+		return err
+	}
+	return nil
 }
 func copyUpdateFile(source, target string, want updateFile, before updateSnapshot) error {
-	if err := os.MkdirAll(filepath.Dir(target), 0700); err != nil {
-		return err
-	}
-	tempFile, err := os.CreateTemp(filepath.Dir(target), ".aieyra-next-*")
+	srcPre, err := os.Lstat(source)
 	if err != nil {
 		return err
 	}
-	temp := tempFile.Name()
-	defer os.Remove(temp)
-	if err := tempFile.Close(); err != nil {
+	if isReparseOrLink(srcPre) || !srcPre.Mode().IsRegular() {
+		return fmt.Errorf("links are not update sources")
+	}
+	if err := os.MkdirAll(filepath.Dir(target), 0700); err != nil {
 		return err
 	}
 	in, err := os.Open(source)
@@ -245,15 +354,30 @@ func copyUpdateFile(source, target string, want updateFile, before updateSnapsho
 		return err
 	}
 	defer in.Close()
-	out, err := os.OpenFile(temp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0700)
+	srcInfo, err := in.Stat()
+	if err != nil || !srcInfo.Mode().IsRegular() || !os.SameFile(srcPre, srcInfo) {
+		return fmt.Errorf("links are not update sources")
+	}
+	tempFile, err := os.CreateTemp(filepath.Dir(target), ".aieyra-next-*")
 	if err != nil {
 		return err
 	}
-	_, err = io.Copy(out, in)
-	if err == nil {
-		err = out.Sync()
+	temp := tempFile.Name()
+	defer os.Remove(temp)
+	_ = tempFile.Chmod(0700)
+	maxBytes := want.Size
+	if maxBytes < 0 {
+		_ = tempFile.Close()
+		return fmt.Errorf("invalid file inventory")
 	}
-	closeErr := out.Close()
+	copied, err := io.Copy(tempFile, io.LimitReader(in, maxBytes+1))
+	if err == nil && copied != want.Size {
+		err = fmt.Errorf("copy verification failed")
+	}
+	if err == nil {
+		err = tempFile.Sync()
+	}
+	closeErr := tempFile.Close()
 	if err == nil {
 		err = closeErr
 	}
@@ -277,18 +401,26 @@ func copyUpdateFile(source, target string, want updateFile, before updateSnapsho
 }
 func loadUpdatePlan(file string) (updatePlan, error) {
 	var p updatePlan
-	data, err := os.ReadFile(file)
+	if isUnsafeUpdatePath(file) {
+		return p, fmt.Errorf("invalid update plan scope")
+	}
+	for _, dir := range []string{filepath.Dir(file), filepath.Dir(filepath.Dir(file))} {
+		if info, err := os.Lstat(dir); err == nil && isReparseOrLink(info) {
+			return p, fmt.Errorf("links are not update targets")
+		}
+	}
+	data, err := readUpdateJSONFile(file, 8<<20, "update plan too large")
 	if err != nil {
 		return p, err
-	}
-	if len(data) > 8<<20 {
-		return p, fmt.Errorf("update plan too large")
 	}
 	if err = json.Unmarshal(data, &p); err != nil {
 		return p, err
 	}
 	if p.Backup != "" && (p.Phase == "ready" || !updateBackupName.MatchString(p.Backup)) {
 		return p, fmt.Errorf("invalid update backup")
+	}
+	if isUnsafeUpdatePath(p.Root) || isUnsafeUpdatePath(p.Config) || isUnsafeUpdatePath(p.Workdir) || hasUpdateControlChar(p.Release) {
+		return p, fmt.Errorf("invalid update plan scope")
 	}
 	p.Root, err = filepath.Abs(p.Root)
 	if err != nil {
@@ -306,7 +438,7 @@ func loadUpdatePlan(file string) (updatePlan, error) {
 				return p, err
 			}
 			lower := strings.ToLower(name)
-			if seen[lower] || len(meta.SHA256) != 64 || meta.Size < 0 || meta.Size > 1<<30 {
+			if seen[lower] || !updateHex64.MatchString(meta.SHA256) || meta.Size < 0 || meta.Size > 1<<30 {
 				return p, fmt.Errorf("invalid file inventory")
 			}
 			seen[lower] = true
@@ -573,7 +705,8 @@ func recoverTerminalUpdate(p updatePlan, planFile, marker string) error {
 	if p.Phase == "rolled_back" && p.Reason == "" {
 		p.Reason = "中断的更新已从本地完整备份恢复"
 	}
-	file, err := os.Open(filepath.Join(filepath.Dir(marker), "transaction.json"))
+	txPath := filepath.Join(filepath.Dir(marker), "transaction.json")
+	data, err := readUpdateJSONFile(txPath, 1<<20, "update transaction receipt too large")
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
@@ -582,18 +715,16 @@ func recoverTerminalUpdate(p updatePlan, planFile, marker string) error {
 			Phase, Release, Reason string
 			At                     time.Time
 		}
-		data, readErr := io.ReadAll(io.LimitReader(file, 1<<20))
-		file.Close()
-		if readErr != nil {
-			return readErr
-		}
 		if json.Unmarshal(data, &got) == nil && got.Phase == p.Phase && got.Release == p.Release && got.Reason == p.Reason && !got.At.IsZero() {
 			match := got.At.Equal(p.ReceiptAt)
 			if p.ReceiptAt.IsZero() {
 				// Older plans did not record a receipt time.
-				info, err := os.Stat(planFile)
+				info, err := os.Lstat(planFile)
 				if err != nil {
 					return err
+				}
+				if isReparseOrLink(info) || !info.Mode().IsRegular() {
+					return fmt.Errorf("links are not update targets")
 				}
 				match = !got.At.Before(info.ModTime())
 			}
@@ -605,17 +736,58 @@ func recoverTerminalUpdate(p updatePlan, planFile, marker string) error {
 	return finishUpdate(p, marker)
 }
 func cleanUpdateEnv(root string) []string {
+	return filterUpdateEnv(os.Environ(), root)
+}
+
+func filterUpdateEnv(environ []string, root string) []string {
 	var result []string
-	for _, v := range os.Environ() {
-		if strings.HasPrefix(v, "AIEYRA_UPDATE_") || strings.HasPrefix(v, "AIEYRA_WORKSPACE_BRIDGE=") || strings.HasPrefix(v, "AIEYRA_ROOT=") || strings.HasPrefix(v, "ELECTRON_RUN_AS_NODE=") {
-			continue
+	for _, v := range environ {
+		k, _, ok := strings.Cut(v, "=")
+		if ok {
+			upper := strings.ToUpper(k)
+			if strings.HasPrefix(upper, "AIEYRA_UPDATE_") ||
+				upper == "AIEYRA_WORKSPACE_BRIDGE" ||
+				upper == "AIEYRA_ROOT" ||
+				upper == "AIEYRA_SHADOW_LAUNCHED" ||
+				upper == "AIEYRA_INSTALL_EXE" ||
+				upper == "ELECTRON_RUN_AS_NODE" ||
+				upper == "ELECTRON_NO_ASAR" ||
+				upper == "ELECTRON_FORCE_IS_PACKAGED" ||
+				upper == "ELECTRON_OVERRIDE_DIST_PATH" ||
+				upper == "ELECTRON_ENABLE_LOGGING" ||
+				upper == "NODE_OPTIONS" ||
+				upper == "NODE_EXTRA_CA_CERTS" ||
+				upper == "NODE_TLS_REJECT_UNAUTHORIZED" ||
+				upper == "NODE_PATH" ||
+				upper == "NODE_V8_COVERAGE" ||
+				upper == "NODE_DEBUG" ||
+				upper == "NODE_REDIRECT_WARNINGS" {
+				continue
+			}
 		}
 		result = append(result, v)
 	}
 	return append(result, "AIEYRA_ROOT="+root)
 }
+func assertRegularUpdateExecutable(path string) error {
+	if isUnsafeUpdatePath(path) {
+		return fmt.Errorf("invalid update executable path")
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if isReparseOrLink(info) || !info.Mode().IsRegular() {
+		return fmt.Errorf("links are not update targets")
+	}
+	return rejectUpdateHardlink(path)
+}
 func launchUpdated(p updatePlan, health string) (*exec.Cmd, error) {
-	command := exec.Command(filepath.Join(p.Root, "Aieyra OS.exe"), "-config", p.Config, "-workdir", p.Workdir)
+	exe := filepath.Join(p.Root, "Aieyra OS.exe")
+	if err := assertRegularUpdateExecutable(exe); err != nil {
+		return nil, err
+	}
+	command := exec.Command(exe, "-config", p.Config, "-workdir", p.Workdir)
 	command.Dir = p.Root
 	command.Env = cleanUpdateEnv(p.Root)
 	if health != "" {
@@ -679,10 +851,19 @@ func RunManagedUpdate(planFile string, parent int) error {
 	p.Phase = "committed"
 	p.Reason = "新版已启动，运行状态验证通过"
 	p.ReceiptAt = time.Now().UTC()
-	if err = writeUpdateJSON(planFile, p); err != nil {
-		return err
+	// The new release is already live and healthy. Retry transient commit-journal
+	// writes (e.g. AV sharing violation) and still finish/clear pending.json so
+	// the next startup does not falsely roll back a healthy update.
+	var writeErr error
+	for attempt := 0; attempt < 5; attempt++ {
+		writeErr = writeUpdateJSON(planFile, p)
+		if writeErr == nil {
+			break
+		}
+		time.Sleep(150 * time.Millisecond)
 	}
-	return finishUpdate(p, marker)
+	finishErr := finishUpdate(p, marker)
+	return errors.Join(writeErr, finishErr)
 }
 func waitUpdatedHealth(p updatePlan) error {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -738,12 +919,32 @@ func waitUpdatedHealth(p updatePlan) error {
 // Probe with an isolated profile and no provider calls. Electron itself parses
 // and loads the candidate backend, renderer entrypoints and native runtime.
 func ProbeManagedUpdate(root string) error {
+	if isUnsafeUpdatePath(root) {
+		return fmt.Errorf("invalid probe root")
+	}
 	if _, err := extensionhost.OfficialPackages(); err != nil {
 		return fmt.Errorf("candidate official packages: %w", err)
 	}
 	root, err := filepath.Abs(root)
 	if err != nil {
 		return err
+	}
+	if err := storage.CheckProfilePath(root); err != nil {
+		return fmt.Errorf("candidate probe root invalid: %w", err)
+	}
+	electronExe := filepath.Join(root, "Client/Desktop", "node_modules", "electron", "dist", "electron.exe")
+	probeScript := filepath.Join(root, "Client/Desktop", "src", "update-probe.cjs")
+	if err := storage.CheckProfilePath(electronExe); err != nil {
+		return fmt.Errorf("candidate probe electron path invalid: %w", err)
+	}
+	if err := storage.CheckProfilePath(probeScript); err != nil {
+		return fmt.Errorf("candidate probe script path invalid: %w", err)
+	}
+	if err := assertRegularUpdateExecutable(electronExe); err != nil {
+		return fmt.Errorf("candidate probe electron invalid: %w", err)
+	}
+	if err := assertRegularUpdateExecutable(probeScript); err != nil {
+		return fmt.Errorf("candidate probe script invalid: %w", err)
 	}
 	temp, err := os.MkdirTemp("", "aieyra-update-probe-")
 	if err != nil {
@@ -752,7 +953,7 @@ func ProbeManagedUpdate(root string) error {
 	defer os.RemoveAll(temp)
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 	defer cancel()
-	command := exec.CommandContext(ctx, filepath.Join(root, "Client/Desktop", "node_modules", "electron", "dist", "electron.exe"), filepath.Join(root, "Client/Desktop", "src", "update-probe.cjs"), temp)
+	command := exec.CommandContext(ctx, electronExe, probeScript, temp)
 	command.Dir = root
 	command.Env = append(cleanUpdateEnv(root), "ELECTRON_RUN_AS_NODE=1")
 	hideUpdateProcess(command)
@@ -787,6 +988,9 @@ func RecoverManagedUpdate(root string) (bool, error) {
 		return false, err
 	}
 	helper := filepath.Join(filepath.Dir(planFile), "update-helper.exe")
+	if err := assertRegularUpdateExecutable(helper); err != nil {
+		return false, fmt.Errorf("update helper invalid: %w", err)
+	}
 	command := exec.Command(helper, "-recover-update", planFile, "-update-parent", fmt.Sprint(os.Getpid()))
 	command.Dir = root
 	command.Env = append(cleanUpdateEnv(root), "AIEYRA_UPDATE_RECOVERY_ACK=1")
@@ -800,39 +1004,52 @@ func RecoverManagedUpdate(root string) (bool, error) {
 // Do not exit before the recovery helper has opened our process handle and
 // claimed the store. A successful Start alone can leave a stale parent PID.
 func startUpdateRecovery(command *exec.Cmd, timeout time.Duration) error {
-	pipe, err := command.StdoutPipe()
+	r, w, err := os.Pipe()
 	if err != nil {
 		return err
 	}
-	defer pipe.Close()
+	command.Stdout = w
 	if err = command.Start(); err != nil {
+		_ = w.Close()
+		_ = r.Close()
 		return err
 	}
+	_ = w.Close()
 	ready := make(chan error, 1)
 	go func() {
 		var signal [1]byte
-		_, readErr := io.ReadFull(pipe, signal[:])
+		_, readErr := io.ReadFull(r, signal[:])
 		if readErr == nil && signal[0] != 1 {
 			readErr = errors.New("invalid recovery acknowledgement")
 		}
 		ready <- readErr
 	}()
+	timedOut := false
 	select {
 	case err = <-ready:
 		if err == nil {
+			_ = r.Close()
 			return command.Process.Release()
 		}
 	case <-time.After(timeout):
+		timedOut = true
 		err = errors.New("recovery acknowledgement timeout")
 	}
 	// Only this unconfirmed child is ours. It cannot begin writing while
 	// its parent is still alive. Keep the journal for the next launch.
 	_ = command.Process.Kill()
+	_ = r.Close()
+	if timedOut {
+		<-ready
+	}
 	_ = command.Wait()
 	return fmt.Errorf("update helper was not ready: %w", err)
 }
 func recoverPendingUpdate(marker string) (string, error) {
-	data, err := os.ReadFile(marker)
+	if storeInfo, err := os.Lstat(filepath.Dir(marker)); err == nil && isReparseOrLink(storeInfo) {
+		return "", fmt.Errorf("links are not update targets")
+	}
+	data, err := readUpdateJSONFile(marker, 64<<10, "recovery marker too large")
 	if os.IsNotExist(err) {
 		return "", nil
 	}
@@ -843,15 +1060,28 @@ func recoverPendingUpdate(marker string) (string, error) {
 	if json.Unmarshal(data, &value) != nil {
 		return "", fmt.Errorf("invalid recovery marker")
 	}
-	planFile, err := filepath.Abs(value["plan"])
+	rawPlan := strings.TrimSpace(value["plan"])
+	if rawPlan == "" {
+		return "", fmt.Errorf("invalid recovery marker")
+	}
+	planFile, err := filepath.Abs(rawPlan)
 	if err != nil {
 		return "", err
+	}
+	baseName := filepath.Base(planFile)
+	if (runtime.GOOS == "windows" && !strings.EqualFold(baseName, "apply.json")) || (runtime.GOOS != "windows" && baseName != "apply.json") {
+		return "", fmt.Errorf("invalid recovery marker")
 	}
 	store, err := filepath.Abs(filepath.Dir(marker))
 	if err != nil {
 		return "", err
 	}
-	if rel, err := filepath.Rel(store, filepath.Dir(filepath.Dir(planFile))); err != nil || rel != "." {
+	planParent := filepath.Clean(filepath.Dir(filepath.Dir(planFile)))
+	sameInstall := filepath.Clean(store) == planParent
+	if runtime.GOOS == "windows" {
+		sameInstall = strings.EqualFold(filepath.Clean(store), planParent)
+	}
+	if !sameInstall {
 		return "", fmt.Errorf("recovery marker belongs to a different installation")
 	}
 	p, err := loadUpdatePlan(planFile)
@@ -864,6 +1094,14 @@ func recoverPendingUpdate(marker string) (string, error) {
 	return planFile, nil
 }
 func RecoverUpdatePlan(file string, parent int) error {
+	// Validate plan path & readability BEFORE opening parent process or claiming
+	// the update store so unvalidated CLI paths (including UNC) are never probed.
+	if isUnsafeUpdatePath(file) {
+		return fmt.Errorf("invalid update plan path")
+	}
+	if _, err := loadUpdatePlan(file); err != nil {
+		return err
+	}
 	wait, release, err := waitUpdateParent(parent, file)
 	if err != nil {
 		return err
@@ -881,6 +1119,14 @@ func RecoverUpdatePlan(file string, parent int) error {
 	if err != nil {
 		return err
 	}
+	marker := filepath.Join(p.Root, ".aieyra-updates", "pending.json")
+	if p.Phase == "committed" || p.Phase == "rolled_back" {
+		// Another recovery helper finished while we waited on parent exit. Clear
+		// any stale marker and still relaunch so the user's start is never dropped.
+		_ = recoverTerminalUpdate(p, file, marker)
+		_, err = launchUpdated(p, "")
+		return err
+	}
 	if p.Phase != "applying" && p.Phase != "starting" && p.Phase != "prepared" {
 		return fmt.Errorf("no partial update to recover")
 	}
@@ -888,7 +1134,7 @@ func RecoverUpdatePlan(file string, parent int) error {
 	if err = rollbackUpdate(&p, file); err != nil {
 		return err
 	}
-	if err = finishUpdate(p, filepath.Join(p.Root, ".aieyra-updates", "pending.json")); err != nil {
+	if err = finishUpdate(p, marker); err != nil {
 		return err
 	}
 	_, err = launchUpdated(p, "")

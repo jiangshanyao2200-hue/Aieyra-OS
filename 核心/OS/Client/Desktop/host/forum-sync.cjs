@@ -14,8 +14,26 @@ function createForumSync({client,directory,now=Date.now,interval=300000,setTimer
  let current=null,timer=null,epoch=0,pending=null,closed=false,working=false,nextAt=0,failures=0;const records=new Map();
  const empty=()=>({version:1,cursor:0,events:[],syncedAt:null,hasMore:false,preferences:{sync:true,participation:'read_only'}});
  const file=id=>path.join(directory,crypto.createHash('sha256').update(id).digest('hex')+'.json');
- function read(id){if(records.has(id))return records.get(id);let data=empty();if(directory){try{const f=file(id),st=fs.lstatSync(f);if(!st.isFile()||st.isSymbolicLink()||st.size>65536)throw Error('Matrix HOME 本地记录无效');data=JSON.parse(fs.readFileSync(f,'utf8'));if(data.version!==1||!Number.isSafeInteger(data.cursor)||data.cursor<0||!Array.isArray(data.events)||data.events.length>20||typeof data.preferences?.sync!=='boolean'||!['read_only','contribute'].includes(data.preferences.participation))throw Error('Matrix HOME 本地记录损坏，已保留原文件');}catch(e){if(e.code!=='ENOENT')throw e;}}records.set(id,data);return data;}
- function save(id,data){if(directory){fs.mkdirSync(directory,{recursive:true,mode:0o700});const dest=file(id),tmp=dest+'.'+crypto.randomUUID()+'.tmp';let fd;try{fd=fs.openSync(tmp,'wx',0o600);fs.writeFileSync(fd,JSON.stringify(data));fs.fsyncSync(fd);fs.closeSync(fd);fd=undefined;fs.renameSync(tmp,dest);}finally{if(fd!==undefined)fs.closeSync(fd);if(fs.existsSync(tmp))fs.unlinkSync(tmp);}}records.set(id,data);}
+ function readBoundedSync(f,limit){
+  const st=fs.lstatSync(f,{bigint:true});
+  if(!st.isFile()||st.isSymbolicLink()||st.size>BigInt(limit))throw Error('Matrix HOME 本地记录无效');
+  const fd=fs.openSync(f,fs.constants.O_RDONLY|(fs.constants.O_NOFOLLOW||0));
+  try{
+   const fst=fs.fstatSync(fd,{bigint:true});
+   if(!fst.isFile()||fst.dev!==st.dev||fst.ino!==st.ino||fst.size>BigInt(limit))throw Error('Matrix HOME 本地记录无效');
+   const chunks=[];let total=0;const buf=Buffer.allocUnsafe(8192);
+   for(;;){
+    const n=fs.readSync(fd,buf,0,buf.length,null);
+    if(n<=0)break;
+    total+=n;
+    if(total>limit)throw Error('Matrix HOME 本地记录无效');
+    chunks.push(Buffer.from(buf.subarray(0,n)));
+   }
+   return Buffer.concat(chunks,total).toString('utf8');
+  }finally{fs.closeSync(fd);}
+ }
+ function read(id){if(records.has(id))return records.get(id);let data=empty();if(directory){try{const f=file(id);data=JSON.parse(readBoundedSync(f,65536));if(!data||typeof data!=='object'||Array.isArray(data)||data.version!==1||!Number.isSafeInteger(data.cursor)||data.cursor<0||!Array.isArray(data.events)||data.events.length>20||typeof data.preferences?.sync!=='boolean'||!['read_only','contribute'].includes(data.preferences.participation))throw Error('Matrix HOME 本地记录损坏，已保留原文件');}catch(e){if(e.code!=='ENOENT')throw e;}}records.set(id,data);return data;}
+ function save(id,data){if(directory){fs.mkdirSync(directory,{recursive:true,mode:0o700});const dirSt=fs.lstatSync(directory);if(!dirSt.isDirectory()||dirSt.isSymbolicLink())throw Error('Matrix HOME 本地目录无效');const dest=file(id);try{const dstSt=fs.lstatSync(dest);if(dstSt.isSymbolicLink()||!dstSt.isFile())throw Error('Matrix HOME 本地记录无效');}catch(e){if(e.code!=='ENOENT')throw e;}const tmp=dest+'.'+crypto.randomUUID()+'.tmp';let fd;try{fd=fs.openSync(tmp,'wx',0o600);fs.writeFileSync(fd,JSON.stringify(data));fs.fsyncSync(fd);fs.closeSync(fd);fd=undefined;fs.renameSync(tmp,dest);}finally{if(fd!==undefined){try{fs.closeSync(fd);}catch{}}try{fs.unlinkSync(tmp);}catch{}}}records.set(id,data);}
  function identity(){const s=client.status();return s.signedIn?s.user.id:null;}
  async function refresh(){
   if(closed)throw Error('Matrix HOME 同步已关闭');const id=identity();if(!id)return {ok:false,signedIn:false};if(pending)return pending;

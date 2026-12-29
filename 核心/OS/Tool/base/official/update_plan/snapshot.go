@@ -65,7 +65,7 @@ func (e *adapter) adaptSnapshot(u PlanUpdate) (PlanUpdate, error) {
 		}
 		if old.Status != status {
 			reason := u.Summary
-			if step.Result != "" {
+			if step.Result != "" && planText(step.Result, 1000) {
 				reason = step.Result
 			}
 			v.Changes = append(v.Changes, PlanOperation{Op: "set_status", StepID: old.ID, Status: status, Reason: reason, Evidence: evidence})

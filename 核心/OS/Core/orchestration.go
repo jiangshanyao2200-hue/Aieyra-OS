@@ -128,7 +128,7 @@ func newExecutionRuntime(m *ShellManager) (*executionRuntime, error) {
 			}
 		}
 		close(c.done)
-		if c.error == nil {
+		if c.error == nil && c.cursor < len(c.outputs) {
 			c.log, e = os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0600)
 			if e != nil {
 				return nil, e
@@ -295,11 +295,24 @@ func (r *executionRuntime) execute(ctx context.Context, call ToolCall, key strin
 	r.cells[id] = c
 	r.mu.Unlock()
 	if err = c.append(cellEvent{Type: "start", Key: key, Description: req.Description, Request: &req}); err != nil {
-		c.finish("failed", &ShellError{"persistence_failed", err.Error()})
+		c.abortStart(err)
 		return execFailure("persistence_failed", err.Error()), nil
 	}
 	go c.run(cellCtx, req.Code)
 	return c.wait(ctx, yield, tokens)
+}
+
+func (c *executionCell) abortStart(err error) {
+	if c.cancel != nil {
+		c.cancel()
+	}
+	c.finish("failed", &ShellError{"persistence_failed", err.Error()})
+	c.mu.Lock()
+	if c.log != nil {
+		_ = c.log.Close()
+		c.log = nil
+	}
+	c.mu.Unlock()
 }
 
 func (c *executionCell) wait(ctx context.Context, yield time.Duration, tokens int) (ExecResult, []ImageAttachment) {
@@ -353,20 +366,48 @@ func (c *executionCell) wait(ctx context.Context, yield time.Duration, tokens in
 		}
 	}
 	r.HasMore = next < len(c.outputs)
-	open := c.log != nil
 	c.mu.Unlock()
-	if open {
-		if err := c.append(cellEvent{Type: "cursor", Cursor: next, Column: column}); err != nil {
-			r.OK = false
-			r.Error = &ShellError{"persistence_failed", err.Error()}
-			c.stop()
-		}
-	} else {
-		c.mu.Lock()
-		c.cursor, c.column = next, column
-		c.mu.Unlock()
+	if err := c.advanceCursor(next, column); err != nil {
+		r.OK = false
+		r.Error = &ShellError{"persistence_failed", err.Error()}
+		c.stop()
 	}
 	return r, images
+}
+
+func (c *executionCell) advanceCursor(next, column int) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.log == nil {
+		c.cursor, c.column = next, column
+		return nil
+	}
+	e := cellEvent{Type: "cursor", At: time.Now().UnixMicro(), Cursor: next, Column: column}
+	b, err := json.Marshal(e)
+	if err == nil {
+		_, err = c.log.Write(append(b, '\n'))
+	}
+	if err == nil {
+		err = c.log.Sync()
+	}
+	if err != nil {
+		return err
+	}
+	c.apply(e)
+	if c.state != "running" && (c.error != nil || c.cursor >= len(c.outputs)) {
+		_ = c.log.Close()
+		c.log = nil
+	}
+	return nil
+}
+
+func (c *executionCell) closeLog() {
+	c.mu.Lock()
+	if c.log != nil {
+		_ = c.log.Close()
+		c.log = nil
+	}
+	c.mu.Unlock()
 }
 
 func (c *executionCell) stop() {
@@ -391,6 +432,12 @@ func (c *executionCell) finish(state string, problem *ShellError) {
 		c.state, c.error = "failed", &ShellError{"persistence_failed", err.Error()}
 		c.mu.Unlock()
 	}
+	c.mu.Lock()
+	if c.log != nil && (c.error != nil || c.cursor >= len(c.outputs)) {
+		_ = c.log.Close()
+		c.log = nil
+	}
+	c.mu.Unlock()
 	close(c.done)
 }
 
@@ -471,9 +518,9 @@ func (c *executionCell) run(ctx context.Context, code string) {
 		return
 	}
 	defer os.Remove(path)
-	cmd := exec.CommandContext(ctx, host, path)
+	cmd := exec.CommandContext(ctx, host, "--disallow-code-generation-from-strings", path)
 	cmd.Dir = c.runtime.shell.root
-	cmd.Env = append(os.Environ(), "ELECTRON_RUN_AS_NODE=1")
+	cmd.Env = append(shellEnvironment(nil), "ELECTRON_RUN_AS_NODE=1")
 	configureExecutionProcess(cmd)
 	in, err := cmd.StdinPipe()
 	if err != nil {
@@ -664,6 +711,9 @@ func (c *executionCell) call(ctx context.Context, msg workerMessage) (json.RawMe
 		}
 	}
 	call := ToolCall{ID: fmt.Sprintf("nested_%d", msg.ID), Type: "function", Function: FunctionCall{Name: msg.Name, Arguments: string(args)}}
+	if err := permittedCall(ctx, call); err != nil {
+		return nil, err
+	}
 	if err := admitOfficialToolCall(ctx, call); err != nil {
 		return nil, err
 	}

@@ -269,3 +269,19 @@ func TestPACHistoryMultiTermAllConstraintsAndPaging(t *testing.T) {
 		t.Fatalf("search history:true 未给出原文检索结果: %v", found)
 	}
 }
+
+func TestPacOriginalMissingRowCleanError(t *testing.T) {
+	now := int64(1700000000000)
+	s := nativeMemory(t, filepath.Join(t.TempDir(), "pac-missing.sqlite"), &now, now)
+	_, err := s.Call(context.Background(), memoryRow{
+		"action":   "pac_message",
+		"key":      "missing-session",
+		"position": 99,
+	}, "project:a", "test")
+	if err == nil {
+		t.Fatal("expected error for missing transcript original")
+	}
+	if strings.Contains(err.Error(), "<nil>") {
+		t.Fatalf("error leaked <nil>: %v", err)
+	}
+}

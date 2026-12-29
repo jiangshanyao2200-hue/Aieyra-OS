@@ -48,3 +48,26 @@ test('redirects, ring capacity, cursor, stop and expiration are explicit',()=>{
  tick();send('late');assert(!t.live());assert.equal(t.read().seen,91);
  t.stop();assert.equal(t.read().pending,0);
 });
+test('diagnostics distinguish a navigation failure from data errors even behind the cursor',()=>{
+ const {t,send,reply,finish}=setup();
+ send('hidden-data');reply('hidden-data',503);finish('hidden-data');
+ assert.equal(t.read().diagnostics.document,null);
+ send('failed-navigation',undefined,'main','Document');
+ const cursor=t.read().cursor;
+ t.event('Network.loadingFailed',{requestId:'failed-navigation',timestamp:.2,errorText:'net::ERR_NAME_NOT_RESOLVED'});
+ const report=t.read(cursor,1,'errors');
+ assert.equal(report.events.length,0);
+ assert.deepEqual(report.diagnostics.document,{index:2,state:'failed',failure:'ERR_NAME_NOT_RESOLVED'});
+ assert.equal(report.diagnostics.data.errors,0);
+ send('retry',undefined,'main','Document');reply('retry',200);finish('retry');
+ send('other','https://other.invalid/hidden','main','Fetch');
+ send('pending');send('broken');reply('broken',429);finish('broken');
+ const d=t.read(0,1).diagnostics;
+ assert.deepEqual(d.document,{index:3,state:'finished',status:200});
+ assert.deepEqual(d.data,{observed:2,errors:1,pending:1,last_error:{index:5,state:'http_error',status:429}});
+ assert.doesNotMatch(JSON.stringify(d),/redacted|invalid|hidden|broken|private|ERR_NAME/);
+ for(let i=0;i<80;i++)send('new-'+i);
+ const later=t.read().diagnostics;
+ assert.equal(later.document,null);assert.equal(later.dropped_before_window,true);
+ assert.equal(later.data.errors,0);assert.equal(later.scope,'retained_without_document');
+});

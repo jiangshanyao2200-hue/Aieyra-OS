@@ -177,3 +177,29 @@ func TestChatToolsPreservesThoughtSignatureAcrossNullDeltaAndDeferredReasoningSi
 		}
 	})
 }
+
+func TestReadChatToolsBoundedEventLimitAndLargeSingleLine(t *testing.T) {
+	// 1. Multi-line unclosed SSE event exceeding 16 MiB must fail cleanly instead of OOM.
+	chunk := "data: " + strings.Repeat("x", 1<<20) + "\n"
+	oversized := "data: {\n" + strings.Repeat(chunk, 17)
+	if err := ReadChatTools(strings.NewReader(oversized), func(Event) error { return nil }); err == nil || !strings.Contains(err.Error(), "16 MiB") {
+		t.Fatalf("expected 16 MiB bound error on unclosed multi-line SSE, got %v", err)
+	}
+
+	// 2. Counterexample: valid 5 MiB single-line Chat SSE chunk (above old 4 MiB scanner cap) succeeds.
+	bigText := strings.Repeat("a", 5<<20)
+	wire := `data: {"id":"big_1","choices":[{"index":0,"delta":{"content":"` + bigText + `"},"finish_reason":"stop"}]}` + "\n\n" +
+		"data: [DONE]\n\n"
+	var resp *Message
+	if err := ReadChatTools(strings.NewReader(wire), func(e Event) error {
+		if e.Kind == EventResponse {
+			resp = e.Message
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("valid 5 MiB single-line Chat SSE chunk failed: %v", err)
+	}
+	if resp == nil || len(resp.Content) != len(bigText) {
+		t.Fatalf("unexpected big content length: resp=%v", resp != nil)
+	}
+}

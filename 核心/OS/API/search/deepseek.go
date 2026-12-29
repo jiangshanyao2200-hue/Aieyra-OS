@@ -19,7 +19,8 @@ import (
 // silently replay a failed request through a second service.
 func (w Client) DeepSeekWeb(ctx context.Context, op, query string) (WebSearchResult, error) {
 	r := WebSearchResult{Provider: "deepseek", Operation: op, Query: query}
-	if w.Kind != "deepseek" || w.Endpoint != DefaultBaseURL+"/anthropic/v1/messages" || strings.TrimSpace(w.Key) == "" || w.Client == nil {
+	key := strings.TrimSpace(w.Key)
+	if w.Kind != "deepseek" || w.Endpoint != DefaultBaseURL+"/anthropic/v1/messages" || key == "" || hasControlChar(key) || w.Client == nil {
 		return r, errors.New("需要 DeepSeek 官方连接")
 	}
 	if err := ctx.Err(); err != nil {
@@ -79,7 +80,7 @@ func (w Client) DeepSeekWeb(ctx context.Context, op, query string) (WebSearchRes
 	if err != nil {
 		return r, err
 	}
-	req.Header.Set("Authorization", "Bearer "+w.Key)
+	req.Header.Set("Authorization", "Bearer "+key)
 	req.Header.Set("Content-Type", "application/json")
 	client := *w.Client
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }

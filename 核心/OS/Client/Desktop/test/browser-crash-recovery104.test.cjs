@@ -231,3 +231,48 @@ for(const crashDuringSnapshot of [false,true])test('handling a recovery destinat
  if(crashDuringSnapshot)assert.equal(f.calls.filter(x=>x.method==='loadURL'&&x.url===other).length,2,'the newer crash still needs an explicit destination load');
  else assert.deepEqual(f.calls.filter(x=>x.method==='reload').map(x=>x.url),[other],'successful dialog recovery returns subsequent reloads to ordinary browser behavior');
 });
+
+test('renderer crash while a page dialog is pending clears stale dialog so reload and navigate never deadlock',{timeout:5000},async t=>{
+ const f=fixture(t),{page,id,group}=await f.open();
+ page.debugger.emit('message',{},'Page.javascriptDialogOpening',{type:'alert',message:'stuck before crash'});
+ const beforeCrash=group.shell.sent.findLast(m=>m.name==='agent-browser:state')?.value;
+ assert.equal(beforeCrash?.dialog?.message,'stuck before crash');
+ page.crash();
+ const afterCrash=group.shell.sent.findLast(m=>m.name==='agent-browser:state')?.value;
+ assert.equal(afterCrash?.dialog,null,'render-process-gone must clear stale modal dialog state');
+ const recovered=await f.execute({action:'reload',tab_id:id});
+ assert.equal(recovered.ok,true,recovered.error);
+ assert.equal(recovered.dialog,undefined,'reload must not deadlock behind a crashed dialog');
+ assert.equal(recovered.url,original,'reload must recover the original URL');
+});
+
+test('handle_dialog clears stale dialog when CDP reports no dialog is showing, while preserving a chained dialog',{timeout:5000},async t=>{
+ const f=fixture(t),{page,id}=await f.open();
+ page.debugger.emit('message',{},'Page.javascriptDialogOpening',{type:'alert',message:'already dismissed'});
+ const origSend=page.debugger.sendCommand.bind(page.debugger);
+ let mode='missing';
+ page.debugger.sendCommand=async(method,args,sessionId)=>{
+  if(method==='Page.handleJavaScriptDialog'){
+   if(mode==='missing')throw Error('No dialog is showing');
+   if(mode==='chained'){
+    page.debugger.emit('message',{},'Page.javascriptDialogOpening',{type:'alert',message:'second dialog'});
+    return {};
+   }
+  }
+  return origSend(method,args,sessionId);
+ };
+ const missing=await f.execute({action:'handle_dialog',tab_id:id,accept:true});
+ assert.equal(missing.ok,false);assert.match(missing.error,/No dialog is showing/);
+ const afterMissing=await f.execute({action:'snapshot',tab_id:id});
+ assert.equal(afterMissing.ok,true,afterMissing.error);
+ assert.equal(afterMissing.dialog,undefined,'stale dialog must be cleared after No dialog is showing');
+
+ // Counterexample: if dismissing dialog #1 immediately opens dialog #2, keep dialog #2 pending.
+ mode='chained';
+ page.debugger.emit('message',{},'Page.javascriptDialogOpening',{type:'alert',message:'first dialog'});
+ const chained=await f.execute({action:'handle_dialog',tab_id:id,accept:true});
+ assert.equal(chained.ok,true,chained.error);
+ const blocked=await f.execute({action:'snapshot',tab_id:id});
+ assert.equal(blocked.ok,true,blocked.error);
+ assert.equal(blocked.dialog?.message,'second dialog','chained dialog opened during dismissal must not be clobbered');
+});

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // SyntaxCheckResult reports the syntax check on a candidate before publication.
@@ -46,15 +47,15 @@ func runQuickSyntaxCheck(ctx context.Context, absPath, candidate string, content
 		return &SyntaxCheckResult{Checked: true, OK: true, Tool: "encoding/json"}
 
 	case ".js", ".cjs", ".mjs":
-		return runSubprocessCheck(ctx, "node", []string{"--check", candidate}, "node --check", candidate, absPath)
+		return runSubprocessCheck(ctx, "node", []string{"--check", candidate}, "node --check", candidate, absPath, 0)
 
 	case ".py":
-		args := []string{"-I", "-B", "-c", "import sys; compile(open(sys.argv[1], 'rb').read(), sys.argv[2], 'exec')", candidate, absPath}
-		if _, err := exec.LookPath("python"); err == nil {
-			return runSubprocessCheck(ctx, "python", args, "python compile", candidate, absPath)
-		}
-		if _, err := exec.LookPath("python3"); err == nil {
-			return runSubprocessCheck(ctx, "python3", args, "python compile", candidate, absPath)
+		pyScript := "import sys\ntry:\n compile(open(sys.argv[1], 'rb').read(), sys.argv[2], 'exec')\nexcept (SyntaxError, ValueError) as exc:\n sys.stderr.write(f'{type(exc).__name__}: {exc}\\n')\n sys.exit(2)\n"
+		args := []string{"-I", "-B", "-c", pyScript, candidate, absPath}
+		for _, bin := range []string{"python", "python3"} {
+			if res := runSubprocessCheck(ctx, bin, args, "python compile", candidate, absPath, 2); res != nil {
+				return res
+			}
 		}
 		return nil
 	default:
@@ -62,22 +63,71 @@ func runQuickSyntaxCheck(ctx context.Context, absPath, candidate string, content
 	}
 }
 
-func runSubprocessCheck(parent context.Context, bin string, args []string, label, candidate, target string) *SyntaxCheckResult {
+// runSubprocessCheck runs a bounded external syntax checker. When syntaxExitCode > 0,
+// only that exact exit code reports a syntax error; launch failures, WindowsApps
+// Store stub exit 9009, or runtime/flag crashes degrade gracefully to nil so
+// missing/broken interpreters never wedge edit_file.
+type limitedBuffer struct {
+	buf bytes.Buffer
+	max int
+}
+
+func (l *limitedBuffer) Write(p []byte) (int, error) {
+	origLen := len(p)
+	if remain := l.max - l.buf.Len(); remain > 0 {
+		if len(p) > remain {
+			p = p[:remain]
+		}
+		_, _ = l.buf.Write(p)
+	}
+	return origLen, nil
+}
+
+func (l *limitedBuffer) String() string { return l.buf.String() }
+
+func cleanSyntaxCheckEnv(environ []string) []string {
+	out := make([]string, 0, len(environ))
+	for _, entry := range environ {
+		k, _, _ := strings.Cut(entry, "=")
+		switch strings.ToUpper(strings.TrimSpace(k)) {
+		case "NODE_OPTIONS", "NODE_PATH", "ELECTRON_RUN_AS_NODE", "PYTHONSTARTUP", "PYTHONPATH", "PYTHONHOME":
+			continue
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
+func runSubprocessCheck(parent context.Context, bin string, args []string, label, candidate, target string, syntaxExitCode int) *SyntaxCheckResult {
 	if _, err := exec.LookPath(bin); err != nil {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(parent, 800*time.Millisecond)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, args...)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	cmd.Stdout = &stderr
+	cmd.Env = cleanSyntaxCheckEnv(os.Environ())
+	configureHiddenCmd(cmd)
+	stderr := &limitedBuffer{max: 64 << 10}
+	cmd.Stderr = stderr
+	cmd.Stdout = stderr
 	err := cmd.Run()
-	if ctx.Err() == context.DeadlineExceeded {
-		// Never hold up edit_file if the checker is slow.
+	if parent.Err() != nil || ctx.Err() == context.DeadlineExceeded {
+		// Never misreport caller cancellation as a syntax error or hold up edit_file on slow checkers.
 		return nil
 	}
 	if err != nil {
+		exitErr, ok := err.(*exec.ExitError)
+		if !ok {
+			return nil
+		}
+		code := exitErr.ExitCode()
+		// 9009 is the WindowsApps Microsoft Store execution-alias stub ("Python was not found").
+		if code == 9009 {
+			return nil
+		}
+		if syntaxExitCode > 0 && code != syntaxExitCode {
+			return nil
+		}
 		msg := strings.TrimSpace(stderr.String())
 		if msg == "" {
 			msg = err.Error()
@@ -90,15 +140,28 @@ func runSubprocessCheck(parent context.Context, bin string, args []string, label
 
 func truncateDiag(s string, maxChars int) string {
 	s = strings.TrimSpace(s)
+	if maxChars <= 0 {
+		return ""
+	}
 	if len(s) <= maxChars {
 		return s
 	}
-	return fmt.Sprintf("%s...(truncated)", s[:maxChars])
+	n := maxChars
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return fmt.Sprintf("%s...(truncated)", s[:n])
 }
 
 // VerifyFileOnDisk runs the quick syntax check against an existing file on disk.
 func VerifyFileOnDisk(ctx context.Context, absPath string) *SyntaxCheckResult {
-	data, err := os.ReadFile(absPath)
+	if hasControlRune(absPath) || isUNCPath(absPath) || hasReservedDeviceSegment(absPath) {
+		return nil
+	}
+	if err := rejectSymlinkAncestors(absPath); err != nil {
+		return nil
+	}
+	data, err := readBoundedRegularFile(absPath, MaxEditableFileSize)
 	if err != nil {
 		return nil
 	}

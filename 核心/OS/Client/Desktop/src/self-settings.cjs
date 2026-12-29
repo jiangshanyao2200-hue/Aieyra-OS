@@ -17,6 +17,7 @@ const hash=v=>crypto.createHash('sha256').update(typeof v==='string'?v:JSON.stri
 const object=v=>v&&typeof v==='object'&&!Array.isArray(v);
 const scopes=['config','profile','appearance','interface','runtime','prompt','runtime_prompt'];
 const roleFields=new Map([['vision_enabled','boolean'],['execution_enabled','boolean'],['vision_tools','array'],['execution_tools','array']]);
+const serverOwnedConfigKeys=new Set(['official_account','user_connections','user_connection_drafts','aieyra_key_drafts','model_pool_version','api_profiles','provider_connections','role_media']);
 function fieldType(key,base){
  const roleType=roleFields.get(key);
  if(roleType)return {type:roleType,nullable:true,null_effect:'inherit'};
@@ -55,6 +56,7 @@ function createSelfSettings({file,save,redact,onWrite=()=>{},specialized,runtime
   if(!object(patch))throw error('patch 必须为对象');const defaults=spec.defaults();
   for(const [k,v]of Object.entries(patch)){
    if(['system_prompt','prompt_dir'].includes(k)&&v!==current[k])throw error('请用 eyra_prompt 按区编辑','user_owned_prompt');
+   if(serverOwnedConfigKeys.has(k))throw error(k+' 属于受管凭据或模型池字段，请通过专用接口修改','managed_model_field');
    if(!Object.hasOwn(defaults,k))throw error('未知配置字段：'+k);
    const field=fieldType(k,defaults[k]);
    if(v!==null||!field.nullable)validateType(v,field,k);
@@ -69,7 +71,7 @@ function createSelfSettings({file,save,redact,onWrite=()=>{},specialized,runtime
    next[key]=roles[key];
   }
   for(const [k,v]of Object.entries(patch))if(typeof defaults[k]==='number'&&!['temperature','top_p'].includes(k)&&!Number.isSafeInteger(v))throw error(k+' 必须为整数');
-  if(current.model_pool_version===1&&!patch.api_profiles&&!patch.provider_connections){
+  if(current.model_pool_version===1){
    for(const k of [...pool.PARAM_KEYS,'model','adapter','model_context_window','model_vision','base_url','api_key','api_key_history','api_protocol'])if(Object.hasOwn(patch,k)&&JSON.stringify(patch[k])!==JSON.stringify(current[k]))throw error(k+' 属于模型池或连接，请使用 model_update / connection_update','managed_model_field');
   }
   pool.validate(next);if(next.model_pool_version===1)next=pool.synchronize(next);
@@ -103,13 +105,16 @@ function createSelfSettings({file,save,redact,onWrite=()=>{},specialized,runtime
  function schema(p){
   if(!p.scope)return {ok:true,schema_version:1,scopes:scopes.map(scope=>({scope,...effect(scope,[])})),related:[{scope:'workspace',tool:'settings',actions:['schema','inspect','validate','apply','restore'],effect:'live',recovery:'previous theme, returned recovery_id',fields:{background:'color',foreground:'color',accent:'color',surface:'color',scale:{min:.85,max:1.4},reduced_motion:'boolean'}},{scope:'terminal',actions:['appearance_read','appearance_update'],effect:'next_open'},{scope:'models',actions:['pool','model_update','model_diagnostics','connections','connection_update','response_test','response_save','connection_recovery','connection_restore']},{scope:'context',tool:'memory',actions:['sessions','new_session','clean_context'],owner:'Eyra'}]};
   let fields;
-  if(p.scope==='config')fields=Object.fromEntries(Object.entries(spec.defaults()).map(([k,v])=>[k,{...fieldType(k,v),...(spec.FIELD_MAP[k]||{}),effect:'next_request'}]));
+  if(p.scope==='config')fields=Object.fromEntries(Object.entries(spec.defaults()).map(([k,v])=>[k,{...fieldType(k,v),...(spec.FIELD_MAP[k]||{}),...(serverOwnedConfigKeys.has(k)?{readOnly:true}:{}),effect:'next_request'}]));
   else if(p.scope==='profile'){
    const current=profile.validate({});fields=Object.fromEntries(Object.entries(current).map(([k,v])=>[k,{type:typeof v,effect:'live'}]));
    const wall=require('../host/program-wallpaper.cjs');
    fields.programBackgrounds={type:'object',programs:wall.programs,limits:wall.ranges,note:'按程序合并。blur 为 0–32 px，veil 为 0–1，单项 null 恢复跟随，程序 null 清除该程序覆盖'};
    fields.settingsCanvas={type:'array',items:wall.pinKeys,maxItems:24,uniqueItems:true,note:'旧版展示字段，仅兼容历史配置。当前用 programBackgrounds 调节各程序遮罩和模糊。'};
-   fields.chatLayout={type:'object',fields:require('../ui/chat-layout-schema.mjs').default.filter(f=>!f.legacy)};fields.roles={type:'object',roles:['matrix','project','execution','subconscious'],fields:['name','avatar','ring'],rings:require('../../../Halo/official/effects.mjs').effectIDs};
+   const layouts=require('../ui/chat-layout-schema.mjs');
+   fields.chatLayout={type:'object',fields:layouts.default.filter(f=>!f.legacy)};
+   fields.sidebarChatLayout={type:'object',fields:layouts.SIDEBAR_CHAT_LAYOUT};
+   fields.roles={type:'object',roles:['matrix','project','execution','subconscious'],fields:['name','avatar','ring'],rings:require('../../../Halo/official/effects.mjs').effectIDs};
    fields.eyraAvatar.format=fields.avatar.format='small PNG data URL; profile_image accepts a local image path';fields.background.format='JPEG data URL';
   }else if(p.scope==='appearance')return {ok:true,scope:p.scope,...look.read(),effect:effect(p.scope,['window'])};
   else if(p.scope==='interface')fields={zoom:{type:'number',minimum:.8,maximum:1.75,step:.05,effect:'live',note:'保存值是偏好。按窗口查看 effective_zoom 和 zoom_source，分别表示实际比例与来源。size_limit 受尺寸限制，parent 继承父窗，mismatch 表示实际值与目标不符'}};
@@ -139,7 +144,17 @@ function createSelfSettings({file,save,redact,onWrite=()=>{},specialized,runtime
   if(typeof p.expected_version!=='string'||p.expected_version!==current.version)return {ok:false,code:'version_conflict',error:'设置已变化，请重新读取后修改',version:current.version};
   let patch=p.patch,restoredFrom='';
   if(action==='restore'){
-   const row=history.read(p.recovery_id);if(row.scope!==scope||row.resource!==(p.resource||''))throw error('恢复记录不属于当前设置');patch={...row.before.settings};
+   const row=history.read(p.recovery_id);if(row.scope!==scope||row.resource!==(p.resource||''))throw error('恢复记录不属于当前设置');
+   // The live CAS protects the interval since the most recent inspect. Also
+   // check that the object restored is the one left by the original write.
+   // A different role in the same pool can legitimately change the file.
+   if(specialized){
+    if(row.phase&&row.phase!=='saved'||!row.version)throw error('该次写入尚未核验，请先检查当前对象和恢复记录','recovery_pending');
+    const scoped=['media','model'].includes(scope)&&row.after_digest;
+    if(scoped?hash(current.settings)!==row.after_digest:row.version!==current.version)
+     throw error('该对象已被再次修改，未恢复。请先核对当前值和恢复记录','restore_conflict');
+   }
+   patch={...row.before.settings};
    if(scope==='config')for(const key of row.fields||[]){
     if(roleFields.has(key)&&!Object.hasOwn(patch,key))patch[key]=null;
    }
@@ -161,7 +176,20 @@ function createSelfSettings({file,save,redact,onWrite=()=>{},specialized,runtime
   let actual;
   try{
    actual=a.read();
-   preview.storage=recovery.finish(actual.version);
+   // A newer UI edit can win between CAS and readback. Never bless that
+   // newer value as the postimage of this operation or allow restoring over it.
+   const changedSinceSave=specialized&&(
+    saved.version&&saved.version!==actual.version||
+    ['media','model','interface','runtime','connection','eyra_prompt'].includes(scope)&&
+      !require('node:util').isDeepStrictEqual(actual.settings,next)
+   );
+   if(changedSinceSave){
+    preview.storage=recovery.finish(saved.version,undefined,'superseded');
+    return {...preview,ok:true,saved:true,version:saved.version,recovery_id,verification:'superseded',
+     warning:'写后回读与提交不一致，当前值已保留。请先核对，不要重发或直接恢复。'};
+   }
+   const afterDigest=specialized&&['media','model'].includes(scope)?hash(actual.settings):undefined;
+   preview.storage=recovery.finish(actual.version,afterDigest);
    onWrite(cfg.mtime(file));
   }catch(e){
    return {...preview,ok:true,saved:true,version:actual?.version||saved.version,recovery_id,verification:'pending',warning:e.message};

@@ -13,8 +13,9 @@ import {trimScrollFragments} from './scroll-edges.mjs';
 import {paintUsage,usageScope,usageReport,usageQuery,USAGE_RANGES} from './usage-view.mjs';
 import {setupUsageSurface} from './usage-surface.mjs';
 import {setupSystemNotices,redactNoticeText,stripHtmlNotice,createNoticeInteraction,createNoticeCopy} from './system-notices.mjs';
+import {noticeCause} from './runtime-immune.mjs';
 import {failureNoticeID,summarizeNoticeText,isPermanentNoticeError} from './failure-notice.mjs';
-import {feedbackContent} from './feedback.mjs';
+import {feedbackContent,followComposer} from './feedback.mjs';
 import {
   REPORT_FORMATS,
   REPORT_FORMAT,
@@ -419,7 +420,7 @@ export function setupReports(api,check,renderHTML,navigation){
     $('document-html').hidden=true;$('document-html').srcdoc='';viewer.setAttribute('aria-busy','false');refresh();
     if(id===USAGE&&underlyingReport){
       const prior=underlyingReport;underlyingReport=null;
-      if(!keepPage&&navigation?.is('document-viewer'))void open(prior);
+      if(!keepPage&&navigation?.is('document-viewer'))void open(prior).catch(()=>{if(navigation?.is('document-viewer'))navigation.home();});
     }
     return saved;
   }
@@ -497,12 +498,12 @@ export function setupReports(api,check,renderHTML,navigation){
       loaded=true;$('document-status').hidden=true;$('document-content').scrollTop=positions.get(id)||0;
       requestAnimationFrame(()=>trimScrollFragments($('document-content')));
       if(id!==USAGE&&!fromHistory){setViewState(id,'open');void change(id,'read');}else if(id===USAGE){usageSignature=result.content;void loadUsageLedger();}refresh();paintSteps();
-    }catch(error){if(ticket===request){const status=$('document-status'),retry=document.createElement('button');retry.type='button';retry.className='hx-page';retry.textContent='重新读取';retry.onclick=()=>void open({id,task_id:requestTask,history:fromHistory},fallback);status.hidden=false;status.textContent=error.message+' ';status.append(retry);}}
+    }catch(error){if(ticket===request){const status=$('document-status'),retry=document.createElement('button');retry.type='button';retry.className='hx-page';retry.textContent='重新读取';retry.onclick=()=>void open({id,task_id:requestTask,history:fromHistory},fallback).catch(err=>{status.textContent=err?.message||'读取失败';});status.hidden=false;status.textContent=error.message+' ';status.append(retry);}}
     finally{if(ticket===request)viewer.setAttribute('aria-busy','false');}
   }
   // 一闪而过的提示（用户 2026-10-13：“已保存”之类不必作为系统信息去看）：非错误只在顶栏下方闪一下，不进系统信息；
   // 错误既闪一下，也留在系统信息里，方便事后查。
-  let toastTimer=0,toastNode,toastText,toastCopy,toastInteraction,toastRemaining=0,toastDeadline=0,toastFullText='',toastReturnFocus=null;
+  let toastTimer=0,toastPosition,toastNode,toastText,toastCopy,toastInteraction,toastRemaining=0,toastDeadline=0,toastFullText='',toastReturnFocus=null;
   const toastQueue=[];
   function dismissToasts(){
     clearTimeout(toastTimer);toastQueue.length=0;toastDeadline=0;toastRemaining=0;
@@ -532,13 +533,14 @@ export function setupReports(api,check,renderHTML,navigation){
     if(toastFullText!==text){toastFullText=text;toastText.replaceChildren(feedbackContent(text));}
     toastCopy.textContent='复制';toastCopy.title='复制完整提示';
     toastNode.classList.toggle('error',error);toastNode.hidden=false;toastNode.classList.remove('away');
-    toastRemaining=error?4200:2200;toastDeadline=0;toastInteraction.refresh();resumeToast();
+    toastPosition.refresh();
+    toastRemaining=error?4200:Math.min(6400,Math.max(2200,text.length*85));toastDeadline=0;toastInteraction.refresh();resumeToast();
   }
   function toast(text,error){
     if(error&&systemNotices.visible)return;
     if(!toastNode){
       toastNode=document.getElementById('toast')||document.createElement('div');
-      toastNode.id='toast';toastNode.classList.add('ui-feedback');toastNode.setAttribute('role','status');toastNode.hidden=true;
+      toastNode.id='toast';toastPosition=followComposer(toastNode,document);toastNode.setAttribute('aria-atomic','true');toastNode.classList.add('ui-feedback');toastNode.setAttribute('role','status');toastNode.hidden=true;
       toastText=document.createElement('div');toastText.className='ui-feedback-body';
       toastInteraction=createNoticeInteraction(toastNode,locked=>{
         if(locked)pauseToast();
@@ -552,7 +554,11 @@ export function setupReports(api,check,renderHTML,navigation){
     }
     const notice={text:redactNoticeText(text),error:!!error};
     if(toastInteraction.locked){
-      const last=toastQueue.at(-1);if(last?.text!==notice.text||last?.error!==notice.error)toastQueue.push(notice);
+      const last=toastQueue.at(-1);
+      if(last?.text!==notice.text||last?.error!==notice.error){
+        while(toastQueue.length>=20)toastQueue.shift();
+        toastQueue.push(notice);
+      }
     }else showToast(notice);
   }
   function localNoticeState(entry){
@@ -590,7 +596,7 @@ export function setupReports(api,check,renderHTML,navigation){
     if(eventKey&&scope)return addFailureNotice(text,eventKey,quiet,error,windowId);
     // Fingerprint dedup across memory and existing unread persisted documents (prevents flooding bell with identical errors).
     const fp=text.split(/\r?\n/)[0].replace(/\d+/g,'#').slice(0,120);
-    const key=String(error)+':'+fp,prior=noticeKeys.get(key);
+    const key=String(error)+':'+fp+':'+noticeCause(text),prior=noticeKeys.get(key);
     if(prior&&Date.now()-prior.at<300000){if(!quiet&&!prior.toasted){systemNotices.preview?.(prior.id,text);prior.toasted=true;}return;}
     const id=crypto.randomUUID().replaceAll('-','');
     noticeKeys.set(key,{id,at:Date.now(),toasted:!quiet});if(noticeKeys.size>128)noticeKeys.delete(noticeKeys.keys().next().value);
@@ -628,7 +634,8 @@ export function setupReports(api,check,renderHTML,navigation){
   if(usageButton)listen(usageButton,'click',toggleUsage);
   // 展示台里生成文档的“打开文档”。
   listen(document,'aieyra:open-document',event=>{Promise.resolve(open(event.detail?.id)).catch(error=>event.detail?.fail?.(error?.message||'打不开'));});
-  $('minimize-document').onclick=()=>leave(false);$('close-document').onclick=()=>leave(true);
+  const onMinimizeClick=()=>leave(false),onCloseClick=()=>leave(true);
+  $('minimize-document').onclick=onMinimizeClick;$('close-document').onclick=onCloseClick;
   // 快速阅读（用户 2026-10-15）：最小化和关闭左边是 ← →，在报告之间切换；翻走的那份已读过，随即收起消失。
   // 顺序与右侧报告列表一致（最新在前）；读完最后一份回到首页，报告圆随之消失。最小化表示"待会再看"，保留。
   const readable=()=>getHandles().filter(h=>h.kind==='report').reverse();
@@ -638,31 +645,50 @@ export function setupReports(api,check,renderHTML,navigation){
     const rest=list.filter(h=>h.id!==selected);
     if(!rest.length){void leave(true);return;}
     const target=list[(at+delta+list.length)%list.length],from=selected;
-    void change(from,'close');setViewState(from,'closed');void open(target);
+    void change(from,'close');setViewState(from,'closed');void open(target).catch(()=>{});
   }
   function paintSteps(){
     const many=!historyRead&&!!selected&&selected!==USAGE&&readable().length>1;
     $('previous-document').hidden=!many;$('next-document').hidden=!many;
   }
-  $('previous-document').onclick=()=>step(-1);$('next-document').onclick=()=>step(1);
+  const onPrevClick=()=>step(-1),onNextClick=()=>step(1);
+  $('previous-document').onclick=onPrevClick;$('next-document').onclick=onNextClick;
   listen(viewer,'keydown',event=>{
     if(event.isComposing||event.altKey||event.ctrlKey||event.metaKey||!viewerVisible())return;
     if(event.target.closest?.('input,textarea,[contenteditable=true]'))return;
     if(event.key==='ArrowLeft'||event.key==='ArrowRight'){event.preventDefault();step(event.key==='ArrowLeft'?-1:1);}
   });
   listen(document,'workspace-report-handles-change',paintSteps);
+  let disposed=false;
   return {
-    open,
-    openHandle:open,
-    dispose(){request++;scopeRevision++;usageRead++;usageSurface?.dispose();cancelHTML?.();clearTimeout(retryTimer);clearTimeout(toastTimer);toastInteraction?.dispose();systemNotices.dispose?.();for(const remove of listeners)remove();toastNode?.remove();$('document-html').srcdoc='';},
+    open(...args){if(disposed)return Promise.resolve();return open(...args);},
+    openHandle(...args){if(disposed)return Promise.resolve();return open(...args);},
+    dispose(){
+      if(disposed)return;
+      disposed=true;
+      request++;scopeRevision++;usageRead++;
+      usageSurface?.dispose();cancelHTML?.();
+      clearTimeout(retryTimer);retryTimer=0;
+      clearTimeout(toastTimer);toastTimer=0;
+      toastPosition?.dispose();toastInteraction?.dispose();systemNotices.dispose?.();
+      for(const remove of listeners)remove();
+      toastNode?.remove();
+      usageRangeNav?.remove();
+      if($('minimize-document')?.onclick===onMinimizeClick)$('minimize-document').onclick=null;
+      if($('close-document')?.onclick===onCloseClick)$('close-document').onclick=null;
+      if($('previous-document')?.onclick===onPrevClick)$('previous-document').onclick=null;
+      if($('next-document')?.onclick===onNextClick)$('next-document').onclick=null;
+      if($('document-html'))$('document-html').srcdoc='';
+    },
     handle:getHandle,
     handles:getHandles,
-    minimize:()=>leave(false),
-    close:()=>leave(true),
-    notice:addNotice,
+    minimize:()=>disposed?undefined:leave(false),
+    close:()=>disposed?undefined:leave(true),
+    notice(...args){if(disposed)return;return addNotice(...args);},
     paint(next){
+    if(disposed)return;
     const nextScope=(next.core_epoch||'')+':'+next.session_id;snapshot=next;
-    if(scope!==nextScope){const initial=!scope;scopeRevision++;leave(false);scope=nextScope;positions.clear();overrides.clear();confirmed.clear();chains.clear();awaitingSnapshot.clear();noticeKeys.clear();viewStates.clear();deliveryVersions.clear();if(retryTimer)clearTimeout(retryTimer);retryTimer=0;for(const [id,entry] of local){if(initial){entry.scope=scope;entry.saving=false;}else local.delete(id);}retryNotices();}
+    if(scope!==nextScope){const initial=!scope;scopeRevision++;underlyingReport=null;leave(false);if(!initial&&navigation?.is('document-viewer'))navigation.home();scope=nextScope;positions.clear();overrides.clear();confirmed.clear();chains.clear();awaitingSnapshot.clear();noticeKeys.clear();viewStates.clear();deliveryVersions.clear();if(retryTimer)clearTimeout(retryTimer);retryTimer=0;for(const [id,entry] of local){if(initial){entry.scope=scope;entry.saving=false;}else local.delete(id);}retryNotices();}
     documents=(next.documents||[]).map(d=>overrides.get(d.id)||accept(d));
     for(const doc of documents)if(doc.dismissed)setViewState(doc.id,'closed');
     for(const d of next.documents||[])if((d.revision||0)>=(awaitingSnapshot.get(d.id)??Infinity))awaitingSnapshot.delete(d.id);

@@ -75,7 +75,13 @@ func (p Common) Assemble(prefix, messages []protocol.Message) []protocol.Message
 	return out
 }
 func (p Common) Evaluate(b budget.Budget, messages []protocol.Message, meter *budget.TokenMeter) Assessment {
-	return Assessment{Tokens: meter.Estimate(messages), InputLimit: b.InputLimit(), WorkingLimit: b.WorkingLimit(), Threshold: b.Threshold()}
+	var tokens int
+	if meter == nil {
+		tokens = budget.EstimateMessages(messages)
+	} else {
+		tokens = meter.Estimate(messages)
+	}
+	return Assessment{Tokens: tokens, InputLimit: b.InputLimit(), WorkingLimit: b.WorkingLimit(), Threshold: b.Threshold()}
 }
 func (p Common) Cut(m []protocol.Message, keep int, emergency bool, recall string) int {
 	return history.CompactWorkCut(m, keep, emergency, recall)

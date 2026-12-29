@@ -12,7 +12,6 @@ package CORE
 import (
 	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strconv"
 )
@@ -87,7 +86,7 @@ func (h *WorkspaceHost) conversationTerminal(raw json.RawMessage) (any, error) {
 		// A read after restart uses only the precise retained metadata/log. It
 		// never constructs a live ShellManager or trusts a saved output_ref.
 		dir := filepath.Join(m.dir, before.id+".shell")
-		data, err := os.ReadFile(filepath.Join(dir, strconv.Itoa(key.session)+".json"))
+		data, err := readBoundedGCFile(filepath.Join(dir, strconv.Itoa(key.session)+".json"), 256<<10)
 		if err != nil {
 			return nil, fmt.Errorf("retained terminal metadata unavailable")
 		}

@@ -7,7 +7,9 @@
 // Rules: follow the linked map and nearest AGENTS; retain semantic/why comments.
 // </AI-CHAIN>
 
-// 执行中连按两次 Esc 停止（用户 2026-10-25）：第一次只在顶部空白处亮一句短提示，
+import {followComposer} from './feedback.mjs';
+
+// 第一次按 Esc 显示底部文字，保留当前操作的退出逻辑。
 // 提示消失前再按一次才停止。第一次 Esc 照常做它原来的事（收起输入框、返回上一页），
 // 不另吞键；长按自动重复、输入法组字、菜单 / 对话框 / 面板这些自己要 Esc 的层都不算数。
 export const ESC_STOP_HOLD=2500;
@@ -15,39 +17,25 @@ export function bindEscStop({doc=document,stop,token=()=>'',blocked=()=>false,ho
  const win=doc.defaultView,stopButton=stop||doc.getElementById('stop');
  if(!stopButton)return null;
  const hint=doc.createElement('div');
- hint.id='esc-stop-hint';hint.className='esc-stop-hint';hint.setAttribute('role','status');hint.setAttribute('aria-live','polite');hint.hidden=true;
- hint.innerHTML='<span class="esc-stop-spark" aria-hidden="true"></span><span class="esc-stop-text"></span>';
+ hint.id='esc-stop-hint';hint.className='esc-stop-hint ui-transient';hint.setAttribute('role','status');hint.setAttribute('aria-live','polite');hint.hidden=true;
+ hint.innerHTML='<span class="esc-stop-text"></span>';
  doc.body.append(hint);
+ const position=followComposer(hint,doc);
  const text=hint.querySelector('.esc-stop-text');
  let armed=null,timer=0,leaveTimer=0;
  const running=()=>!stopButton.hidden&&!stopButton.disabled;
  function show(message,state,duration){
   win.clearTimeout(timer);win.clearTimeout(leaveTimer);
   text.textContent=message;hint.dataset.state=state;hint.hidden=false;
-  place();
-  // 重新触发入场动画：同一提示再次亮起时也有那一下“叮”。
-  hint.classList.remove('esc-stop-ping');void hint.offsetWidth;hint.classList.add('esc-stop-ping');
+  hint.classList.remove('away');position.refresh();
   timer=win.setTimeout(leave,duration);
- }
- // 落在标题栏里最宽的那段空白正中（左边是导航键，右边是用量统计和窗口按钮，窄窗口里位置会变）；
- // 空白放不下就落到标题栏下方，不压任何字。
- function place(){
-  const bar=doc.getElementById('status-anchor'),box=bar?.getBoundingClientRect();
-  hint.style.left='';hint.style.top='';delete hint.dataset.place;
-  if(!box?.width)return;
-  const taken=[...bar.querySelectorAll('*')].filter(n=>(n.matches('button,svg,img')||n.childElementCount===0&&n.textContent.trim())&&!n.closest('button:not(:scope)')).map(n=>n.getBoundingClientRect()).filter(r=>r.width&&r.height).sort((a,b)=>a.left-b.left);
-  let from=box.left,best={width:0,center:0};
-  for(const r of taken){if(r.left-from>best.width)best={width:r.left-from,center:(from+r.left)/2};from=Math.max(from,r.right);}
-  if(box.right-from>best.width)best={width:box.right-from,center:(from+box.right)/2};
-  if(best.width>=hint.offsetWidth+32){hint.style.left=best.center+'px';hint.style.top=(box.top+box.height/2)+'px';}
-  else hint.dataset.place='below';
  }
  // 自然到时：淡出的这一小段仍算“消失之前”，第二下照样停止；完全看不见了才作废。
  function leave(){
   win.clearTimeout(timer);
   if(hint.hidden){armed=null;return;}
-  hint.dataset.state='leaving';
-  leaveTimer=win.setTimeout(()=>{armed=null;hint.hidden=true;hint.classList.remove('esc-stop-ping');},doc.body.classList.contains('reduce-motion')?0:220);
+  hint.dataset.state='leaving';hint.classList.add('away');
+  leaveTimer=win.setTimeout(()=>{armed=null;hint.hidden=true;hint.classList.remove('away');},doc.body.classList.contains('reduce-motion')?0:220);
  }
  // 任务结束、换页、失焦：立即作废，提示照常淡出。
  function clear(){const was=armed;armed=null;if(was&&hint.dataset.state==='armed')leave();}
@@ -77,5 +65,5 @@ export function bindEscStop({doc=document,stop,token=()=>'',blocked=()=>false,ho
  doc.addEventListener('workspace-view-change',changed);
  doc.addEventListener('visibilitychange',visibility);
  win.addEventListener('blur',clear);
- return {press,clear,element:hint,close(){win.removeEventListener('keydown',keydown,true);observer.disconnect();doc.removeEventListener('workspace-view-change',changed);doc.removeEventListener('visibilitychange',visibility);win.removeEventListener('blur',clear);win.clearTimeout(timer);win.clearTimeout(leaveTimer);hint.remove();}};
+ return {press,clear,element:hint,close(){position.dispose();win.removeEventListener('keydown',keydown,true);observer.disconnect();doc.removeEventListener('workspace-view-change',changed);doc.removeEventListener('visibilitychange',visibility);win.removeEventListener('blur',clear);win.clearTimeout(timer);win.clearTimeout(leaveTimer);hint.remove();}};
 }

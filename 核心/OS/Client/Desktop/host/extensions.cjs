@@ -26,7 +26,7 @@ const attachedPage=record=>record.chatTarget?record.key:record.kind==='conversat
 // All surfaces remain part of the existing OS. Link's independent service
 // ownership stays in module-dock; these windows never own or restart services.
 // AI-NODE: desktop.extensions | 扩展视图 | function createExtensions | foundation.extensions
-function createExtensions({authorize=()=>{},electron,owner,hub,core,invoke,programSections,openLink,config,navigate=()=>{},onWindow=()=>{},registerDrop=()=>{},offscreen=false,displayDebug=false,options={},trace=()=>{},mainAvailable=()=>true,wakeOwner=()=>{},onChange=()=>{},presence=null,desk=null,prepareRelease=()=>{},onReleaseError=()=>{},onPageEvent=()=>{},nativeModal=null,browserWorkSurface,surfaceAdapter=()=>null}){
+function createExtensions({authorize=()=>{},electron,owner,hub,core,invoke,programSections,openLink,config,halo=null,navigate=()=>{},onWindow=()=>{},registerDrop=()=>{},offscreen=false,displayDebug=false,options={},trace=()=>{},mainAvailable=()=>true,wakeOwner=()=>{},onChange=()=>{},presence=null,desk=null,prepareRelease=()=>{},onReleaseError=()=>{},onPageEvent=()=>{},nativeModal=null,browserWorkSurface,surfaceAdapter=()=>null}){
  const {BrowserWindow,screen,ipcMain}=electron,records=new Map(),shells=new Map(),rails=new Map(),conversations=new Map();
  const contactDrafts=require('./program-drafts.cjs').createProgramDrafts({channel:'extension:drafts',hold:true,contents:()=>{
   const r=records.get('contacts');return r?.groupDraftsUsed?r.window.webContents:null;
@@ -37,16 +37,25 @@ function createExtensions({authorize=()=>{},electron,owner,hub,core,invoke,progr
   record.programOverlay?.draftInput?.resume();
  }
  function prepareAgent(record){
-  if(record.canvasDrafts&&record.placement==='detached')return record.canvasDrafts.prepare();
-  if(!record.programOverlay?.draftInput)return;
-  const shell=record.window.host,overlay=record.programOverlay;
-  record.shellDrafts??=require('./program-drafts.cjs').createProgramDrafts({
-   channel:'extension:agentDrafts',hold:true,contents:()=>record.window.host?.webContents
-  });
-  return overlay.draftInput.prepare().then(()=>{
-   if(record.window.host!==shell||record.programOverlay!==overlay)throw Error('程序窗口已变化，请重试');
-   return record.shellDrafts.prepare();
-  }).catch(error=>{resumeAgent(record);throw error;});
+  const hasCanvas=!!(record.canvasDrafts&&record.placement==='detached');
+  const overlay=record.programOverlay;
+  const hasOverlay=!!overlay?.draftInput;
+  if(!hasCanvas&&!hasOverlay)return;
+  const shell=record.window.host;
+  let chain=hasCanvas?Promise.resolve().then(()=>record.canvasDrafts.prepare()):Promise.resolve();
+  if(hasOverlay){
+   record.shellDrafts??=require('./program-drafts.cjs').createProgramDrafts({
+    channel:'extension:agentDrafts',hold:true,contents:()=>record.window.host?.webContents
+   });
+   chain=chain.then(()=>{
+    if(record.window.host!==shell||record.programOverlay!==overlay)throw Error('程序窗口已变化，请重试');
+    return overlay.draftInput.prepare();
+   }).then(()=>{
+    if(record.window.host!==shell||record.programOverlay!==overlay)throw Error('程序窗口已变化，请重试');
+    return record.shellDrafts.prepare();
+   });
+  }
+  return chain.catch(error=>{resumeAgent(record);throw error;});
  }
  let catalog=new Map(),closed=false,repositioning=false,layoutTimer=null,recoverDisplays=false,overflowSignature='',contextPage='home',contextRevision=0,workspaceInset=0;
  let overflow={left:[],right:[]};
@@ -103,7 +112,13 @@ function state(record){return {key:record.key,kind:record.kind,title:record.titl
  function show(record,userRequested=true){
   authorize(record.key);
   record.requested=true;position(record);desk?.restore(record.key);markVisible(record,true);
-  if(!offscreen){if(userRequested&&!displayDebug){record.window.show();record.window.focus();}else record.window.showInactive();}
+  if(!offscreen&&!record.roomOpening){
+   const present=()=>{if(userRequested&&!displayDebug){record.window.show();record.window.focus();}else record.window.showInactive();};
+   if(record.chatTarget&&record.window.host&&!record.loaded&&!record.roomStaged){
+    record.roomStaged=true;
+    prepareDetachedRoom(record,present);
+   }else present();
+  }
   notify(record);
  }
  function hide(record,{stay=false}={}){rememberSettings(record);record.requested=false;markVisible(record,false);record.window.hide();notify(record);if(!stay&&record.kind==='settings'&&record.placement==='attached')navigate('home');return {ok:true,...state(record)};}
@@ -164,7 +179,14 @@ function state(record){return {key:record.key,kind:record.kind,title:record.titl
   if(record.kind==='home'){const resizeHome=()=>{if(record.placement==='attached'){const [width,height]=main.getContentSize();window.setSurface({x:0,y:0,width,height});}};main.on('resize',resizeHome);window.once('closed',()=>main.removeListener('resize',resizeHome));resizeHome();}
   if(!rail)onWindow(window);
   if(displayDebug)window.setIgnoreMouseEvents(true,{forward:true});
-  window.webContents.setWindowOpenHandler(()=>({action:'deny'}));if(!record.native)window.webContents.on('will-navigate',event=>event.preventDefault());
+  window.webContents.setWindowOpenHandler(()=>({action:'deny'}));
+  const blockNav=event=>event.preventDefault();
+  window.webContents.on('will-attach-webview',blockNav);
+  if(!record.native){
+   window.webContents.on('will-navigate',blockNav);
+   window.webContents.on('will-redirect',blockNav);
+   window.webContents.on('will-frame-navigate',blockNav);
+  }
   window.webContents.on('did-start-navigation',(_e,_url,inPlace,mainFrame)=>{if(mainFrame&&!inPlace){if(record.expectNavigation)record.expectNavigation=false;else resetReady(record);record.modal=false;record.programOverlay?.refreshHalo();pageEvent(record,'navigating');}});
   window.webContents.on('render-process-gone',(_e,details)=>{record.modal=false;record.programOverlay?.refreshHalo();trace('extension-renderer-gone',record.key+':'+details.reason);if(record.binding)hub.visible(record.key,false);record.visible=false;resetReady(record);record.failed=true;record.loading=false;rejectReady(record,Error('程序页面已退出，请重新打开。'));pageEvent(record,'gone',{reason:details.reason,exitCode:details.exitCode});notify(record);});
   window.webContents.on('unresponsive',()=>pageEvent(record,'unresponsive'));
@@ -297,6 +319,7 @@ function state(record){return {key:record.key,kind:record.kind,title:record.titl
    }
    return result;
   };
+  if(record.roomOpening)return record.roomOpening.promise.then(opened);
   if(args.waitForLoad&&args.deferSurface&&record.placement==='attached'&&(record.loading||record.failed)){
    // Program modules are mounted at DOMContentLoaded. Images and other
    // subresources can finish while the native page is already usable.
@@ -346,7 +369,10 @@ function state(record){return {key:record.key,kind:record.kind,title:record.titl
   const host=record.window.host;
   const prepared=prepareAgent(record);
   if(!prepared)return finishDock(record,{...options,expectedHost:host});
-  record.docking=prepared.then(()=>finishDock(record,{...options,expectedHost:host})).finally(()=>{record.docking=null;});
+  record.docking=prepared
+   .then(()=>finishDock(record,{...options,expectedHost:host}))
+   .then(result=>{if(!result?.ok)resumeAgent(record);return result;},error=>{resumeAgent(record);throw error;})
+   .finally(()=>{record.docking=null;});
   return record.docking;
  }
  function finishDock(record,{quiet=false,expectedHost=null}={}){
@@ -444,7 +470,7 @@ function state(record){return {key:record.key,kind:record.kind,title:record.titl
   if(method==='program'&&chrome){
    authorize(record.key);
    const shell=record.window.host;
-   const result=await require('./program-agent-overlay.cjs').programShellCall({record,args,invoke,electron,config,registerDrop});
+   const result=await require('./program-agent-overlay.cjs').programShellCall({record,args,invoke,electron,config,registerDrop,halo});
    if(record.kind==='settings'&&args.method==='foldedSurface'&&result.ok&&result.moved!==false&&record.window.host===shell&&!shell.isDestroyed()&&record.window.view){
     const {bounds,visible,content}=args.args;
     const page=record.window.view.getBounds(),zoom=shell.webContents.getZoomFactor();
@@ -468,6 +494,7 @@ function state(record){return {key:record.key,kind:record.kind,title:record.titl
    authorize(record.key);return programSections({page:record.kind,choice:args.choice},record.window.host||owner());
   }
   if(method==='sessionFocus'&&!chrome&&record.kind==='contacts'){
+   if(args.roomMounted&&record.chatTarget)record.roomOpening?.mounted();
    const next=args.kind==='growth'?{kind:'growth'}:
     args.kind==='group'&&typeof args.id==='string'&&/^[a-f0-9]{32}$/.test(args.id)?{kind:'group',id:args.id}:null;
    const prev=record.sessionScope;
@@ -499,7 +526,7 @@ function state(record){return {key:record.key,kind:record.kind,title:record.titl
   if(method==='closeWindow'&&record.kind!=='rail')return closeView(record);
   if(method==='focusMain'){const main=owner();if(main&&!main.isDestroyed()){if(main.isMinimized())main.restore();if(!offscreen&&!displayDebug){main.show();main.focus();}}return {ok:true};}
   if(method==='minimizeWindow'&&record.kind!=='rail'){if(parkable(record))return park(record);record.window.minimize();return {ok:true};}
-  if(method==='toggleMaximize'&&record.kind!=='rail'){if(embedded(record)&&record.placement!=='detached')detach(record);record.placement='detached';record.window.isMaximized()?record.window.unmaximize():record.window.maximize();notify(record);return {ok:true};}
+  if(method==='toggleMaximize'&&record.kind!=='rail'){if(embedded(record)&&record.placement!=='detached')await detach(record);if(record.destroying||record.window.isDestroyed())return {ok:false};record.placement='detached';record.window.isMaximized()?record.window.unmaximize():record.window.maximize();notify(record);return {ok:true};}
   if(method==='frame'&&record.binding)return hub.frame(record.key);
   if(method==='browserWorkSurface'&&!chrome&&record.kind==='conversation'){
    if(args.visible===true)receiptFence(record);
@@ -538,6 +565,13 @@ function state(record){return {key:record.key,kind:record.kind,title:record.titl
    return invoke(method,args,record.window.host||owner());
   }
   if(record.kind==='conversation'&&method==='conversation'){
+   if(args.action==='chat_material'){
+    // The verified contact of this conversation owns the settings across
+    // sessions. A renderer cannot choose another person's preference key.
+    if(!record.materialOwner)throw Error('会话身份尚未就绪');
+    return invoke('chatLayerPreference',{key:'material:contact:'+record.materialOwner,
+     channel:args.channel,value:args.value},record.window.host||owner());
+   }
    const allowed=['history','history_receipt','settings','configure','session_model','greet','send','retry_chat','cancel','snapshot','image','contact','contact_avatar','member_avatar','draft_load','draft_save','human_reply','receipt','terminal_read','program_projection','document_read','document_state'];
    if(!allowed.includes(args.action))throw Error('此会话不支持该操作');
    if(args.action==='cancel'&&(!Number.isSafeInteger(args.generation)||args.generation<=0))throw Error('请指定要停止的会话代次');
@@ -549,6 +583,7 @@ function state(record){return {key:record.key,kind:record.kind,title:record.titl
    if(assertRead)assertRead();
    else if(wasVisible&&['snapshot','history','settings','contact','contact_avatar','member_avatar','draft_load'].includes(args.action)&&((record.receiptLife||0)!==life||!record.visible||record.window.isMinimized?.()))throw Error('会话窗口状态已切换，请重试');
    if(args.action==='configure'&&successful(result)){record.title=result.title;notify(record);}
+   if(args.action==='settings'&&successful(result))record.materialOwner=result.contact?.id||id;
    return result;
   }
   if(record.kind==='conversation'&&['attachmentState','chooseAttachments','stageAttachmentPaths','stageAttachmentBytes','stageFileBytes','imageLibrary','attachmentMedia','attachmentReferences'].includes(method))return invoke('conversationAttachment',{id:record.agent_id,method,args},record.window.host||owner());
@@ -640,7 +675,7 @@ function state(record){return {key:record.key,kind:record.kind,title:record.titl
    if(group&&!/^[a-f0-9]{32}$/.test(group.id||''))throw Error('群聊标识无效');
    const chatTarget=group?{kind:'group',id:group.id}:{kind:'growth'};
    const key=group?'group:'+group.id:'public:eyra-growth';
-   const title=group?String(group.name||'群聊').slice(0,120):'Eyra 共创群';
+   const title=group?String(group.name||'群聊').slice(0,120):'Aieyra OS 共创群';
    conversations.set(key,{key,kind:'contacts',chatTarget,title});
    const record=records.get(key);if(record){record.title=title;notify(record);}
    return key;
@@ -873,4 +908,33 @@ function prepareSettingsFrame(record,viewport,usable){
  return preparation.promise;
 }
 
-module.exports={createExtensions,prepareSettingsFrame};
+// A detached room has two documents. Neither the shell load nor the first
+// visibility event means that the target conversation is on screen yet.
+function prepareDetachedRoom(record,present,timeout=3000){
+ const win=record.window,host=win.host,generation=record.loadGeneration;
+ let shell=false,room=false,resolve,reject;
+ const promise=new Promise((ok,fail)=>{resolve=ok;reject=fail;});
+ const opening=record.roomOpening={promise,mounted(){room=true;if(shell)finish();}};
+ const shellReady=()=>{shell=true;if(room)finish();};
+ const cancel=()=>finish(Error('群聊窗口已变化，请重新打开。'));
+ function finish(error){
+  if(record.roomOpening!==opening)return;
+  record.roomOpening=null;clearTimeout(deadline);
+  win.off('host-ready',shellReady);win.off('host-error',finish);
+  for(const event of ['host-changing','hide','closed'])win.off(event,cancel);
+  if(error)return reject(error);
+  if(record.loadGeneration!==generation||record.destroying||record.failed||!record.visible||
+     !record.requested||win.host!==host||win.isDestroyed()||host.isDestroyed())return reject(Error('群聊窗口已关闭。'));
+  try{present();resolve();}catch(e){reject(e);}
+ }
+ // An older renderer or a slow connection must never leave a hidden window.
+ const deadline=setTimeout(finish,timeout);
+ win.once('host-ready',shellReady);win.once('host-error',finish);
+ for(const event of ['host-changing','hide','closed'])win.once(event,cancel);
+ void record.ready.catch(finish);
+ void promise.catch(()=>{});
+ win.stageDetached();
+ return promise;
+}
+
+module.exports={createExtensions,prepareSettingsFrame,prepareDetachedRoom};

@@ -67,3 +67,33 @@ func TestWorkflowPreviewBoundsAllAdmittedStepsAndOutputs(t *testing.T) {
 		t.Fatal("full admitted workflow lost its last step or bound", len(preview))
 	}
 }
+
+func TestContinuePackagePreviewNullDataNoPanicAndBoundedNonExecPayload(t *testing.T) {
+	pkgID := "mod:example.tool@" + strings.Repeat("a", 64)
+	prevNullData := rawJSON(ToolboxResult{Package: pkgID, OK: true, State: "running", Data: json.RawMessage("null")})
+	delta := rawJSON(map[string]any{"state": "completed", "ok": true})
+	if got := continuePackagePreview(prevNullData, delta); !bytes.Equal(got, prevNullData) {
+		t.Fatalf("expected null saved.Data to safely return previous without panic, got %s", string(got))
+	}
+	prevValid := rawJSON(ToolboxResult{Package: pkgID, OK: true, State: "running", Data: rawJSON(map[string]any{"state": "running"})})
+	if got := continuePackagePreview(prevValid, json.RawMessage("null")); !bytes.Equal(got, prevValid) {
+		t.Fatalf("expected null delta to safely return previous without panic, got %s", string(got))
+	}
+	// Non-ExecResult huge array payload plus oversized Output/Description must stay within 64 KiB.
+	huge := ToolboxResult{
+		Package:     pkgID,
+		OK:          true,
+		State:       "completed",
+		Description: strings.Repeat("说", 30000),
+		Output:      strings.Repeat("出", 30000),
+		Data:        rawJSON([]string{strings.Repeat("x", 90000)}),
+	}
+	bounded := boundedPackagePreview(huge)
+	if len(bounded) > 64<<10 || !json.Valid(bounded) {
+		t.Fatalf("non-exec oversized preview exceeded 64 KiB budget: len=%d", len(bounded))
+	}
+	var out ToolboxResult
+	if err := json.Unmarshal(bounded, &out); err != nil || !out.PreviewTruncated {
+		t.Fatalf("expected preview_truncated=true on bounded fallback: err=%v body=%s", err, string(bounded))
+	}
+}

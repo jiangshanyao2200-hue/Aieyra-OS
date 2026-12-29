@@ -557,7 +557,7 @@ function createModelSetup({file,providers,connection,save,version,load}){
   const c=s.provider_connections.find(c=>c.id===p.connection_id);if(!c)throw Error('Key 不存在，请重新读取');
   if(c.enabled===false)throw Error('这把 Key 已禁用');
   const model=String(p.model||'').trim();if(!model||model.length>200||/[\x00-\x1f]/.test(model))throw Error('请选择模型');
-  if(s.api_profiles.some(x=>x.connection_id===c.id&&x.model===model))return {ok:true,version:version(file),...view(s)};
+  if(s.api_profiles.some(x=>x.connection_id===c.id&&x.model===model))return {ok:true,version:version(file),...view(s,file)};
   if(s.api_profiles.length>=128)throw Error('模型池最多容纳 128 个模型');
   const keys=[c.api_key,...c.api_key_history||[]];
   try{
@@ -569,7 +569,7 @@ function createModelSetup({file,providers,connection,save,version,load}){
     const next=providers.prepare(s,providers.add(s,draft,model));
     const profile=next.api_profiles.find(item=>item.connection_id===c.id&&item.model===model);
     if(profile)references.cached(profile,gateway);
-    const r=save(next,p.expected_version);return r.ok?{ok:true,version:r.version,...view(load())}:r;
+    const r=save(next,p.expected_version);return r.ok?{ok:true,version:r.version,...view(load(),file)}:r;
    }
    // Adding is a local configuration commit. Catalog declarations can inform
    // defaults, but response/tool capability is never invented or probed here.
@@ -677,8 +677,8 @@ function createModelSetup({file,providers,connection,save,version,load}){
   if(op==='key_add'){addKey(s,p);return commit(s,p.expected_version);}
   if(op==='key_edit')return commit(editKey(s,p),p.expected_version);
   if(op==='key_remove'){removeKeys(s,p.connection_ids||[p.connection_id]);return commit(s,p.expected_version);}
-  if(op==='aieyra_bind'){if(!bindAieyra(s))return {ok:true,version:version(file),...view(s)};return commit(s,p.expected_version);}
-  if(op==='aieyra_key'){if(!bindAieyraKey(s,p))return {ok:true,version:version(file),...view(s)};return commit(s,p.expected_version);}
+  if(op==='aieyra_bind'){if(!bindAieyra(s))return {ok:true,version:version(file),...view(s,file)};return commit(s,p.expected_version);}
+  if(op==='aieyra_key'){if(!bindAieyraKey(s,p))return {ok:true,version:version(file),...view(s,file)};return commit(s,p.expected_version);}
   if(op==='key_enabled')return commit(setKeyEnabled(s,p),p.expected_version);
   throw Error('未知模型设置操作');
  };

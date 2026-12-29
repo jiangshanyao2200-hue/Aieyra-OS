@@ -13,13 +13,26 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
+
+func winExtendedPath(p string) string {
+	clean := filepath.Clean(p)
+	if len(clean) < 240 || strings.HasPrefix(clean, `\\?\`) || strings.HasPrefix(clean, `\\.\`) {
+		return clean
+	}
+	if len(clean) >= 3 && ((clean[0] >= 'a' && clean[0] <= 'z') || (clean[0] >= 'A' && clean[0] <= 'Z')) && clean[1] == ':' && clean[2] == '\\' {
+		return `\\?\` + clean
+	}
+	return clean
+}
 
 func privateDescriptor() (*windows.SECURITY_DESCRIPTOR, error) {
 	token := windows.GetCurrentProcessToken()
@@ -62,7 +75,7 @@ func createTemp(dir string) (*os.File, error) {
 			return nil, err
 		}
 		name := filepath.Join(dir, ".aieyra-private-"+hex.EncodeToString(random[:])+".tmp")
-		wide, err := windows.UTF16PtrFromString(name)
+		wide, err := windows.UTF16PtrFromString(winExtendedPath(name))
 		if err != nil {
 			return nil, err
 		}
@@ -83,4 +96,58 @@ func createTemp(dir string) (*os.File, error) {
 		return file, nil
 	}
 	return nil, fmt.Errorf("cannot allocate private temporary file")
+}
+
+func createExclusive(name string, _ fs.FileMode) (*os.File, error) {
+	sd, err := privateDescriptor()
+	if err != nil {
+		return nil, err
+	}
+	sa := windows.SecurityAttributes{SecurityDescriptor: sd}
+	sa.Length = uint32(unsafe.Sizeof(sa))
+	wide, err := windows.UTF16PtrFromString(winExtendedPath(name))
+	if err != nil {
+		return nil, err
+	}
+	handle, err := windows.CreateFile(
+		wide,
+		windows.GENERIC_READ|windows.GENERIC_WRITE,
+		windows.FILE_SHARE_READ,
+		&sa,
+		windows.CREATE_NEW,
+		windows.FILE_ATTRIBUTE_NORMAL|windows.FILE_FLAG_OPEN_REPARSE_POINT,
+		0,
+	)
+	runtime.KeepAlive(sd)
+	if err == windows.ERROR_FILE_EXISTS || err == windows.ERROR_ALREADY_EXISTS {
+		return nil, &os.PathError{Op: "create", Path: name, Err: os.ErrExist}
+	}
+	if err != nil {
+		return nil, &os.PathError{Op: "create", Path: name, Err: err}
+	}
+	file := os.NewFile(uintptr(handle), name)
+	if file == nil {
+		windows.CloseHandle(handle)
+		_ = os.Remove(name)
+		return nil, fmt.Errorf("cannot open private file")
+	}
+	return file, nil
+}
+
+func renameExclusive(src, dst string) error {
+	srcWide, err := windows.UTF16PtrFromString(winExtendedPath(src))
+	if err != nil {
+		return err
+	}
+	dstWide, err := windows.UTF16PtrFromString(winExtendedPath(dst))
+	if err != nil {
+		return err
+	}
+	if err := windows.MoveFileEx(srcWide, dstWide, 0); err != nil {
+		if err == windows.ERROR_FILE_EXISTS || err == windows.ERROR_ALREADY_EXISTS {
+			return &os.LinkError{Op: "rename", Old: src, New: dst, Err: os.ErrExist}
+		}
+		return &os.LinkError{Op: "rename", Old: src, New: dst, Err: err}
+	}
+	return nil
 }

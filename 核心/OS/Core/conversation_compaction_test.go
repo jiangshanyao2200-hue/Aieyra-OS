@@ -348,3 +348,26 @@ func TestMotherConversationCompactionToolRuntime(t *testing.T) {
 		t.Fatal("maintenance tool changed task or failed to return its receipt", r.State, r.Compactions, calls.Load(), err)
 	}
 }
+
+func TestConversationCompactionRejectsPersistenceFailedState(t *testing.T) {
+	m, dir := matrixTestManager(t, func(w http.ResponseWriter, r *http.Request) {
+		fixtureAnswer(w, "ok", "ok", nil)
+	})
+	h := NewWorkspaceHost(m.config, "", "")
+	defer h.Close()
+	v, err := h.conversationCall(context.Background(), rawJSON(map[string]any{"action": "create", "request_id": "pf-compact", "model_id": "local-model", "workdir": dir}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := v.(AgentRecord)
+	cm, err := h.conversationManager()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cm.mu.Lock()
+	cm.jobs[r.ID].record.State = "persistence_failed"
+	cm.mu.Unlock()
+	if _, err := cm.requestConversationCompaction(context.Background(), r.ID, "pf-req", "reason", "operator", r.Generation); err == nil {
+		t.Fatal("requestConversationCompaction admitted session in persistence_failed state")
+	}
+}

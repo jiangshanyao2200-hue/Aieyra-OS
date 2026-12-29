@@ -9,7 +9,22 @@
 
 package parameters
 
-import "strings"
+import (
+	"math"
+	"strings"
+)
+
+func validLearnedSpec(f Spec) bool {
+	if !parameterIdentifier.MatchString(f.Key) || isReservedWireSegment(f.Key) || !safeWirePath(f.WirePath) {
+		return false
+	}
+	if f.Type == "number" || f.Type == "integer" {
+		if math.IsNaN(f.Min) || math.IsNaN(f.Max) || math.IsInf(f.Min, 0) || math.IsInf(f.Max, 0) || f.Min > f.Max || math.Abs(f.Min) > 1e9 || math.Abs(f.Max) > 1e9 {
+			return false
+		}
+	}
+	return true
+}
 
 func Learned(s Profile) map[string]any {
 	out := map[string]any{}
@@ -20,7 +35,7 @@ func Learned(s Profile) map[string]any {
 			continue
 		}
 		value, ok := options[f.Key]
-		if !ok || len(f.WirePath) == 0 || !ValidValue(f, value) {
+		if !ok || !validLearnedSpec(f) || !ValidValue(f, value) {
 			continue
 		}
 		target := out

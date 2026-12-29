@@ -55,8 +55,20 @@ class ProjectSpace:
 
     # @chain-region ProjectSpace.path | calls: WorkspaceError, path.is_symlink, path.resolve, self.folder.joinpath
     def path(self, *parts):
+        for part in parts:
+            if (
+                not isinstance(part, str)
+                or not part
+                or any(ord(ch) < 32 or ord(ch) == 127 for ch in part)
+                or part.startswith(("/", "\\"))
+                or Path(part).is_absolute()
+                or ".." in Path(part).parts
+            ):
+                raise WorkspaceError("project_space_path_changed")
+        base = self.folder.resolve()
         path = self.folder.joinpath(*parts)
-        if path.resolve() != path or path.is_symlink():
+        resolved = path.resolve()
+        if resolved != path or path.is_symlink() or not resolved.is_relative_to(base):
             raise WorkspaceError("project_space_path_changed")
         return path
 
@@ -89,6 +101,8 @@ class ProjectSpace:
 
     # @chain-region ProjectSpace.snapshot | calls: COMMIT.fullmatch, STAGE.fullmatch, WorkspaceError, any, authorize, bundle.exists, bundle.is_file, bundle.open …
     def snapshot(self, name, revision, authorize):
+        if self.binding is None:
+            raise WorkspaceError("project_space_not_registered")
         if not STAGE.fullmatch(name or ""):
             raise WorkspaceError("invalid_project_stage_name")
         if not isinstance(revision, str) or not COMMIT.fullmatch(revision):
@@ -124,6 +138,8 @@ class ProjectSpace:
                 temporary = bundle.with_name("." + uuid.uuid4().hex + ".bundle")
                 try:
                     git(self.repository, "bundle", "create", temporary, ref)
+                    with temporary.open("rb") as stream:
+                        os.fsync(stream.fileno())
                     os.replace(temporary, bundle)
                 finally:
                     temporary.unlink(missing_ok=True)

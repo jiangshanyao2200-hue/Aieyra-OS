@@ -7,6 +7,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {setTimeout as wait} from 'node:timers/promises';
 import {openProgramDriver} from '../Agent/program-driver.mjs';
+import {dailyReference} from './daily-probe.mjs';
 
 // No arbitrary directory or prompt is accepted. The program driver creates
 // both the profile and Project. Only the copied module is ever edited.
@@ -79,7 +80,9 @@ try{
   assert(after.steps.some(s=>s.action==='note'&&s.role==='workspace'));
   assert.equal(hash(fs.readFileSync(originalFile)),hash(original));
   await capture('03-observe');
+  const build=(await driver.desktop.identity().catch(()=>null))?.build;
   const summary={files:after.files,links:after.links,docs:after.docs,focus:after.focus,notes:after.notes,
+    daily:dailyReference({buildId:build?.build_id,runtime:build?.runtime_digest,nodes:['code.canvas'],scene:'agent-test.code'}),
     steps:after.steps,unchangedSource:true,model:'isolated external driver',calls:driver.records.map(({program,name,ms,bytes})=>({program,name,ms,bytes}))};
   fs.writeFileSync(path.join(output,'report.json'),JSON.stringify(summary,null,2),{flag:'wx'});
   console.log('Verified',summary.files,summary.links,summary.steps.map(s=>s.action));

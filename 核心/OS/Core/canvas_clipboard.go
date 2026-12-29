@@ -7,8 +7,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"unicode/utf16"
+
+	"github.com/aieyra/aieyra-os/contracts/storage"
 )
 
 type canvasClipboardRequest struct {
@@ -35,9 +38,21 @@ func (h *WorkspaceHost) canvasClipboard(raw json.RawMessage) (any, error) {
 		if len(q.Paths) < 1 || len(q.Paths) > 100 {
 			return nil, fmt.Errorf("请选择 1 至 100 件作品")
 		}
-		dir := filepath.Join(PrivatePaths(h.config).Programs, "workspace", "projects", q.ProjectID, "clipboard")
+		dir := filepath.Clean(filepath.Join(PrivatePaths(h.config).Programs, "workspace", "projects", q.ProjectID, "clipboard"))
+		if storage.CheckProfilePath(dir) != nil {
+			return nil, fmt.Errorf("图片副本已不可用")
+		}
 		for _, file := range q.Paths {
-			if !filepath.IsAbs(file) || file != filepath.Clean(file) || filepath.Dir(filepath.Dir(file)) != dir || strings.ContainsAny(filepath.Base(file), ":\x00") {
+			if storage.IsUnsafeLocalPath(file) {
+				return nil, fmt.Errorf("只能复制当前画布的导出副本")
+			}
+			parent := filepath.Dir(file)
+			grandParent := filepath.Dir(parent)
+			sameDir := grandParent == dir
+			if runtime.GOOS == "windows" {
+				sameDir = strings.EqualFold(grandParent, dir)
+			}
+			if !filepath.IsAbs(file) || file != filepath.Clean(file) || !sameDir || strings.ContainsAny(filepath.Base(file), ":\x00") || strings.ContainsAny(filepath.Base(parent), ":\x00") {
 				return nil, fmt.Errorf("只能复制当前画布的导出副本")
 			}
 			switch strings.ToLower(filepath.Ext(file)) {
@@ -45,9 +60,16 @@ func (h *WorkspaceHost) canvasClipboard(raw json.RawMessage) (any, error) {
 			default:
 				return nil, fmt.Errorf("仅支持图片副本")
 			}
+			if storage.CheckProfilePath(file) != nil {
+				return nil, fmt.Errorf("图片副本已不可用")
+			}
 			resolved, e := filepath.EvalSymlinks(file)
+			sameResolved := resolved == file
+			if runtime.GOOS == "windows" {
+				sameResolved = strings.EqualFold(resolved, file)
+			}
 			info, err := os.Lstat(file)
-			if e != nil || !strings.EqualFold(resolved, file) || err != nil || !info.Mode().IsRegular() {
+			if e != nil || !sameResolved || err != nil || !info.Mode().IsRegular() || storage.IsRedirectedEntry(file, info) {
 				return nil, fmt.Errorf("图片副本已不可用")
 			}
 		}

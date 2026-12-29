@@ -89,7 +89,10 @@ export function createModuleView(ui){
   if(!Array.isArray(m?.columns)||!m.columns.length)throw Error('请设置数据列');
   const key=p.id+'/'+w.id;
   const state=(!preview&&states.get(key))||{page:0,query:'',table:false};
-  if(!preview)states.set(key,state);
+  if(!preview){
+   states.delete(key);states.set(key,state);
+   while(states.size>128)states.delete(states.keys().next().value);
+  }
   const top=el('div','ops-module-tools'),content=el('div','ops-html'),foot=el('div','ops-module-foot');
   const search=el('input','ops-filter');search.type='search';search.placeholder='筛选记录';search.setAttribute('aria-label','筛选'+w.title);search.value=state.query;
   const rows=m.rows||[];

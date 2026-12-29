@@ -14,3 +14,23 @@ func TestWindowsProfileRedirectTags(t *testing.T) {
 		}
 	}
 }
+
+func TestWindowsLookupPathHandlesTrailingSlashAndLongPaths(t *testing.T) {
+	if got := windowsLookupPath(`C:\Work\demo\profile\`); got != `C:\Work\demo\profile` {
+		t.Fatalf("trailing slash not stripped: %q", got)
+	}
+	longLocal := `C:\` + string(make([]byte, 0)) + "a"
+	for len(longLocal) < 265 {
+		longLocal += `\segment1234567890`
+	}
+	if got := windowsLookupPath(longLocal); got != `\\?\`+longLocal {
+		t.Fatalf("long local path missing extended prefix: %q", got)
+	}
+	longUNC := `\\fileserver\share`
+	for len(longUNC) < 265 {
+		longUNC += `\segment1234567890`
+	}
+	if got := windowsLookupPath(longUNC); got != `\\?\UNC\fileserver\share`+longUNC[len(`\\fileserver\share`):] {
+		t.Fatalf("long UNC path missing UNC extended prefix: %q", got)
+	}
+}

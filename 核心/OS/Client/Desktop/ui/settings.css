@@ -93,7 +93,7 @@ body #onboarding :is(input:not([type=checkbox]):not([type=color]):not([type=rang
 
 /* 滑动条：细轨道，走过的部分点亮（--fill 由 profile-media.mjs 的 fillRange 设置）。 */
 body #onboarding .slider-field { display:grid; grid-template-columns:minmax(0,1fr) auto auto; align-items:center; gap:8px; font-size:12px; color:var(--text-3); }
-body #onboarding .slider-field input[type=range] { grid-column:1 / -1; grid-row:2; }
+body #onboarding .slider-field input[type=range] { grid-column:1 / -1; grid-row:2; min-width:0; max-width:100%; }
 body #onboarding .slider-field > span:first-of-type { grid-column:1; grid-row:1; min-width:0; overflow:hidden; text-overflow:ellipsis; }
 body #onboarding .slider-field output { grid-column:3; grid-row:1; font-size:12px; font-variant-numeric:tabular-nums; color:var(--text-2); }
 body #onboarding .range-recommended { grid-column:1; grid-row:1; width:16px; height:16px; padding:0; border:1px solid #ffffff56; border-radius:50%; background:transparent; color:transparent; cursor:pointer; box-shadow:inset 0 0 0 3px transparent; transition:background-color var(--ui-fast) var(--ui-ease),border-color var(--ui-fast) var(--ui-ease),box-shadow var(--ui-fast) var(--ui-ease); }
@@ -110,7 +110,11 @@ body #onboarding .text-button:not(.settings-actions button):hover:not(:disabled)
 body #onboarding .button-row { display:flex; flex-wrap:wrap; align-items:center; gap:10px; }
 body #onboarding .button-row > button { flex-shrink:0; white-space:nowrap; }
 body #onboarding .settings-actions { display:flex; flex-wrap:wrap; align-items:center; justify-content:flex-end; gap:12px; margin-top:6px; }
-body #onboarding .settings-actions [role=status] { margin-right:auto; font-size:12px; color:var(--text-3); }
+body #onboarding .settings-actions [role=status] { min-width:0;overflow-wrap:anywhere;margin-right:auto; font-size:12px; color:var(--text-3); }
+body #onboarding :is(.settings-actions,.settings-head-actions,[id$="prompt-conflict"]):not(.ui-pages) > button:not([hidden],.icon-button,.ui-icon-button) {
+ display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;
+ text-align:center;min-width:0;max-width:100%;line-height:1.4;
+}
 
 /* ── 个人：两张名片 + 背景 ── */
 body #onboarding .profile-pair { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); }
@@ -541,13 +545,6 @@ body #onboarding .provider-edit-note { margin:0; overflow-wrap:anywhere; }
 @media (max-width:760px) { body #onboarding .key-line[data-editable=true] { grid-template-columns:minmax(0,1fr) auto auto auto auto; gap:8px; } }
 /* 模型连接：统一轻玻璃角色卡、单一双列对齐轴、统一盒式选择框与清晰参数分层。 */
 body #onboarding #links-body { display:grid; gap:12px; container-type:inline-size; }
-body #onboarding #link-owner-slot { display:flex; min-width:0; width:clamp(110px,16vw,196px); align-items:center; }
-body #onboarding #link-owner-slot :is(select,.glass-select) { max-width:100%; min-width:0; width:100%; height:34px; font-size:13px; }
-body #onboarding #links-body .media-member .link-control { width:100%; min-width:0; }
-body #onboarding #links-body .media-member .glass-select { flex:1 1 0; width:100%; max-width:440px; }
-body #onboarding .member-media-origin { color:var(--ui-text-2); flex:0 0 6.5em; font-size:12px; white-space:nowrap; }
-body #onboarding .member-media-origin:empty { visibility:hidden; }
-@container (max-width:520px) { body #onboarding .media-member .member-media-origin { display:none; } }
 body #onboarding .link-pool-empty { margin:12px 0; color:var(--ui-text-2); font-size:13px; }
 body #onboarding .role-box { padding:16px 20px 18px; border-radius:var(--ui-radius-menu); background:color-mix(in srgb,var(--ui-text) 3.5%,transparent); box-shadow:inset 0 0 0 var(--ui-hairline,1px) color-mix(in srgb,var(--ui-text) 12%,transparent); transition:background-color 180ms var(--ui-ease),box-shadow 180ms var(--ui-ease); }
 body #onboarding .role-box:hover { background:color-mix(in srgb,var(--ui-text) 4.8%,transparent); box-shadow:inset 0 0 0 var(--ui-hairline,1px) color-mix(in srgb,var(--ui-text) 18%,transparent); }
@@ -791,12 +788,6 @@ body #onboarding #prompt-settings .prompt-area { padding:0; }
 body #onboarding #prompt-settings #prompt-editor,
 body #onboarding #prompt-settings .prompt-panel textarea { flex:1 1 auto;height:clamp(220px,calc(100dvh - 280px),720px);min-height:108px;width:100%;resize:none;box-sizing:border-box;padding:18px 20px;border:0;border-radius:0;background:transparent;backdrop-filter:none;box-shadow:none;color:var(--ui-text,#e6e9f0);font-family:var(--os-interface-font,"Segoe UI",sans-serif);font-size:14px;line-height:1.85;caret-color:#e6edfb;scrollbar-width:thin;scrollbar-color:#ffffff36 transparent; }
 body #onboarding #prompt-settings .prompt-panel textarea:focus { outline:none;box-shadow:none; }
-body #onboarding #updates-settings .release-sheet { margin-block:clamp(18px,5vh,56px) 18px; line-height:1.6; }
-body #onboarding .release-brand,body #onboarding #release-facts div { display:flex; align-items:baseline; justify-content:space-between; gap:12px; flex-wrap:wrap; }
-body #onboarding .release-brand strong { font-size:clamp(22px,3vw,34px); letter-spacing:-.045em; font-weight:550; }
-body #onboarding #release-version { margin-inline-start:10px; font-variant-numeric:tabular-nums; }
-body #onboarding #release-phase { font-size:13px; color:var(--text-2); }
-body #onboarding #release-message { color:var(--text-2); overflow-wrap:anywhere; margin:6px 0 22px; }
 body #onboarding #release-facts div { border-top:1px solid color-mix(in srgb,currentColor 13%,transparent); padding:11px 0; font-size:13px; }
 body #onboarding #release-facts dt { color:var(--text-2); }
 body #onboarding #release-facts dd { margin:0; overflow-wrap:anywhere; }
@@ -898,7 +889,8 @@ body #onboarding .range-number::-webkit-inner-spin-button,body #onboarding .rang
 body #onboarding .range-number:is(:hover,:focus) { background:transparent;box-shadow:none;outline:0; }
 body #onboarding .range-unit { font:inherit;line-height:inherit;color:var(--ui-text-3);white-space:nowrap; }
 body #onboarding .media-effects-title { margin:8px 0 0;font-size:12px;font-weight:500;color:var(--ui-text-2); }
-body #onboarding .background-preview .bg-chat { position:absolute;inset:40% 0 0;display:grid;place-items:center;background:rgb(5 6 10 / var(--bg-chat-veil,.18));backdrop-filter:blur(var(--bg-chat-blur,4px));color:var(--ui-text-2);font-size:12px;border-top:1px solid #ffffff18; }
+body #onboarding .background-preview .bg-veil::after { content:"";position:absolute;inset:40% 0 0;background:rgb(5 6 10 / var(--bg-chat-veil,.18));backdrop-filter:blur(var(--bg-chat-blur,4px));border-top:1px solid #ffffff18; }
+body #onboarding .background-preview .bg-chat { position:absolute;inset:40% 0 0;display:grid;place-items:center;color:var(--ui-text-2);font-size:12px; }
 body #onboarding .settings-area.profile-pair { border:0;background:transparent;backdrop-filter:none;box-shadow:none; }
 body #onboarding .prompt-area:focus-within { box-shadow:var(--settings-edge),inset 0 0 0 1px #dceaff38,var(--settings-shadow); }
 body #onboarding #prompt-editor:focus { box-shadow:none; }
@@ -960,36 +952,175 @@ body #onboarding .model-editor button:disabled {opacity:.48}
  .model-editor .me-panel,.model-editor .me-head,.model-editor .me-foot {padding-left:18px;padding-right:18px}
 }
 
-/* Profile preferences share the host's versioned settings with the active chat. */
-#onboarding .memory-preferences,#onboarding .memory-controls{
- display:flex;align-items:center;flex-wrap:wrap;gap:12px;
-}
-#onboarding .memory-preferences{
- margin-block:18px;padding:15px 0;justify-content:space-between;border-block:1px solid var(--ui-edge);
-}
-#onboarding .memory-preferences h3{font-size:15px;font-weight:550;margin:0 0 4px}
-#onboarding .memory-preferences small,#onboarding .memory-controls label{
- color:var(--ui-text-2);font-size:12px;line-height:1.65;overflow-wrap:anywhere;
-}
-#onboarding .memory-preferences .memory-controls{
- display:grid;grid-template-columns:auto minmax(125px,155px) max-content;
- align-items:center;gap:10px;max-width:100%;flex:none;
-}
-#onboarding .memory-preferences .memory-controls label{display:inline;width:auto;margin:0;font-size:13px}
-#onboarding .memory-preferences .memory-controls .glass-select{width:100%;min-width:0;max-width:155px}
-@media(max-width:660px){
- #onboarding .memory-preferences .memory-controls{grid-template-columns:minmax(0,1fr) auto;width:100%}
- #onboarding .memory-preferences .memory-controls label{grid-column:1/-1}
-}
-#onboarding #memory-budget{width:auto;max-width:100%;min-width:0}
-#onboarding #memory-enabled{
- display:inline-flex;align-items:center;gap:7px;padding:7px 11px;min-height:34px;
- color:var(--ui-text-2);border-radius:var(--ui-radius-control,6px);background:var(--ui-glass-soft);
-}
-#onboarding #memory-enabled::before{content:'';width:7px;height:7px;border-radius:50%;background:currentColor}
-#onboarding #memory-enabled[aria-checked=true]{color:var(--ui-accent);background:var(--ui-control-hover)}
-#onboarding #memory-enabled:disabled{opacity:.6}
-#onboarding #memory-enabled:focus-visible{outline:1px solid var(--ui-accent);outline-offset:2px}
-
 body #onboarding #aieyra-keys .key-line.key-workbench {grid-template-columns:minmax(105px,1fr) minmax(0,auto)}
 body #onboarding #aieyra-keys .key-workbench .key-line-meta {display:block;white-space:normal;text-align:right;color:var(--text-2)}
+
+/* Narrow / short high-zoom containment for model-picker and model-editor dialogs
+   so search, scrollable rows/settings, and confirm/save/close stay operable. */
+@media (max-width:480px),(max-height:360px) {
+ body dialog.model-picker { width:min(720px,calc(100vw - 12px))!important; max-width:none!important; max-height:calc(100dvh - 12px)!important; }
+ body .picker-head { padding:8px 10px 4px 12px!important; gap:6px!important; }
+ body .picker-head h2 { min-width:0; font-size:13px!important; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+ body .picker-count { flex:none; font-size:11px; white-space:nowrap; }
+ body dialog.model-picker .picker-x { flex:none; width:26px!important; height:26px!important; }
+ body .picker-tools { padding:4px 10px 6px 12px!important; gap:6px!important; }
+ body #onboarding dialog.model-picker label.picker-search,
+ body dialog.model-picker label.picker-search { flex:1 1 72px; min-width:0; height:26px; padding:0 8px; }
+ body #onboarding dialog.model-picker label.picker-search input { height:24px; font-size:12px!important; }
+ body .picker-actions { gap:4px; flex-wrap:wrap; }
+ body dialog.model-picker .picker-tool { height:26px!important; padding:0 7px!important; }
+ body .picker-rows { min-height:0; padding:2px 6px 4px 8px!important; }
+ body .picker-row,
+ body .picker-row:has(.picker-source) { grid-template-columns:20px minmax(0,1fr) 26px 26px!important; gap:6px!important; min-height:34px!important; padding:0 4px!important; }
+ body .picker-row :is(.picker-source,.picker-tags,.picker-result) { display:none; }
+ body dialog.model-picker .picker-icon.picker-test span { display:none; }
+ body dialog.model-picker .picker-icon { width:26px!important; height:26px!important; }
+ body dialog.model-picker .picker-icon.picker-test { width:26px!important; padding:0!important; }
+ body .picker-foot { padding:6px 10px 8px 12px!important; gap:6px!important; flex-wrap:nowrap; }
+ body .picker-status { flex:1 1 0; min-width:0; font-size:11px; }
+ body dialog.model-picker .picker-save { height:28px!important; min-width:0; padding:0 14px!important; font-size:12px!important; }
+ body #onboarding dialog.model-editor { width:min(440px,calc(100vw - 12px)); max-height:calc(100dvh - 12px); }
+ .model-editor form { max-height:calc(100dvh - 12px); }
+ .model-editor .me-head { padding:8px 12px 6px; gap:6px; }
+ .model-editor .me-head > div { flex:1 1 auto; min-width:0; }
+ .model-editor .me-title { flex:1 1 auto; min-width:0; gap:6px; }
+ .model-editor h2 { margin:0; font-size:14px; line-height:1.3; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+ body #onboarding dialog.model-editor :is(.me-x,.me-icon) { width:26px; height:26px; }
+ body #onboarding dialog.model-editor .me-title input[type=text] { min-height:26px; height:26px; padding:2px 8px; font-size:13px; }
+ .model-editor .me-panel { flex:1 1 auto; padding:0 12px; }
+ .model-editor .me-setting { padding:6px 0; }
+ .model-editor .me-foot { padding:6px 12px 8px; gap:6px; }
+ body #onboarding dialog.model-editor .me-foot button { min-height:26px; height:26px; padding:0 10px; font-size:12px; }
+}
+@media (max-height:260px) {
+ body .picker-head { padding:4px 8px 2px 10px!important; }
+ body .picker-tools { flex-wrap:nowrap; padding:2px 8px 4px 10px!important; gap:4px!important; }
+ body .picker-actions { flex-wrap:nowrap; gap:2px; }
+ body dialog.model-picker .picker-tool { width:24px!important; height:24px!important; padding:0!important; justify-content:center; }
+ body #onboarding dialog.model-picker label.picker-search,
+ body dialog.model-picker label.picker-search { flex:1 1 64px; height:24px; padding:0 6px; gap:4px!important; }
+ body dialog.model-picker label.picker-search svg { display:none; }
+ body .picker-row,
+ body .picker-row:has(.picker-source) { min-height:30px!important; }
+ body .picker-foot { padding:4px 8px 6px 10px!important; }
+ body dialog.model-picker .picker-save { height:24px!important; padding:0 12px!important; font-size:11.5px!important; }
+ .model-editor .me-head { padding:5px 10px 4px; }
+ .model-editor .me-foot { padding:4px 10px 6px; }
+ body #onboarding dialog.model-editor .me-foot button { min-height:24px; height:24px; padding:0 9px; font-size:11.5px; }
+}
+
+/* Installation and signed files share a summary but keep independent decisions. */
+body #onboarding #updates-settings {
+ --up-line:color-mix(in srgb,currentColor 14%,transparent);
+ --up-tint:color-mix(in srgb,currentColor 5%,transparent);
+ --up-accent:color-mix(in srgb,#62bcae 62%,currentColor);
+ container-type:inline-size;overflow-wrap:anywhere
+}
+body #onboarding #updates-settings [hidden] {display:none!important}
+body #onboarding #updates-settings :is(.settings-head,.repo-head,.release-brand,.release-controls,.release-options) {
+ display:flex;align-items:center;flex-wrap:wrap;gap:10px
+}
+body #onboarding #updates-settings :is(.settings-head,.repo-head) {justify-content:space-between}
+body #onboarding #release-account {display:inline-flex;align-items:center;gap:7px;color:var(--text-2);font-size:12px}
+body #onboarding #release-account::before {content:"";width:6px;height:6px;background:currentColor;border-radius:50%}
+body #onboarding #release-account[data-signed-in=true]::before {background:var(--up-accent)}
+body #onboarding #updates-settings .release-sheet {
+ margin:18px 0 14px;padding:clamp(16px,4cqi,28px);line-height:1.55;border-radius:var(--ui-radius-menu,16px);
+ border:1px solid var(--up-line);background:linear-gradient(125deg,color-mix(in srgb,#66b3ad 10%,transparent),transparent 60%),var(--up-tint)
+}
+body #onboarding .release-mark {flex:none;color:var(--up-accent)}
+body #onboarding .release-brand h3 {font-size:21px;line-height:1.3;letter-spacing:-.02em;font-weight:570;margin:0}
+body #onboarding #release-phase {color:var(--text-2);font-size:13px}
+body #onboarding .release-versions {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));margin:22px 0 0;padding:0 0 18px;border-bottom:1px solid var(--up-line)}
+body #onboarding .release-versions div+div {padding-left:clamp(10px,3cqi,26px);border-left:1px solid var(--up-line)}
+body #onboarding .release-versions dt {font-size:12px;color:var(--text-2)}
+body #onboarding .release-versions dd {margin:3px 0 0;font-size:clamp(16px,3.4cqi,21px);line-height:1.4;font-weight:540;font-variant-numeric:tabular-nums}
+body #onboarding .release-news {margin:16px 0 20px;display:grid;gap:5px;font-size:13px;line-height:1.7}
+body #onboarding .release-news p {margin:0}
+body #onboarding .release-news p:empty {display:none}
+body #onboarding #updates-settings :is(.release-controls,.release-options,#rollback-confirm,.repo-head,.settings-actions) button {
+ min-height:36px;padding:0 16px;font-size:13px;border-radius:var(--ui-radius-control,11px);cursor:pointer;white-space:normal
+}
+body #onboarding #updates-settings :is(.quiet,.glass-pill) {
+ color:inherit;box-shadow:none;border:1px solid var(--up-line);background:transparent
+}
+body #onboarding #updates-settings :is(.quiet,.glass-pill):hover:not(:disabled) {background:var(--up-tint)}
+body #onboarding #updates-settings button:disabled {cursor:default;opacity:.48}
+body #onboarding #updates-settings #update-rollback {margin-inline-start:auto;border-color:transparent}
+body #onboarding #rollback-note {font-size:12px;color:var(--text-2);margin:12px 0 0}
+body #onboarding #rollback-note:empty {display:none}
+body #onboarding #rollback-confirm {font-size:13px;margin-top:16px;padding-top:6px;border-top:1px solid var(--up-line)}
+body #onboarding #update-advanced {padding:0 2px;min-width:0}
+body #onboarding #update-advanced summary {cursor:pointer;font-size:13px;line-height:1.6}
+body #onboarding #update-advanced>summary {padding:12px 0;font-size:14px}
+body #onboarding #update-advanced>summary span {margin-inline-start:10px;font-size:12px;color:var(--text-2)}
+body #onboarding #update-advanced .release-options {margin:0 0 16px}
+body #onboarding #update-advanced .release-details {font-size:13px;flex:1 1 100%;color:var(--text-2)}
+body #onboarding #release-facts div {display:flex;align-items:baseline;justify-content:space-between;gap:12px;flex-wrap:wrap}
+body #onboarding #updates-settings #repo-files input[type=checkbox] {
+ appearance:auto;display:block;align-self:center;flex:none;min-width:16px;width:16px;min-height:16px;height:16px;
+ margin:0;padding:0;accent-color:var(--up-accent);cursor:pointer
+}
+body #onboarding #updates-settings #repo-files input[type=checkbox]:disabled {cursor:default}
+body #onboarding #repository-update #repo-files>details {margin:0 0 8px 30px;font-size:12px;color:inherit}
+body #onboarding #repository-update #repo-files>details small {display:block;color:inherit;font:12px/1.65 var(--font-mono,monospace);margin:5px 0 8px}
+body #onboarding #repo-files>details summary {list-style:disclosure-closed}
+body #onboarding #repo-files>details[open] summary {list-style:disclosure-open}
+body #onboarding #updates-settings .release-details summary,body #onboarding #repo-branches summary {text-decoration:underline;text-underline-offset:4px;text-decoration-color:var(--up-line)}
+body #onboarding #repo-files>details summary {font-size:12px;line-height:24px}
+body #onboarding #repo-files>details pre {max-height:28vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;padding:10px;background:var(--up-tint);border-radius:var(--ui-radius-control)}
+body #onboarding #repo-files pre [data-change] {display:block}
+body #onboarding #repo-files pre [data-change=add] {background:color-mix(in srgb,#30c58d 16%,transparent)}
+body #onboarding #repo-files pre [data-change=delete] {background:color-mix(in srgb,#f09075 16%,transparent)}
+body #onboarding #update-advanced>summary::before {content:"›";display:inline-block;margin-right:9px;font-size:16px}
+body #onboarding #update-advanced[open]>summary::before {transform:rotate(90deg)}
+body #onboarding #update-advanced>summary {list-style:none}
+body #onboarding #updates-settings .repo-head h3 {font-size:16px;font-weight:540;margin:0}
+body #onboarding #updates-settings #repo-files :is(label,details) {overflow-wrap:anywhere}
+body #onboarding #updates-settings .settings-actions:not(:has(button:not([hidden]))) {display:none}
+body #onboarding #repository-update {border-top:1px solid color-mix(in srgb,currentColor 14%,transparent);padding:14px 0 28px;font-size:13px}
+body #onboarding #repository-update h3 {font-size:17px;font-weight:540;margin:0}
+body #onboarding #repository-update :is(p,details,#repo-version) {margin-block:9px;line-height:1.7;color:var(--text-2);overflow-wrap:anywhere}
+body #onboarding #repository-update summary {cursor:pointer}
+body #onboarding #repository-update .repo-bar {display:flex;flex-wrap:wrap;align-items:center;gap:12px;margin:14px 0}
+body #onboarding #repository-update :is(input[type=search],#repo-filter) {border-radius:10px;border:1px solid color-mix(in srgb,currentColor 18%,transparent);background:transparent;color:inherit;font:inherit;padding:7px 10px}
+body #onboarding #repository-update #repo-query {min-width:135px;flex:1}
+body #onboarding #repository-update #repo-range {margin-inline-end:auto;color:var(--text-2)}
+body #onboarding #repo-files {max-height:39vh;overflow:auto;overscroll-behavior:contain}
+body #onboarding #repo-files label {display:grid;grid-template-columns:18px 1fr auto;gap:9px;align-items:center;font-size:12px;line-height:1.6;padding:10px 3px;border-bottom:1px solid color-mix(in srgb,currentColor 10%,transparent)}
+body #onboarding #repo-files label span {overflow-wrap:anywhere}
+body #onboarding #repo-files label small {display:block;margin-top:4px;font-size:11px;color:var(--text-2);font-variant-numeric:tabular-nums}
+body #onboarding #repo-files label[data-status=conflict] b {color:var(--danger,#c46d30)}
+body #onboarding #repo-files label b {font-weight:500}
+body #onboarding #repository-update #repo-version {font-size:12px;font-variant-numeric:tabular-nums}
+body #onboarding #repo-summary {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:7px}
+body #onboarding #repo-summary button {border:1px solid transparent;display:grid;text-align:left;padding:11px 14px;gap:4px;background:var(--up-tint);color:inherit;border-radius:13px;cursor:pointer;min-width:0;height:auto}
+body #onboarding #repo-summary button:is(:hover,[aria-pressed=true]) {border-color:color-mix(in srgb,currentColor 24%,transparent);background:color-mix(in srgb,currentColor 10%,transparent)}
+body #onboarding #repo-summary strong {font-size:22px;line-height:1.15;font-variant-numeric:tabular-nums;font-weight:550}
+body #onboarding #repo-summary span {font-size:12px;color:var(--text-2)}
+body #onboarding #repository-update .repo-bar {font-size:12px;gap:8px}
+body #onboarding #repository-update #repo-files {font-size:13px;padding-right:5px;scrollbar-width:thin;max-height:clamp(190px,35vh,470px)}
+body #onboarding #repo-files label {grid-template-columns:18px minmax(0,1fr) auto;gap:12px;padding:10px 5px}
+body #onboarding #repo-files label:not(:has(input:disabled)) {cursor:pointer}
+body #onboarding #repo-files label:has(input:checked){background:var(--up-tint)}
+body #onboarding #repo-files label small {margin-top:1px;line-height:1.55}
+body #onboarding #repo-files label b {font-size:11px;border-radius:9px;padding:3px 9px;background:var(--up-tint);color:var(--text-2)}
+body #onboarding #repo-files label:is([data-status=update],[data-status=new]) b {background:color-mix(in srgb,#25b591 18%,transparent);color:inherit}
+body #onboarding #repo-files label[data-status=conflict] b {background:color-mix(in srgb,#fa963b 20%,transparent);color:inherit}
+@container (max-width:520px) {
+ body #onboarding #repo-summary {grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@container (max-width:460px){
+ body #onboarding .release-versions {grid-template-columns:minmax(0,1fr);gap:9px;margin-top:18px}
+ body #onboarding .release-versions div {display:flex;justify-content:space-between;align-items:baseline;gap:6px}
+ body #onboarding .release-versions div+div {padding:0;border:0}
+ body #onboarding .release-versions dd {margin:0;text-align:right}
+ body #onboarding .release-versions dt {flex:none}
+ body #onboarding #updates-settings .release-controls {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
+ body #onboarding #updates-settings .release-controls button {padding:0 6px}
+ body #onboarding #updates-settings #update-rollback {margin-inline-start:0;grid-column:1/-1}
+ body #onboarding #update-advanced>summary span {display:block;margin:4px 0 0 16px}
+ body #onboarding #updates-settings #repo-query {min-width:0;width:100%;flex-basis:100%}
+ body #onboarding #updates-settings .settings-actions {justify-content:stretch}
+ body #onboarding #updates-settings .settings-actions button {flex:1 1 auto}
+}

@@ -62,13 +62,17 @@ function assignedData(turn,callId){
   return reply.data??reply;
 }
 
-export function turnOwnsMarker(turn,marker,program,assigned){
+function latestInput(turn,program){
   // API/request/runtime_context.go appends labelled observations as user
   // rows on the wire. Ignore only that transport form, never a later task.
   const users=turn?.parsed?.messages?.filter(m=>m.role==='user'&&
     !(program==='core'&&m.text==='[Progress observation] 最近多次工具调用之间没有用户可见的 assistant content。界面独立展示正文、工具状态及工具回执。\n')&&
     !/^\[Aieyra runtime context\]\nsection: [a-z][a-z0-9_]{1,63}\n/.test(m.text))||[];
-  let text=users.at(-1)?.text;
+  return users.at(-1)?.text;
+}
+
+export function turnOwnsMarker(turn,marker,program,assigned){
+  let text=latestInput(turn,program);
   if(assigned)return assigned.startsWith(marker+' ')&&assignmentInput(text,program,assigned);
   // canvas_iris.go puts untrusted board material before the user input.
   // A marker in a file, a card or an old instruction never owns this request.
@@ -88,9 +92,17 @@ function accepted(ack,id){
 
 // Only the provider is external. Page selection, work scope, tool visibility,
 // turn execution and committed replies all belong to this desktop and Core.
-export async function openProgramDriver({exe,timeoutSeconds=900,visible=false}={}) {
+// Eyra experiments use unmodified user messages. Keep this separate from
+// marker-based multi-role tests. Never route by a substring or an old turn.
+export function matchesHomeInput(turn,text) {
+  return !!text?.trim() && latestInput(turn,'core')===text;
+}
+
+export async function openProgramDriver({exe,timeoutSeconds=900,visible=false,homeOnly=false}={}) {
   const sessions=new Map();
+  let activeHomeText;
   const auditScope=parsed=>{
+    if(homeOnly)return matchesHomeInput({parsed},activeHomeText)?'isolated-home':null;
     for(let i=parsed.messages.length-1;i>=0;i--){
       const m=parsed.messages[i];
       if(m.role!=='user')continue;
@@ -205,7 +217,8 @@ export async function openProgramDriver({exe,timeoutSeconds=900,visible=false}={
     },'主角色未确认委派回执');
     assignment=null;
     return {owner:a.owner,parentId:a.parentId,tool:a.tool,generation,sendCall:a.sendCall,resultCall,issued:a.dispatchId,...(a.openCall?{openCall:a.openCall,opened:a.first}:{}),
-      acceptedOn:a.resume.id,returnedOn:turn.id,ack,verified:true};
+      acceptedOn:a.resume.id,returnedOn:turn.id,ack,verified:true,
+      ...(a.owner==='core'?{parentReplyVisible:true}:{})};
   }
   async function nextCall(timeoutMs) {
     if(assignment){
@@ -219,7 +232,7 @@ export async function openProgramDriver({exe,timeoutSeconds=900,visible=false}={
     }
     const {turn}=await gateway.waitTurn({timeoutMs,raw:true});
     if(!turn)throw Error('没有收到程序请求');
-    if(!turnOwnsMarker(turn,marker,program))
+    if(homeOnly ? !matchesHomeInput(turn,activeHomeText) : !turnOwnsMarker(turn,marker,program))
       throw Error('程序请求缺少本轮标记，停止投递');
     return turn;
   }
@@ -233,6 +246,7 @@ export async function openProgramDriver({exe,timeoutSeconds=900,visible=false}={
         issues:[...new Set(a.issues.map(i=>i.code))],diverged:a.issues.filter(i=>i.code==='history_prefix_diverged').map(i=>i.seq)};
     },
     async open(role) {
+      if(homeOnly&&role!=='core')throw Error('本次只允许首页 Eyra');
       if(closed||request||assignment||(!catalog.has(role)&&role!=='core'))throw Error('未知程序或上轮尚未结束');
       program=id=null;
       scope={};
@@ -302,7 +316,13 @@ export async function openProgramDriver({exe,timeoutSeconds=900,visible=false}={
       requestId=companion()?marker:randomUUID();
       sessions.set(marker,JSON.stringify([program,id,scope]));
       if(sessions.size>300)sessions.delete(sessions.keys().next().value);
-      const start=performance.now(),message=marker+' '+task;
+      const start=performance.now(),message=homeOnly?task:marker+' '+task;
+      if(homeOnly){
+        const current=await core.snapshot();
+        if(program!=='core'||current.session_id!==id)throw Error('首页会话已变化');
+        if(current.messages?.some(m=>m.text===task))throw Error('请勿重复提交同一条联测消息');
+        activeHomeText=message;
+      }
       if(companion()){
         if(program==='iris'&&(await dom()).irisProject!==scope.canvas)throw Error('Iris 所在画布已变化');
         const sent=await desktop.uiAct({action:'type',selector:program==='iris'?'.ws-artist-text':'#message',text:message,submit:true});
@@ -335,12 +355,25 @@ export async function openProgramDriver({exe,timeoutSeconds=900,visible=false}={
       if(!request)throw Error('没有待处理的程序请求');
       return request.tools||[];
     },
-    async use(name,args={}) {
+    // Only the interactive owner of this private home can consume the
+    // request. Do not export headers, raw bodies, credentials or reasoning.
+    homeTurn() {
+      if(!homeOnly||program!=='core'||!request||!matchesHomeInput(request,activeHomeText))
+        throw Error('没有匹配的首页回合');
+      const {parsed:p,audit,seq,id:turn}=request;
+      return {turn,seq,protocol:p.protocol,model:p.model,systemChars:p.systemLength,
+        instructions:request.rawBody?.instructions??'',
+        messages:p.messages.map(({role,text,tool_calls,tool_call_id})=>({role,text,tool_calls,tool_call_id})),
+        tools:request.tools??[],sections:p.aieyraSections,
+        tokensEstimate:p.estimatedPromptTokens,cache:audit.cache,checks:audit.checks,
+        warnings:audit.issues.map(i=>i.code)};
+    },
+    async use(name,args={},text='') {
       if(!request||!request.parsed.toolNames.includes(name))throw Error('会话未提供工具 '+name);
       const previous=request,callId='call_'+randomUUID().replaceAll('-','');
       const start=performance.now();
       request=null;
-      const issuedOn=accepted(await gateway.replyTurn(previous.id,{tool_calls:[{id:callId,name,arguments:args}]}),previous.id);
+      const issuedOn=accepted(await gateway.replyTurn(previous.id,{text,tool_calls:[{id:callId,name,arguments:args}]}),previous.id);
       request=await nextCall(65000);
       const data=verifyReceipt(request,callId);
       const row={program,name,ms:Math.round(performance.now()-start),

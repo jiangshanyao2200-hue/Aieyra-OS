@@ -8,7 +8,7 @@
 // </AI-CHAIN>
 
 'use strict';
-const {normalizeBaseUrl} = require('./provider-url.cjs');
+const {baseURL,normalizeBaseUrl} = require('./provider-url.cjs');
 const crypto=require('node:crypto');
 const spec=()=>require('./spec.cjs');
 const caps=require('./model-capabilities.cjs');
@@ -23,7 +23,7 @@ function metadata(p){
  return {provider,meta,model:{id:p.model,name:p.name,api_protocol:p.api_protocol,output_limit:p.output_limit||meta.limit?.output||393216,supported_parameters:p.supported_parameters||[]}};
 }
 function validateKeyHistory(history){
- if(!Array.isArray(history)||history.length>8||history.some(k=>typeof k!=='string'||k.length>4096||/[\r\n]/.test(k)))throw Error('密钥列表格式无效');
+ if(!Array.isArray(history)||history.length>8||history.some(k=>typeof k!=='string'||k.length>4096||/[\x00-\x1f\x7f]/.test(k)))throw Error('密钥列表格式无效');
 }
 // 诊断和模型池读入共用缺省值。单独读取设置时不升级模型、协议或角色绑定。
 function withPoolDefaults(input){
@@ -126,6 +126,8 @@ function activate(input,p){
  catalog.initialize(p,input);
  const s={...input};if(p.enabled===false)throw Error('该模型已禁用，请在模型池中启用');
  const c=s.provider_connections?.find(x=>x.id===connectionID(p));
+ if(c&&c.enabled===false)throw Error('该模型对应的服务商连接已停用');
+ if(c&&c.base_url&&p.base_url&&normalizeBaseUrl(c.base_url)!==normalizeBaseUrl(p.base_url))throw Error('模型与服务商入口不匹配');
  return {...s,...parameters(p.parameters||{}),compact_at_tokens:p.compact_at_tokens,active_profile:p.id,api_key:c?c.api_key:p.api_key||'',api_key_history:structuredClone(c?.api_key_history||p.api_key_history||[]),base_url:p.base_url,api_protocol:p.api_protocol,adapter:p.adapter,model:p.model,model_context_window:p.context_window,model_vision:supportsImages(p),request_timeout_seconds:c?.request_timeout_seconds||s.request_timeout_seconds||300};
 }
 function synchronize(s){
@@ -140,15 +142,19 @@ function validate(s,forRequest=false){
  if(!Array.isArray(s.provider_connections)||s.provider_connections.length>64)throw Error('服务商连接数量无效');
  const ids=new Set(),connections=new Set();
  for(const c of s.provider_connections){
+  if(!c||typeof c!=='object'||Array.isArray(c))throw Error('服务商连接格式无效');
+  if(c.enabled!==undefined&&typeof c.enabled!=='boolean')throw Error('服务商连接启用状态无效');
   if(!c.id||connections.has(c.id))throw Error('服务商连接标识重复');connections.add(c.id);
-  if(typeof c.api_key!=='string'||c.api_key.length>4096||/[\r\n]/.test(c.api_key))throw Error('接口密钥格式无效');
+  if(typeof c.api_key!=='string'||c.api_key.length>4096||/[\x00-\x1f\x7f]/.test(c.api_key))throw Error('接口密钥格式无效');
   validateKeyHistory(c.api_key_history);
   const fixed=require('./provider-settings.cjs').PROVIDERS.find(p=>p.id===c.provider);
   if(c.provider==='bailian')require('./bailian.cjs').assertEndpoint(c.base_url);
-  else if(fixed&&fixed.base_url!==c.base_url)throw Error('服务商地址不匹配');
+  else if(fixed){if(fixed.base_url!==c.base_url)throw Error('服务商地址不匹配');}
+  else baseURL(c.base_url);
   if(!Number.isInteger(c.request_timeout_seconds)||c.request_timeout_seconds<10||c.request_timeout_seconds>3600)throw Error('请求超时需在 10–3600 秒');
  }
  for(const p of s.api_profiles){
+  if(!p||typeof p!=='object'||Array.isArray(p))throw Error('模型配置格式无效');
   if(typeof p.enabled!=='boolean')throw Error('模型启用状态无效');
   if(!p.id||ids.has(p.id))throw Error('模型池标识重复');ids.add(p.id);
   if(!connections.has(p.connection_id))throw Error('模型对应的服务商连接不存在');

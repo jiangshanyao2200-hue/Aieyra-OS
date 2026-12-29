@@ -10,6 +10,7 @@ const failures={
  layout:['outside','clipped'],
  dock:['offset','size'],
  tool:['failed','unconfirmed'],
+ conversation:[],
  connection:['unreachable'],
 };
 // These are public program keys, independent of the selected account or session.
@@ -17,8 +18,25 @@ const ownerByNode={'code.canvas':'workspace','workspace.canvas':'iris','hub.map'
  'browser.surface':'browser','settings.main':'settings','link.canvas':'link','operations.canvas':'operations'};
 export const outcomeFailure=(kind,result)=>Object.hasOwn(failures,kind)&&failures[kind].includes(result);
 export const validOutcome=(kind,result)=>typeof kind==='string'&&Object.hasOwn(failures,kind)&&
- (result==='ok'||result==='unknown'||outcomeFailure(kind,result));
+ (result==='ok'||kind!=='conversation'&&(result==='unknown'||outcomeFailure(kind,result)));
 export const outcomeAge=15*60*1000;
+
+// This describes browser input, not a person's identity. Only the observer
+// can mark a live operation. A public recordOutcome call, custom event or
+// renderer-supplied string is not a trusted activation.
+const foregroundInput=Symbol('foreground-input');
+const foreground=doc=>doc.hidden===false&&(doc.visibilityState===undefined||doc.visibilityState==='visible')&&doc.hasFocus?.()===true;
+const trusted=(doc,event)=>event.isTrusted===true&&foreground(doc);
+const inputResult=(kind,result)=>['usage','bell','navigation','conversation'].includes(kind)&&result!=='unknown';
+export const isForegroundOutcome=(kind,result,source)=>source===foregroundInput&&inputResult(kind,result);
+
+// Capture only the source of the submit gesture. A command, draft or RPC
+// does not own a foreground gesture. No Event is retained while Eyra works.
+export function conversationSource(doc,event){
+ if(!event||!trusted(doc,event))return;
+ const id=event.type==='click'?'send':event.type==='keydown'&&event.key==='Enter'?'message':null;
+ if(id&&event.currentTarget&&event.currentTarget===doc.getElementById(id))return foregroundInput;
+}
 
 // One latest result and one previous failure per program and control. Later
 // successes can change the current state without deleting evidence of a fault.
@@ -28,14 +46,25 @@ export function safeOutcomes(items,monitored,now){
  for(const item of items.slice(0,96)){
   if(!item||!monitored(item.node)||!validOutcome(item.kind,item.result))continue;
   const {node,kind,result,at,failedAt,failed}=item;
+  if(kind==='conversation'&&(node!=='os.home'||item.origin!=='foreground-input'))continue;
   if(!Number.isSafeInteger(at)||at<=0||at>now||now-at>7*86400000)continue;
   const key=node+'/'+kind;
-  if(safe.get(key)?.at>=at)continue;
   const row={node,kind,result,at};
+  if(item.origin==='foreground-input'&&inputResult(kind,result))row.origin='foreground-input';
   if(kind==='navigation'&&monitored(item.from)&&item.from!==node)row.from=item.from;
   if(outcomeFailure(kind,result))Object.assign(row,{failedAt:at,failed:result});
   else if(outcomeFailure(kind,failed)&&Number.isSafeInteger(failedAt)&&failedAt>0&&failedAt<=at&&now-failedAt<=7*86400000)Object.assign(row,{failedAt,failed});
-  safe.set(key,row);
+  const existing=safe.get(key);
+  if(!existing){safe.set(key,row);continue;}
+  // Preserve newest timestamp; on exact ties keep first-seen (newest-first caller order)
+  // so a same-millisecond recovery is never overwritten by a stale flushed failure,
+  // while still retaining the freshest valid failure history across either order.
+  const rowWins=row.at>existing.at;
+  const winner=rowWins?row:existing,loser=rowWins?existing:row;
+  if(!outcomeFailure(kind,winner.result)&&loser.failed&&loser.failedAt<=winner.at&&(!winner.failedAt||loser.failedAt>winner.failedAt)){
+   winner.failed=loser.failed;winner.failedAt=loser.failedAt;
+  }
+  safe.set(key,winner);
  }
  return [...safe.values()];
 }
@@ -62,7 +91,7 @@ export function observeUIOutcomes(win,monitor,viewNode){
  function finish(interrupted=false){
   if(!action)return;
   changes(observer?.takeRecords()||[]);
-  const {node,view,kind,button,clicked,initial,last,flips}=action;
+  const {node,view,kind,button,clicked,initial,last,flips,input}=action;
   stop();
   if(!clicked||!monitor.enabled||doc.hidden)return;
   let result;
@@ -88,11 +117,12 @@ export function observeUIOutcomes(win,monitor,viewNode){
     else result='ok';
    }
   }
-  monitor.recordOutcome(node,kind,result);
+  if(input&&!interrupted&&foreground(doc)&&result!=='unknown')monitor.recordOutcome(node,kind,result,undefined,foregroundInput);
+  else monitor.recordOutcome(node,kind,result);
  }
- function arm(button){
+ function arm(button,e){
   const initial=expanded(button);
-  action={button,node:viewNode(doc.body),view:doc.body.dataset.view,
+  action={button,node:viewNode(doc.body),view:doc.body.dataset.view,input:trusted(doc,e),
    kind:button.id==='usage-anchor'?'usage':'bell',initial,last:initial,flips:0,clicked:false};
   if(win.MutationObserver){
    const mine=action;
@@ -105,14 +135,15 @@ export function observeUIOutcomes(win,monitor,viewNode){
   finish(true);
   const button=target(e);
   if(!button||!monitor.enabled||doc.hidden||e.button!==0||e.isPrimary===false)return;
-  arm(button);
+  arm(button,e);
   const mine=action;
   timer=win.setTimeout(()=>{if(action===mine)stop();},1600);
  }
  function click(e){
   const button=target(e);
   if(!button||!monitor.enabled||doc.hidden){finish(true);return;}
-  if(action?.button!==button||action?.clicked){finish(true);arm(button);}
+  if(action?.button!==button||action?.clicked){finish(true);arm(button,e);}
+  else action.input=action.input&&trusted(doc,e);
   action.clicked=true;
   if(timer)win.clearTimeout(timer);
   const mine=action;
@@ -127,12 +158,14 @@ export function observeUIOutcomes(win,monitor,viewNode){
  const receipt=observeReceipts(monitor);
  const onAgent=e=>receipt(e.detail);
  const interrupt=()=>finish(true);
+ const blur=()=>{if(action)action.input=false;};
+ win.addEventListener?.('blur',blur);
  const listeners=[['pointerdown',press],['click',click],['pointercancel',stop],['keydown',interrupt],
   ['visibilitychange',stop],['aieyra:ui-outcome',drag],['aieyra:program-agent',onAgent]];
  for(const [name,fn] of listeners)doc.addEventListener(name,fn,true);
  const closeShell=observeShell(win,monitor,viewNode);
- const off=monitor.subscribe(reason=>{if(reason!=='sample'&&reason!=='outcome')stop();});
- return ()=>{closeShell();stop();off();for(const [name,fn] of listeners)doc.removeEventListener(name,fn,true);};
+ const off=monitor.subscribe(reason=>{if(reason!=='sample'&&reason!=='outcome'){stop();receipt.reset?.();}});
+ return ()=>{win.removeEventListener?.('blur',blur);closeShell();stop();receipt.reset?.();off();for(const [name,fn] of listeners)doc.removeEventListener(name,fn,true);};
 }
 
 // Read only the geometry of known application surfaces. Native windows,
@@ -186,15 +219,16 @@ const mainAreas=new Map([
  ['browser-view','#browser-surface,#browser-groups,#browser-empty'],
  ['settings-view','#settings-surface']
 ]);
-export function routeResult(node,target,doc){
+export function routeResult(node,target,doc,waitForSurface=true){
  if(node!==target)return 'wrong';
  const view=doc.body.dataset.view,panel=doc.getElementById(view);
  if(!panel)return 'unknown';
  if(!visibleRect(panel))return 'hidden';
  const selector=mainAreas.get(view);
  if(!selector||!panel.querySelector)return 'ok';
- if(panel.getAttribute?.('aria-busy')==='true')return 'unknown';
- if(view==='browser-view')return [...panel.querySelectorAll(selector)].some(visibleRect)?'ok':'empty';
+ if(waitForSurface&&panel.getAttribute?.('aria-busy')==='true')return 'unknown';
+ if(view==='browser-view'||view==='hub-view'&&panel.querySelectorAll)
+  return Array.from(panel.querySelectorAll(selector)).some(visibleRect)?'ok':'empty';
  return visibleRect(panel.querySelector(selector))?'ok':'empty';
 }
 export function shellGeometry(doc){
@@ -219,19 +253,22 @@ export function shellGeometry(doc){
  }
  // Only app-owned popovers expected to fit. A scrollable table inside a
  // panel is not a failure of the panel. Ignore user-draggable window edges.
- for(const selector of ['#hub-node-card .hub-block-head','#hub-module-details .hq-content',
+ outer:for(const selector of ['#hub-node-card .hub-block-head','#hub-module-details .hq-content',
    '#hub-doc-view .hub-brief-links','#system-popover','#document-viewer[data-kind="usage"]',
    'dialog[open]:modal']){
-  const el=doc.querySelector(selector),r=visibleRect(el);
-  if(!r)continue;
-  if(!selector.startsWith('#hub-')&&(r.left< -3||r.top< -3||r.right>win.innerWidth+3||r.bottom>win.innerHeight+3)){
-   found.layout='outside';break;
+  const matches=doc.querySelectorAll?Array.from(doc.querySelectorAll(selector)):[doc.querySelector?.(selector)];
+  for(const el of matches){
+   const r=visibleRect(el);
+   if(!r)continue;
+   if(!selector.startsWith('#hub-')&&(r.left< -3||r.top< -3||r.right>win.innerWidth+3||r.bottom>win.innerHeight+3)){
+    found.layout='outside';break outer;
+   }
+   if(el.clientWidth>0&&el.scrollWidth>el.clientWidth+3&&
+      !['auto','scroll'].includes(win.getComputedStyle(el)?.overflowX)){
+    found.layout='clipped';break outer;
+   }
+   found.layout='ok';
   }
-  if(el.clientWidth>0&&el.scrollWidth>el.clientWidth+3&&
-     !['auto','scroll'].includes(win.getComputedStyle(el).overflowX)){
-   found.layout='clipped';break;
-  }
-  found.layout='ok';
  }
  return found;
 }
@@ -240,7 +277,8 @@ function observeShell(win,monitor,viewNode){
  const doc=win.document;
  if(!doc.querySelector||!win.addEventListener)return ()=>{};
  const started=Date.now();
- let timer=0,route=null,pass=0,previous,view='',closed=false;
+ const now=()=>win.performance?.now()??Date.now();
+ let timer=0,route=null,pass=0,previous,view='',sampledNode='',closed=false;
  function reset(){
   if(timer)win.clearTimeout(timer);
   timer=0;route=null;previous=null;pass=0;
@@ -251,7 +289,9 @@ function observeShell(win,monitor,viewNode){
   timer=win.setTimeout(sample,delay);
  }
  function rescan(){
-  previous=null;pass=0;view=doc.body?.dataset.view;
+  previous=null;pass=0;view=doc.body?.dataset.view;sampledNode=viewNode(doc.body);
+  if(route?.arrived&&sampledNode!==route.node)route=null;
+  if(route?.node==='hub.map'&&sampledNode===route.node)route.arrived=true;
   schedule(370);
  }
  function sample(){
@@ -259,82 +299,109 @@ function observeShell(win,monitor,viewNode){
   if(closed||!monitor.enabled||doc.hidden){reset();return;}
   const node=viewNode(doc.body),observed=shellGeometry(doc);
   if(route){
+   if(!foreground(doc))route.input=false;
    const button=doc.getElementById(route.id);
    if(!visibleRect(button)||button.disabled||doc.querySelector('dialog[open]:modal'))route=null;
    else{
-    observed.navigation=routeResult(node,route.node,doc);
+    const beforeDeadline=route.node!=='hub.map'||now()<route.deadline;
+    observed.navigation=routeResult(node,route.node,doc,beforeDeadline);
    }
   }
   // Two settled samples avoid blaming a transient animation. A route that
   // has not arrived gets an additional grace period for a cold launch.
-  if(!pass++||view!==doc.body.dataset.view){
-   if(view!==doc.body.dataset.view){rescan();return;}
+  if(!pass++||view!==doc.body.dataset.view||sampledNode!==node){
+   if(view!==doc.body.dataset.view||sampledNode!==node){rescan();return;}
    previous=observed;
    schedule(route&&observed.navigation!=='ok'?1350:190);
    return;
   }
-  const requested=route;route=null;
+  // Cold maps announce completion after their first draw. Keep the original
+  // navigation alive without polling, bounded by the same 35s as center.growth.
+  const requested=route;
+  const waiting=route?.node==='hub.map'&&observed.navigation==='unknown'&&
+   doc.getElementById('hub-view')?.getAttribute?.('aria-busy')==='true'&&route.deadline>now();
+  if(waiting)delete observed.navigation;
+  else route=null;
   const recorded=monitor.snapshot().outcomes;
   for(const [kind,result] of Object.entries(observed)){
    if(result!==previous?.[kind]&&result!=='ok')continue;
    const target=kind==='dock'?'ui.entry':kind==='navigation'?requested.node:node;
    if(kind!=='navigation'&&recorded.some(r=>r.node===target&&r.kind===kind&&r.result===result&&r.at>=started&&Date.now()-r.at<30000))continue;
-   if(kind==='navigation')monitor.recordOutcome(target,kind,result,requested.from);
+   if(kind==='navigation'&&requested.input&&result!=='unknown')monitor.recordOutcome(target,kind,result,requested.from,foregroundInput);
+   else if(kind==='navigation')monitor.recordOutcome(target,kind,result,requested.from);
    else monitor.recordOutcome(target,kind,result);
   }
   previous=null;
+  if(waiting&&route===requested){
+   pass=0;requested.waiting=true;
+   schedule(Math.max(1,requested.deadline-now()));
+  }
  }
  function clicked(e){
+  if(route)route.input=false;
   if(e.button>0||e.ctrlKey||e.altKey||e.shiftKey||e.metaKey||!monitor.enabled||doc.hidden)return;
   const tab=e.target?.closest?.('#desktop-dock button');
   if(tab){
    const node=routes.get(tab.id);
    const from=viewNode(doc.body);
-   route=node&&!tab.disabled&&node!==from?{id:tab.id,node,from}:null;
+   route=node&&!tab.disabled&&node!==from?{id:tab.id,node,from,input:trusted(doc,e)}:null;
+   if(route?.node==='hub.map')route.deadline=now()+35000;
   }
   rescan();
  }
- const cancel=()=>{route=null;};
+ const cancel=()=>{if(route?.waiting)reset();else route=null;};
+ const mapSettled=()=>{
+  if(route?.node==='hub.map'&&doc.body?.dataset.view==='hub-view')rescan();
+ };
  const visibility=()=>doc.hidden?reset():rescan();
- const keys=e=>{if(e.key==='Escape'){cancel();rescan();}};
+ const blur=()=>{if(route)route.input=false;};
+ const keys=e=>{blur();if(e.key==='Escape'){cancel();rescan();}};
+ win.addEventListener('blur',blur);
  const events=[[doc,'click',clicked],[doc,'pointerdown',cancel],[doc,'keydown',keys],
-  [doc,'workspace-view-change',rescan],[doc,'visibilitychange',visibility],[win,'resize',rescan]];
+  [doc,'hub-map-settled',mapSettled],[doc,'workspace-view-change',rescan],[doc,'visibilitychange',visibility],[win,'resize',rescan]];
  for(const [on,name,fn] of events)on.addEventListener(name,fn,true);
  const off=monitor.subscribe(kind=>{if(kind!=='sample'&&kind!=='outcome')reset();});
  rescan();
- return ()=>{closed=true;reset();off();for(const [on,name,fn] of events)on.removeEventListener(name,fn,true);};
+ return ()=>{closed=true;win.removeEventListener('blur',blur);reset();off();for(const [on,name,fn] of events)on.removeEventListener(name,fn,true);};
 }
 
 // Match the real activity stream, not an animation or the conversation text.
 // Retain no command, title, tool arguments or result. A reopened transcript
-// cannot announce old receipts as newly completed work.
+// cannot announce old receipts as newly completed work. Keep per-program
+// tracking separate so interleaved program polls never duplicate or drop verdicts.
 export function observeReceipts(monitor){
  const since=Date.now();
- let owner='',turn=-1,program='',prior=new Map();
- return detail=>{
+ const byProgram=new Map();
+ const feed=detail=>{
+  if(!monitor.enabled){byProgram.clear();return;}
   const snap=detail?.snapshot,session=detail?.session;
   const node=Object.keys(ownerByNode).find(key=>ownerByNode[key]===detail?.program);
-  if(!monitor.enabled||!node||!session?.id||snap?.agent?.id!==session.id||
+  if(!node)return;
+  if(!session?.id||snap?.agent?.id!==session.id||
     !Number.isSafeInteger(session.generation)||!Array.isArray(snap.activity?.items)){
-   owner='';prior.clear();return;
+   byProgram.delete(node);return;
   }
-  if(owner!==session.id||turn!==session.generation||program!==node){
-   owner=session.id;turn=session.generation;program=node;prior.clear();
+  let track=byProgram.get(node);
+  if(!track||track.owner!==session.id||track.turn!==session.generation){
+   track={owner:session.id,turn:session.generation,prior:new Map()};
+   byProgram.set(node,track);
   }
   const now=Date.now(),seen=new Map();
   let outcome;
   for(const item of snap.activity.items.slice(-96)){
-   if(!item||item.hidden||item.generation!==turn||!item.tool||!item.call_id)continue;
+   if(!item||item.hidden||item.generation!==track.turn||!item.tool||!item.call_id)continue;
    const start=Math.floor(item.started_at/1000);
-   if(!Number.isSafeInteger(start)||start<since||start>now)continue;
-   const key=item.call_id,previous=prior.get(key);
+   if(!Number.isSafeInteger(start)||start<since||start>now+5000)continue;
+   const key=item.call_id,previous=track.prior.get(key);
    seen.set(key,item.state);
    if(previous===item.state||(!previous&&now-start>15000))continue;
    if(item.state==='failed'||item.state==='timed_out')outcome='failed';
    else if(item.state==='interrupted_unknown'&&outcome!=='failed')outcome='unconfirmed';
    else if(item.state==='completed'&&!outcome)outcome='ok';
   }
-  prior=seen;
+  track.prior=seen;
   if(outcome)monitor.recordOutcome(node,'tool',outcome);
  };
+ feed.reset=()=>{byProgram.clear();};
+ return feed;
 }

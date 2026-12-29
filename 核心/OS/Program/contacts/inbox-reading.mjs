@@ -36,7 +36,7 @@ export function bindInboxReading(list, preference, {ready, rows, onError}) {
     dirty = undefined;
     if (signature === saved) return;
     writing = Promise.resolve().then(() => preference({rows:value})).then(() => { saved = signature; })
-      .catch(error => { onError(error); }).finally(() => { writing = undefined; });
+      .catch(error => { if (!closed) onError(error); }).finally(() => { writing = undefined; });
     await writing;
   }
   function scrolled() {
@@ -53,13 +53,16 @@ export function bindInboxReading(list, preference, {ready, rows, onError}) {
   function restore() {
     if (closed || settled || pending === undefined || !ready() || !list.clientHeight) return;
     const entries = rows();
-    for (const {key,y} of pending) {
+    for (const item of pending) {
+      const key = item?.key, y = item?.y;
+      if (typeof key !== 'string' || !Number.isFinite(y)) continue;
       const entry = entries.find(({node}) => node.dataset.key === key);
       if (!entry) continue;
       list.scrollTop += entry.node.getBoundingClientRect().top - list.getBoundingClientRect().top - y;
       // Profile zoom, theme fonts and responsive avatar sizes can settle
       // after the first contact snapshot. Track layout until the user acts.
       if (sizes) {
+        sizes.disconnect();
         sizes.observe(list);
         sizes.observe(entry.node);
         return;
@@ -72,7 +75,7 @@ export function bindInboxReading(list, preference, {ready, rows, onError}) {
   list.addEventListener('scroll', scrolled, {passive:true});
   void preference({}).then(value => {
     if (closed || settled) return;
-    pending = value.rows; saved = JSON.stringify(pending); restore();
+    pending = Array.isArray(value?.rows) ? value.rows : []; saved = JSON.stringify(pending); restore();
   }).catch(error => { if (!closed) { settled = true; onError(error); } });
   return {restore, flush, close() {
     closed = true;

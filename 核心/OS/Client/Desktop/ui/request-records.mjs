@@ -2,7 +2,7 @@
 // Map: CODEMAP.md
 // Owner: Client/Desktop/ui/AGENTS.md | ring 1
 // Chains: module-local; query impact before editing
-// Regions: SIZE; n; ROLE_NAMES; roleName; rate; money; stamp; requestRow; setupRequestRecords
+// Regions: SIZE; n; ROLE_NAMES; OUTCOME_LABELS; roleName; rate; money; stamp; requestRow; localSummaryHead; setupRequestRecords
 // Impact: python -B scripts/code-atlas.py show Client/Desktop/ui/request-records.mjs
 // Rules: follow the linked map and nearest AGENTS; retain semantic/why comments.
 // </AI-CHAIN>
@@ -15,14 +15,75 @@ import {cacheReporting,formatTokens} from './status.mjs';
 const SIZE=50;
 const n=v=>v==null?'—':Number(v).toLocaleString('zh-CN');
 const ROLE_NAMES={matrix:'Eyra',subconscious:'潜意识',vision:'视觉',execution:'执行',project:'项目',image:'图片'};
+const OUTCOME_LABELS={succeeded:'成功',retried:'重传',failed:'失败',cancelled:'已取消',stream_error:'断流'};
+const USAGE_STATUS_LABELS={reported:'实报',estimated:'估算',unknown:'未知'};
 const roleName=role=>ROLE_NAMES[role]||role||'—';
 const rate=v=>v==null?'未报告':v+'%';
 const coverage=s=>cacheReporting({cacheReported:s.cacheReported,samples:s.cacheSamples});
 const money=v=>v==null?'—':'$'+(v<0.01&&v>0?Number(v).toFixed(4):Number(v).toFixed(v>=100?0:2));
 function stamp(at){const d=new Date(at);if(Number.isNaN(+d))return '—';const p=x=>String(x).padStart(2,'0');return `${p(d.getMonth()+1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;}
 export function requestRow(r,source){
- const rate=r.cached!=null&&r.input>0?Math.min(100,Math.round(r.cached/r.input*100)):null;
- return {time:stamp(r.at),model:r.model||'—',role:roleName(r.role),input:formatTokens(r.input),output:formatTokens(r.output),cache:r.cached==null?'未报告':formatTokens(r.cached)+(rate==null?'':' · '+rate+'%'),extra:source==='official'?money(r.cost):r.host||'—',duration:r.duration_ms?(r.duration_ms/1000).toFixed(1)+'s':'—',estimated:r.estimated===true};
+ const outcome=typeof r.outcome==='string'&&r.outcome?r.outcome:'unknown';
+ const outcomeLabel=OUTCOME_LABELS[outcome]||'';
+ const partialOutput=r.partial_output===true;
+ const httpStatus=Number.isInteger(r.http_status)&&r.http_status>=100&&r.http_status<=599?r.http_status:null;
+ const usageStatus=typeof r.usage_status==='string'&&r.usage_status
+  ?r.usage_status
+  :(r.reported===true?'reported':r.estimated===true?'estimated':(r.incompleteUsage===true||(r.input==null&&r.output==null))?'unknown':'reported');
+ const unknownUsage=usageStatus==='unknown'||(!r.reported&&!r.estimated&&!r.serviceRequests&&(r.input==null||r.output==null||(Number(r.input)===0&&Number(r.output)===0&&['failed','cancelled','stream_error','retried'].includes(outcome))));
+ const effectiveUsageStatus=unknownUsage?'unknown':usageStatus;
+ const ttftMs=Number.isFinite(r.timing?.first_event_ms)?r.timing.first_event_ms:(Number.isFinite(r.timing?.first_byte_ms)?r.timing.first_byte_ms:null);
+ const cacheRate=!unknownUsage&&r.cached!=null&&r.input>0?Math.min(100,Math.round(r.cached/r.input*100)):null;
+ const notes=[];
+ if(outcomeLabel&&outcome!=='succeeded')notes.push(httpStatus?`${outcomeLabel} · HTTP ${httpStatus}`:outcomeLabel);
+ if(partialOutput)notes.push('部分输出');
+ if(unknownUsage)notes.push('用量未知');
+ else if(r.estimated===true)notes.push('服务商未报告用量，按本机估算');
+ if(ttftMs!=null)notes.push(`首字 ${Math.round(ttftMs)}ms`);
+ const statusLabel=[USAGE_STATUS_LABELS[effectiveUsageStatus]||'未知',outcomeLabel||(outcome==='unknown'?'':'成功'),partialOutput?'部分输出':''].filter(Boolean).join(' · ');
+ return {
+  time:stamp(r.at),
+  model:r.model||'—',
+  role:roleName(r.role),
+  input:unknownUsage?'未报告':formatTokens(r.input),
+  output:unknownUsage?'未报告':formatTokens(r.output),
+  cache:unknownUsage||r.cached==null?'未报告':formatTokens(r.cached)+(cacheRate==null?'':' · '+cacheRate+'%'),
+  extra:source==='official'?money(r.cost):r.host||'—',
+  duration:r.duration_ms?(r.duration_ms/1000).toFixed(1)+'s':'—',
+  estimated:r.estimated===true&&!unknownUsage,
+  usageStatus:effectiveUsageStatus,
+  outcome,
+  outcomeLabel,
+  partialOutput,
+  statusLabel,
+  httpStatus,
+  ttftMs,
+  title:notes.join(' · '),
+ };
+}
+export function localSummaryHead(s={},query={}){
+ const knownTokens=!s.requests||(s.reported||0)>0||(s.estimated||0)>0;
+ const usageParts=[];
+ if(s.reported>0)usageParts.push('实报 '+n(s.reported));
+ if(s.estimated>0)usageParts.push('估算 '+n(s.estimated));
+ if(s.unknown>0)usageParts.push('未知 '+n(s.unknown));
+ const usageDetail=(s.estimated>0||s.unknown>0)&&usageParts.length?usageParts.join(' · '):null;
+ const outcomes=s.outcomes||{};
+ const faultParts=[];
+ if(outcomes.failed>0)faultParts.push('失败 '+n(outcomes.failed));
+ if(outcomes.stream_error>0)faultParts.push('断流 '+n(outcomes.stream_error));
+ if(outcomes.cancelled>0)faultParts.push('取消 '+n(outcomes.cancelled));
+ if(outcomes.retried>0)faultParts.push('重传 '+n(outcomes.retried));
+ if(s.partialOutputs>0)faultParts.push('部分输出 '+n(s.partialOutputs));
+ if(s.recovery?.recovered===true&&s.stale!==true)faultParts.push('失败后已恢复');
+ if(s.stale===true)faultParts.push('采样已过期');
+ const reqDetail=faultParts.length?faultParts.join(' · '):null;
+ return [
+  [query.model||query.role?'筛选后请求':query.days?'近 '+query.days+' 天请求':'OS 总请求',n(s.requests),reqDetail],
+  ['输入',knownTokens?formatTokens(s.input):'未报告',usageDetail],
+  ['输出',knownTokens?formatTokens(s.output):'未报告'],
+  ['缓存命中',rate(s.cacheRate),s.cacheRate==null?null:coverage(s)],
+ ];
 }
 // AI-NODE: api.records | 本机 API 请求记录 | #request-rows | eyra.records
 // AI-CHAIN: api.records -> desktop.ipc | account(requests_local) 只读本机请求账本 | eyra | eyra.records
@@ -40,7 +101,7 @@ export function setupRequestRecords(api,{doc=document,check}){
   box.replaceChildren(...result.models.map(m=>card(m,m.name||'未知模型',model===m.name,()=>{model=model===m.name?'':m.name;page=1;void load();})),...(result.roles.length>1?result.roles.map(r=>card(r,roleName(r.name),role===r.name,()=>{role=role===r.name?'':r.name;page=1;void load();})):[]));
  }
  function rows(list){
-  $('request-rows').replaceChildren(...list.map(r=>{const v=requestRow(r,source),tr=doc.createElement('tr');if(v.estimated)tr.title='服务商未报告用量，按本机估算';
+  $('request-rows').replaceChildren(...list.map(r=>{const v=requestRow(r,source),tr=doc.createElement('tr');if(v.title)tr.title=v.title;tr.dataset.usageStatus=v.usageStatus;tr.dataset.outcome=v.outcome;
    for(const [k,cls] of [['time','time'],['model','model'],...(source==='local'?[['role','role']]:[]),['input','num'],['output','num'],['cache','num'],['extra',source==='official'?'num':'host'],['duration','num']]){const td=doc.createElement('td');td.className=cls;td.textContent=v[k];if(k==='model')td.title=v.model;tr.append(td);}return tr;}));
  }
  async function load(){
@@ -61,7 +122,7 @@ export function setupRequestRecords(api,{doc=document,check}){
     head=[['余额',money(u.quota==null?null:u.quota/500000)],['已用',money(u.usedQuota==null?null:u.usedQuota/500000)],['请求次数',n(u.requestCount)]];
    }else{
     result=check(await api.account({action:'requests_local',page:query.page,page_size:SIZE,model:query.model,role:query.role,...period}));const s=(query.model||query.role?result.filtered:result.summary)||{};
-    head=[[query.model||query.role?'筛选后请求':query.days?'近 '+query.days+' 天请求':'OS 总请求',n(s.requests)],['输入',formatTokens(s.input)],['输出',formatTokens(s.output)],['缓存命中',rate(s.cacheRate),s.cacheRate==null?null:coverage(s)]];
+    head=localSummaryHead(s,query);
    }
    if(ticket!==loading)return;
    shownKey=key;

@@ -4,7 +4,7 @@
   "kind": "toolbox",
   "name": "图片生成",
   "summary": "生成、编辑与持久图片批次",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "publisher": "aieyra",
   "license": "MIT",
   "contracts": {
@@ -55,12 +55,12 @@
       "size": 1496
     },
     "execute.go": {
-      "sha256": "ec47c289066fc4f733e3259eecac412bb4098549c5c8c369931b312493672b64",
-      "size": 8780
+      "sha256": "9df38932a27065eb91285921aea1d7ebb37f58549814b71bbe73a95df8968335",
+      "size": 11200
     },
     "image.go": {
-      "sha256": "6f3564136fab06e82678692a03748fb4fd4fcf4101281e00101d198cf20d939c",
-      "size": 1861
+      "sha256": "4f74fb48661dba602ebe8a7f81b8317732048902d32ec45912840d43242bc41f",
+      "size": 3270
     },
     "manual.txt": {
       "sha256": "48b4750cd4d0b74e968f6f85cc991d08e75c96b951aa248b57a65633f25852af",

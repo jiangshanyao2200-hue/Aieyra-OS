@@ -50,6 +50,23 @@ func Compact(ctx context.Context, previous json.RawMessage, messages []protocol.
 		plain[i].ReasoningDetails = nil
 		plain[i].ReasoningContent = ""
 		plain[i].RouterReasoning = ""
+		plain[i].ExtraContent = nil
+		if len(plain[i].ToolCalls) > 0 {
+			calls := make([]protocol.ToolCall, len(plain[i].ToolCalls))
+			copy(calls, plain[i].ToolCalls)
+			for j := range calls {
+				calls[j].ExtraContent = nil
+			}
+			plain[i].ToolCalls = calls
+		}
+		if len(plain[i].IncompleteTools) > 0 {
+			incomplete := make([]protocol.ToolCall, len(plain[i].IncompleteTools))
+			copy(incomplete, plain[i].IncompleteTools)
+			for j := range incomplete {
+				incomplete[j].ExtraContent = nil
+			}
+			plain[i].IncompleteTools = incomplete
+		}
 	}
 	source, err := json.Marshal(struct {
 		Previous json.RawMessage    `json:"previous_summary,omitempty"`

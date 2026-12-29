@@ -1,26 +1,138 @@
 import test from 'node:test';
 import {readFileSync,readdirSync} from 'node:fs';
+import {runInNewContext} from 'node:vm';
+import {bindCanvasPan,createCanvasCamera} from '../UI/infinite-canvas.mjs';
+import {reframeViews} from './neural-scene.mjs';
 import {branchSymbol} from './branch-symbols.mjs';
 import assert from 'node:assert/strict';
-import {layoutSpace,layoutCodeCity,heartId,board,boardForSize,growthLayout,createFibreRouter,fibrePath} from './neural-space.mjs';
+import {layoutSpace,layoutCodeCity,heartId,board,boardForSize,growthLayout,fitTerritories,createFibreRouter,layoutRouter,fibrePath} from './neural-space.mjs';
 import {packNetwork,pickBuilding,intersectsViewport,trailingPadding,createNeuralRenderer} from './neural-renderer.mjs';
-import {examineBoard} from './board-observer.mjs';
+import {createCircuitLayer,examineBoard} from './board-observer.mjs';
 import {buildBankFileList} from './map.mjs';
 import {spaceLens} from './neural-space.mjs';
 import {memberLayout} from './growth.mjs';
 import {cityIndex} from './city-index.mjs';
 
 const json=name=>JSON.parse(readFileSync(new URL(name,import.meta.url),'utf8'));
+
+// Run the real local handlers against a small, isolated stage. No desktop,
+// telemetry or production navigation is mounted for gesture recovery tests.
+function mapHandler(name,stage){
+ const source=readFileSync(new URL('./map.mjs',import.meta.url),'utf8');
+ const start=source.indexOf(' function '+name+'('),end=source.indexOf('\n }',start);
+ assert(start>=0&&end>start,name+' must be a map handler');
+ return runInNewContext('('+source.slice(start,end+3)+')',stage);
+}
+
+test('a held press cannot zoom away from its drag baseline, and releasing it allows anchored wheel zoom',()=>{
+ const stageEl=new EventTarget();
+ stageEl.ownerDocument=Object.assign(new EventTarget(),{defaultView:new EventTarget()});
+ stageEl.dataset={};
+ const camera=createCanvasCamera({min:.26,max:72,reduced:()=>true,paint(){}});
+ const pan=bindCanvasPan(stageEl,camera,{point:p=>p,onMove(){stageEl.dataset.dragging='true';},onEnd(){delete stageEl.dataset.dragging;}});
+ const zoom=mapHandler('zoomCanvas',{stageEl,camera,pan,panelDrag:{},page:{},hover:null,wheelCommit:false,markMoving(){}});
+ const pointer=(type,x)=>stageEl.dispatchEvent(Object.assign(new Event(type),
+  {pointerId:1,pointerType:'mouse',buttons:type==='pointerup'?0:1,button:0,clientX:x,clientY:100}));
+ try{
+  pointer('pointerdown',100);
+  pointer('pointermove',103);
+  zoom(-120,{x:100,y:100});
+  assert.equal(camera.state.scale,1);
+  pointer('pointermove',112);
+  assert.deepEqual(camera.state,{x:12,y:0,scale:1});
+  pointer('pointerup',112);
+  zoom(-120,{x:112,y:100});
+  assert(camera.state.scale>1);
+  assert(Math.abs(camera.state.x+100*camera.state.scale-112)<1e-9);
+ }finally{pan.destroy();}
+});
+
+test('resizing while inspecting or tracing preserves each return location and its own WASD pose',()=>{
+ const layout=plane=>({plane,physical:new Map([['hub.growth',plane.growth],['hub.sensing',plane.sensing]]),
+  files:new Map([['code:demo',plane.banks[0][4]]])});
+ const wide=layout(boardForSize(1600,900)),narrow=layout(boardForSize(720,900));
+ const project=(scene,id,pose)=>{
+  const {viewW,viewH}=scene.plane;
+  return spaceLens(viewW/2,viewH/2,pose).point(scene.physical.get(id)||scene.files.get(id));
+ };
+ const remember=(id,scale,orientation)=>{
+  const p=project(wide,id,orientation);
+  return {x:wide.plane.viewW/2+5-p.x*scale,y:wide.plane.viewH/2-3-p.y*scale,scale,orientation};
+ };
+ const current=remember('hub.sensing',4,{x:52,y:-9,dolly:420});
+ const areaOrigin=remember('hub.growth',8);
+ const inspectionOrigin=remember('code:demo',25,{x:-79,y:2,dolly:135});
+ const trace=remember('hub.sensing',9,{x:40,y:20,dolly:-120});
+ const state={last:{},metrics:{plane:narrow.plane},plane:wide.plane,physical:wide.physical,codeCityLayout:{buildings:wide.files},
+  orbit:{tracing:{from:trace}},areaOrigin,inspectionOrigin,rememberView:()=>current,reframeViews,pan:{active:false},stopCamAnim(){},
+  draw(){state.plane=narrow.plane;state.physical=narrow.physical;state.codeCityLayout={buildings:narrow.files};},
+  camera:{set(value){Object.assign(current,value);}}};
+ const entries=[[current,'hub.sensing'],[areaOrigin,'hub.growth'],[inspectionOrigin,'code:demo'],[trace,'hub.sensing']];
+ const check=scene=>{
+  for(const [view,id] of entries){
+   const p=project(scene,id,view.orientation);
+   assert(Math.abs(view.x+p.x*view.scale-scene.plane.viewW/2-5)<1e-8,id+' x');
+   assert(Math.abs(view.y+p.y*view.scale-scene.plane.viewH/2+3)<1e-8,id+' y');
+  }
+ };
+ mapHandler('reflow',state)();
+ check(narrow);
+ const origin={x:0,y:0,scale:1};
+ reframeViews([origin,...entries.map(([view])=>view),trace,null],narrow,wide);
+ check(wide);
+ assert.deepEqual(origin,{x:0,y:0,scale:1});
+});
+
+test('returning to an unchanged graph restores the selected relationship layer exactly once',()=>{
+ const element=tag=>({tag,children:[],attrs:{},style:{setProperty(){}},setAttribute(k,v){this.attrs[k]=v;},
+  replaceChildren(){this.children=[];},append(...nodes){for(const n of nodes)this.children.push(...(n.tag==='fragment'?n.children:[n]));}});
+ const doc={defaultView:{},createElementNS:(_,tag)=>element(tag),createDocumentFragment:()=>element('fragment')};
+ const layer=createCircuitLayer({ownerDocument:doc},()=>true);
+ const a={x:5,y:10,radius:10},b={x:75,y:10,radius:10};
+ const sample=new Map([[0,{from:'a',to:'b',out:true,path:[a,{x:20,y:12},{x:45,y:9},b]}]]);
+ layer.bind(new Map([['a',a],['b',b]]));layer.project(spaceLens(320,190));
+ const lines=()=>layer.layer.children[0].children.filter(item=>item.attrs.class==='hub-inspected-line').length;
+ let updates=0;
+ const state={doc,page:{id:'hub-view'},navigation:{is:()=>true},focusId:'a',revision:'wide',
+  applyFocusGraph(id){assert.equal(id,'a');updates++;layer.show({origin:a,sample},true);},
+  measureCanvas(){},reflow(){},camera:{repaint(){}},resize:{observe(){}},attachTelemetry(){},generation:1,
+  refresh(){},inspected:{mount(){}},growth:{start(){}}};
+ const resume=mapHandler('startMap',state);
+ state.applyFocusGraph('a');assert.equal(lines(),1);
+ layer.clear();assert.equal(lines(),0);
+ resume();assert.equal(lines(),1);assert.equal(updates,2);
+ layer.clear();
+ state.reflow=()=>{state.revision='narrow';state.applyFocusGraph('a');};
+ resume();assert.equal(lines(),1);assert.equal(updates,3);
+});
+
+test('unpainted file pads cannot capture a click while the canvas context is lost',()=>{
+ const canvas=Object.assign(new EventTarget(),{style:{},dataset:{},getContext:()=>({})});
+ const renderer=createNeuralRenderer(canvas,()=>{});
+ const file={id:'code:a.mjs',x:32,y:64,radius:10};
+ renderer.load(new Map(),[],{codeCity:{buildings:new Map([[file.id,file]])}});
+ const pick=mapHandler('pickBuilding',{renderer,lens:spaceLens(320,190),metrics:{},svgPoint:p=>p,camera:{state:{x:0,y:0,scale:1}}});
+ const event={clientX:file.x,clientY:file.y};
+ assert.equal(pick(event)?.id,file.id);
+ canvas.dispatchEvent(new Event('contextlost',{cancelable:true}));
+ assert.equal(pick(event),null);
+ canvas.dispatchEvent(new Event('contextrestored'));
+ assert.equal(pick(event)?.id,file.id);
+ renderer.dispose();
+});
+
 function arrange(reverse=false,plane=board){
  const net=json('network.json'),city=json('code-city.json');
  const nodes=net.nodes.slice();
  for(const c of city.components)nodes.push({id:c.id,zone:'dev.library',kind:'lib-comp'});
+ for(const d of json('知识库/素材库/全量索引.json').chapters)nodes.push({id:'kb:'+d.rel,kind:'kb-doc',zone:d.kind==='logic'?'dev.functions':'dev.library'});
+ for(let i=0;i<10;i++)nodes.push({id:'kb:功能素材库/'+i+'.md',zone:'dev.functions',kind:'kb-doc'});
  for(let i=0;i<52;i++)nodes.push({id:'kb:'+i,zone:'dev.knowledge',kind:'kb-doc'});
  if(reverse)nodes.reverse();
  const roots=new Map(),areas=new Map();
  for(const n of nodes){if(!areas.has(n.zone))areas.set(n.zone,[]);areas.get(n.zone).push(n);}
  for(const [zone,list] of areas){
-  const root=list.find(n=>n.id===({'dev.library':'hub.library','dev.knowledge':'hub.knowledge','runtime.immune':'runtime.immune'})[zone])||{id:zone,zone};
+  const root=list.find(n=>n.id===({'dev.library':'hub.library','dev.functions':'hub.functions','dev.knowledge':'hub.knowledge','runtime.immune':'runtime.immune'})[zone])||{id:zone,zone};
   if(!list.includes(root))list.push(root);
   roots.set(zone,root);
  }
@@ -57,16 +169,73 @@ test('live growth retains existing seats and every inter-area dependency through
   }
  }
 });
-test('growth has a distinct full-size target on the right of the heart',()=>{
+test('growth anchors the center while sensing keeps an independent target',()=>{
  const {physical,regions}=arrange(),p=physical.get('hub.growth'),heart=physical.get(heartId);
  assert.ok(p?.growth);assert.equal([...physical.values()].filter(node=>node.growth).length,1);
- assert.equal(p.y,growthLayout.y);assert.ok(p.x-p.radius>heart.x+heart.radius);
+ assert.equal(p.x,board.viewW/2);assert.equal(p.y,board.viewH/2);assert.equal(p.y,growthLayout.y);assert.ok(p.x-p.radius>heart.x+heart.radius);
  for(const district of regions.values())assert.ok(p.radius>=district.center.radius);
  for(const other of physical.values()){
   if(other===p)continue;
   assert.ok(Math.hypot(p.x-other.x,p.y-other.y)>p.radius+other.radius+8,other.id);
  }
 });
+test('all 27 map proportions keep growth centered and the overview clear of both bottom corners',()=>{
+ for(let level=15;level<=41;level++){
+  const width=level*24,height=600,plane=boardForSize(width,height);
+  const {physical,city}=arrange(false,plane),growth=physical.get('hub.growth');
+  assert.equal(growth.x,plane.viewW/2);
+  assert.equal(growth.y,plane.viewH/2);
+  const dock={width:128,y:height-128},tools={x:width-174,y:height-52};
+  const fit=fitTerritories(plane,width,height,dock,tools);
+  assert(Math.abs(fit.x+growth.x*fit.scale-width/2)<.01,'screen centre at '+level);
+  const clear=(point,r,id)=>{
+   const x=fit.x+point.x*fit.scale,y=fit.y+point.y*fit.scale,pad=r*fit.scale;
+   assert(x>=pad&&x+pad<=width&&y>=pad&&y+pad<=height,id+' at '+level);
+   assert(x-pad>=dock.width||y+pad<=dock.y,'dock '+id+' at '+level);
+   assert(x+pad<=tools.x||y+pad<=tools.y,'tools '+id+' at '+level);
+  };
+  for(const p of physical.values())clear(p,p.radius,p.id);
+  for(const block of layoutCodeCity(city,physical,plane).blocks)clear(block.center,block.extent,block.id);
+  for(const count of [3,50,100,200]){
+   for(const {point} of memberLayout(count,plane.growth,3)){
+    clear(point,point.step/2,'growth');
+    for(const p of physical.values())assert(Math.hypot(point.x-p.x,point.y-p.y)>p.radius+point.step/2,p.id+' at '+level);
+   }
+  }
+ }
+});
+
+test('growth stays at the screen centre with a full-size portrait and fractional DPI',()=>{
+ for(const [width,height] of [[1281.6,666.4],[1280,664],[1440,820],[1920,960]]){
+  const plane=boardForSize(width,height),dock={width:190.86,y:height-190.86};
+  const fit=fitTerritories(plane,width,height,dock,{x:width-204,y:height-52});
+  assert(Math.abs(fit.x+plane.growth.x*fit.scale-width/2)<.01);
+  assert(Math.abs(fit.y+plane.growth.y*fit.scale-height/2)<4);
+  assert(fit.scale>.95*Math.min((width-12)/plane.viewW,(height-44)/plane.viewH));
+ }
+});
+
+test('reuse bends on a status update only while every obstacle and reverse edge agree',()=>{
+ const a={id:'a',x:0,y:0,radius:12},b={id:'b',x:540,y:0,radius:12};
+ const obstacle={id:'region',x:260,y:-89,radius:43,region:true};
+ const points=new Map([a,b,obstacle].map(p=>[p.id,p]));
+ const path=createFibreRouter(points.values())(a,b);
+ const edges=new Map([['a->b',{path}]]);
+ const next=structuredClone(points),from=next.get('a'),to=next.get('b');
+ from.state='working';
+ const router=layoutRouter(next,points,edges),warm=router(from,to);
+ assert.equal(warm[1],path[1]);assert.equal(warm[2],path[2]);
+ assert.equal(warm[0],from);assert.equal(warm[3],to);
+ assert.deepEqual(router(from,to,true),createFibreRouter(next.values())(from,to,true));
+ assert.notEqual(router(from,to,true)[1],path[1]);
+ for(const change of [{x:210},{radius:55},{region:false},{heart:true},{growth:true}]){
+  next.set('region',{...obstacle,...change});
+  const changed=layoutRouter(next,points,edges)(from,to);
+  assert.notEqual(changed[1],path[1]);
+  assert.deepEqual(changed,createFibreRouter(next.values())(from,to));
+ }
+});
+
 test('secondary branches are real dependencies and every source center keeps its files outside the icon',()=>{
  const real=new Set(json('network.json').edges.map(e=>e.from+'|'+e.to));
  for(const plane of [board,boardForSize(640,665),boardForSize(390,700)]){
@@ -107,7 +276,7 @@ test(mode+' growth sectors conserve every member and stay clear of all centers a
     assert.ok(Math.hypot(point.x-q.point.x,point.y-q.point.y)>point.step);
    for(const {x,y,step} of points){
     assert.ok([x,y,step].every(Number.isFinite)&&step>0);
-    assert.ok(x-step/2>=viewW/2&&x+step/2<=viewW);
+    assert.ok(x-step/2>230&&x+step/2<viewW-230);
     assert.ok(y-step/2>230&&y+step/2<viewH-230);
     assert.ok(Math.hypot(x-point.x,y-point.y)+step*.5<=point.step*.51);
     assert.ok(!occupied.has(x+','+y));occupied.add(x+','+y);
@@ -115,11 +284,16 @@ test(mode+' growth sectors conserve every member and stay clear of all centers a
    }
   }
   assert.equal(cursor,count);assert.equal(occupied.size,count);
+  if(count>2){
+   assert(sectors.some(s=>s.point.x<center.x)&&sectors.some(s=>s.point.x>center.x));
+  }
  }
 });
 test(mode+' territories preserve ownership while sensing, growth and source files have their own space',()=>{
  const {physical,viewW,viewH,regions,city}=arrange(false,plane),heart=physical.get(heartId),growth=physical.get('hub.growth');
- assert.equal(regions.size,8);
+ assert.equal(regions.size,9);
+ assert.equal(regions.get('dev.functions').root.id,'hub.functions');
+ assert.equal(regions.get('dev.library').root.id,'hub.library');
  assert(heart.heart&&growth.growth);
  assert.equal(heart.radius,growth.radius);
  const centers=[...regions.values()].map(r=>r.center);
@@ -360,6 +534,15 @@ test('signal overlay uses GPU context without willReadFrequently, pickBuilding m
  // Point (23,64) is dist=9 from a(32,64): outside r=8 (zoom=0.4) but inside r=10 (zoom=1).
  renderer.suspend();
  assert.equal(renderer.pick({x:23,y:64}),null,'suspend must not reset pick zoom to 1');
+ const viewport={width:640,height:380,x:0,y:0,scale:.4,relative:.4,ratio:1};
+ renderer.paint(lens,viewport,{codeFocus:a.id});
+ assert.equal(renderer.pick({x:23,y:64}),a,'selected square covers its visible side');
+ assert.equal(renderer.pick({x:41,y:64}),a,'selected mark sits above adjacent small circles');
+ assert.equal(renderer.pick({x:22,y:54}),null,'rounded corners stay outside');
+ renderer.paint(lens,{...viewport,scale:.08},{codeFocus:a.id});
+ assert.equal(renderer.pick({x:78,y:64}),a,'the four-pixel dot extends beyond the grid cell');
+ renderer.paint(lens,viewport,{});
+ assert.equal(renderer.pick({x:23,y:64}),null,'clearing focus restores the small circle');
  renderer.dispose();
 });
 

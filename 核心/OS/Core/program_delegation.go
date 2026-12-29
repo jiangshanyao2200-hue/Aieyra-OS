@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	programagent "github.com/aieyra/aieyra-os/agent/program"
 )
@@ -207,8 +208,13 @@ func (w *Workspace) motherProgramCallWithSession(ctx context.Context, real Agent
 		if !ownsProgramDelegation(target, scope) {
 			return nil, fmt.Errorf("只能读取本会话委派的相同程序代次")
 		}
-		if p.TimeoutMS > 0 && activeAgent(target.State) {
-			target, err = cm.Wait(ctx, cm.owner, target.ID, p.TimeoutMS)
+		if p.TimeoutMS > 0 && activeAgent(target.State) && target.State != "waiting_user" {
+			if p.TimeoutMS >= 10000 {
+				waitMS := max(p.TimeoutMS, 300000)
+				target, err = cm.WaitUntil(ctx, cm.owner, target.ID, time.Duration(min(waitMS, 600000))*time.Millisecond)
+			} else {
+				target, err = cm.Wait(ctx, cm.owner, target.ID, p.TimeoutMS)
+			}
 			if err != nil {
 				return nil, err
 			}
@@ -217,7 +223,13 @@ func (w *Workspace) motherProgramCallWithSession(ctx context.Context, real Agent
 			}
 		}
 		text, err := cm.conversationResult(target.ID, *p.Generation, target.Result)
-		return map[string]any{"id": target.ID, "program": p.Program, "generation": *p.Generation, "state": target.State, "result": cm.redact(text), "error": cm.redact(target.Error)}, err
+		out := map[string]any{"id": target.ID, "program": p.Program, "generation": *p.Generation, "state": target.State, "result": cm.redact(text), "error": cm.redact(target.Error)}
+		if activeAgent(target.State) {
+			if progress := cm.workerProgressSummary(target.ID, *p.Generation); progress != nil {
+				out["progress"] = progress
+			}
+		}
+		return out, err
 	}
 	if p.Action == "program_cancel" {
 		if p.Generation == nil || target.Generation != *p.Generation || !ownsProgramDelegation(target, scope) {
@@ -232,6 +244,10 @@ func (w *Workspace) motherProgramCallWithSession(ctx context.Context, real Agent
 	w.manager.linkRootService.Store(cm)
 	conversationGroupsMu.Lock()
 	defer conversationGroupsMu.Unlock()
+	target, err = cm.Status(cm.owner, target.ID)
+	if err != nil {
+		return nil, err
+	}
 	mother, room, err := cm.bindWorkspaceLink(real, scope)
 	if err != nil {
 		return nil, err
@@ -306,6 +322,17 @@ func programReceiptOutput(output string) json.RawMessage {
 			Accepted   *bool  `json:"accepted,omitempty"`
 			Queued     *bool  `json:"queued,omitempty"`
 			Committed  *bool  `json:"committed,omitempty"`
+			Progress   *struct {
+				Worker      string         `json:"worker,omitempty"`
+				State       string         `json:"state,omitempty"`
+				Phase       string         `json:"phase,omitempty"`
+				ToolCount   int            `json:"tool_count,omitempty"`
+				Requests    int            `json:"requests,omitempty"`
+				ElapsedS    int            `json:"elapsed_s,omitempty"`
+				WaitHint    string         `json:"wait_hint,omitempty"`
+				CurrentStep map[string]any `json:"current_step,omitempty"`
+				LastStep    map[string]any `json:"last_step,omitempty"`
+			} `json:"progress,omitempty"`
 		} `json:"data,omitempty"`
 	}
 	if json.Unmarshal([]byte(output), &receipt) != nil {
@@ -579,6 +606,40 @@ func (m *AgentManager) recordCodingLinkBrief(room *conversationGroup, msg groupM
 
 type partnerDelegateReopenKey struct{}
 
+type centerBudgetKey struct{}
+
+const centerToolRoundLimit = 16
+
+// An admitted generation owns one wall-clock deadline and one absolute
+// cutoff in the worker's cumulative tool counter, including human resumes.
+type centerTurnBudget struct {
+	Generation int   `json:"generation"`
+	DeadlineMS int64 `json:"deadline_ms"`
+	ToolLimit  int   `json:"tool_limit"`
+}
+
+func (r *AgentRecord) activeCenterBudget() *centerTurnBudget {
+	if r.CenterBudget == nil || r.CenterBudget.Generation != r.Generation || r.CompactionRun != "" {
+		return nil
+	}
+	return r.CenterBudget
+}
+
+// Check the sender under the same lock as the worker's transition to running.
+// Cancellation before admission must win even if opening the worker took time.
+func (m *AgentManager) partnerDispatchAllowedLocked(o conversationLinkOrigin, child AgentRecord, coding bool) bool {
+	j := m.jobs[o.From]
+	if j == nil || o.Scope != o.From || o.Kind != "message" || o.Hops != 1 || j.record.Generation != o.Generation ||
+		!activeAgent(j.record.State) || j.record.State == "cancelling" || j.record.LinkCancelled || j.finishing {
+		return false
+	}
+	if coding {
+		return pairedProgram(j.record) == "workspace" && pairedProgram(child) == "executor"
+	}
+	return j.record.Spec.RequestID == "program/center" && child.Spec.RequestID == "program/center_lab" &&
+		isCenterPartnerRecord(j.record) && isCenterPartnerRecord(child)
+}
+
 // One-way acyclic partner delegation table (max depth = 1, zero recursion).
 // Only Nova ("center") may delegate isolated-sandbox verification to Vex ("center_lab").
 var partnerDelegationEdges = map[string][]string{
@@ -620,7 +681,7 @@ func (p programAgentContext) partnerDelegate(ctx context.Context, args map[strin
 	}
 	timeoutMS := 0
 	if rawTimeout, ok := args["timeout_ms"].(float64); ok && rawTimeout > 0 {
-		timeoutMS = min(int(rawTimeout), 60000)
+		timeoutMS = min(int(rawTimeout), 600000)
 	}
 	var genPtr *int
 	if rawGen, ok := args["generation"].(float64); ok && rawGen >= 1 {
@@ -654,9 +715,11 @@ func (p programAgentContext) partnerDelegate(ctx context.Context, args map[strin
 		return nil, err
 	}
 	ownerScope := p.record.ID
+	scopedKey := "center-delegate:" + ownerScope + ":" + requestID
 	ownsPartnerTurn := func(rec AgentRecord) bool {
 		for req, origin := range rec.TurnOrigins {
-			if origin.Scope == ownerScope && origin.From == p.record.ID && rec.TurnGenerations[req] == rec.Generation {
+			if (requestID == "" || req == scopedKey) && origin.Scope == ownerScope && origin.From == ownerScope &&
+				origin.Kind == "message" && origin.Hops == 1 && rec.TurnGenerations[req] == rec.Generation {
 				return true
 			}
 		}
@@ -670,11 +733,17 @@ func (p programAgentContext) partnerDelegate(ctx context.Context, args map[strin
 		if !ownsPartnerTurn(target) {
 			return nil, fmt.Errorf("只能读取本 Nova 会话委派的 Vex 代次")
 		}
-		if timeoutMS > 0 && activeAgent(target.State) {
+		if timeoutMS > 0 && activeAgent(target.State) && target.State != "waiting_user" {
 			// Preserve targetID across Wait errors: Wait returns a zero AgentRecord
 			// on context cancellation, which previously blanked target.ID and broke
 			// cascading cancellation of Vex.
-			waited, err := cm.Wait(ctx, cm.owner, targetID, timeoutMS)
+			var waited AgentRecord
+			if timeoutMS >= 10000 {
+				waitMS := max(timeoutMS, 300000)
+				waited, err = cm.WaitUntil(ctx, cm.owner, targetID, time.Duration(min(waitMS, 600000))*time.Millisecond)
+			} else {
+				waited, err = cm.Wait(ctx, cm.owner, targetID, timeoutMS)
+			}
 			if err != nil {
 				if ctx.Err() != nil {
 					_ = cm.CancelGeneration(cm.owner, targetID, *genPtr)
@@ -701,6 +770,9 @@ func (p programAgentContext) partnerDelegate(ctx context.Context, args map[strin
 			"error":      cm.redact(target.Error),
 		}, nil
 	case "cancel":
+		if strings.TrimSpace(requestID) == "" {
+			return nil, fmt.Errorf("停止 Vex 需要原委派的 request_id")
+		}
 		if genPtr == nil || target.Generation != *genPtr || !ownsPartnerTurn(target) {
 			return nil, fmt.Errorf("只能停止本 Nova 会话委派的当前 Vex 代次")
 		}
@@ -742,10 +814,9 @@ func (p programAgentContext) partnerDelegate(ctx context.Context, args map[strin
 			body.WriteString(strings.Join(nodes, ", "))
 			body.WriteString("\n")
 		}
-		body.WriteString(fmt.Sprintf("预算上限：%d 秒 · 脱敏脏配置克隆：%v · 最多工具轮次：16\n", budgetSec, cloneSanitized))
+		fmt.Fprintf(&body, "预算上限：%d 秒 · 脱敏脏配置克隆：%v · 最多工具轮次：%d\n", budgetSec, cloneSanitized, centerToolRoundLimit)
 		body.WriteString("请仅在隔离沙箱验真，完成后返回不超过 3 KB 的标准化缺陷证据包（是否复现、节点与源码行号、协议或截图证据、建议负责工位）。")
 		text := body.String()
-		scopedKey := "center-delegate:" + p.record.ID + ":" + requestID
 		sendCtx := context.WithValue(ctx, conversationLinkOriginKey{}, conversationLinkOrigin{
 			Scope:      ownerScope,
 			From:       p.record.ID,
@@ -754,9 +825,24 @@ func (p programAgentContext) partnerDelegate(ctx context.Context, args map[strin
 			Hops:       1,
 		})
 		sendCtx = context.WithValue(sendCtx, partnerDelegateReopenKey{}, true)
+		sendCtx = context.WithValue(sendCtx, centerBudgetKey{}, budgetSec)
 		rec, err := cm.sendGenerationScoped(sendCtx, cm.owner, target.ID, scopedKey, text, taskMessageHash(text), target.Generation, nil)
 		if err != nil {
 			return nil, err
+		}
+		gen := rec.TurnGenerations[scopedKey]
+		// A replay returns the current record, which can already be running
+		// the next task. Report the state of the originally admitted turn.
+		state := rec.State
+		if gen < 1 {
+			return nil, fmt.Errorf("Vex 原委派缺少代次记录，请核对历史回执")
+		}
+		if gen != rec.Generation {
+			i := slices.IndexFunc(rec.History, func(v AgentOutcome) bool { return v.Generation == gen })
+			if i < 0 {
+				return nil, fmt.Errorf("Vex 第 %d 代状态不可用，请核对历史回执", gen)
+			}
+			state = rec.History[i].State
 		}
 		return map[string]any{
 			"schema":                 "aieyra.center.delegate-result/1",
@@ -764,10 +850,10 @@ func (p programAgentContext) partnerDelegate(ctx context.Context, args map[strin
 			"accepted":               true,
 			"id":                     rec.ID,
 			"program":                targetProgram,
-			"generation":             rec.Generation,
-			"state":                  rec.State,
+			"generation":             gen,
+			"state":                  state,
 			"max_depth":              1,
-			"max_tool_rounds":        16,
+			"max_tool_rounds":        centerToolRoundLimit,
 			"budget_sec":             budgetSec,
 			"clone_sanitized_config": cloneSanitized,
 			"request_id":             requestID,

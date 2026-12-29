@@ -9,15 +9,20 @@ const tasks={
  center_lab:['Vex','中枢','检查隔离环境里是否有上一轮回放。','查询回放记录'],
  core:['Eyra','首页','查看临时项目的文件清单。','读取文件列表'],
  workstation:['Vera','首页','列出当前可用的工作项目。','查询电脑项目'],
- executor:['Aria','Code','检查本轮编程会话的工作目录。','查看工作目录'],
+ executor:['Aria','Code','只读检查隔离项目地图中的 aidebug-probe.txt。','核对项目索引'],
  workspace:['Mira','Code','在项目地图里查找 aidebug-probe.txt。','核对项目索引'],
- iris:['Iris','Workspace','请简短回复，确认当前画布对话可用。请勿生成图片。','核对画布答复'],
+ iris:['Iris','Workspace','将隔离画布上的容器 C-001 重命名一次。','核对画布重命名'],
  settings:['Sera','设置','检查当前设置允许访问的本地项目。','读取项目状态'],
- browser:['Navi','浏览器','检查当前窗口的标签页。请勿访问外部网站。','查看标签页'],
+ browser:['Navi','浏览器','请在独立工作区打开本机测试页并核对该标签，不访问外部网站。','核对工作标签页'],
  operations:['Orin','运营','确认当前运营画布能否读取。','读取画布']
 };
-export const observationTask=id=>tasks[id]?.[2]||'只读确认此程序的对话能力。';
-const phases={open:'打开程序',before:'初始画面',read:'外部收件',working:'任务画面',tool:'核对工具',peer:'观察席回信',
+export function publicAgentRole(id){
+ if(typeof id!=='string'||!Object.hasOwn(tasks,id))return null;
+ const [name,app]=tasks[id];
+ return {id,name,app};
+}
+export const observationTask=id=>Object.hasOwn(tasks,id)?tasks[id][2]:'只读确认此程序的对话能力。';
+const phases={open:'打开程序',before:'初始画面',read:'外部收件',working:'任务画面',tool:'核对工具回执',peer:'观察席回信',
  confirmed:'确认答复',after:'完成画面',surface:'程序页面',office:'联测工位',coverage:'核对覆盖',startup:'启动接入',close:'退出'};
 const num=n=>Number.isSafeInteger(n)&&n>=0?n:null;
 // The viewer and the reply share the same bounded result. Never include
@@ -33,7 +38,7 @@ export function resultCount(id,d){
  }
 }
 export function observedResult(r){
- if(r.id==='iris')return r.confirmed?'Iris 已在当前画布回复。':'';
+ if(r.id==='iris')return r.confirmed&&r.toolOK&&r.receipt==='canvas-commit'?'已在画布核对容器重命名结果。':'';
  if(!r.toolOK)return '';
  if(r.id==='center')return (r.selected?'已打开':'已定位')+(r.choice==='provider'?'请求节点。':'协议接入节点。');
  if(r.id==='center_lab')return '已查阅隔离环境的回放记录。';
@@ -44,24 +49,58 @@ export function observedResult(r){
   case 'link':return '读到 '+n+' 个工位。';
   case 'core':case 'executor':return '在项目中找到 '+n+' 条匹配。';
   case 'settings':case 'workstation':return '本地记录了 '+n+' 个项目。';
-  case 'browser':return '当前窗口有 '+n+' 个标签页。';
+  case 'browser':return '独立工作区有 '+n+' 个标签页。';
   case 'operations':return '画布上有 '+n+' 个项目。';
   default:return '';
+ }
+}
+// The local turn can finish before the cross-role checks reject a reused
+// receipt. Project only known step names, never raw diagnostics or IDs.
+export function proofFailure(report,id){
+ const gaps=report.proof?.gaps;
+ const gap=Array.isArray(gaps)&&gaps.find(g=>g?.id===id);
+ if(!gap)return '';
+ switch(gap.missing?.[0]){
+  case 'surface':return 'surface';
+  case 'request':return 'read';
+  case 'confirmation':case 'session':return 'confirmed';
+  case 'ui-result':case 'frames':return 'after';
+  case 'permission':case 'tool':case 'receipt':case 'navigation':case 'tab-count':case 'delegation':return 'tool';
+  default:return 'review';
  }
 }
 export function observationData(report,observations){
  const finished=report.elapsedMs!==undefined;
  const rows=observations.map(r=>{
-  const [name,app,task,label]=tasks[r.id]||['扩展程序','扩展',observationTask(r.id),'核对答复'];
-  const frames=[];
-  if(/^[a-z][a-z0-9._-]{0,99}$/.test(r.id))for(const [step,title] of [['before','进入'],['working','执行'],['after','返回']]){
-   const file=r.id+'-'+step+'.png';
-   if(r[step]?.name===file)frames.push({file,title});
-  }
+  const [name,app,task,action]=Object.hasOwn(tasks,r.id)?tasks[r.id]:['扩展程序','扩展',observationTask(r.id),'核对答复'];
   const operation=({pulse:'工位概况',roster:'工位名单',bridge:'协议接入',provider:'请求节点'})[r.choice];
-  return {name,app,task,label:operation?'观察席选择 · '+operation:label,frames,active:r.read===true,tool:r.toolOK===true,peer:r.peerAcknowledged===true,
-   confirmed:r.confirmed===true,ok:r.ok===true,failed:r.failed?phases[r.failed]||'核对结果':'',
-   result:observedResult(r),elapsed:num(r.ms),first:num(r.firstMs),cost:num(r.toolMs)};
+  const label=operation?'观察席选择 · '+operation:action;
+  const failed=r.failed||proofFailure(report,r.id);
+  const frames=[];
+  const selected=r.id==='center'&&r.selected===true&&r.selection?.name==='center-selection.png';
+  const counts=selected&&r.snapshot;
+  const value=n=>num(n)??'待核';
+  const checkpoint=counts?'已登记角色 '+value(counts.registered)+' / '+value(counts.total)+
+   ' · 系统告警 '+value(counts.system)+' · 控制台错误 '+value(counts.journal):'';
+  if(/^[a-z][a-z0-9._-]{0,99}$/.test(r.id))for(const [step,title] of [['before','进入'],['working','执行'],['selection','选中'],['after','返回']]){
+   if(step==='selection'&&!selected)continue;
+   const file=r.id+'-'+step+'.png';
+   if(r[step]?.name!==file)continue;
+   const facts=[title+'画面'];
+   if(step!=='before'&&num(r.firstMs)!==null)facts.push('外部收到请求 '+r.firstMs+' ms');
+   if((step==='selection'||step==='after')&&r.toolOK===true)
+    facts.push(label+(num(r.toolMs)===null?'':' '+r.toolMs+' ms'));
+   if(step==='after'&&r.peerAcknowledged===true)facts.push('双方已签收');
+   if(step==='after'&&r.confirmed===true)facts.push('原对话已确认回复');
+   if(step==='after'&&r.id==='workstation'&&r.delegation?.owner==='core'&&r.delegation.parentReplyVisible===true)
+    facts.push('Eyra 已显示委派回执');
+   if(r.id==='link'&&num(r[step].seatWaitMs)!==null&&['idle','working'].includes(r.seatStates?.[step]))
+    facts.push((r.seatStates[step]==='working'?'工位工作中':'工位空闲')+' · 等待画面 '+r[step].seatWaitMs+' ms');
+   frames.push({file,title,facts});
+  }
+  return {name,app,task,label,frames,active:r.read===true,tool:r.toolOK===true,peer:r.peerAcknowledged===true,
+   confirmed:r.confirmed===true,ok:r.ok===true&&!failed,failed:failed?phases[failed]||'核对结果':'',
+   checkpoint,result:observedResult(r),elapsed:num(r.ms),first:num(r.firstMs),cost:num(r.toolMs)};
  });
  return {finished,passed:finished&&report.passed===true,stable:report.stable===true,
   failure:phases[report.failed]||'',paired:report.mode==='peers',
@@ -130,23 +169,25 @@ const buttons=rows.map((r,i)=>{
  name.textContent=r.name;app.textContent=r.app;b.append(s,name,app);
  b.onclick=()=>{pause();select(i,r.frames.length-1)};$('roles').append(b);return b;
 });
-function pause(){clearTimeout(timer);timer=null;$('play').textContent='回看过程'}
+function pause(){
+ clearTimeout(timer);timer=null;
+ if(!data.finished)auto=false;
+ $('play').textContent=data.finished?'回看过程':'继续跟随';
+}
 function select(i,k){
  const r=rows[i],f=r.frames[k],img=$('frame');
  cursor=shots.findIndex(pair=>pair[0]===i&&pair[1]===k);
  buttons.forEach((b,n)=>b.setAttribute('aria-pressed',n===i));
+ const rail=$('roles'),button=buttons[i];
+ if(rail.scrollWidth>rail.clientWidth)rail.scrollLeft=button.offsetLeft-rail.offsetLeft-(rail.clientWidth-button.offsetWidth)/2;
  $('title').textContent=r.name+'　·　'+r.app;
  $('phases').replaceChildren();
  r.frames.forEach((p,n)=>{const b=document.createElement('button');b.textContent=p.title;b.setAttribute('aria-pressed',k===n);
  b.onclick=()=>{pause();select(i,n)};$('phases').append(b)});
  img.hidden=!f;$('waiting').hidden=!!f;if(f){img.alt=r.name+' · '+f.title;img.src=f.file}
- $('task').textContent=f?.title==='返回'&&r.result?r.name+'　'+r.result:r.task;
- const facts=[];
- if(f)facts.push(f.title+'画面');
- if(k>0&&r.first!==null)facts.push('外部收到请求 '+r.first+' ms');
- if(k>0&&r.tool)facts.push(r.label+' '+r.cost+' ms');
- if(k>0&&r.peer)facts.push('双方已签收');
- if(f?.title==='返回'&&r.confirmed)facts.push('原对话已确认回复');
+ $('task').textContent=f?.title==='选中'&&r.checkpoint?r.checkpoint:
+  f?.title==='返回'&&r.result?r.name+'　'+r.result:r.task;
+ const facts=f?[...f.facts]:[];
  if(r.failed)facts.push('待复核 · '+r.failed);
  $('facts').replaceChildren(...facts.map(t=>{const s=document.createElement('span');s.textContent=t;return s}));
 }
@@ -160,7 +201,7 @@ if(data.finished&&shots.length>1){
  select(...shots[Math.max(0,Math.min(shots.length-1,cursor+(e.key==='ArrowRight'?1:-1)))]);e.preventDefault()});
 }
 if(!data.finished){$('play').hidden=false;$('play').textContent='暂停跟随';
- $('play').onclick=()=>{auto=!auto;if(auto)location.reload();else $('play').textContent='继续跟随'};
- setTimeout(()=>{if(auto)location.reload()},2400);
+ $('play').onclick=()=>{if(auto)pause();else location.reload()};
+ timer=setTimeout(()=>location.reload(),2400);
 }
 </script></html>`;

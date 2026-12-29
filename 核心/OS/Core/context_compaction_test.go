@@ -419,3 +419,44 @@ func TestCompactionBoundaryIdentityAndRecovery(t *testing.T) {
 		t.Fatal("failed checkpoint published completion", err)
 	}
 }
+
+func TestScheduledCompactionRestoresPortableJournalPrepare(t *testing.T) {
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	makeTurn := func(toolName string, innerArgs any) ToolTurn {
+		argsBytes := rawJSON(map[string]any{"action": "call", "name": toolName, "arguments": innerArgs})
+		payload := rawJSON(map[string]any{
+			"ok": true,
+			"data": map[string]any{
+				"ok": true,
+				"compaction": CompactionState{
+					RequestID: "req-journal-prep-1",
+					Trigger:   "manual",
+					State:     "scheduled",
+					Purpose:   "memory_edit",
+					Updated:   now,
+				},
+			},
+		})
+		return ToolTurn{
+			InvocationID: "inv-journal",
+			Messages: []Message{
+				{Role: RoleAssistant, ToolCalls: []ToolCall{{ID: "c1", Type: "function", Function: FunctionCall{Name: "toolbox", Arguments: string(argsBytes)}}}},
+				{Role: RoleTool, ToolCallID: "c1", Content: string(payload)},
+			},
+		}
+	}
+	if got := scheduledCompaction(makeTurn("journal", map[string]any{"action": "prepare"})); got == nil || got.RequestID != "req-journal-prep-1" || got.Purpose != "memory_edit" || got.State != "scheduled" {
+		t.Fatalf("journal.prepare dropped by scheduledCompaction: %+v", got)
+	}
+	// JSON-string encoded arguments should also restore cleanly.
+	if got := scheduledCompaction(makeTurn("journal", `{"action":"prepare"}`)); got == nil || got.Purpose != "memory_edit" {
+		t.Fatalf("string arguments journal.prepare not restored: %+v", got)
+	}
+	// Counterexamples: non-prepare journal action and unrelated tools must NOT restore a scheduled compaction.
+	if got := scheduledCompaction(makeTurn("journal", map[string]any{"action": "lookup", "query": "x"})); got != nil {
+		t.Fatalf("journal.lookup falsely restored scheduled compaction: %+v", got)
+	}
+	if got := scheduledCompaction(makeTurn("work_computer", map[string]any{"action": "prepare"})); got != nil {
+		t.Fatalf("unrelated prepare tool falsely restored scheduled compaction: %+v", got)
+	}
+}

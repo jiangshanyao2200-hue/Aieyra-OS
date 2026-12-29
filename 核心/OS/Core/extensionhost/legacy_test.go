@@ -10,12 +10,15 @@
 package extensionhost
 
 import (
+	"archive/zip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -166,5 +169,107 @@ func TestLegacyNetworkIsExplicitAndRequiresCommonGrants(t *testing.T) {
 	enabled, err := m.Call(ctx, p)
 	if err != nil || len(enabled.Item.Grants) != 1 || enabled.Item.Grants[0].Scope != "https://example.com" {
 		t.Fatal(enabled, err)
+	}
+}
+
+func TestLegacyLoadSourceHandlesModernZipAndDirectoryWithAieyraSuffix(t *testing.T) {
+	ctx := context.Background()
+	html := []byte("<h1>modern</h1>")
+	sum := sha256.Sum256(html)
+	manifest := modules.Manifest{
+		Schema: modules.Schema, ID: "test.aieyrasuffix", Kind: "program", Name: "Modern",
+		Summary: "modern zip and dir with .aieyra suffix", Version: "1.0.0", Publisher: "test",
+		License: "MIT", Contracts: map[string]string{"core": "^1.0.0"}, Clients: []string{"desktop"},
+		Platforms: []string{"any"}, Entrypoints: map[string]string{"program": "index.html"},
+		Data:  modules.DataContract{Schema: 1, Uninstall: "retain"},
+		Files: map[string]modules.File{"index.html": {SHA256: hex.EncodeToString(sum[:]), Size: int64(len(html))}},
+	}
+	rawManifest, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Unpacked modern directory named "*.aieyra" must load cleanly.
+	dir := filepath.Join(t.TempDir(), "unpacked.aieyra")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "manifest.json"), rawManifest, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "index.html"), html, 0600); err != nil {
+		t.Fatal(err)
+	}
+	pkgDir, err := loadSource(ctx, dir)
+	if err != nil || pkgDir.Manifest.ID != "test.aieyrasuffix" {
+		t.Fatalf("unpacked .aieyra dir failed: pkg=%v err=%v", pkgDir, err)
+	}
+
+	// 2. Modern ZIP named "*.aieyra" loads directly from verified bytes and rejects hardlinks.
+	zipFile := filepath.Join(t.TempDir(), "modern.aieyra")
+	f, err := os.Create(zipFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(f)
+	for name, body := range map[string][]byte{"manifest.json": rawManifest, "index.html": html} {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write(body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	pkgZip, err := loadSource(ctx, zipFile)
+	if err != nil || pkgZip.Digest != pkgDir.Digest {
+		t.Fatalf("modern .aieyra zip failed or digest mismatch: pkg=%v err=%v", pkgZip, err)
+	}
+	linked := filepath.Join(t.TempDir(), "linked.aieyra")
+	if err := os.Link(zipFile, linked); err == nil {
+		if _, err := loadSource(ctx, linked); err == nil {
+			t.Fatal("loadSource accepted hardlinked .aieyra ZIP")
+		}
+	}
+}
+
+func TestLegacyLoadSourceRejectsRelativeUNCAndRedirectedAieyraBeforeStat(t *testing.T) {
+	ctx := context.Background()
+	for _, bad := range []string{
+		"relative.aieyra",
+		`\\127.0.0.1\share\evil.aieyra`,
+		`//127.0.0.1/share/evil.aieyra`,
+	} {
+		if _, err := loadSource(ctx, bad); err == nil || !strings.Contains(err.Error(), "invalid source path") {
+			t.Fatalf("expected invalid source path for %q, got %v", bad, err)
+		}
+	}
+	// Cancelled context must fail before touching filesystem.
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := loadSource(cancelled, filepath.Join(t.TempDir(), "missing.aieyra")); err == nil {
+		t.Fatal("cancelled context succeeded")
+	}
+	// Symlinked/junctioned .aieyra directory must be rejected before os.Stat/Load.
+	realDir := filepath.Join(t.TempDir(), "real.aieyra")
+	if err := os.MkdirAll(realDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	linkDir := filepath.Join(t.TempDir(), "link.aieyra")
+	if runtime.GOOS == "windows" {
+		if out, err := exec.Command("cmd.exe", "/C", "mklink", "/J", linkDir, realDir).CombinedOutput(); err != nil {
+			t.Fatalf("mklink /J failed: %v (%s)", err, out)
+		}
+	} else if err := os.Symlink(realDir, linkDir); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	if _, err := loadSource(ctx, linkDir); err == nil || !strings.Contains(err.Error(), "linked package path") {
+		t.Fatalf("redirected .aieyra dir was not rejected: %v", err)
 	}
 }

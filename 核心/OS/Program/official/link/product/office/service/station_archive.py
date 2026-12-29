@@ -7,6 +7,66 @@ import re
 from coordination_core import collaboration, workorders
 from coordination_core.core import Fault
 from service_common import Problem
+from station_channel import channel_status, paired_work_report
+
+
+def _awaiting_report(seat, runtime, presence, now):
+    """A declared report window can outlast its transport lease, never prove work."""
+    binding = seat.get("station_binding") or {}
+    if (runtime.get("session_state") != "expired" or seat.get("membership_state") != "active"
+            or seat.get("desired_state") in ("removed","retired","archived","revoked")
+            or (seat.get("lifecycle") or {}).get("state") == "offline"
+            or not binding.get("native_session_id") or runtime.get("native_session_id") != binding["native_session_id"]
+            or not seat.get("id") or runtime.get("seat_id") != seat["id"]
+            or runtime.get("binding_version",binding.get("version")) != binding.get("version")
+            or runtime.get("binding_invalid") or presence.get("binding_invalid")
+            or presence.get("state") not in (None,"deferred") or not paired_work_report(runtime)):
+        return False
+    # The shared channel policy verifies the running stamp, ETA bounds and any
+    # later checkpoint. A grace period by itself has no expected_until.
+    status = channel_status(runtime, now)
+    return status["state"] == "deferred" and bool(status.get("expected_until"))
+
+
+def waiting_for_review(seat, *, now=None):
+    """Project an ended external lease without changing the seat or its work."""
+    actor = seat.get("actor_id") or ""
+    if (not actor or actor.startswith("team-") or seat.get("project") == "eyra-team"
+            or seat.get("id","").startswith(("program:", "team-", "fixed:"))):
+        return False
+    runtime = seat.get("runtime") or {}
+    presence = seat.get("presence") or {}
+    if seat.get("connected") or runtime.get("bound") or seat.get("binding_invalid"):
+        return False
+    if presence.get("source") == "native_host" and presence.get("state") == "running":
+        return False
+    if seat.get("membership_state") == "standby":
+        return True
+    if runtime.get("session_state") == "expired" and _awaiting_report(
+            seat, runtime, presence, time.time() if now is None else now):
+        return False
+    # Absence of an observation, an idle turn or a failed poll is not a disconnect.
+    return (runtime.get("adapter") == "aieyra-agent/1" and
+            runtime.get("session_state") in ("expired","disconnected","closed","revoked","invalidated","offline"))
+
+
+def station_roster(seats, reviewable, now, since=None):
+    """Lino receives a separate rotation of pending seats on its regular roster reads."""
+    current, pending = [], []
+    for seat in seats:
+        if seat.get("project") != "os" or not seat["id"].startswith("ext-seat-"):
+            continue
+        if seat.get("membership_state") in ("removed","archived","retired"):
+            continue
+        waiting = waiting_for_review(seat, now=now)
+        (pending if waiting else current).append({
+            "seat":seat["id"], "name":seat["name"], "reviewable":waiting and seat["id"] in reviewable})
+    # A long-lived active roster must never occupy the slots for review.
+    since = since if isinstance(since, dict) else {}
+    pending.sort(key=lambda row:(not row["reviewable"],since.get(row["seat"],now),row["seat"]))
+    start = (int(now // 300) % max(1,(len(pending)+31)//32))*32
+    return {"total":len(current), "stations":current[:32],
+            "recycle_bin":{"total":len(pending),"stations":pending[start:start+32]}}
 
 
 class StationArchive:

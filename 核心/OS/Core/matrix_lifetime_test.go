@@ -2,7 +2,9 @@ package CORE
 
 import (
 	"context"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -131,5 +133,63 @@ func TestMatrixResumeIdleFixture(t *testing.T) {
 	}
 	if m.state.Distro != "" || m.guest.alive() {
 		t.Fatal("dedicated instance not released")
+	}
+}
+
+func TestMatrixLifetimeStubChild(t *testing.T) {
+	if os.Getenv("AIEYRA_TEST_MATRIX_HANG") == "" {
+		return
+	}
+	// Deliberately ignore stdin EOF and hang until killed.
+	time.Sleep(30 * time.Second)
+	os.Exit(0)
+}
+
+func TestReleaseGuestKillsUnresponsiveProcess(t *testing.T) {
+	cmd := exec.Command(os.Args[0], "-test.run=^TestMatrixLifetimeStubChild$")
+	cmd.Env = append(os.Environ(), "AIEYRA_TEST_MATRIX_HANG=1")
+	inPipe, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		_ = inPipe.Close()
+		t.Fatal(err)
+	}
+	cmd.Stdout = outW
+	if err := cmd.Start(); err != nil {
+		_ = inPipe.Close()
+		_ = outW.Close()
+		_ = outR.Close()
+		t.Fatal(err)
+	}
+	_ = outW.Close()
+	lease := &matrixLifetime{
+		input: inPipe,
+		done:  make(chan struct{}),
+		grace: 120 * time.Millisecond,
+		kill: func() {
+			if cmd.Process != nil {
+				_ = cmd.Process.Kill()
+			}
+			_ = outR.Close()
+		},
+	}
+	go func() {
+		defer close(lease.done)
+		defer outR.Close()
+		_, _ = io.Copy(io.Discard, outR)
+		_ = cmd.Wait()
+	}()
+	mc := &matrixComputer{guest: lease}
+	started := time.Now()
+	mc.releaseGuest()
+	elapsed := time.Since(started)
+	if lease.alive() {
+		t.Fatal("releaseGuest returned with unresponsive child still alive")
+	}
+	if elapsed > 4*time.Second {
+		t.Fatalf("releaseGuest took too long to kill hung guest: %v", elapsed)
 	}
 }

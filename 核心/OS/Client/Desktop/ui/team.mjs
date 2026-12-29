@@ -46,16 +46,17 @@ export function teamForm(snapshot,{planned=false,worked=false}={}){
  return planned||rows.some(row=>row&&row.generation>0&&row.state==='completed'&&snapshot.collaboration?.dispatched);
 }
 
-// 右上角下拉：当前角色（子 agent 另列）每行一份消耗。数字只来自 CORE 快照，没有的就是 —。
+// 右上角下拉：当前角色（子 agent 另列）每行一份消耗。数字只来自 CORE 快照，没有的就是 —；全未知样本显未报告。
+const roleTokenText=(usage,key)=>!usage.samples||usage.reported>0||usage.estimated>0?formatTokens(usage[key]):'未报告';
 export function usageRows(snapshot){
  const enabled=snapshot?.collaboration?.team?.enabled;
  const rows=TEAM.map(({role,name})=>{
   const row=roleRow(snapshot,role);if(!row||enabled?.[role]===false&&!busy(row))return null;
   const usage=usageSummary([row]);
-  return {key:role,name,active:busy(row),model:row.request_model||(isInternalId(row.model_id)?'':row.model_id)||'',input:formatTokens(usage.input),output:formatTokens(usage.output),cache:usage.cacheRate===null?'—':usage.cacheRate+'%',context:formatContext(row.context),compressed:row.compression?.after_tokens>=0&&row.compression?.before_tokens>0?Math.round((1-row.compression.after_tokens/row.compression.before_tokens)*100)+'%':''};
+  return {key:role,name,active:busy(row),model:row.request_model||(isInternalId(row.model_id)?'':row.model_id)||'',input:roleTokenText(usage,'input'),output:roleTokenText(usage,'output'),cache:usage.cacheRate===null?'—':usage.cacheRate+'%',context:formatContext(row.context),compressed:row.compression?.after_tokens>=0&&row.compression?.before_tokens>0?Math.round((1-row.compression.after_tokens/row.compression.before_tokens)*100)+'%':''};
  }).filter(Boolean);
  const sub=snapshot?.greeting_usage;
- if(sub?.samples>0){const usage=usageSummary([{usage:sub}]);rows.push({key:'startup',name:'启动与整理',model:'',input:formatTokens(usage.input),output:formatTokens(usage.output),cache:usage.cacheRate===null?'—':usage.cacheRate+'%',context:'',compressed:''});}
+ if(sub?.samples>0){const usage=usageSummary([{usage:sub}]);rows.push({key:'startup',name:'启动与整理',model:'',input:roleTokenText(usage,'input'),output:roleTokenText(usage,'output'),cache:usage.cacheRate===null?'—':usage.cacheRate+'%',context:'',compressed:''});}
  for(const helper of snapshot?.collaboration?.helpers||[])rows.push({key:'helper:'+helper.task_id,name:helper.title||'子 agent',model:'',input:'',output:'',cache:'',context:'',compressed:'',state:STATES[helper.state]||helper.state||''});
  return rows;
 }

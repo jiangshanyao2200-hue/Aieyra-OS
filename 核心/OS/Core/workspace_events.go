@@ -18,11 +18,12 @@ import (
 // a snapshot when the bounded replay window has advanced past its cursor.
 
 type workspaceFeed struct {
-	mu           sync.Mutex
-	cursor       uint64
-	events       []WorkspaceEvent
-	archive      *SessionArchive
-	archiveError error
+	mu                   sync.Mutex
+	cursor               uint64
+	events               []WorkspaceEvent
+	archive              *SessionArchive
+	archiveError         error
+	skipEphemeralArchive bool
 }
 
 func (f *workspaceFeed) publish(role, kind string, data any) {
@@ -31,11 +32,13 @@ func (f *workspaceFeed) publish(role, kind string, data any) {
 	f.cursor++
 	f.events = append(f.events, WorkspaceEvent{Cursor: f.cursor, At: time.Now().UTC().Format(time.RFC3339Nano), Role: role, Kind: kind, Data: data})
 	if kind != "history_reset" {
-		if f.archive == nil {
+		if f.archive == nil && !f.skipEphemeralArchive {
 			f.archive = &SessionArchive{ephemeral: true}
 		}
-		if err := f.archive.Append("host", f.events[len(f.events)-1]); err != nil {
-			f.archiveError = err
+		if f.archive != nil {
+			if err := f.archive.Append("host", f.events[len(f.events)-1]); err != nil {
+				f.archiveError = err
+			}
 		}
 	}
 	if len(f.events) > 512 {

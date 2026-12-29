@@ -22,14 +22,20 @@ import (
 	"time"
 )
 
+type transcriptRoute struct {
+	project string
+	session string
+}
+
 type fastMemory struct {
-	mu         sync.Mutex
-	queue      []transcriptRow
-	outbox     []string
-	loaded     bool
-	writeError string
-	running    bool
-	drained    chan struct{}
+	mu          sync.Mutex
+	queue       []transcriptRow
+	queueRoutes []transcriptRoute
+	outbox      []string
+	loaded      bool
+	writeError  string
+	running     bool
+	drained     chan struct{}
 }
 
 type transcriptRow = memoryservice.TranscriptRow

@@ -1,5 +1,27 @@
 """Keep evidence for canvas edges in the same transaction that creates it."""
 
+import math
+
+
+def interactions(*sources):
+    """Return the latest evidenced interaction for each unordered station pair."""
+    latest = {}
+    for rows in sources:
+        for row in rows:
+            # Work overlap and channel checks can be newer than an actual
+            # exchange. Never let either compete for the pair's timestamp.
+            if row.get("kind") not in ("定向消息", "群聊提及", "群聊回复", "handoff", "delivery"):
+                continue
+            source, target, at = row.get("source"), row.get("target"), row.get("at")
+            if not source or not target or source == target:
+                continue
+            if type(at) not in (int, float) or not math.isfinite(at) or at <= 0:
+                continue
+            pair = (source, target) if source < target else (target, source)
+            if pair not in latest or at > latest[pair]["at"]:
+                latest[pair] = {**row, "interactionAt": at}
+    return sorted(latest.values(), key=lambda row: row["at"], reverse=True)
+
 
 def install(db):
     # The caller holds a write transaction. Concurrent clients see either the

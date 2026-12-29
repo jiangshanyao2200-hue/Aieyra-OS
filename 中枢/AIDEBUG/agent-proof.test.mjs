@@ -5,7 +5,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
-import {reference,authorized,boardVisible,reviewProgramProof} from './agent-proof.mjs';
+import {reference,authorized,boardVisible,linkSeatVisible,reviewProgramProof} from './agent-proof.mjs';
 import {matchesReply,turnOwnsMarker} from '../Agent/program-driver.mjs';
 import {connectDesktop} from '../Agent/shell-client.mjs';
 import {prepareOffice} from './agent-office.mjs';
@@ -110,6 +110,45 @@ const row=(id='center')=>({
 });
 const review=(...rows)=>reviewProgramProof({build:'b',run:'r',expected:rows.map(r=>r.id),rows});
 
+test('Lino frames must follow one visible seat from idle to working and back',()=>{
+ const idle={ok:true,module:'link',program:'link',build:'b',contents_id:12,visible:true,state:'idle'};
+ const running={...idle,state:'working'};
+ assert(linkSeatVisible(idle,'before','b'));
+ assert(linkSeatVisible(running,'working','b',12));
+ assert(linkSeatVisible(idle,'after','b',12));
+ assert(!linkSeatVisible(idle,'working','b',12));
+ assert(!linkSeatVisible(running,'after','b',12));
+ for(const change of [{ok:false},{program:'other'},{module:'other'},{build:'old'},{visible:false},
+  {state:'unknown'},{contents_id:14},{contents_id:0}]){
+  assert(!linkSeatVisible({...idle,...change},'after','b',12));
+ }
+ const proof={...row('link'),module:'link',tool:'link_query'};
+ assert.equal(review(proof).passed,false);
+ const frames={before:'idle',working:'working',after:'idle'};
+ const good={...proof,seatStates:frames};
+ assert.deepEqual(review(good).uiObserved,['link']);
+ for(const bad of [{before:'working'},{working:'idle'},{after:'working'}]){
+  assert.equal(review({...good,seatStates:{...frames,...bad}}).passed,false);
+ }
+});
+
+test('Navi owns both the open and tabs receipts from the first turn through the final reply',()=>{
+ const navigation={issuedOn:'browser-one',callId:'open',receiptId:'open',receiptTurnId:'tabs',served:true,title:true};
+ const browser={...row('browser'),module:'browser',tool:'browser',issuedOn:'tabs',navigation,
+  localTabMatched:true,tabCountMatched:true,count:1};
+ assert.equal(review(row(),browser).passed,true);
+ for(const delta of [{navigation:null},{localTabMatched:false},{count:2},{issuedOn:'browser-one'},
+  ...[{issuedOn:'unrelated'},{receiptTurnId:'other'},{callId:'bad'},{served:false},{title:false},
+      {callId:'center-call',receiptId:'center-call'},{callId:browser.callId,receiptId:browser.callId}]
+    .map(edit=>({navigation:{...navigation,...edit}}))]){
+  assert.equal(review(row(),{...browser,...delta}).passed,false,JSON.stringify(delta));
+ }
+ for(const reused of ['center-one','center-two',browser.turnId,browser.receiptTurnId]){
+  assert.equal(review(row(),{...browser,issuedOn:reused,navigation:{...navigation,receiptTurnId:reused}}).passed,false);
+ }
+ assert.equal(review({...row(),navigation}).passed,false);
+});
+
 test('changes to screenshots, a successful tool, or a visible answer cannot replace independent proof',()=>{
  assert.equal(review(row()).fullyObserved,true);
  for(const [key,value,missing] of [['visibleResult',false,'ui-result'],['receiptId',null,'receipt'],
@@ -134,6 +173,18 @@ test('changes to screenshots, a successful tool, or a visible answer cannot repl
  for(const key of ['requestRef','sessionRef','turnId','callId','receiptTurnId'])
   assert.equal(review(row(),{...lab,[key]:row()[key]}).passed,false,key);
  assert.notEqual(reference('first','session'),reference('next','session'));
+});
+
+test('Vera requires the original Eyra session and its observed parent reply',()=>{
+ const core={...row('core'),module:'home',scope:'home',tool:'glob_files'};
+ const route={owner:'core',tool:'delegate_task',parentRef:core.sessionRef,generation:3,
+  sendCall:'send',resultCall:'result',issued:'issued',acceptedOn:'accepted',returnedOn:'returned',
+  ack:'returned',verified:true,parentReplyVisible:true};
+ const worker={...row('workstation'),module:'home',scope:'home',generation:3,tool:'work_computer',delegation:route};
+ assert.equal(review(core,worker).passed,true);
+ for(const delta of [{parentReplyVisible:false},{parentRef:'elsewhere'},{generation:2}]){
+  assert.equal(review(core,{...worker,delegation:{...route,...delta}}).passed,false);
+ }
 });
 
 test('a selected map node must have its own visible detail card on this build',()=>{

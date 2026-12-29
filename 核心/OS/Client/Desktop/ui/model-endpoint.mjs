@@ -30,7 +30,11 @@ export function modelEndpoint(base,protocol,model,path='',stream=false) {
       }
     } catch {}
   }
+  if(route.includes('{model}')&&(targetModel==='.'||targetModel==='..'))
+    throw Error('模型标识不能为路径段 . 或 ..');
   const target=route.replaceAll('{model}',encodeURIComponent(targetModel)).replaceAll('{action}',stream?'streamGenerateContent':'generateContent');
+  if(/(^|\/)\.{1,2}(\/|$)/.test(target.split(/[?#]/,1)[0]))
+    throw Error('请求路径不能包含路径穿越段');
   if(!path&&protocol==='anthropic_messages'&&['https://api.deepseek.com','https://api.deepseek.com/anthropic'].includes(normalized))return 'https://api.deepseek.com/anthropic/v1/messages';
   const prefix=target.startsWith('/')?new URL(normalized).origin:normalized+'/';
   return prefix+target+(stream&&path&&protocol==='google_generate'&&target.endsWith(':streamGenerateContent')?'?alt=sse':'');

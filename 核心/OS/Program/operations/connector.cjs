@@ -1,7 +1,89 @@
 'use strict';
 // AI-CHAIN: desktop.ipc -> operations.canvas | The host consumes one approved intent. No endpoint, response body or secret is sent to the agent.
 const https=require('node:https');
+const dns=require('node:dns');
+const net=require('node:net');
 const {randomUUID}=require('node:crypto');
+
+function parseIPv4(ip){
+ const parts=ip.split('.');
+ if(parts.length!==4)return null;
+ const nums=parts.map(p=>/^\d{1,3}$/.test(p)?Number(p):-1);
+ if(nums.some(n=>n<0||n>255))return null;
+ return nums;
+}
+function parseIPv6(ip){
+ if(!ip||ip.includes('%'))return null;
+ let work=ip;
+ // Handle trailing dotted-quad IPv4 form (e.g. ::ffff:127.0.0.1 or 64:ff9b::169.254.169.254)
+ if(work.includes('.')){
+  const idx=work.lastIndexOf(':');
+  if(idx<0)return null;
+  const v4=parseIPv4(work.slice(idx+1));
+  if(!v4)return null;
+  const hi=((v4[0]<<8)|v4[1]).toString(16);
+  const lo=((v4[2]<<8)|v4[3]).toString(16);
+  work=work.slice(0,idx+1)+hi+':'+lo;
+ }
+ const halves=work.split('::');
+ if(halves.length>2)return null;
+ const left=halves[0]?halves[0].split(':'):[];
+ const right=halves.length===2&&halves[1]?halves[1].split(':'):[];
+ const missing=halves.length===2?8-(left.length+right.length):0;
+ if(halves.length===2&&missing<1)return null;
+ if(halves.length===1&&left.length!==8)return null;
+ const parts=[...left,...Array(missing).fill('0'),...right];
+ if(parts.length!==8)return null;
+ const hextets=[];
+ for(const p of parts){
+  if(!/^[0-9a-f]{1,4}$/.test(p))return null;
+  hextets.push(parseInt(p,16));
+ }
+ return hextets;
+}
+function isDisallowedIP(raw){
+ const ip=String(raw||'').trim().replace(/^\[|\]$/g,'').toLowerCase();
+ const kind=net.isIP(ip);
+ if(!kind)return true;
+ if(kind===4){
+  const [a,b,c]=parseIPv4(ip)||[-1,-1,-1];
+  if(a<0)return true;
+  return a===0||a===10||a===127||(a===100&&b>=64&&b<=127)||(a===169&&b===254)||(a===172&&b>=16&&b<=31)||(a===192&&b===168)||(a===192&&b===0&&(c===0||c===2))||(a===198&&(b===18||b===19))||(a===198&&b===51&&c===100)||(a===203&&b===0&&c===113)||a>=224;
+ }
+ // IPv6: parse full 128-bit hextets and allow ONLY global unicast 2000::/3 minus special-purpose transition/doc ranges.
+ // Automatically blocks ::/96, ::1, 0::1, ::ffff:0:0/96, ::ffff:0:0:0/96, 64:ff9b::/96, 64:ff9b:1::/48, 100::/64, fc00::/7, fe80::/10, fec0::/10, ff00::/8.
+ const h=parseIPv6(ip);
+ if(!h)return true;
+ if((h[0]&0xe000)!==0x2000)return true;
+ if(h[0]===0x2002)return true; // 6to4
+ if(h[0]===0x2001){
+  if(h[1]===0x0000)return true; // Teredo
+  if(h[1]===0x0db8)return true; // Documentation
+  if(h[1]===0x0002&&h[2]===0x0000)return true; // Benchmarking
+  if((h[1]&0xfff0)===0x0010||(h[1]&0xfff0)===0x0020)return true; // ORCHID / ORCHIDv2
+ }
+ return false;
+}
+function isBlockedHost(hostname){
+ const h=String(hostname||'').trim().replace(/^\[|\]$/g,'').replace(/\.$/,'').toLowerCase();
+ if(!h||h==='localhost'||h.endsWith('.localhost')||h.endsWith('.local')||h.endsWith('.internal'))return true;
+ if(net.isIP(h))return isDisallowedIP(h);
+ return false;
+}
+function safeLookup(hostname,options,callback){
+ const cb=typeof options==='function'?options:callback;
+ const opts=typeof options==='object'&&options?options:{};
+ if(isBlockedHost(hostname))return cb(Error('主机只允许公网 HTTPS 平台地址，禁止访问内网或本机地址。'));
+ dns.lookup(hostname,{all:true,verbatim:true},(err,records)=>{
+  if(err)return cb(err);
+  if(!Array.isArray(records)||!records.length)return cb(Error('平台地址解析失败'));
+  for(const r of records){
+   if(isDisallowedIP(r.address))return cb(Error('主机只允许公网 HTTPS 平台地址，禁止访问内网或本机地址。'));
+  }
+  if(opts.all)return cb(null,records);
+  return cb(null,records[0].address,records[0].family);
+ });
+}
 
 function mappedRows(data,feed){
  const select=(object,path)=>path.split('.').reduce((v,k)=>v&&typeof v==='object'&&Object.hasOwn(v,k)?v[k]:undefined,object);
@@ -35,27 +117,33 @@ function mappedBody(keys,row){
  return JSON.stringify(out);
 }
 function target(origin,endpoint){
+ if(typeof origin!=='string'||typeof endpoint!=='string'||/[?#\\\x00-\x1f\x7f]/.test(origin))throw Error('请输入完整的 HTTPS 平台地址');
  let url;
  try{url=new URL(origin);}catch{throw Error('请输入完整的 HTTPS 平台地址');}
  if(url.protocol!=='https:'||url.username||url.password||url.hash||url.search||url.pathname!=='/'||
   !/^\/[\w./~-]{0,239}$/.test(endpoint)||endpoint.includes('//')||endpoint.includes('..'))throw Error('主机只需填写 HTTPS 域名与端口，接口请使用相对路径。');
+ if(isBlockedHost(url.hostname))throw Error('主机只允许公网 HTTPS 平台地址，禁止访问内网或本机地址。');
  const address=new URL(endpoint,url);
  if(address.origin!==url.origin)throw Error('接口与目标平台不符');
  return address;
 }
 function transport(url,method,token,body,receipt){
  return new Promise((resolve,reject)=>{
+  let settled=false;
+  const finish=(err,value)=>{if(settled)return;settled=true;clearTimeout(timeout);if(err)reject(err);else resolve(value);};
   const headers={Accept:'application/json','Accept-Encoding':'identity'};
   if(token)headers.Authorization='Bearer '+token;
   if(body){headers['Content-Type']='application/json';headers['Idempotency-Key']=receipt;}
   const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),15000);
-  const req=https.request(url,{method,headers,signal:controller.signal,agent:false,rejectUnauthorized:true},res=>{
+  const req=https.request(url,{method,headers,signal:controller.signal,agent:false,rejectUnauthorized:true,lookup:safeLookup},res=>{
    const bytes=[];let size=0;
-   res.on('data',chunk=>{size+=chunk.length;if(size>1024*1024){controller.abort();return;}bytes.push(chunk);});
-   res.on('error',reject);
-   res.on('end',()=>{if(res.complete&&size<=1024*1024)resolve({status:res.statusCode,text:Buffer.concat(bytes).toString('utf8')});else reject(Error('响应不完整'));});
+   res.on('data',chunk=>{size+=chunk.length;if(size>1024*1024){res.destroy();controller.abort();finish(Error('响应超过 1 MiB 上限'));return;}bytes.push(chunk);});
+   res.on('error',err=>finish(err));
+   res.on('aborted',()=>finish(Error('响应不完整')));
+   res.on('close',()=>{if(!res.complete)finish(Error('响应不完整'));});
+   res.on('end',()=>{if(res.complete&&size<=1024*1024)finish(null,{status:res.statusCode,text:Buffer.concat(bytes).toString('utf8')});else finish(Error('响应不完整'));});
   });
-  req.on('error',reject);req.on('close',()=>clearTimeout(timeout));req.end(body||undefined);
+  req.on('error',err=>finish(err));req.on('close',()=>clearTimeout(timeout));req.end(body||undefined);
  });
 }
 async function exchange(req,{canvas,confirm,send=transport}){
@@ -100,4 +188,4 @@ async function exchange(req,{canvas,confirm,send=transport}){
    consumed&&method==='GET'&&/^(第 \d+ 行无法读取|接口应返回|平台未返回)/.test(e.message)?e.message:generic};
  }
 }
-module.exports={exchange,mappedRows,target};
+module.exports={exchange,mappedRows,target,isDisallowedIP,safeLookup};

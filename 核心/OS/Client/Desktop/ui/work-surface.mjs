@@ -14,13 +14,12 @@ import {toolHaloEffect} from './model.mjs';
 import {createTerminalView} from './desktop/terminal-view.mjs';
 import {OperationTranscript} from './operation-terminal.mjs';
 import {setupSearchView} from '../../../Tool/base/official/web_search/presentation/desktop.mjs';
-import {activityOutcome,activityData,activityDetails,activityBrief,activityLabel} from './activity.mjs';
+import {activityOutcome,activityData,activityDetails,activityBrief,activityLabel,activityFacts} from './activity.mjs';
 import {stagePlacement,stageProcessVisible} from './stage-layout.mjs';
 import {MOTION,motionAllowed,motionDuration,animateUI,cancelMotion,observeMotion} from './motion.mjs';
 import {bindThemeComponent,disposeThemeTree} from '../../../Theme/runtime/layout.mjs';
 import {createToolProjection,projectionKind,projectionIdentity,projectionLabel,projectionState} from '../../../Tool/presentation/projection.mjs';
 import {createPatchView} from '../../../Tool/base/official/apply_patch/presentation/desktop.mjs';
-import {activityFacts} from './activity.mjs';
 import {middleEllipsis} from './tool-digest.mjs';
 import {groupActivityState,activityStates,activeOperation as running} from '../../../Tool/presentation/state.mjs';
 import {createReceiptPreview} from './receipt-preview.mjs';
@@ -306,27 +305,46 @@ export function setupToolWorkSurface(root,{doc=document,readReceipt,readTerminal
   const picked=nextShown?selection.select(candidates,{limit:kinds.has('terminal')&&kinds.size>=3?3:2,hold:0}).items.map(x=>x.id):[];
   return {indexed,nextShown,picked,key:JSON.stringify([nextShown,picked])};
  }
+ function restoreRecentPane(p){
+  if(!p.retiring)return;
+  cancelMotion(p.node,'projection-exit');
+  // Only release geometry owned by this exit. Content height and live theme
+  // properties remain valid even when the same receipt is shown again.
+  Object.assign(p.node.style,p.retiring.restore);
+  p.retiring=null;delete p.node.dataset.retiring;
+ }
  // Capture interrupted geometry before cancelling our own motion. Animate
  // dimensions and translation together; glyphs and controls are never scaled.
- function transition(change){
-  change();const frame=projection();
-  if(frame.key===paintKey){paint(frame);return;}
-  if(!frame.nextShown){paint(frame);return;}
+ function transition(){
+  const frame=projection();
+  if(frame.key===paintKey||!frame.nextShown){paint(frame);return;}
   if(recent){
-   const before=new Map([...panes].filter(([,p])=>p.visible).map(([id,p])=>[id,p.node.getBoundingClientRect()]));
+   if(!motionAllowed(doc)){paint(frame);return;}
+   const before=new Map();
+   for(const [id,p] of panes)if(p.visible&&(!p.retiring||frame.picked.includes(id))){
+    before.set(id,{rect:p.node.getBoundingClientRect(),opacity:Number(win.getComputedStyle(p.node).opacity)});
+   }
+   const area=before.size?grid.getBoundingClientRect():null;
+   for(const id of before.keys())cancelMotion(panes.get(id).node,'projection-layout');
    for(const [id,p] of panes)if(!frame.picked.includes(id)&&p.visible&&!p.retiring){
-    const rect=before.get(id),area=grid.getBoundingClientRect();
-    p.retiring=true;p.preview?.reset();p.node.dataset.retiring='true';
-    Object.assign(p.node.style,{position:'absolute',left:(rect.left-area.left)+'px',top:(rect.top-area.top)+'px',width:rect.width+'px',height:rect.height+'px'});
-    const exit=animateUI(p.node,[{opacity:.65,transform:'none'},{opacity:0,transform:'translateY(-18px)'}],{duration:180,key:'projection-exit'});
-    if(exit){const finish=()=>{if(p.retiring&&panes.get(id)===p)dropPane(p);};exit.finished.then(finish,finish);}else dropPane(p);
+    const {rect,opacity}=before.get(id);
+    const fixed={position:'absolute',gridArea:'auto',left:(rect.left-area.left)+'px',top:(rect.top-area.top)+'px',width:rect.width+'px',height:rect.height+'px'};
+    const restore=Object.fromEntries(Object.keys(fixed).map(k=>[k,p.node.style[k]]));
+    p.preview?.reset();p.node.dataset.retiring='true';Object.assign(p.node.style,fixed);
+    const exit=animateUI(p.node,[{opacity,transform:'none'},{opacity:0,transform:'translateY(-18px)'}],{duration:180,key:'projection-exit'});
+    if(!exit){dropPane(p);continue;}
+    p.retiring={exit,restore};
+    const finish=()=>{if(p.retiring?.exit===exit&&panes.get(id)===p)dropPane(p);};
+    exit.finished.then(finish,finish);
    }
    paint(frame);
+   const moves=[];
    for(const id of frame.picked){
     const p=panes.get(id),was=before.get(id),now=p.node.getBoundingClientRect();
-    const dx=was?was.left-now.left:0,dy=was?was.top-now.top:16;
-    if(!was||Math.abs(dx)+Math.abs(dy)>1)animateUI(p.node,[{transform:`translate(${dx}px,${dy}px)`,opacity:was ? .9 : 0},{transform:'none',opacity:1}],{kind:'move',key:'projection-layout'});
+    const dx=was?was.rect.left-now.left:0,dy=was?was.rect.top-now.top:16,opacity=Number(win.getComputedStyle(p.node).opacity);
+    if(!was||Math.abs(dx)+Math.abs(dy)>1||was.opacity!==opacity)moves.push({node:p.node,dx,dy,start:was?.opacity??0,opacity});
    }
+   for(const {node,dx,dy,start,opacity} of moves)animateUI(node,[{transform:`translate(${dx}px,${dy}px)`,opacity:start},{transform:'none',opacity}],{kind:'move',key:'projection-layout'});
    return;
   }
   if(flow){
@@ -387,9 +405,10 @@ export function setupToolWorkSurface(root,{doc=document,readReceipt,readTerminal
  }
  function pane({id:key,item,kind}){
   let p=panes.get(key);
+  if(p)restoreRecentPane(p);
   if(p&&p.kind===kind&&(!item.assistant||p.item.call_id===item.call_id))return p;
   const node=p?.node||make('section','stage-pane projection-pane');
-  if(p){disposePane(p);node.replaceChildren();if(p.retiring){delete node.dataset.retiring;node.removeAttribute('style');}}
+  if(p){disposePane(p);node.replaceChildren();}
   const head=make('header','stage-head'),symbol=flow&&identityFor?createRoleRing(identityFor(item)):make('span','projection-halo'),brief=make('span','projection-brief'),body=make('div','stage-body projection-body'),visual=make('div','projection-visual');
   if(!flow||!identityFor){symbol.setAttribute('aria-hidden','true');mountHaloInstrument(symbol);}
   head.append(symbol,brief);node.append(head,body);body.append(visual);
@@ -424,7 +443,6 @@ export function setupToolWorkSurface(root,{doc=document,readReceipt,readTerminal
    const {item,operations}=group,p=pane(group);p.item=item;visiblePane(p,true);
    flag(p.node,'state',item.state||'unknown');flag(p.node,'call',item.call_id||item.id||'');
    if(recent){
-    if(p.retiring){p.retiring=false;cancelMotion(p.node,'projection-exit');p.node.removeAttribute('style');delete p.node.dataset.retiring;}
     flag(p.node,'slot',slot);flag(p.node,'newest',id===picked.at(-1));flag(p.node,'assistant',!!item.assistant);
     if(!p.node.inert)p.node.inert=true;
    }
@@ -468,7 +486,10 @@ export function setupToolWorkSurface(root,{doc=document,readReceipt,readTerminal
      let height=174;
      if(p.kind==='patch')height=78+Math.min(18,p.body.querySelectorAll('.patch-line').length||1)*21;
      else if(p.kind==='terminal')height=120+Math.min(12,String(data.result?.output||data.output||'').trim().split('\n').length)*19;
-     else if(p.kind==='search')height=185+Math.min(4,(data.results||data.result?.results||[]).length)*52;
+     else if(p.kind==='search'){
+      const hits=Array.isArray(data.searches)?data.searches.reduce((n,round)=>n+(Array.isArray(round?.results)?round.results.length:0),0):(data.results||data.result?.results||[]).length;
+      height=185+Math.min(4,hits)*52;
+     }
      else if(mediaKinds.has(p.kind))height=430;
      if(p.height!==height){p.node.style.setProperty('--pane-content-height',height+'px');p.height=height;}
     }
@@ -481,7 +502,7 @@ export function setupToolWorkSurface(root,{doc=document,readReceipt,readTerminal
   const own=JSON.stringify([next.core_epoch,next.scope_id,next.project_key,...(flow||recent?[next.flow_key]:[])]);
   if(own!==scope){release();if(!root.hidden)settle(false);scope=own;}
   else if(!flow&&last?.active&&!next.active&&shown&&!next.hidden){
-   clearTimeout(outcomeTimer);outcomeTimer=setTimeout(()=>{outcomeTimer=0;transition(()=>{});},6500);
+   clearTimeout(outcomeTimer);outcomeTimer=setTimeout(()=>{outcomeTimer=0;transition();},6500);
   }
   if(next.active||next.hidden){clearTimeout(outcomeTimer);outcomeTimer=0;}
   last=next;
@@ -489,7 +510,7 @@ export function setupToolWorkSurface(root,{doc=document,readReceipt,readTerminal
   // still publish decisions or their tool receipts alongside operations.
   const operations=(next.operations||[]).filter(i=>!i.decision&&!['ask_user','human'].includes(i.tool));
   if(operations.length||!outcomeTimer)items=operations;
-  transition(()=>{});
+  transition();
  }
  function reflow(){if(resizeFrame||closed)return;resizeFrame=win.requestAnimationFrame(()=>{resizeFrame=0;paint();for(const p of panes.values())if(p.visible)p.terminal?.refresh();});}
  // A hidden document may stop rAF entirely. Release media and pending reads
@@ -516,10 +537,11 @@ export function homeWorkReaders(api,getSnapshot,getMember=()=>null){
  return {readReceipt:receipt,browserSurface:api.browserSurface?args=>api.browserSurface({...args,work:true}):undefined,readProgram:api.programProjection?args=>api.programProjection({...source(args),call_id:args.call_id,metadata_only:args.metadataOnly}):undefined,readImage(args){return api.toolImage({...source(args),image_id:args.image_id});},async readArtifact(args){const target=source(args),own=JSON.stringify(target);const result=await api.artifact({task_id:target.task_id,path:args.path,action:'image_read'});if(JSON.stringify(source(args))!==own)throw Error('当前任务已变化');return result;},async readTerminal(args){
   const target=source(args),key=JSON.stringify(target);let process=processes.get(key);
   if(!process){
-   let data=activityData(homeOperations(getSnapshot()).find(i=>i.call_id===args.call_id)||{});
+   const matrixOps=(!args.role||args.role==='matrix')?homeOperations(getSnapshot()):[];
+   let data=activityData(matrixOps.find(i=>i.call_id===args.call_id)||{});
    if(!data.session_id){
     const row=await receipt(args);if(row?.ok===false)throw Error(row.error||'工具记录不可用');
-    try{data=JSON.parse(row.output||'{}');}catch{return {pending:true};}
+    try{data=JSON.parse(row.output||'{}');}catch{return row.pending?{pending:true}:{ok:true,no_process:true};}
     data=data.result||data;
     if(!data.session_id)return row.pending?{pending:true}:{ok:true,no_process:true};
    }

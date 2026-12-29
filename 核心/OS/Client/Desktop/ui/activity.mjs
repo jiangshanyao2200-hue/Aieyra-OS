@@ -21,7 +21,7 @@ const generic=/^(调整工作区|调整设置|查看页面|查看内容|查看�
 const actions={
  update_plan:{create:'创建计划',update:'调整计划',complete:'验收计划'},
  core_link:{link_directory:'查看可协作成员',link_invite:'邀请协作成员',link_send:'向成员发送任务',link_read:'阅读成员消息',link_result:'查看成员结果',link_stop:'停止成员任务',link_release:'结束成员协作',program_send:'向程序 Agent 派工',program_result:'查看程序 Agent 结果',program_cancel:'停止程序 Agent 任务'},
- link:{status:'查看办公室',join:'加入办公室',inbox:'阅读频道',post:'在频道发言'},
+ link:{status:'查看工位状态',join:'加入协作工位',inbox:'查看协作消息',post:'在协作频道发言',dispatch:'委派执行者',task_result:'等待执行结果',task_cancel:'取消委派任务',projects:'核对项目与执行状态',send:'发送协作消息',plan:'核对共享计划',registry:'查看工位花名册',knowledge:'查阅项目共识与地图',begin:'申领工位范围',finish:'释放工位范围',list:'查看工位列表'},
  server:{list:'查看服务器',add:'登记服务器',connect:'连接服务器',probe:'部署探针',status:'读取服务器状态',remove:'移除服务器'},
  software_api:{describe:'查看软件能力',modules:'读取模块状态',module:'调整模块',order:'调整模块顺序',receipt:'查询软件操作回执'},
  models:{list:'查看可用模型'},image_gen:{generate:'生成图片',edit:'编辑图片',create:'准备图片批次',run:'继续图片创作',status:'查看创作进度',list:'查看图片批次',recover:'恢复已返回图片'},
@@ -232,7 +232,7 @@ export function activityOutcome(item) {
     const error=typeof data.error==='string'?data.error:typeof data.error?.message==='string'?data.error.message:item.detail;
     // Malformed/protocol output is not useful error copy.
     if(typeof error==='string'&&error.trim()&&!/^\s*[\[{]/.test(error))return error.slice(0,500);
-    if(Number.isInteger(data.exit_code)&&data.exit_code!==0)return '命令以退出码 '+data.exit_code+' 结束。';
+    if(Number.isInteger(data.exit_code)&&data.exit_code!==0)return '命令运行未通过，请稍后复核。';
     return '这一步未完成，等待重新处理。';
   }
   if(item.tool==='workspace'&&item.action==='theme'&&data.theme?.scale)return '界面缩放 '+Math.round(data.theme.scale*100)+'%';
@@ -250,7 +250,7 @@ export function activityDetails(item){
  const scalar=v=>typeof v==='string'||typeof v==='number'?String(v):'';
  add('操作',[item.title||actions[item.tool]?.[item.action]||item.action,...(item.targets||[]).filter(t=>!isInternalId(t))].filter(Boolean).join('\n'));
  const info=d.record||d.item||d.packet||d.agent||d;
- const fields={id:'编号',title:'标题',name:'名称',kind:'类型',scope:'范围',state:'状态',status:'状态',revision:'版本',model:'模型',model_id:'模型',path:'位置',source:'来源',count:'数量',total:'总数',total_lines:'总行数',files_scanned:'扫描文件',skipped_files:'跳过文件',duration_ms:'耗时 ms',exit_code:'退出码'};
+ const fields={id:'编号',title:'标题',name:'名称',kind:'类型',scope:'范围',state:'状态',status:'状态',revision:'版本',model:'模型',model_id:'模型',path:'位置',source:'来源',count:'数量',total:'总数',total_lines:'总行数',files_scanned:'扫描文件',skipped_files:'跳过文件',duration_ms:'耗时 ms'};
  // 记忆回执给人看：内部编号/版本/会话哈希不展示，类型与范围译成中文。
  const memory=item.tool==='memory',hidden=new Set(memory?['id','revision','source']:[]);
  if(item.tool==='core_link'){

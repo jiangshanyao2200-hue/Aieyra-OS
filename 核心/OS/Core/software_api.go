@@ -20,27 +20,28 @@ import (
 // Only this facade selects a desktop operation versus the shared settings
 // dispatcher. Existing settings aliases retain exactly the same implementation.
 func softwareAPICall(ctx context.Context, raw json.RawMessage, callID string) (json.RawMessage, bool, json.RawMessage, error) {
-	var p map[string]json.RawMessage
-	if json.Unmarshal(raw, &p) != nil || p == nil {
+	p, err := decodeStrictJSONObject(raw)
+	if err != nil {
 		return nil, true, nil, fmt.Errorf("software_api arguments 必须为对象")
 	}
-	var action string
-	if json.Unmarshal(p["action"], &action) != nil || action == "" {
+	action, hasAction, err := strictCanonicalString(p, "action")
+	if err != nil || !hasAction || action == "" {
 		return nil, true, nil, fmt.Errorf("software_api action 必须为非空字符串")
 	}
+	p["action"] = rawJSON(action)
 	if runtime, ok := ctx.Value(packageRuntimeKey{}).(packageRuntimeContext); ok {
-		data, err := runtime.program(ctx, raw)
+		data, err := runtime.program(ctx, rawJSON(p))
 		return data, true, nil, err
 	}
 	if action == "settings" {
 		if len(p) != 2 {
 			return nil, true, nil, fmt.Errorf("settings 委托只接受 action 和 arguments")
 		}
-		var nested map[string]json.RawMessage
-		if json.Unmarshal(p["arguments"], &nested) != nil || nested == nil {
+		nested, err := decodeStrictJSONObject(p["arguments"])
+		if err != nil {
 			return nil, true, nil, fmt.Errorf("settings arguments 必须为对象")
 		}
-		return nil, false, p["arguments"], nil
+		return nil, false, rawJSON(nested), nil
 	}
 	desktop := false
 	switch action {
@@ -52,13 +53,36 @@ func softwareAPICall(ctx context.Context, raw json.RawMessage, callID string) (j
 		return data, data != nil || err != nil, raw, err
 	}
 	if bound, ok := ctx.Value(programAgentContextKey{}).(programAgentContext); ok {
-		if action == "program" && (string(p["operation"]) == `"invoke"` || string(p["operation"]) == `"snapshot"`) {
-			var target struct{ ID, Operation string }
-			if err := json.Unmarshal(p["arguments"], &target); err != nil {
+		operation, hasOp, err := strictCanonicalString(p, "operation")
+		if err != nil {
+			return nil, true, nil, fmt.Errorf("software_api operation 无效")
+		}
+		if hasOp && operation != "" {
+			// Normalize JSON-escaped operation strings so capability gates and desktop receivers see the same token.
+			p["operation"] = rawJSON(operation)
+		}
+		if action == "program" && (operation == "invoke" || operation == "snapshot") {
+			nestedArgs, err := decodeStrictJSONObject(p["arguments"])
+			if err != nil {
 				return nil, true, nil, err
 			}
-			required := map[string]string{"aieyra.servers": "server", "aieyra.browser": "browser"}[target.ID]
-			if target.ID == "aieyra.center" && target.Operation == "project_knowledge" {
+			targetID, hasID, err := strictCanonicalString(nestedArgs, "id")
+			if err != nil {
+				return nil, true, nil, err
+			}
+			targetOp, hasTargetOp, err := strictCanonicalString(nestedArgs, "operation")
+			if err != nil {
+				return nil, true, nil, err
+			}
+			if hasID {
+				nestedArgs["id"] = rawJSON(targetID)
+			}
+			if hasTargetOp {
+				nestedArgs["operation"] = rawJSON(targetOp)
+			}
+			p["arguments"] = rawJSON(nestedArgs)
+			required := map[string]string{"aieyra.servers": "server", "aieyra.browser": "browser"}[targetID]
+			if targetID == "aieyra.center" && targetOp == "project_knowledge" {
 				required = "link"
 			}
 			if required != "" && !toolAllowed(ctx, required) {

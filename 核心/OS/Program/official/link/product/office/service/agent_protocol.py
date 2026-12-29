@@ -77,7 +77,8 @@ def openapi(origin="http://127.0.0.1:17910", *, local_link=False):
         operation(prefix + "station/remote-binding", "post", "Bind this live local station to its cloud Agent ID",
                   {"id":{"type":"string","pattern":"^[a-f0-9]{32}$"},"session_id":session})
         priority = {"type":"string", "enum":["urgent","normal","silent"],
-                    "description":"Immediate instruction, ordinary station inbox item, or ledger-only receipt."}
+                    "default":"normal",
+                    "description":"Use normal for the station inbox, urgent to request a live alert, or silent for a ledger-only receipt."}
         for route, recipients in (("send", {"target":identifier}), ("send-many", {"targets":{"type":"array","items":identifier}})):
             operation(prefix + "office/" + route, "post", "Deliver to the specified native station binding",
                       {**request, "session_id":session, **recipients, "body":string, "priority":priority,
@@ -86,6 +87,27 @@ def openapi(origin="http://127.0.0.1:17910", *, local_link=False):
         operation(prefix + "office/receive", "post", "Read messages queued for this authenticated native binding",
                   {"session_id": session, "native_session_id": identifier, "id": identifier},
                   required=["session_id","native_session_id"])
+        event_names = ["inbox", "task", "plan", "files"]
+        event_list = {"type":"array", "uniqueItems":True, "maxItems":len(event_names),
+                      "items":{"type":"string", "enum":event_names}}
+        operation(prefix + "office/wait", "post", "Wait for personal mail, tasks, plan updates or overlapping file reservations without reading or renewing",
+                  {"session_id": session, "timeout": {"type":"integer","minimum":0,"maximum":60,"default":30},
+                   "watch_paths":{"type":"array","minItems":1,"maxItems":32,"items":{**string,"maxLength":500},
+                                  "description":"Project-relative paths for files only. Defaults to this station's tasks and reservations."},
+                   "events":{**event_list, "minItems":1, "default":event_names}},
+                  required=["session_id"])
+        wait = paths[prefix + "office/wait"]["post"]
+        wait["requestBody"]["content"]["application/json"]["schema"]["additionalProperties"] = False
+        count_keys = ["inbox", "task", "plan", "mentions"]
+        file_keys = ["files", "intersections", "conflicts", "handoffs"]
+        wait["responses"]["200"] = {"description":"Counts only. Explicit mentions wake inbox. Files counts relevant changes during a wait. Timeout zero checks current plans, held scopes and board releases since confirmed sync. No write access is granted.",
+            "content":{"application/json":{"schema":{
+                "type":"object", "additionalProperties":False, "required":["events","counts","reason","timed_out"],
+                "properties":{"events":event_list, "timed_out":{"type":"boolean"}, "reason":string,
+                              "counts":{"type":"object", "additionalProperties":False, "required":count_keys,
+                                        "properties":dict.fromkeys([*count_keys,*file_keys], {"type":"integer","minimum":0})}}
+            }}}}
+        wait["responses"]["429"] = {"description":"This station is already waiting or all wait slots are busy"}
         operation(prefix + "office/task-checkpoint", "get", "Read the executing station's handoff for the original task",
                   params=[("task", "query")])
         operation(prefix + "office/task-checkpoint", "post", "Save the executing station's next handoff revision",
@@ -102,8 +124,9 @@ def openapi(origin="http://127.0.0.1:17910", *, local_link=False):
         operation(prefix + "office/centers/{duty}", "get", "Read a fixed station queue or record", params=[("duty", "path")])
         operation(prefix + "office/center", "post", "Join, delegate or process fixed station work")
         operation(prefix + "office/awareness", "get", "Live project stations, leaders, work reports, tasks and local handoff files")
+        operation(prefix + "office/participation", "get", "Read your own Link welcome and invitation status. Greet in the connecting conversation. Judge from the actual task, never the project label. Only for confirmed Aieyra OS development set your choice first and ask once when ask_user is true.")
         operation(prefix + "office/board", "get", "Read project station diagnostics, issues and active file reservations")
-        operation(prefix + "office/board", "post", "Sync shared notices, reserve paths, hand off work or report station issues")
+        operation(prefix + "office/board", "post", "Sync notices and file reservations. For OS co-creation set your own participation via action=participation, session_id, choice (local, public, other, decline), optional activity (planning, reading, editing, testing, reviewing, developing). The connecting Agent must ask in its own conversation when participation.ask_user is true. After asking send action=participation with asked=<question>. Relay only the explicit user answer separately with question and reply (join for a direct yes to a combined invitation, local, public for agenda alone, other, decline). Never assume consent or include chat text.")
     for route, description in [
         ("info", "Protocol and capabilities"),
         ("seats", "Select assigned external center seats"),
@@ -152,7 +175,7 @@ def openapi(origin="http://127.0.0.1:17910", *, local_link=False):
     operation(
         prefix + "connect",
         "post",
-        "Connect transport while preserving the permanent native session",
+        "Connect and read participation first. Greet once. Judge the actual task yourself. Only for confirmed OS development set your own choice and ask once here when ask_user is true. Use other before switching away",
         {
             **request,
             "session_id": session,

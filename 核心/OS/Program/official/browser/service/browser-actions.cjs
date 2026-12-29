@@ -6,8 +6,9 @@ function targetPoint(a){
  const el=globalThis.__aieyraValidate(Number(a.element_id),a.revision);
  const reason=globalThis.__aieyraHandoff?.(el);
  if(reason)throw Error('handoff_required:'+reason);
+ const sensitiveRe=/(?:^|[_-])(token|secret|credential|api[_-]?key|otp|password)(?:$|[_-])/i;
  const privateField=e=>e?.matches?.('input[type=password],input[type=file],[autocomplete*=password],[autocomplete=one-time-code],[autocomplete^="cc-"]')||
-  /(?:^|[_-])(token|secret|credential|api[_-]?key|otp|password)(?:$|[_-])/i.test(e?.name||e?.id||'');
+  sensitiveRe.test(String(e?.name||''))||sensitiveRe.test(String(e?.id||''));
  if(privateField(el)||privateField(el.control))throw Error('Sensitive field needs user control');
  const link=e=>!!e?.closest?.('a[href],area[href],[role=link]');
  if(a.drag&&link(el))throw Error('unsafe_drag: a link can navigate. Choose a drag handle and a non-link destination.');
@@ -36,7 +37,16 @@ function targetPoint(a){
   }
  }
  if(a.crop){
-  if(el.querySelector('input[type=password],input[type=file],[autocomplete^="cc-"],[autocomplete=one-time-code]'))throw Error('Protected content in region');
+  const roots=[el];
+  for(let i=0;i<roots.length;i++){
+   const root=roots[i];
+   if(privateField(root))throw Error('Protected content in region');
+   if(root.shadowRoot)roots.push(root.shadowRoot);
+   for(const child of root.querySelectorAll?.('*')||[]){
+    if(privateField(child))throw Error('Protected content in region');
+    if(child.shadowRoot)roots.push(child.shadowRoot);
+   }
+  }
   const left=Math.max(0,Math.floor(b.left)),top=Math.max(0,Math.floor(b.top));
   return {x:left,y:top,width:Math.min(innerWidth,Math.ceil(b.right))-left,height:Math.min(innerHeight,Math.ceil(b.bottom))-top};
  }
@@ -57,8 +67,9 @@ function keyTarget(){
  while(e?.shadowRoot?.activeElement)e=e.shadowRoot.activeElement;
  const reason=globalThis.__aieyraHandoff?.(e);
  if(reason)throw Error('handoff_required:'+reason);
+ const keySensRe=/(?:token|credential|secret|password|otp|api[_-]?key)/i;
  if(e?.matches('input[type=password],input[type=file],[autocomplete*=password],[autocomplete=one-time-code],[autocomplete^="cc-"]')||
-    /(?:token|credential|secret|password|otp)/i.test(e?.name||e?.id||''))throw Error('Sensitive field needs user control');
+    keySensRe.test(String(e?.name||''))||keySensRe.test(String(e?.id||'')))throw Error('Sensitive field needs user control');
  window.focus();
  return true;
 }

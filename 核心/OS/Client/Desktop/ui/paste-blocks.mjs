@@ -21,17 +21,21 @@ export function pasteEditorText(source,value){
  return source.slice(0,offsets[start])+value.slice(start,value.length-end).replace(/\n/g,newline)+source.slice(offsets[normalized.length-end]);
 }
 const marker=/⟦粘贴 ([a-f0-9-]+) · (\d+) 行⟧/gu;
+const hasMarker=text=>/⟦粘贴 ([a-f0-9-]+) · (\d+) 行⟧/u.test(text);
 export class PasteDraft {
-  constructor(){this.blocks=new Map();}
-  pack(text,{force=false}={}){
-    text=this.expand(text);
+  constructor(){this.blocks=new Map();this.rawBlocks=new Set();}
+  pack(text,{force=false,literal=false}={}){
+    if(!literal)text=this.expand(text);
     // The full payload stays in the draft; keep its inline handle readable.
     const lines=text.split(/\r\n|\r|\n/u).length;
-    if(!force&&lines<=3&&Array.from(text).length<=200)return text;
+    const mustWrap=force||(literal&&hasMarker(text));
+    if(!mustWrap&&lines<=3&&Array.from(text).length<=200)return text;
     const used=new Set([...this.blocks.keys()].map(token=>token.match(/^⟦粘贴 (\d+) · /u)?.[1]));
     let id=1;while(used.has(String(id)))id++;
     const token=`⟦粘贴 ${id} · ${lines} 行⟧`;
-    this.blocks.set(token,text);return token;
+    this.blocks.set(token,text);
+    if(literal)this.rawBlocks.add(token);
+    return token;
   }
   expand(value){
     const resolve=(value,ancestors)=>{
@@ -40,27 +44,53 @@ export class PasteDraft {
       for(const match of value.matchAll(marker)){
         const token=match[0];if(!this.blocks.has(token))throw Error('粘贴块已失效，请重新粘贴原文。');
         if(ancestors.has(token))throw Error('粘贴块循环引用，请重新粘贴原文。');
-        text+=value.slice(at,match.index)+resolve(this.blocks.get(token),new Set([...ancestors,token]));at=match.index+token.length;
+        const body=this.blocks.get(token);
+        const expandedBody=this.rawBlocks.has(token)?body:resolve(body,new Set([...ancestors,token]));
+        text+=value.slice(at,match.index)+expandedBody;at=match.index+token.length;
         if(messageBytes(text)>MESSAGE_BYTES)throw Error('消息展开后超过 64 KiB，请分次发送。');
       }
       text+=value.slice(at);if(messageBytes(text)>MESSAGE_BYTES)throw Error('消息展开后超过 64 KiB，请分次发送。');return text;
     };
     return resolve(value,new Set());
   }
-  serialize(value){const needed=new Set();const visit=text=>{for(const match of text.matchAll(marker)){const token=match[0];if(needed.has(token))continue;needed.add(token);if(this.blocks.has(token))visit(this.blocks.get(token));}};visit(value);return JSON.stringify({version:1,value,blocks:[...this.blocks].filter(([token])=>needed.has(token))});}
+  serialize(value){
+    const needed=new Set();
+    const visit=text=>{
+      for(const match of text.matchAll(marker)){
+        const token=match[0];if(needed.has(token))continue;
+        needed.add(token);
+        if(this.blocks.has(token)&&!this.rawBlocks.has(token))visit(this.blocks.get(token));
+      }
+    };
+    visit(value);
+    const raw=[...this.rawBlocks].filter(token=>needed.has(token));
+    const payload={version:1,value,blocks:[...this.blocks].filter(([token])=>needed.has(token))};
+    if(raw.length)payload.raw=raw;
+    return JSON.stringify(payload);
+  }
   restore(value,metadata){
-    this.blocks.clear();
-    if(metadata){const saved=JSON.parse(metadata);if(saved.version!==1||saved.value!==value||!Array.isArray(saved.blocks))throw Error('粘贴草稿不完整，请重新粘贴原文。');
-      for(const entry of saved.blocks){if(!Array.isArray(entry)||entry.length!==2||typeof entry[0]!=='string'||typeof entry[1]!=='string'||entry[1].length>MESSAGE_BYTES)throw Error('粘贴草稿不完整。');this.blocks.set(...entry);}}
+    this.blocks.clear();this.rawBlocks.clear();
+    if(metadata){
+      let saved;
+      try{saved=JSON.parse(metadata);}catch{throw Error('粘贴草稿不完整，请重新粘贴原文。');}
+      if(!saved||typeof saved!=='object'||saved.version!==1||saved.value!==value||!Array.isArray(saved.blocks)||saved.blocks.length>256)throw Error('粘贴草稿不完整，请重新粘贴原文。');
+      for(const entry of saved.blocks){
+        if(!Array.isArray(entry)||entry.length!==2||typeof entry[0]!=='string'||typeof entry[1]!=='string'||messageBytes(entry[1])>MESSAGE_BYTES)throw Error('粘贴草稿不完整。');
+        this.blocks.set(entry[0],entry[1]);
+      }
+      if(Array.isArray(saved.raw)){
+        for(const token of saved.raw)if(typeof token==='string'&&this.blocks.has(token))this.rawBlocks.add(token);
+      }
+    }
     this.expand(value);return value;
   }
-  clear(){this.blocks.clear();}
+  clear(){this.blocks.clear();this.rawBlocks.clear();}
   edit(token,text){
     if(!this.blocks.has(token))throw Error('粘贴原文已失效，请重新粘贴。');
     if(text===this.blocks.get(token))return token;
     // A fresh token keeps the previous payload available to native Undo.
     // Reusing a token would silently change the text restored by Ctrl+Z.
-    return text?this.pack(text,{force:true}):'';
+    return text?this.pack(text,{force:true,literal:this.rawBlocks.has(token)}):'';
   }
   ranges(value){return [...value.matchAll(marker)].map(match=>({start:match.index,end:match.index+match[0].length,token:match[0]}));}
   selection(value,start,end,direction){
@@ -85,6 +115,7 @@ export function setupPasteBlocks(input,{onChange,onError}){
   input.parentElement.prepend(review);input.before(ink);
   let signature='',inked=new Set(),frame=0;
   const replace=(text,start,end)=>{
+    if(!text&&start===end)return;
     // Native editing keeps paste/removal in the same undo stack as typing.
     // End the preceding typing group so one undo affects only this operation.
     input.blur();input.focus({preventScroll:true});input.setSelectionRange(start,end);
@@ -183,32 +214,39 @@ export function setupPasteBlocks(input,{onChange,onError}){
     }
     review.hidden=!review.childElementCount;
   };
-  input.addEventListener('scroll',()=>{ink.scrollTop=input.scrollTop;},{passive:true});
+  const onScroll=()=>{ink.scrollTop=input.scrollTop;};
+  input.addEventListener('scroll',onScroll,{passive:true});
   // 底片位置由 CSS anchor 跟随，只有输入框自身尺寸变化才需要重排文字。
-  new ResizeObserver(schedule).observe(input);
+  const resizeObserver=new ResizeObserver(schedule);
+  resizeObserver.observe(input);
   const insert=text=>{
+    const body=String(text??'');
     const selected=draft.selection(input.value,input.selectionStart,input.selectionEnd);
-    const expanded=draft.expand(input.value.slice(0,selected.start))+draft.expand(text)+draft.expand(input.value.slice(selected.end));
+    if(!body&&selected.start===selected.end)return;
+    const expanded=draft.expand(input.value.slice(0,selected.start))+body+draft.expand(input.value.slice(selected.end));
     if(messageBytes(expanded)>MESSAGE_BYTES)throw Error('消息展开后超过 64 KiB，请分次粘贴。');
-    const packed=draft.pack(text);replace(packed,selected.start,selected.end);update();onChange();
+    const packed=body?draft.pack(body,{literal:true}):'';replace(packed,selected.start,selected.end);update();onChange();
   };
-  input.addEventListener('paste',event=>{
+  const onPaste=event=>{
     if(event.clipboardData?.files?.length)return;
     const text=event.clipboardData?.getData('text/plain');if(!text)return;
     try{
       event.preventDefault();insert(text);
     }catch(error){event.preventDefault();onError(error.message);}
-  });
-  input.addEventListener('beforeinput',event=>{
+  };
+  const onBeforeInput=event=>{
     if(event.isComposing)return;
     const direction=event.inputType==='deleteContentBackward'?'backward':event.inputType==='deleteContentForward'?'forward':'';
     const selected=draft.selection(input.value,input.selectionStart,input.selectionEnd,direction);
     if(selected.start!==input.selectionStart||selected.end!==input.selectionEnd)input.setSelectionRange(selected.start,selected.end);
-  });
-  input.addEventListener('compositionstart',()=>{
+  };
+  const onCompositionStart=()=>{
     const selected=draft.selection(input.value,input.selectionStart,input.selectionEnd);
     input.setSelectionRange(selected.start,selected.end);
-  });
+  };
+  input.addEventListener('paste',onPaste);
+  input.addEventListener('beforeinput',onBeforeInput);
+  input.addEventListener('compositionstart',onCompositionStart);
   input.addEventListener('input',update);
   return {
     insert,
@@ -219,5 +257,16 @@ export function setupPasteBlocks(input,{onChange,onError}){
       for(const row of rows.values())row.remove();rows.clear();signature='';review.replaceChildren();
       input.value=value;try{draft.restore(value,metadata);}catch(error){onError(error.message);}update();},
     clear(){input.value='';draft.clear();update();onChange();},
+    dispose(){
+      resizeObserver.disconnect();
+      if(frame){cancelAnimationFrame(frame);frame=0;}
+      input.removeEventListener('scroll',onScroll,{passive:true});
+      input.removeEventListener('paste',onPaste);
+      input.removeEventListener('beforeinput',onBeforeInput);
+      input.removeEventListener('compositionstart',onCompositionStart);
+      input.removeEventListener('input',update);
+      for(const row of rows.values())row.remove();
+      rows.clear();draft.clear();review.remove();ink.remove();
+    },
   };
 }

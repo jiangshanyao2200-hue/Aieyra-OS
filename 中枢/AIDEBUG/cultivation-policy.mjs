@@ -12,7 +12,8 @@ export const catalog=[
 ];
 export const roleHints={
  matrix:'os.matrix',browser:'browser.surface',workspace:'workspace.canvas',settings:'settings.main',operations:'operations.canvas',
- link:'link.canvas',center:'hub.map',executor:'executor.entry',eyra:'os.home',image:'workspace.artist'
+ link:'link.canvas',center:'hub.map',executor:'executor.entry',execution:'executor.entry',eyra:'os.home',
+ image:'workspace.artist',Iris:'workspace.artist',iris:'workspace.artist',project:'code.canvas',code:'code.canvas'
 };
 export function rank(samples,cap=0,active=false,now=Date.now()){
  const since=now-90*86400000;
@@ -113,7 +114,7 @@ function resumePhaseRank(t){
 function scopePath(value){
  if(typeof value!=='string'||!value||value.length>512||/^[\\/]|[<>:"|?*\x00-\x1f]/.test(value))return '';
  const parts=value.replaceAll('\\','/').split('/').filter(p=>p&&p!=='.');
- if(parts.some(p=>/[. ]$|~\d+(?:\.|$)|^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(p)))return '';
+ if(parts.some(p=>/^\s|[. ]$|~\d+(?:\.|$)|^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(p)))return '';
  return parts.join('/');
 }
 export function workPaths(list){
@@ -212,7 +213,10 @@ function chooseAxis(options,node){
 // A compact response for older clients. Keep exactly the same priority,
 // permissions and stop conditions as the full plan.
 export function recommend(identity,quality,context={}){
- return planNextWork(identity,quality,context).recommended.map(item=>{
+ return compactRecommendations(planNextWork(identity,quality,context));
+}
+export function compactRecommendations(plan){
+ return plan.recommended.map(item=>{
   const {domain,node,axis,kind,priority,checks,buildId,firstStep,relatedNodes}=item;
   return {domain,node,axis,kind,priority,guide:firstStep,checks,buildId,relatedNodes};
  });
@@ -284,7 +288,8 @@ export function planNextWork(identity,quality,context={}){
  const stationCtx=context.station&&typeof context.station==='object'?context.station:{};
  const actor=String(context.actor||selfCtx.actor_id||identityId||'').trim();
  const identityUsable=Boolean(identity&&actor&&['pending','active'].includes(identity.status));
- const targetProject=typeof context.project==='string'?context.project.trim():'';
+ const targetProject='os';
+ if((context.project??targetProject)!==targetProject)throw Error('仅允许当前 OS 项目的供养计划');
  const stationBindingInvalid=context.binding_invalid===true||selfCtx.binding_invalid===true||stationCtx.binding_invalid===true;
  const stationTransports=[context.transport,selfCtx.transport,stationCtx.transport].map(normTransport).filter(Boolean);
  const badStationTransport=stationTransports.find(v=>INVALID_TRANSPORTS.has(v))||'';
@@ -429,7 +434,7 @@ export function planNextWork(identity,quality,context={}){
    });
    continue;
   }
-  if(t.scope_paths.length)selfActiveScopes.push({task:t.task,paths:t.scope_paths});
+  if(saved||t.scope_paths.length)selfActiveScopes.push({task:t.task,node:saved?.node,paths:t.scope_paths});
   const interrupted=t.phase==='interrupted';
   const recordedPause=t.pause_reason||t.recovery_condition;
   const hasCheckpoint=t.checkpoint_version>0;
@@ -542,6 +547,8 @@ export function planNextWork(identity,quality,context={}){
  const nodes=quality?.nodes||{};
  const scored=[],deferred={coverage:0,expired:0,review:0};
  const review=new Set(Array.isArray(identity.underReview)?identity.underReview:[]);
+ const ownList=actor===identityId&&identity.openCheckpoints;
+ const openNodes=new Set(ownList?identity.openNodes:[]);
  for(const id of queue){
   if(seen.has(id)||!Object.hasOwn(nodes,id))continue;
   seen.add(id);
@@ -578,7 +585,7 @@ export function planNextWork(identity,quality,context={}){
   const {domain,rank:r,axis,tier,neededTier}=bestDomain;
   const targetPaths=Array.isArray(nodePaths[id])?nodePaths[id].filter(p=>typeof p==='string'&&p.trim()):[];
   const selfOverlapTasks=selfActiveScopes
-   .filter(s=>targetPaths.some(p=>s.paths.some(sp=>pathsOverlap(p,sp))))
+   .filter(s=>s.node===id||targetPaths.some(p=>s.paths.some(sp=>pathsOverlap(p,sp))))
    .map(s=>s.task);
   if(selfOverlapTasks.length){
    unavailable.push({
@@ -587,6 +594,14 @@ export function planNextWork(identity,quality,context={}){
     occupiedScope:targetPaths,
     blockedReason:'该节点路径已包含在本人待续原单（'+selfOverlapTasks.join('、')+'）中，请直接沿原单续做而非重复新开',
     alternatives:['直接沿上方优先续接原单继续推进','确需拆分子任务时先在原单检查点明确边界']
+   });
+   continue;
+  }
+  if(openNodes.has(id)){
+   unavailable.push({
+    kind:'in_progress',node:id,domain,axis:axis.id,owner:actor,
+    blockedReason:'本人在此节点仍有未完成的检查点，请先核对原单与当前授权',
+    alternatives:['通过 self 核对工单编号，再核对原工位、范围、绑定和占用']
    });
    continue;
   }
@@ -710,9 +725,35 @@ export function planNextWork(identity,quality,context={}){
   identityState,
   summary,
   resumable,
+  ...(ownList?{openCheckpoints:ownList}:{}),
   recommended,deferred,
   unavailable:unavailable.slice(0,8)
  };
+}
+
+// Bipartite matching for the choices offered at this instant. Prefer a free
+// option to reassigning an earlier entry. A chain may free a scarce option.
+export function assignDistinct(entries,options){
+ const owners=new Map(),selected=new Map(),cache=new Map();
+ function place(entry,seen){
+  if(!cache.has(entry))cache.set(entry,[...new Set(options(entry))].filter(Boolean));
+  const choices=cache.get(entry);
+  const vacant=choices.find(key=>!owners.has(key));
+  if(vacant){
+   owners.set(vacant,entry);selected.set(entry,vacant);
+   return true;
+  }
+  for(const key of choices){
+   if(seen.has(key))continue;
+   seen.add(key);
+   if(!place(owners.get(key),seen))continue;
+   owners.set(key,entry);selected.set(entry,key);
+   return true;
+  }
+  return false;
+ }
+ for(const entry of entries)place(entry,new Set());
+ return selected;
 }
 
 // Deterministically partition non-overlapping work across parallel seats.
@@ -727,11 +768,19 @@ export function planParallelWork(seats=[],quality={},context={}){
   ref:typeof s?.ref==='string'?s.ref:'',
   paths:workPaths(s?.paths)
  }));
- const openTasks=Array.isArray(context.tasks)?context.tasks.map(sanitizeHandoff)
-  .filter(t=>t&&t.project==='os'&&OPEN_PHASES.has(t.phase)):[];
+ const openTasks=dedupeHandoffs(Array.isArray(context.tasks)?context.tasks.map(sanitizeHandoff).filter(Boolean):[])
+  .filter(t=>t.project==='os'&&OPEN_PHASES.has(t.phase));
  const unknownScope=dynamicScopes.some(o=>!o.paths)||openTasks.some(t=>!workPaths(t.scope_paths));
  const owners=new Set(openTasks.map(t=>t.owner));
- const allocations=[],unassigned=[],available=[];
+ const allocations=[],unassigned=[],available=[],handoffs=[];
+ // Consider seats with fewer independent choices first. This is only a
+ // scheduling hint. Every actual selection must pass the live scope checks.
+ const constrainedFirst=(entries,options)=>{
+  const choices=new Map(entries.map(e=>[e,[...new Set(options(e))]]));
+  const order=[...entries].sort((a,b)=>choices.get(a).length-choices.get(b).length);
+  const matched=assignDistinct(order,e=>choices.get(e));
+  return order.map(e=>({...e,preferred:matched.get(e)}));
+ };
  const planFor=(seat,actor,source)=>planNextWork(seat,source,{...context,project:'os',actor,occupiedScopes:dynamicScopes,limit:12});
  // Resolve every eligible handoff before scoring new work. A checkpoint
  // can own a node even if its paths differ from the node's entry file.
@@ -754,26 +803,44 @@ export function planParallelWork(seats=[],quality={},context={}){
    available.push(entry);
    continue;
   }
-  const plan=planFor(seat,seatId,{queue:[]});
-  if(plan.resumable.length){
-   const top=plan.resumable.find(t=>!claimedNodes.has(t.node)&&workPaths(t.occupiedScope));
-   if(!top){
-    unassigned.push({seatId,seat:seatLabel,reason:'no_disjoint_work',detail:'原单没有可独立核对的范围'});
-   }else{
-    const paths=workPaths(top.occupiedScope);
-    if(top.node)claimedNodes.add(top.node);
-    dynamicScopes.push({owner:seatId,ref:top.task,paths});
-    allocations.push({seatId,seat:seatLabel,mode:'resume',task:top.task,phase:top.phase,node:top.node,checks:[],paths,
-     checkpoint_version:top.checkpoint_version,evidence_ref:top.evidence_ref,evidenceStatus:top.evidenceStatus,
-     bindingVerified:top.bindingVerified,bindingStatus:top.bindingStatus,firstStep:top.firstStep});
-   }
-   continue;
-  }
-  available.push(entry);
+  const {resumable}=planFor(seat,seatId,{queue:[]});
+  if(resumable.length)handoffs.push({...entry,resumable});
+  else available.push(entry);
  }
- // Keep original order among free seats. Each pass sees the previous
- // allocation's occupied paths, including all assignments resumed above.
- for(const {seat,seatId,seatLabel} of available){
+ for(const {seat,seatId,seatLabel,preferred} of constrainedFirst(handoffs,entry=>
+  entry.resumable.filter(t=>workPaths(t.occupiedScope)).map(t=>t.node||t.task))){
+  const plan=planFor(seat,seatId,{queue:[]});
+  const usable=t=>!claimedNodes.has(t.node)&&workPaths(t.occupiedScope);
+  const top=plan.resumable.find(t=>(t.node||t.task)===preferred&&usable(t))||plan.resumable.find(usable);
+  if(!top){
+   unassigned.push({seatId,seat:seatLabel,reason:'no_disjoint_work',detail:'原单没有可独立核对的范围'});
+  }else{
+   const paths=workPaths(top.occupiedScope);
+   if(top.node)claimedNodes.add(top.node);
+   dynamicScopes.push({owner:seatId,ref:top.task,paths});
+   allocations.push({seatId,seat:seatLabel,mode:'resume',task:top.task,phase:top.phase,node:top.node,checks:[],paths,
+    checkpoint_version:top.checkpoint_version,evidence_ref:top.evidence_ref,evidenceStatus:top.evidenceStatus,
+    bindingVerified:top.bindingVerified,bindingStatus:top.bindingStatus,firstStep:top.firstStep});
+  }
+ }
+ // Private checkpoints reserve a node even if the caller omitted the
+ // corresponding handoff. They never grant another seat permission to resume.
+ for(const seat of list)for(const node of seat.openNodes||[])claimedNodes.add(node);
+ // Rank only among free seats, after all private checkpoints are reserved.
+ // Preserve input order on ties and keep the single-seat recommendation limit.
+ const related=new Set();
+ function candidatePaths(cand){
+  if(claimedNodes.has(cand.node)||cand.relatedNodes?.some(n=>claimedNodes.has(n)))return;
+  // A shared assertion may cover only part of another node. A second seat
+  // needs its own remaining check and must still pass every scope guard.
+  if((related.has(cand.node)||cand.checks?.length)&&!cand.checks?.some(c=>!claimedChecks.has(c)))return;
+  const paths=workPaths(context.nodePaths?.[cand.node]);
+  if(!paths||dynamicScopes.some(s=>paths.some(p=>s.paths.some(q=>pathsOverlap(p,q)))))return;
+  return paths;
+ }
+ const free=available.length<2?available:constrainedFirst(available,({seat,seatId})=>
+  planFor(seat,seatId,quality).recommended.filter(candidatePaths).map(c=>c.node));
+ for(const {seat,seatId,seatLabel,preferred} of free){
   const plan=planFor(seat,seatId,quality);
   const denied=plan.unavailable.find(u=>u.task&&['conflict','resume'].includes(u.kind));
   if(denied){
@@ -786,11 +853,12 @@ export function planParallelWork(seats=[],quality={},context={}){
    continue;
   }
   let chosen=null;
-  for(const cand of plan.recommended){
-   if(claimedNodes.has(cand.node)||cand.relatedNodes?.some(n=>claimedNodes.has(n)))continue;
-   if(cand.checks?.length&&cand.checks.every(c=>claimedChecks.has(c)))continue;
-   const paths=workPaths(context.nodePaths?.[cand.node]);
-   if(!paths||dynamicScopes.some(s=>paths.some(p=>s.paths.some(q=>pathsOverlap(p,q)))))continue;
+  // Multi-node candidates and overlapping paths can invalidate a tentative
+  // match. Choose only from this seat's current, freshly checked suggestions.
+  const ordering=preferred?[...plan.recommended].sort((a,b)=>Number(b.node===preferred)-Number(a.node===preferred)):plan.recommended;
+  for(const cand of ordering){
+   const paths=candidatePaths(cand);
+   if(!paths)continue;
    chosen={...cand,paths,distinctChecks:(cand.checks||[]).filter(c=>!claimedChecks.has(c))};
    break;
   }
@@ -799,15 +867,21 @@ export function planParallelWork(seats=[],quality={},context={}){
    continue;
   }
   claimedNodes.add(chosen.node);
-  for(const rel of chosen.relatedNodes||[])claimedNodes.add(rel);
+  const relatedNodes=chosen.relatedNodes.filter(n=>!related.has(n));
+  for(const rel of relatedNodes)related.add(rel);
   for(const chk of chosen.distinctChecks)claimedChecks.add(chk);
   dynamicScopes.push({owner:seatId,ref:chosen.node,paths:chosen.paths});
   allocations.push({
    seatId,seat:seatLabel,mode:'new',node:chosen.node,label:chosen.label,
    domain:chosen.domain,kind:chosen.kind,reason:chosen.reason,
-   checks:chosen.distinctChecks,relatedNodes:chosen.relatedNodes||[],
+   checks:chosen.distinctChecks,relatedNodes,
    paths:chosen.paths,firstStep:firstStep({...chosen,checks:chosen.distinctChecks},quality.nodes[chosen.node]),score:chosen.score
   });
+ }
+ // Each node appears once in the parallel plan. Its own independent
+ // recommendation takes precedence over an earlier cross-reference.
+ for(const item of allocations){
+  if(item.relatedNodes?.length)item.relatedNodes=item.relatedNodes.filter(id=>!claimedNodes.has(id));
  }
  return {
   schema:'aieyra.cultivation.parallel/1',

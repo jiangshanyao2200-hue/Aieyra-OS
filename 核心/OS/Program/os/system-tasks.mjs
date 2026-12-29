@@ -29,7 +29,7 @@ function confirmClose(title,message,accept,keep){
  dialog.append(form);document.body.append(dialog);
  return new Promise(resolve=>{
   dialog.addEventListener('close',()=>{dialog.remove();resolve(dialog.returnValue||false);},{once:true});
-  dialog.showModal();
+  try{dialog.showModal();}catch{dialog.remove();resolve(false);}
  });
 }
 
@@ -228,7 +228,7 @@ export function setupSystemTasks(navigation,apps,report){
   setFolding(t,true);
   const a=travel(t,true,origin);
   if(a)await a.finished.catch(()=>{});
-  if(t.token!==token)return;
+  if(signal.aborted||t.token!==token||running.get(id)!==t)return;
   setFolding(t,false);
   remove(id);layout();
   if(current())focus(current(),true);else if(desktop())document.getElementById('launch-'+id)?.focus({preventScroll:true});
@@ -236,9 +236,11 @@ export function setupSystemTasks(navigation,apps,report){
  async function dismiss(id,terminate=false,session){
   const t=running.get(id);if(!t||t.closing)return;
   t.closing=true;
+  layout();
   let approved=false;
   try{
    approved=await t.app.prepareClose((...args)=>confirmClose(t.label,...args),{terminate,session});
+   if(signal.aborted||running.get(id)!==t)return;
    if(!approved)return;
    if(t.app.busy?.()){
     t.closing=false;
@@ -250,6 +252,7 @@ export function setupSystemTasks(navigation,apps,report){
    if(zOrder.includes(id)){
     const a=travel(t,true,captureMotion(t));
     if(a)await a.finished.catch(()=>{});
+    if(signal.aborted||running.get(id)!==t)return;
    }
    t.unbind();remove(id);running.delete(id);
    t.app.root.hidden=true;t.app.close();t.shell.destroy();

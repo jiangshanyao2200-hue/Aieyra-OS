@@ -100,6 +100,9 @@ func (s *Settings) ValidatePoolRequest() error {
 			if c.Preset == "local" {
 				return fmt.Errorf("本地模型预设已停用，请选择其他 API 连接")
 			}
+			if c.Enabled != nil && !*c.Enabled {
+				return fmt.Errorf("模型的服务商连接已停用，请在设置中重新启用或切换连接")
+			}
 			found = true
 			break
 		}
@@ -179,7 +182,7 @@ func (s *Settings) applyPoolProfile() {
 	s.clearInvalidSubconsciousProfile()
 	p := s.activePoolProfile()
 	if p == nil || p.Enabled != nil && !*p.Enabled {
-		s.APIKey, s.APIKeyHistory, s.ModelVision, s.envAPIKey = "", nil, false, false
+		s.APIKey, s.APIKeyHistory, s.ModelVision, s.envAPIKey, s.CompactAtTokens = "", nil, false, false, nil
 		return
 	}
 	values := Defaults()
@@ -199,6 +202,7 @@ func (s *Settings) applyPoolProfile() {
 	s.APIProtocol = p.Protocol
 	s.Adapter = p.Adapter
 	s.ModelContextWindow = p.ContextWindow
+	s.CompactAtTokens = nil
 	if p.CompactAtTokens != nil {
 		compact := *p.CompactAtTokens
 		s.CompactAtTokens = &compact
@@ -206,13 +210,20 @@ func (s *Settings) applyPoolProfile() {
 	s.ModelVision = SupportsToolImages(s)
 	s.APIKey, s.APIKeyHistory, s.RequestTimeout = "", nil, values.RequestTimeout
 	s.envAPIKey = false
+	connEnabled := false
 	for _, c := range s.ProviderConnections {
 		if c.ID == p.ConnectionID && NormalizeBaseURL(c.BaseURL) == NormalizeBaseURL(p.BaseURL) {
+			if c.Enabled != nil && !*c.Enabled {
+				break
+			}
+			connEnabled = true
 			s.APIKey = c.APIKey
 			s.APIKeyHistory = append([]string(nil), c.APIKeyHistory...)
 			s.RequestTimeout = c.RequestTimeout
 			break
 		}
 	}
-	s.applyRuntimeCredential()
+	if connEnabled {
+		s.applyRuntimeCredential()
+	}
 }

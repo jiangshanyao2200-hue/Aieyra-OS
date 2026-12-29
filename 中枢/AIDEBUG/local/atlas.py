@@ -22,6 +22,12 @@ CSS_IMPORT = re.compile(
     r"""(?:^|;)\s*@import\s+(?:url\(\s*)?(?:"([^"\n]+)"|'([^'\n]+)'|([^'"\s);]+))""", re.I | re.M)
 EDGE_FORMAT = "3"
 HEADER = re.compile(rb"(?m)^[ \t]*(?://|/\*|\#|--|<!--)\s*<AI-CHAIN v1>\s*$")
+CHAIN_CONTRACTS = ("Contracts/code-chains.json", "核心/OS/Contracts/code-chains.json")
+ASCII_TOKEN = re.compile(r"(?:\.\./)*[A-Za-z0-9_$][A-Za-z0-9_$./-]*\.[A-Za-z0-9]{1,8}|[A-Za-z_$][A-Za-z0-9_$-]{2,}")
+
+
+def _is_chain_contract(name):
+    return name in CHAIN_CONTRACTS
 
 
 def digest(data):
@@ -45,11 +51,15 @@ def connect(state, root):
         create table if not exists source_headers(path text primary key, fields text not null);
         create table if not exists source_chain_contract(id integer primary key check(id=1), document text not null);
     """)
-    with con:
-        con.execute("insert or ignore into meta values('root',?)", (str(root),))
-        saved = con.execute("select value from meta where key='root'").fetchone()[0]
-        if Path(saved) != root:
-            raise ValueError("This state directory belongs to " + saved)
+    try:
+        with con:
+            con.execute("insert or ignore into meta values('root',?)", (str(root),))
+            saved = con.execute("select value from meta where key='root'").fetchone()[0]
+            if Path(saved) != root:
+                raise ValueError("This state directory belongs to " + saved)
+    except Exception:
+        con.close()
+        raise
     return con
 
 
@@ -67,8 +77,11 @@ def extract(name, raw):
             if isinstance(node, ast.Import):
                 imports.extend(n.name for n in node.names)
             elif isinstance(node, ast.ImportFrom):
-                imports.append("." * node.level + (node.module or ""))
-        return symbols, imports
+                if node.module:
+                    imports.append("." * node.level + node.module)
+                else:
+                    imports.extend("." * node.level + n.name for n in node.names if n.name != "*")
+        return symbols, sorted(set(imports))
     symbols = [[m[1], text.count("\n", 0, m.start()) + 1] for m in DECL.finditer(text)] if suffix in {".go", ".mjs", ".cjs", ".js", ".ts", ".tsx"} else []
     if suffix == ".go":
         imports = [s for m in GO_IMPORT.finditer(text) for s in re.findall(r'"([^"\n]+)"', m[1] or m[2])]
@@ -81,7 +94,10 @@ def extract(name, raw):
         imports = [s for match in CSS_IMPORT.findall(css) for s in match
                    if s and not re.match(r"^(?:[a-z][a-z0-9+.-]*:|/)", s, re.I)]
     elif suffix in {".html", ".mjs", ".cjs", ".js", ".ts", ".tsx"}:
-        imports = JS_IMPORT.findall(text)
+        cleaned = re.sub(r"/\*.*?\*/", "", text, flags=re.S) if suffix != ".html" else text
+        if suffix != ".html":
+            cleaned = re.sub(r"(?m)^[ \t]*//[^\n]*$", "", cleaned)
+        imports = JS_IMPORT.findall(cleaned)
     else:
         imports = []
     return symbols, sorted(set(imports))
@@ -117,7 +133,11 @@ def graph(rows):
             if path.endswith(".go"):
                 for module, base in mods.items():
                     if spec == module or spec.startswith(module + "/"):
-                        for dest in packages[base + spec[len(module):]]:
+                        rel = spec[len(module):].lstrip("/")
+                        target_pkg = posixpath.normpath(posixpath.join(base, rel)) if rel else base
+                        if target_pkg == ".":
+                            target_pkg = ""
+                        for dest in packages[target_pkg]:
                             reverse[dest].add(path)
                 continue
             if path.endswith(".py"):
@@ -164,8 +184,12 @@ def edge_index_state(db):
 def source_context(db, query, limit=4):
     """Resolve local file and symbol mentions against one committed atlas revision."""
     # Indexed project documents use ../文档 paths beside the core source root.
-    tokens = re.findall(r"(?:\.\./)*[\w$][\w$./-]*", query.replace("\\", "/")[:1000])
-    terms = list(dict.fromkeys(t.rstrip(".") for t in tokens))[:24]
+    cleaned = query.replace("\\", "/")[:1000]
+    tokens = re.findall(r"(?:\.\./)*[\w$][\w$./-]*", cleaned)
+    # Also extract ASCII filenames/identifiers embedded inside CJK natural-language queries
+    # (e.g., "分析runtime-health.mjs和synthesizeHealPlan的调用链").
+    ascii_tokens = ASCII_TOKEN.findall(cleaned)
+    terms = list(dict.fromkeys(t.rstrip(".") for t in (*ascii_tokens, *tokens) if t.rstrip(".")))[:32]
     limit = max(0, min(limit, 8))
     with db:
         db.execute("begin")
@@ -205,7 +229,7 @@ def scan(root, state, full=False):
             try:
                 stat = path.stat()
                 previous = old.get(name)
-                need_contract = name == "Contracts/code-chains.json" and not contract_ready
+                need_contract = _is_chain_contract(name) and not contract_ready
                 needs_extract = rebuild_styles and name.endswith(".css")
                 if headers_ready and not needs_extract and not need_contract and not full and previous and (stat.st_mtime_ns, stat.st_size) == (previous["stamp"], previous["size"]):
                     seen.add(name)
@@ -215,7 +239,7 @@ def scan(root, state, full=False):
                 continue
             seen.add(name)
             sha = digest(raw)
-            if name == "Contracts/code-chains.json" and (not contract_ready or not previous or previous["hash"] != sha):
+            if _is_chain_contract(name) and (not contract_ready or not previous or previous["hash"] != sha):
                 con.execute("insert or replace into source_chain_contract values(1,?)", (raw.decode("utf-8-sig","replace"),))
             if not headers_ready or not previous or previous["hash"] != sha:
                 fields = header_fields(raw)
@@ -236,7 +260,7 @@ def scan(root, state, full=False):
             deleted.setdefault(old[name]["hash"], []).append(name)
             con.execute("delete from files where path=?", (name,))
             con.execute("delete from source_headers where path=?", (name,))
-        if "Contracts/code-chains.json" not in seen:
+        if not any(contract in seen for contract in CHAIN_CONTRACTS):
             con.execute("delete from source_chain_contract")
         con.execute("insert or replace into meta values('sourceHeaderFormat','1')")
         if not changed and initialized and edge_index_state(con)[1]:

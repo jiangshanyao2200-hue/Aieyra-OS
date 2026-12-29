@@ -18,7 +18,9 @@
 """Install, inspect and self-check one's own persistent Codex office adapter."""
 
 import argparse
+import ast
 import hashlib
+import stat
 import importlib.util
 import json
 import os
@@ -30,26 +32,84 @@ import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "service"))
-from native_wakeup import CodexConnection
+from native_host import ReadOnlyCodexConnection as CodexConnection, writer_conflict
+from native_wakeup import WakeError
 from office_codex import connection_options, inspect_thread
 
 
 # @chain-region station_at | calls: Path, Path(__file__).with_name, importlib.util.module_from_spec, importlib.util.spec_from_file_location, module.Station, spec.loader.exec_module
-def station_at(profile):
-    # Reuse the CLI's error type when embedded. Otherwise a transient
-    # office reload raises a second independently loaded ClientError.
+def _station_module():
     station_module = sys.modules.get("agent-station")
     if station_module and Path(station_module.__file__).resolve() == Path(__file__).with_name("agent-station.py").resolve():
-        return station_module.Station(profile)
+        return station_module
     spec = importlib.util.spec_from_file_location(
         "adapter_station", Path(__file__).with_name("agent-station.py")
     )
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.Station(profile)
+    return module
 
 
-# @chain-region probe | calls: CodexConnection, client.close, connection_options, inspect_thread
+def _write_private_bytes(target, data):
+    target = Path(target)
+    if target.is_symlink():
+        raise ValueError("refusing_symlink_target")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(target.name + "." + uuid.uuid4().hex + ".tmp")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    try:
+        fd = os.open(tmp, flags, 0o600)
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(tmp, target)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _read_binding_config(binding_path):
+    binding_path = Path(binding_path)
+    if binding_path.is_symlink():
+        raise ValueError("invalid_adapter_binding_file")
+    st = binding_path.lstat()
+    if not stat.S_ISREG(st.st_mode) or st.st_size > 65536:
+        raise ValueError("invalid_adapter_binding_file")
+    with binding_path.open("rb") as stream:
+        raw = stream.read(65537)
+    if len(raw) > 65536:
+        raise ValueError("invalid_adapter_binding_file")
+    tree = ast.parse(raw.decode("utf-8"), filename=str(binding_path), mode="exec")
+    if len(tree.body) != 1 or not isinstance(tree.body[0], ast.Assign):
+        raise ValueError("invalid_adapter_binding_file")
+    stmt = tree.body[0]
+    if len(stmt.targets) != 1 or not isinstance(stmt.targets[0], ast.Name) or stmt.targets[0].id != "CONFIG":
+        raise ValueError("invalid_adapter_binding_file")
+    value = ast.literal_eval(stmt.value)
+    if not isinstance(value, dict):
+        raise ValueError("invalid_adapter_binding_file")
+    return value
+
+
+def _read_bounded_body_file(path, limit=65536):
+    path = Path(path)
+    if path.is_symlink():
+        raise ValueError("office_message_invalid")
+    st = path.lstat()
+    if not stat.S_ISREG(st.st_mode) or st.st_size > limit:
+        raise ValueError("office_message_invalid")
+    with path.open("rb") as stream:
+        raw = stream.read(limit + 1)
+    if len(raw) > limit:
+        raise ValueError("office_message_invalid")
+    return raw.decode("utf-8-sig")
+
+
+def station_at(profile):
+    return _station_module().Station(profile)
+
+
+# @chain-region probe | calls: CodexConnection, WakeError, client.close, connection_options, inspect_thread, writer_conflict
 def probe(config):
     if config.get("window_directory"):
         import codex_window
@@ -61,6 +121,10 @@ def probe(config):
     try:
         state, _ = inspect_thread(client, config["binding"]["native_session_id"])
         return {"native_reachable": True, "state": state, "probe_is_read_only": True}
+    except (WakeError, OSError, ValueError) as error:
+        if writer_conflict(error):
+            raise WakeError("codex_active_writer") from None
+        raise
     finally:
         client.close()
 
@@ -220,37 +284,28 @@ def run(args):
         }
         if config.get("window_directory"):
             sources["codex_window.py"] = (ROOT / "service/codex_window.py").read_bytes()
-        for name, data in sources.items():
-            tmp = directory / (name + ".tmp")
-            tmp.write_bytes(data)
-            os.replace(tmp, directory / name)
-        manifest = {
-            "protocol": "aieyra-office-adapter/1",
-            "name": "Codex " + config["transport"],
-            "host": "codex",
-            "entry": "office_codex.py",
-            "files": list(sources),
-            "capabilities": ["deliver"],
-        }
-        tmp = directory / "manifest.json.tmp"
-        tmp.write_text(json.dumps(manifest), encoding="utf8")
-        os.replace(tmp, directory / "manifest.json")
-        # The live bounded watcher reads this route on its next probe. Installation
-        # does not stop a watcher, disconnect a transport or start a native turn.
-        profile = json.loads(station.path.read_text(encoding="utf-8-sig"))
-        if profile.get("actor_id") != binding["actor_id"]:
-            raise ValueError("profile_identity_changed")
-        profile["native_status_connection"] = config
-        temporary = station.path.with_name(station.path.name + "." + uuid.uuid4().hex + ".tmp")
-        try:
-            with temporary.open("x", encoding="utf8") as stream:
-                os.chmod(temporary, 0o600)
-                json.dump(profile, stream, ensure_ascii=False, indent=2)
-                stream.flush()
-                os.fsync(stream.fileno())
-            os.replace(temporary, station.path)
-        finally:
-            temporary.unlink(missing_ok=True)
+        with _station_module().lock(station.state_dir / "adapter-install.lock"):
+            for name, data in sources.items():
+                _write_private_bytes(directory / name, data)
+            manifest = {
+                "protocol": "aieyra-office-adapter/1",
+                "name": "Codex " + config["transport"],
+                "host": "codex",
+                "entry": "office_codex.py",
+                "files": list(sources),
+                "capabilities": ["deliver"],
+            }
+            _write_private_bytes(directory / "manifest.json", json.dumps(manifest).encode("utf8"))
+            # The live bounded watcher reads this route on its next probe. Installation
+            # does not stop a watcher, disconnect a transport or start a native turn.
+            profile = json.loads(station.path.read_text(encoding="utf-8-sig"))
+            if profile.get("actor_id") != binding["actor_id"]:
+                raise ValueError("profile_identity_changed")
+            profile["native_status_connection"] = config
+            _write_private_bytes(
+                station.path,
+                (json.dumps(profile, ensure_ascii=False, indent=2) + "\n").encode("utf8"),
+            )
         return {
             **result,
             "native_status_saved": True,
@@ -258,14 +313,10 @@ def run(args):
             "adapter": station.client.call("office/reload", {"session_id": state["session_id"]}),
         }
     if args.action == "doctor":
-        spec = importlib.util.spec_from_file_location(
-            "own_adapter_binding", directory / "binding.py"
-        )
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        if module.CONFIG["binding"] != binding:
+        binding_config = _read_binding_config(directory / "binding.py")
+        if binding_config.get("binding") != binding:
             raise ValueError("adapter_binding_changed_reinstall_and_recheck")
-        native_result = probe(module.CONFIG)
+        native_result = probe(binding_config)
         office = station.client.call("office")
         own = next(
             (
@@ -319,7 +370,7 @@ def run(args):
             "request_id":args.request_id, "targets":args.target, "body":body})
         return {**result, "file":record}
     if args.action in ("send","send-many"):
-        body = args.body_file.read_text(encoding="utf-8-sig")
+        body = _read_bounded_body_file(args.body_file, 65536)
         if not 0 < len(body) <= 8000:
             raise ValueError("office_message_invalid")
         return delivery(station, binding["native_session_id"],
@@ -398,7 +449,7 @@ def main():
     for command in (send, many):
         command.add_argument("--brief", help="本工位撰写的画布公开简报，最多120字")
         command.add_argument("--priority", choices=("urgent","normal","silent"),
-                             help="紧急指令、阻塞或换岗用 urgent，普通待办 normal，回执及重复状态 silent")
+                             help="本地默认为 normal 入箱。urgent 请求实时提醒，silent 只留记录")
     routing = commands.add_parser("routing", help="Look up one's original send, send-many, share or check and its delivery IDs")
     routing.add_argument("--request-id",required=True)
     ack = commands.add_parser(

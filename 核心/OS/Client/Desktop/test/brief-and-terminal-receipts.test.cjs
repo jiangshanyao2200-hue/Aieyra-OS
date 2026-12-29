@@ -99,6 +99,24 @@ function createMockDoc(name){
  return {doc,win,timers};
 }
 
+test('程序交接从当前顶栏打开 Code 和中枢，不向已取消的入口路由',async()=>{
+ const {createBriefDisclosure}=await import(pathToFileURL(path.join(uiDir,'brief-projection.mjs')).href);
+ const html=require('node:fs').readFileSync(path.join(uiDir,'index.html'),'utf8');
+ const {doc}=createMockDoc('handoff'),host=doc.createElement('div'),opened=[];
+ doc.body.append(host);
+ doc.getElementById=id=>html.includes('id="'+id+'"')?{click:()=>opened.push(id)}:null;
+ const disc=createBriefDisclosure(host);
+ const details=host.children[0];details.open=true;
+ for(const [program,id] of [['executor','dock-code'],['workspace','dock-code'],['coding','dock-code'],['center','dock-hub'],['center_lab','dock-hub'],['settings','api-bubble'],['invalid',null]]){
+  disc.update({text:'接手',operation:{call_id:program,tool:'agents',action:'program_send',state:'completed',input_preview:{program}}});
+  const buttons=details.querySelectorAll('.handoff-open');
+  assert.equal(buttons.length,id?1:0,program);
+  if(id){buttons[0].onclick();assert.equal(opened.pop(),id);}
+  assert.equal(details.querySelectorAll('.brief-outcome')[0].getAttribute('title'),null);
+ }
+ disc.close();
+});
+
 test('OperationTranscript 支持仅含 id 的操作回执并校验跨会话身份',async()=>{
  const {OperationTranscript}=await import(pathToFileURL(path.join(uiDir,'operation-terminal.mjs')).href);
  const tr=new OperationTranscript();

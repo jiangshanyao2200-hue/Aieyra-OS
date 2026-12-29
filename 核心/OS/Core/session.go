@@ -73,6 +73,8 @@ func (a *SessionArchive) ID() string { return strings.TrimSuffix(filepath.Base(a
 
 // 锁由操作系统持有，进程异常退出时自动释放，不依赖易过期的 PID 文件。
 func (a *SessionArchive) Lock() error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	if a.ephemeral {
 		return nil
 	}
@@ -99,6 +101,8 @@ func (a *SessionArchive) Lock() error {
 }
 
 func (a *SessionArchive) Close() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	if a.unlock != nil {
 		a.unlock()
 		a.unlock = nil
@@ -411,18 +415,26 @@ func (r *RestoredSession) applyToolTurn(turn ToolTurn) error {
 			return err
 		}
 	}
-	for i, receipt := range turn.Receipts {
-		if chatRetryReadOnlyTool(turn.Messages[0].ToolCalls[i].Function.Name) {
+	receiptByKey := make(map[string]ToolReceipt, len(turn.Receipts))
+	for _, receipt := range turn.Receipts {
+		receiptByKey[receipt.Key] = receipt
+	}
+	for i, call := range turn.Messages[0].ToolCalls {
+		if chatRetryReadOnlyTool(call.Function.Name) {
 			continue
 		}
 		r.GenerationMutation = true
+		output := turn.Messages[i+1].Content
+		if receipt, ok := receiptByKey[turn.InvocationID+":"+call.ID]; ok {
+			output = receipt.Output
+		}
 		var status struct {
 			State string `json:"state"`
 			Error struct {
 				Code string `json:"code"`
 			} `json:"error"`
 		}
-		_ = json.Unmarshal([]byte(receipt.Output), &status)
+		_ = json.Unmarshal([]byte(output), &status)
 		switch status.State {
 		case "interrupted_unknown", "unknown", "running", "queued", "pending", "starting", "cancelling":
 			r.GenerationUncertain = true
@@ -498,7 +510,12 @@ func (a *SessionArchive) Start(model string) error {
 		Version int    `json:"version"`
 		Created string `json:"created_at"`
 	}{1, time.Now().UTC().Format(time.RFC3339)}); err != nil {
+		a.Close()
 		return err
 	}
-	return a.Append("state", SessionState{Model: model})
+	if err := a.Append("state", SessionState{Model: model}); err != nil {
+		a.Close()
+		return err
+	}
+	return nil
 }

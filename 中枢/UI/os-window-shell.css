@@ -63,9 +63,15 @@
 .os-window-grip[data-edge^=n]{top:0}
 .os-window-grip[data-edge$=e]{right:0}
 .os-window-grip[data-edge$=w]{left:0}
-.os-window-grip:is([data-edge=se],[data-edge=ne],[data-edge=sw],[data-edge=nw]){width:13px;height:13px}
-.os-window-grip[data-edge=se]{width:21px;height:21px;background:linear-gradient(135deg,transparent 30%,currentColor 32% 36%,transparent 38% 46%,currentColor 48% 52%,transparent 54%) center/13px 13px no-repeat;opacity:.45}
-.os-window-grip[data-edge=se]:hover{opacity:1}
+.os-window-grip:is([data-edge=se],[data-edge=ne],[data-edge=sw],[data-edge=nw]){width:14px;height:14px}
+.os-window-grip[data-edge=se]{
+ width:18px;height:18px;right:2px;bottom:2px;border-radius:0 0 8px 0;
+ background:radial-gradient(circle at 12px 12px,currentColor 1.1px,transparent 1.3px),
+  radial-gradient(circle at 12px 7.5px,currentColor 1.1px,transparent 1.3px),
+  radial-gradient(circle at 7.5px 12px,currentColor 1.1px,transparent 1.3px);
+ opacity:.28
+}
+.os-window-grip[data-edge=se]:hover{opacity:.82}
 @media(prefers-reduced-motion:no-preference){
  body:not(.reduce-motion) .os-caption-control{transition:background-color .14s,color .14s,opacity .14s}
  body:not(.reduce-motion) .os-float:not([data-moving]){transition:box-shadow .16s,border-color .16s}

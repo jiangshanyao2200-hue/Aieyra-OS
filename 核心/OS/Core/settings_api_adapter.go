@@ -13,7 +13,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/aieyra/aieyra-os/api/adapter"
@@ -94,8 +93,13 @@ func (service *SettingsService) testBoundAPIAdapter(ctx context.Context, args js
 	started := time.Now()
 	_, usage, err := client.Complete(ctx, s, []Message{{Role: "user", Content: "Reply with OK in one short sentence."}})
 	if err != nil {
-		if s.APIKey != "" {
-			err = fmt.Errorf("%s", strings.ReplaceAll(err.Error(), s.APIKey, "[redacted]"))
+		secrets := settingsRedactionSecrets(s)
+		expanded := make([]string, 0, len(secrets)*4)
+		for _, k := range secrets {
+			expanded = append(expanded, diagnosticSecretVariants(k)...)
+		}
+		if len(expanded) > 0 {
+			err = fmt.Errorf("%s", redactSecretEncodings(err.Error(), expanded))
 		}
 		return nil, true, err
 	}

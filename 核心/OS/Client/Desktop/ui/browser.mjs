@@ -20,7 +20,8 @@ import {syncAttribute} from './interaction.mjs';
 export function setupBrowser(api,navigation,doc=document,task=()=>undefined){
  if(typeof api.browserUser!=='function')return {close(){}};
  const $=id=>doc.getElementById(id),button=$('browser-bubble'),win=doc.defaultView||globalThis.window;
- let state={groups:[],count:0},selected='',signature='',paintKey='',layoutKey='',frame=0,closed=false,pendingPoll=null,pendingSelection='',layoutRevision=0,viewportRevision=0,busy=false,known=false,revision=0;
+ let state={groups:[],count:0},selected='',signature='',paintKey='',layoutKey='',frame=0,closed=false,pendingPoll=null,pendingSelection='',layoutRevision=0,viewportRevision=0,skippedRetries=0,retryTimer=0,busy=false,known=false,revision=0;
+ const clearRetry=()=>{if(retryTimer){clearTimeout(retryTimer);retryTimer=0;}};
  let lastError='',entered=false;
  function error(e){
   if(closed||!navigation.is('browser-view'))return;
@@ -53,7 +54,14 @@ export function setupBrowser(api,navigation,doc=document,task=()=>undefined){
     if(reply?.ok===false)throw Error(reply.error);
     if(reply?.skipped&&payload.visible&&!closed&&ticket===layoutRevision&&navigation.is('browser-view')){
      layoutKey='';
-     if(!reply.pendingBounds||viewRev!==viewportRevision)schedule();
+     if(reply.pendingBounds){if(viewRev!==viewportRevision)schedule();}
+     else if(skippedRetries<5){
+      skippedRetries++;
+      clearRetry();
+      retryTimer=setTimeout(()=>{retryTimer=0;if(!closed&&ticket===layoutRevision&&navigation.is('browser-view'))schedule();},40*skippedRetries);
+     }
+    }else if(!reply?.skipped&&payload.visible){
+     skippedRetries=0;clearRetry();
     }
    }catch(reason){if(!closed&&ticket===layoutRevision){layoutKey='';error(reason);}}
   });
@@ -131,6 +139,7 @@ export function setupBrowser(api,navigation,doc=document,task=()=>undefined){
   openView(true);
  };
  const onView=()=>{
+  skippedRetries=0;clearRetry();
   paint(state);
   cancelAnimationFrame(frame);
   surface();
@@ -149,5 +158,5 @@ export function setupBrowser(api,navigation,doc=document,task=()=>undefined){
    if(local.protocol!=='http:'||local.hostname!=='127.0.0.1'||!local.port||local.username||local.password||!/^\/[a-f0-9]{24}\/index[.]html$/.test(local.pathname))throw Error('项目预览地址已失效');
    const next=await command({action:'open',profile:'default',url:local.href});
    selected=next.selected;paint(next);if(!navigation.is('browser-view'))openView();
-  },close(){closed=true;doc.removeEventListener('keydown',addressKey);stopChanged?.();clearInterval(timer);cancelAnimationFrame(frame);resize.disconnect();appearanceObserver.disconnect();doc.removeEventListener('visibilitychange',remeasure);win?.removeEventListener?.('resize',remeasure);win?.removeEventListener?.('focus',remeasure);doc.removeEventListener('workspace-view-change',onView);doc.removeEventListener('workspace-modal-change',onView);void api.browserSurface({visible:false});}};
+  },close(){closed=true;clearRetry();doc.removeEventListener('keydown',addressKey);stopChanged?.();clearInterval(timer);cancelAnimationFrame(frame);resize.disconnect();appearanceObserver.disconnect();doc.removeEventListener('visibilitychange',remeasure);win?.removeEventListener?.('resize',remeasure);win?.removeEventListener?.('focus',remeasure);doc.removeEventListener('workspace-view-change',onView);doc.removeEventListener('workspace-modal-change',onView);void api.browserSurface({visible:false});}};
 }

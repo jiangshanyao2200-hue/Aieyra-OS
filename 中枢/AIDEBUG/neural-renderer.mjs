@@ -1,5 +1,6 @@
 // AI-CHAIN: hub.map -> lib.domain | Canvas 2D over one indexed network, independent signal layer. | center | center.neural
 import {componentSymbol} from './city-architecture.mjs';
+import {indexSites,coversMotion,motionImages} from './neural-zoom.mjs';
 import {fibrePath,measureRoute,routePoint,detailProgress,cornerRatio} from './neural-space.mjs';
 
 const rgb=value=>{
@@ -12,7 +13,7 @@ const styleInk=(s,k,entry)=>entry?.cssColor&&sameColor(s,k,entry.color)?entry.cs
 
 export function packNetwork(points,edges,{codeCity:city}={}){
  const items=[],lookup=new Map(),lines=[],trunks=new Map(),index=new Map(),files=[],connectors=[],markers=[];
- const colorCache=new Map();
+ const colorCache=new Map(),byBlock=new Map();
  const parseColor=hex=>{
   let hit=colorCache.get(hex);
   if(!hit){const c=rgb(hex);hit={c,css:colorCss(c)};colorCache.set(hex,hit);}
@@ -45,6 +46,8 @@ export function packNetwork(points,edges,{codeCity:city}={}){
   if(points.has(id))continue;
   const {c,css}=parseColor(p.color||'#94bdec');
   const entry=add({id,p,codeNode:true,color:c,cssColor:css},id);files.push(entry);
+  if(!byBlock.has(p.block))byBlock.set(p.block,[]);
+  byBlock.get(p.block).push(p);
   const key=Math.floor(p.x/32)+','+Math.floor(p.y/32);
   if(!index.has(key))index.set(key,[]);
   index.get(key).push(p);
@@ -69,11 +72,10 @@ export function packNetwork(points,edges,{codeCity:city}={}){
  // A few real files represent each directory at low magnification.
  // More local paths emerge as the symbols separate on the screen.
  const banks=(city?.blocks||[]).map(block=>{
-  const paths=[],folders=new Map();
-  for(const {p} of files)if(p.block===block.id){
+  const paths=byBlock.get(block.id)||[],folders=new Map();
+  for(const p of paths){
    const folder=p.path.slice(0,p.path.lastIndexOf('/')),prior=folders.get(folder);
    if(!prior||p.degree>prior.degree)folders.set(folder,p);
-   paths.push(p);
   }
   const primary=[...folders.values()].sort((a,b)=>b.degree-a.degree).slice(0,12);
   if(primary.length<5)for(const p of paths.slice().sort((a,b)=>b.degree-a.degree)){
@@ -85,26 +87,36 @@ export function packNetwork(points,edges,{codeCity:city}={}){
  return {banks,fields:[...points.values()].filter(p=>p.region||p.heart||p.growth),items,lookup,points,files,lines,connectors,markers,index,bounds,overview:new Set([...trunks.values()].map(t=>t.edge)),
   count:points.size,edgeCount:lines.length,codeCount:city?.buildings.size||0,codeEdgeCount:connectors.length};
 }
+const fileDetail=6.8,markPixels=4;
 export function pickBuilding(mesh,point,zoom=Infinity){
  // Keyboard nodes live in the SVG. This grid only owns the source file marks.
+ if(!(zoom>0))return null;
  const ix=Math.floor(point.x/32),iy=Math.floor(point.y/32);
- let best=null,bestDist=Infinity;
+ let best=null,bestDist=Infinity,layer=0;
+ const markRadius=markPixels/zoom;
+ function consider(p){
+  const rank=mesh.markLayers?.get(p)||0;
+  if(rank<layer)return;
+  const dx=Math.abs(p.x-point.x),dy=Math.abs(p.y-point.y);
+  const small=p.radius*zoom<fileDetail;
+  const d=dx*dx+dy*dy;
+  // Small ordinary files are circles. A selected file retains its rounded
+  // square and centre dot. An import marker is painted above both.
+  if(!rank&&small){
+   if(d>(p.radius*.8)**2+1e-7)return;
+  }else if(!(rank===1&&small&&d<=markRadius*markRadius)){
+   const r=rank===2?Math.max(p.radius,markRadius):p.radius;
+   if(Math.max(dx,dy)>r)return;
+   const corner=r*(rank===2?.2:.23);
+   if(Math.hypot(Math.max(0,dx-r+corner),Math.max(0,dy-r+corner))>corner+1e-7)return;
+  }
+  if(rank>layer||d<bestDist){bestDist=d;best=p;layer=rank;}
+ }
  for(let x=ix-1;x<=ix+1;x++)for(let y=iy-1;y<=iy+1;y++){
   const bucket=mesh.index.get(x+','+y);
-  if(bucket)for(const p of bucket){
-   const dx=Math.abs(p.x-point.x),dy=Math.abs(p.y-point.y);
-   const overview=p.radius*zoom<6.8,r=p.radius*(overview?.8:1);
-   if(Math.max(dx,dy)>r)continue;
-   const dist2=dx*dx+dy*dy;
-   if(overview){
-    if(dist2>r*r+1e-7)continue;
-   }else{
-    const corner=r*.23;
-    if(Math.hypot(Math.max(0,dx-r+corner),Math.max(0,dy-r+corner))>corner+1e-7)continue;
-   }
-   if(dist2<bestDist){bestDist=dist2;best=p;}
-  }
+  if(bucket)for(const p of bucket)consider(p);
  }
+ if(markRadius>32&&mesh.markLayers)for(const p of mesh.markLayers.keys())consider(p);
  return best;
 }
 
@@ -262,17 +274,28 @@ function drawBase(ctx,mesh,s,lens,v,options){
  const onScreen=path=>intersectsViewport(path,x0,y0,x1,y1);
  for(const group of reveal?mesh.detailLines:mesh.mapLines){
   if(group.maxX<x0||group.minX>x1||group.maxY<y0||group.minY>y1)continue;
-  // Skia tessellates a batched stroke as one unit. Keep every subpath of
-  // a visible batch so the settled antialiasing stays pixel-identical.
+  // Keep the full cached path at rest. During close travel a single spoke
+  // in view shouldn't tessellate the other hundred offscreen curves.
+  const clipped=options.moving&&group.paths.length>24&&
+   (group.maxX-group.minX>x1-x0||group.maxY-group.minY>y1-y0);
   if(!group.paths.some(onScreen))continue;
   const alpha=group.alpha*(group.detail?reveal:1);
   if(group.dash)ctx.setLineDash([3*unit,4*unit]);
-  ctx.beginPath();
-  for(const path of group.paths)route(ctx,path);
+  // Control points stay in world units. Cache only a visible batch and
+  // let the current transform move it. A new style group owns a new path.
+  let stroke=clipped?null:group.stroke;
+  if(!stroke){
+   if(typeof Path2D==='function')stroke=new Path2D();
+   else ctx.beginPath();
+   for(const path of group.paths)if(!clipped||onScreen(path))route(stroke||ctx,path);
+   if(!clipped)group.stroke=stroke;
+  }
   // Local contrast on a bright image without tinting the wallpaper. Reuse
   // the batched paths for both strokes and leave signal colours intact.
-  ctx.globalAlpha=alpha*.78;ctx.lineWidth=(group.width+.95)*unit;ctx.strokeStyle='#061226';ctx.stroke();
-  ctx.globalAlpha=alpha;ctx.lineWidth=group.width*unit;ctx.strokeStyle=group.color;ctx.stroke();
+  ctx.globalAlpha=alpha*.78;ctx.lineWidth=(group.width+.95)*unit;ctx.strokeStyle='#061226';
+  if(stroke)ctx.stroke(stroke);else ctx.stroke();
+  ctx.globalAlpha=alpha;ctx.lineWidth=group.width*unit;ctx.strokeStyle=group.color;
+  if(stroke)ctx.stroke(stroke);else ctx.stroke();
   if(group.dash)ctx.setLineDash([]);
  }
  for(const item of mesh.activeLinks){
@@ -284,7 +307,7 @@ function drawBase(ctx,mesh,s,lens,v,options){
  // Ownership is separate from dependency or activity telemetry.
  for(const {block,primary,paths,ownerPath} of mesh.banks){
   const {center:c,color,extent}=block;
-  if(ownerPath&&reveal<1){
+  if(ownerPath&&reveal<1&&onScreen(ownerPath)){
    ctx.globalAlpha=.16*(1-reveal);ctx.lineWidth=unit*.8;ctx.strokeStyle=color;
    ctx.beginPath();route(ctx,ownerPath);ctx.stroke();
   }
@@ -299,55 +322,54 @@ function drawBase(ctx,mesh,s,lens,v,options){
  // into the same line symbol at its declaration and actual import sites.
  const batch=mesh.batches;
  for(const group of batch){
-  if(group.radius*zoom>=6.8)continue;
-  // Independent small rectangular pads avoid tessellating thousands of
+  if(group.radius*zoom>=fileDetail)continue;
+  // Independent small circular pads avoid tessellating thousands of
   // subpixel corner arcs on every selection, even in software mode.
-  const r=group.side,edge=r+Math.min(.46*unit,r*.23),dEdge=2*edge,dR=2*r;
-  if(zoom<.6){
-   ctx.globalAlpha=group.alpha*.88;ctx.fillStyle='#091729';
-   ctx.beginPath();
-   for(const p of group.sites){ctx.moveTo(p.x+edge,p.y);ctx.arc(p.x,p.y,edge,0,2*Math.PI);}
-   ctx.fill();
-   ctx.globalAlpha=group.alpha;ctx.fillStyle=group.color;
-   ctx.beginPath();
-   for(const p of group.sites){ctx.moveTo(p.x+r,p.y);ctx.arc(p.x,p.y,r,0,2*Math.PI);}
-   ctx.fill();
-  }else{
-   const padW=edge+pad*unit,bx0=baseX0-padW,bx1=baseX1+padW,by0=baseY0-padW,by1=baseY1+padW;
-   if(group.maxX<bx0||group.minX>bx1||group.maxY<by0||group.minY>by1)continue;
+  const r=group.side,edge=r+Math.min(.46*unit,r*.23);
+  const padW=edge+pad*unit,bx0=baseX0-padW,bx1=baseX1+padW,by0=baseY0-padW,by1=baseY1+padW;
+  if(group.maxX<bx0||group.minX>bx1||group.maxY<by0||group.minY>by1)continue;
+  let sites=group.sites;
+  if(group.minX<bx0||group.maxX>bx1||group.minY<by0||group.maxY>by1){
    visibleSites.length=0;
-   for(const p of group.sites)if(p.x>=bx0&&p.x<=bx1&&p.y>=by0&&p.y<=by1)visibleSites.push(p);
+   const candidates=group.cells?.(bx0,by0,bx1,by1)??group.sites;
+   for(const p of candidates)if(p.x>=bx0&&p.x<=bx1&&p.y>=by0&&p.y<=by1)visibleSites.push(p);
    if(!visibleSites.length)continue;
-   ctx.globalAlpha=group.alpha*.88;ctx.fillStyle='#091729';
-   ctx.beginPath();
-   for(const p of visibleSites){ctx.moveTo(p.x+edge,p.y);ctx.arc(p.x,p.y,edge,0,2*Math.PI);}
-   ctx.fill();
-   ctx.globalAlpha=group.alpha;ctx.fillStyle=group.color;
-   ctx.beginPath();
-   for(const p of visibleSites){ctx.moveTo(p.x+r,p.y);ctx.arc(p.x,p.y,r,0,2*Math.PI);}
-   ctx.fill();
+   sites=visibleSites;
   }
+  ctx.globalAlpha=group.alpha*.88;ctx.fillStyle='#091729';
+  ctx.beginPath();
+  for(const p of sites){ctx.moveTo(p.x+edge,p.y);ctx.arc(p.x,p.y,edge,0,2*Math.PI);}
+  ctx.fill();
+  ctx.globalAlpha=group.alpha;ctx.fillStyle=group.color;
+  ctx.beginPath();
+  for(const p of sites){ctx.moveTo(p.x+r,p.y);ctx.arc(p.x,p.y,r,0,2*Math.PI);}
+  ctx.fill();
  }
- for(const f of zoom*mesh.maxRadius<6.8?mesh.hotFiles:mesh.files){
+ const margin=mesh.maxRadius+6*unit;
+ const files=zoom*mesh.maxRadius<fileDetail?mesh.hotFiles:
+  mesh.fileCells?.(baseX0-margin,baseY0-margin,baseX1+margin,baseY1+margin)??mesh.files;
+ for(const f of files){
   const {p,offset:k}=f,r=p.radius,px=r*zoom,hot=s[k+4];
-  if(!hot&&px<6.8||!visible(p,px+6))continue;
+  if(!hot&&px<fileDetail||!visible(p,px+6))continue;
   const color=styleInk(s,k,f),side=r;
   ctx.globalAlpha=s[k+3];square(ctx,p.x,p.y,side,side*.23);
   ctx.fillStyle='#101b2a';ctx.fill();ctx.strokeStyle=color;ctx.lineWidth=(hot?1.7:1)*unit;ctx.stroke();
-  if(px>=6.8)symbol(ctx,p,p.x,p.y,side*.89,color);
-  else if(hot){circle(ctx,p.x,p.y,4*unit);ctx.fillStyle=color;ctx.fill();}
+  if(px>=fileDetail)symbol(ctx,p,p.x,p.y,side*.89,color);
+  else if(hot){circle(ctx,p.x,p.y,markPixels*unit);ctx.fillStyle=color;ctx.fill();}
  }
  for(const item of mesh.activeMarkers){
   const {offset:k,pad,symbol:p}=item;
   if(!s[k+3]||!visible(pad,pad.radius*zoom+5))continue;
-  ctx.globalAlpha=1;const r=Math.max(4*unit,pad.radius);
+  ctx.globalAlpha=1;const r=Math.max(markPixels*unit,pad.radius);
   square(ctx,pad.x,pad.y,r,r*.2);ctx.fillStyle='#112836';ctx.fill();
   ctx.strokeStyle='#83e9d8';ctx.lineWidth=unit;ctx.stroke();symbol(ctx,p,pad.x,pad.y,r,'#adfff1');
  }
  for(const group of mesh.terminals){
   const {color,alpha,hot,region,special,sites}=group;
   visibleSites.length=microSites.length=0;
-  for(const p of sites)if(visible(p,p.radius*zoom+11*zoom+7)){
+  const reach=group.maxRadius+11+7*unit;
+  const candidates=group.cells?.(baseX0-reach,baseY0-reach,baseX1+reach,baseY1+reach)??sites;
+  for(const p of candidates)if(visible(p,p.radius*zoom+11*zoom+7)){
    if(!hot&&!special&&!region&&p.radius*zoom<1.7)microSites.push(p);
    else visibleSites.push(p);
   }
@@ -443,10 +465,12 @@ function groupNetwork(mesh,s){
   const item=mesh.items[i],{p,offset:k}=item,color=styleInk(s,k,item),alpha=s[k+3],hot=s[k+4];
   const region=!!p.region,special=p.heart;
   const key=color+'/'+alpha+'/'+hot+'/'+region+'/'+special;
-  if(!nodes.has(key))nodes.set(key,{color,alpha,hot,region,special,sites:[]});
-  nodes.get(key).sites.push(p);
+  if(!nodes.has(key))nodes.set(key,{color,alpha,hot,region,special,sites:[],maxRadius:0});
+  const group=nodes.get(key);
+  group.sites.push(p);group.maxRadius=Math.max(group.maxRadius,p.radius);
  }
  mesh.terminals=[...nodes.values()];
+ for(const group of mesh.terminals)group.cells=indexSites(group.sites);
  mesh.detailLines=[...lines.values()].sort((a,b)=>a.width-b.width);
  mesh.mapLines=mesh.detailLines.filter(g=>!g.detail);
 }
@@ -474,7 +498,11 @@ function cacheMarks(mesh,styles){
   if(p.radius>mesh.maxRadius)mesh.maxRadius=p.radius;
  }
  mesh.batches=[...groups.values()];
+ for(const group of mesh.batches)group.cells=indexSites(group.sites);
+ if(mesh.fileCells===undefined)mesh.fileCells=indexSites(mesh.files,item=>item.p);
  mesh.activeMarkers=mesh.markers.filter(item=>styles[item.offset+3]>0);
+ mesh.markLayers=new Map(mesh.hotFiles.map(file=>[file.p,1]));
+ for(const {pad} of mesh.activeMarkers)mesh.markLayers.set(pad,2);
  mesh.activeLinks=mesh.connectors.filter(item=>styles[item.offset+3]>0);
 }
 function renderSignals(ctx,mesh,options,lens,v,damage){
@@ -539,6 +567,7 @@ export function trailingPadding(start,end,priorStart,priorEnd){
 export function createNeuralRenderer(canvas,onMode){
  let ctx,signals,overlay,mesh,styles,prior,previous,lastZoom=1,frame=0,redraws=0;
  const damage=[];
+ const images=motionImages(canvas);
  let atlas;
  function releaseAtlas(){
   if(!atlas)return;
@@ -555,32 +584,48 @@ export function createNeuralRenderer(canvas,onMode){
   const left=Math.max(b.x,-ox/k),top=Math.max(b.y,-oy/k);
   const right=Math.min(b.x+b.width,(v.width-ox)/k),bottom=Math.min(b.y+b.height,(v.height-oy)/k);
   const visible=left<right&&top<bottom;
+  // An inward first wheel step can composite the resting image directly.
+  // Never reuse it across a selection, a resize or a change of density.
+  const p=previous;
+  if(!atlas&&p&&!p.moving&&p.lens===lens&&p.ratio===v.ratio&&p.width===v.width&&p.height===v.height&&k>p.scale*lens.zoom){
+   const unit=p.scale*lens.zoom,scale=unit*v.ratio;
+   const x=-(p.x+lens.tx*p.scale)/unit,y=-(p.y+lens.ty*p.scale)/unit;
+   if(left>=x&&top>=y&&right<=x+p.width/unit&&bottom<=y+p.height/unit){
+    canvas.style.width=canvas.width+'px';canvas.style.height=canvas.height+'px';canvas.style.willChange='transform';
+    atlas={x,y,endX:x+p.width/unit,endY:y+p.height/unit,scale,level:p.relative*lens.zoom>=1.55?1:0,demand:scale,full:false};
+   }
+  }
   const level=detail>=(atlas?.level?1.35:1.61)?1:0;
   const fullScale=Math.min(1.18,Math.sqrt(1850000/(b.width*b.height)));
   if(!Number.isFinite(fullScale)||fullScale<.12)return false;
-  if(!atlas||atlas.level!==level||px>atlas.demand*2.2||!atlas.full&&px<atlas.demand*.39||
-     visible&&(left<atlas.x||top<atlas.y||right>atlas.endX||bottom>atlas.endY)){
-   const full=px<fullScale*2.24;
-   const bias=visible&&atlas&&!atlas.full;
-   const zoomingOut=bias&&px<atlas.demand*.96;
-   const backX=bias?trailingPadding(left,right,atlas.x,atlas.endX):.33;
-   const backY=bias?trailingPadding(top,bottom,atlas.y,atlas.endY):.33;
-   const span=zoomingOut?.92:.66;
-   const padLeftX=zoomingOut?.46:backX,padTopY=zoomingOut?.46:backY;
-   const x=full||!visible?b.x:Math.max(b.x,left-v.width*padLeftX/k);
-   const y=full||!visible?b.y:Math.max(b.y,top-v.height*padTopY/k);
-   const endX=full||!visible?b.x+b.width:Math.min(b.x+b.width,right+v.width*(span-padLeftX)/k);
-   const endY=full||!visible?b.y+b.height:Math.min(b.y+b.height,bottom+v.height*(span-padTopY)/k);
-   const scale=full?Math.min(fullScale,Math.max(.32,px*1.35)):
-    Math.min(px,Math.sqrt(2300000/((endX-x)*(endY-y))));
-   const w=Math.ceil((endX-x)*scale),h=Math.ceil((endY-y)*scale);
-   if(canvas.width!==w)canvas.width=w;
-   if(canvas.height!==h)canvas.height=h;
-   const base={zoom:1,tx:-x,ty:-y};
-   drawBase(ctx,mesh,styles,base,{x:0,y:0,scale,width:w,height:h,relative:level?1.74:1,ratio:1},options);
-   canvas.style.width=w+'px';canvas.style.height=h+'px';
+  if(!coversMotion(atlas,level,px,left,top,right,bottom)){
+   const cached=visible&&images.restore(ctx,level,px,left,top,right,bottom);
+   if(cached){
+    atlas=cached;
+   }else{
+    const full=px<fullScale*2.24;
+    const bias=visible&&atlas&&!atlas.full;
+    const zoomingOut=bias&&px<atlas.demand*.96;
+    const backX=bias?trailingPadding(left,right,atlas.x,atlas.endX):.33;
+    const backY=bias?trailingPadding(top,bottom,atlas.y,atlas.endY):.33;
+    const span=zoomingOut?.92:.66;
+    const padLeftX=zoomingOut?.46:backX,padTopY=zoomingOut?.46:backY;
+    const x=full||!visible?b.x:Math.max(b.x,left-v.width*padLeftX/k);
+    const y=full||!visible?b.y:Math.max(b.y,top-v.height*padTopY/k);
+    const endX=full||!visible?b.x+b.width:Math.min(b.x+b.width,right+v.width*(span-padLeftX)/k);
+    const endY=full||!visible?b.y+b.height:Math.min(b.y+b.height,bottom+v.height*(span-padTopY)/k);
+    const scale=full?Math.min(fullScale,Math.max(.32,px*1.35)):
+     Math.min(px,Math.sqrt(2300000/((endX-x)*(endY-y))));
+    const w=Math.ceil((endX-x)*scale),h=Math.ceil((endY-y)*scale);
+    if(canvas.width!==w)canvas.width=w;
+    if(canvas.height!==h)canvas.height=h;
+    const base={zoom:1,tx:-x,ty:-y};
+    drawBase(ctx,mesh,styles,base,{x:0,y:0,scale,width:w,height:h,relative:level?1.74:1,ratio:1},options);
+    atlas={x,y,endX,endY,scale,level,demand:px,full};
+    images.remember(atlas);
+   }
+   canvas.style.width=canvas.width+'px';canvas.style.height=canvas.height+'px';
    canvas.style.willChange='transform';
-   atlas={x,y,endX,endY,scale,level,demand:px,full};
    canvas.dataset.baseFrame=String(++redraws);
   }
   const a=k/atlas.scale;
@@ -590,7 +635,7 @@ export function createNeuralRenderer(canvas,onMode){
  function load(points,edges,extra={}){
   // This surface is only painted and composited. Readback is confined
   // to isolated diagnostics, so allow the browser's accelerated path.
-  releaseAtlas();ctx=canvas.getContext('2d',{alpha:true});
+  images.clear();releaseAtlas();ctx=canvas.getContext('2d',{alpha:true});
   mesh=packNetwork(points,edges,extra);styles=new Float32Array(mesh.items.length*8);
   prior=previous=null;
   Object.assign(canvas.dataset,{components:extra.codeCity?.components?.size||0,cells:mesh.count,
@@ -622,7 +667,7 @@ export function createNeuralRenderer(canvas,onMode){
   const v={...viewport,ratio,relative:viewport.relative??1};
   if(changed){
    prior=Object.fromEntries(stateKeys.map(key=>[key,options[key]]));
-   releaseAtlas();writeStyles(mesh,styles,prior);cacheMarks(mesh,styles);
+   images.clear();releaseAtlas();previous=null;writeStyles(mesh,styles,prior);cacheMarks(mesh,styles);
   }
   if(moved||changed){
    if(!moving||!movePlane(lens,v,options)){
@@ -632,7 +677,7 @@ export function createNeuralRenderer(canvas,onMode){
     drawBase(ctx,mesh,styles,lens,v,options);
     canvas.dataset.baseFrame=String(++redraws);
    }
-   previous={lens,w,h,x,y,scale,width,height,moving};
+   previous={lens,w,h,x,y,scale,width,height,moving,ratio,relative:v.relative};
    lastZoom=scale*lens.zoom;
   }
   if(animating&&!overlay){
@@ -649,7 +694,7 @@ export function createNeuralRenderer(canvas,onMode){
   canvas.dataset.frame=String(++frame);
  }
  function suspend(){
-  releaseAtlas();damage.length=0;
+  images.clear();releaseAtlas();damage.length=0;
   if(overlay){
    overlay.hidden=true;
    overlay.width=overlay.height=1;
@@ -658,16 +703,26 @@ export function createNeuralRenderer(canvas,onMode){
  }
  function dispose(){
   canvas.removeEventListener('contextlost',lost);canvas.removeEventListener('contextrestored',restore);
-  releaseAtlas();overlay?.remove();damage.length=0;previous=prior=ctx=signals=overlay=styles=mesh=null;
+  images.clear();releaseAtlas();overlay?.remove();damage.length=0;previous=prior=ctx=signals=overlay=styles=mesh=null;
  }
  return {load,paint,suspend,dispose,invalidateLayout(reindex=false){
-  releaseAtlas();previous=null;
+  images.clear();releaseAtlas();previous=null;
   if(!reindex||!mesh)return;
+  mesh.fileCells=undefined;
+  prior=null;
   mesh.index.clear();
+  let left=Infinity,top=Infinity,right=-Infinity,bottom=-Infinity;
+  for(const {p} of mesh.items)if(p){
+   const r=p.radius+24;
+   left=Math.min(left,p.x-r);right=Math.max(right,p.x+r);
+   top=Math.min(top,p.y-r);bottom=Math.max(bottom,p.y+r);
+  }
+  mesh.bounds={x:left,y:top,width:right-left,height:bottom-top};
+  for(const item of mesh.connectors)item.path=undefined;
   for(const {p} of mesh.files){
    const key=Math.floor(p.x/32)+','+Math.floor(p.y/32);
    if(!mesh.index.has(key))mesh.index.set(key,[]);
    mesh.index.get(key).push(p);
   }
- },pick:point=>mesh&&pickBuilding(mesh,point,previous?previous.scale*previous.lens.zoom:lastZoom),get available(){return !!ctx;}};
+ },pick:point=>ctx&&mesh?pickBuilding(mesh,point,previous?previous.scale*previous.lens.zoom:lastZoom):null,get available(){return !!ctx;}};
 }

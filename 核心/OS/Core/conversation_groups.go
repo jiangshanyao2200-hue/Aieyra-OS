@@ -33,6 +33,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/aieyra/aieyra-os/CORE/internal/privatefile"
+	"github.com/aieyra/aieyra-os/contracts/storage"
 )
 
 var conversationGroupsMu sync.Mutex
@@ -114,12 +115,34 @@ func (m *AgentManager) groupDir() string { return filepath.Join(m.dir, "groups")
 // lock. Keep an immutable shared-delete snapshot so Windows replacement never
 // invalidates an admitted reader or requires reversing that lock order.
 func readGroupSnapshot(path string) ([]byte, error) {
+	if err := storage.CheckProfilePath(path); err != nil {
+		return nil, fmt.Errorf("群聊记录路径异常: %w", err)
+	}
+	linfo, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !linfo.Mode().IsRegular() || storage.IsRedirectedEntry(path, linfo) {
+		return nil, fmt.Errorf("群聊记录路径异常")
+	}
 	f, err := privatefile.OpenSnapshot(path)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	return io.ReadAll(f)
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() || !os.SameFile(linfo, st) {
+		return nil, fmt.Errorf("群聊记录身份变化")
+	}
+	const maxGroupSnapshotBytes = 8 << 20
+	data, err := io.ReadAll(io.LimitReader(f, maxGroupSnapshotBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxGroupSnapshotBytes {
+		return nil, fmt.Errorf("群聊记录超过 8 MiB 上限")
+	}
+	return data, nil
 }
 
 func (m *AgentManager) readGroup(id string) (*conversationGroup, error) {
@@ -223,14 +246,25 @@ func (m *AgentManager) groupChangeCoordinator(g *conversationGroup, contact stri
 }
 
 func (m *AgentManager) writeGroup(g *conversationGroup) error {
-	if err := os.MkdirAll(m.groupDir(), 0700); err != nil {
+	groupDir := m.groupDir()
+	if err := storage.CheckProfilePath(groupDir); err != nil {
+		return fmt.Errorf("群聊目录路径异常: %w", err)
+	}
+	if err := os.MkdirAll(groupDir, 0700); err != nil {
 		return err
+	}
+	if err := storage.CheckProfilePath(groupDir); err != nil {
+		return fmt.Errorf("群聊目录路径异常: %w", err)
+	}
+	target := filepath.Join(groupDir, g.ID+".json")
+	if err := storage.CheckProfilePath(target); err != nil {
+		return fmt.Errorf("群聊记录路径异常: %w", err)
 	}
 	data, err := json.MarshalIndent(g, "", " ")
 	if err != nil {
 		return err
 	}
-	return privatefile.WriteSnapshot(filepath.Join(m.groupDir(), g.ID+".json"), data)
+	return privatefile.WriteSnapshot(target, data)
 }
 
 // The message file is the commit point. groupLog indexes it in memory:
@@ -238,14 +272,24 @@ func (m *AgentManager) writeGroup(g *conversationGroup) error {
 // written before a failed metadata write is adopted instead of reused, and a
 // torn tail from an interrupted write stays outside until it is overwritten.
 type groupLog struct {
-	size    int64
-	offsets []int64
-	rounds  []int64 // request seq per message; reconstructed from the original log
+	fileInfo os.FileInfo
+	size     int64
+	offsets  []int64
+	rounds   []int64 // request seq per message; reconstructed from the original log
 	// Every request id ever committed, so a retry is recognised however late it comes.
 	requests map[string]int64
 }
 
+const maxGroupLogCacheEntries = 256
+
 var groupLogs = map[string]*groupLog{} // guarded by conversationGroupsMu
+
+func storeGroupLogLocked(path string, ix *groupLog) {
+	if _, exists := groupLogs[path]; !exists && len(groupLogs) >= maxGroupLogCacheEntries {
+		clear(groupLogs)
+	}
+	groupLogs[path] = ix
+}
 
 func (m *AgentManager) groupLogPath(id string) string {
 	return filepath.Join(m.groupDir(), id+".jsonl")
@@ -253,11 +297,26 @@ func (m *AgentManager) groupLogPath(id string) string {
 
 func (m *AgentManager) groupIndex(g *conversationGroup) (*groupLog, error) {
 	path := m.groupLogPath(g.ID)
+	if err := storage.CheckProfilePath(path); err != nil {
+		return nil, fmt.Errorf("群聊日志路径异常: %w", err)
+	}
+	linfo, lerr := os.Lstat(path)
+	if os.IsNotExist(lerr) {
+		delete(groupLogs, path)
+		g.Seq = 0
+		return &groupLog{requests: map[string]int64{}}, nil
+	}
+	if lerr != nil {
+		return nil, lerr
+	}
+	if !linfo.Mode().IsRegular() || storage.IsRedirectedEntry(path, linfo) {
+		return nil, fmt.Errorf("群聊日志路径异常")
+	}
 	f, err := os.Open(path)
 	if os.IsNotExist(err) {
-		groupLogs[path] = &groupLog{requests: map[string]int64{}}
+		delete(groupLogs, path)
 		g.Seq = 0
-		return groupLogs[path], nil
+		return &groupLog{requests: map[string]int64{}}, nil
 	}
 	if err != nil {
 		return nil, err
@@ -267,23 +326,47 @@ func (m *AgentManager) groupIndex(g *conversationGroup) (*groupLog, error) {
 	if err != nil {
 		return nil, err
 	}
+	if !st.Mode().IsRegular() || !os.SameFile(linfo, st) {
+		return nil, fmt.Errorf("群聊日志身份变化")
+	}
 	ix := groupLogs[path]
-	if ix == nil || st.Size() < ix.size {
+	if ix == nil || ix.fileInfo == nil || !os.SameFile(ix.fileInfo, st) || st.Size() < ix.size || (st.Size() == ix.size && !st.ModTime().Equal(ix.fileInfo.ModTime())) {
 		ix = &groupLog{requests: map[string]int64{}}
-		groupLogs[path] = ix
+		storeGroupLogLocked(path, ix)
 	}
 	if st.Size() > ix.size {
 		if _, err = f.Seek(ix.size, io.SeekStart); err != nil {
 			return nil, err
 		}
 		r, at := bufio.NewReaderSize(f, 64<<10), ix.size
+		const maxGroupLogLineBytes = 8 << 20
 		for {
-			line, err := r.ReadBytes('\n')
-			if err == io.EOF {
+			var line []byte
+			eof := false
+			for {
+				chunk, e := r.ReadSlice('\n')
+				if e == nil && line == nil {
+					line = chunk
+				} else {
+					line = append(line, chunk...)
+				}
+				if len(line) > maxGroupLogLineBytes {
+					return nil, fmt.Errorf("群聊日志单行超过 8 MiB")
+				}
+				if e == bufio.ErrBufferFull {
+					continue
+				}
+				if e == io.EOF {
+					eof = true
+					break
+				}
+				if e != nil {
+					return nil, e
+				}
 				break
 			}
-			if err != nil {
-				return nil, err
+			if eof {
+				break
 			}
 			// Only the next seq counts: a duplicate left by an older build is skipped.
 			var head struct {
@@ -302,13 +385,18 @@ func (m *AgentManager) groupIndex(g *conversationGroup) (*groupLog, error) {
 		}
 		ix.size = at
 	}
+	ix.fileInfo = st
 	g.Seq = int64(len(ix.offsets))
 	return ix, nil
 }
 
 // appendGroupMessage commits one line; the metadata only mirrors the seq.
 func (m *AgentManager) appendGroupMessage(g *conversationGroup, msg groupMessage) (groupMessage, error) {
-	if err := os.MkdirAll(m.groupDir(), 0700); err != nil {
+	groupDir := m.groupDir()
+	if err := storage.CheckProfilePath(groupDir); err != nil {
+		return msg, fmt.Errorf("群聊目录路径异常，原记录已保留: %w", err)
+	}
+	if err := os.MkdirAll(groupDir, 0700); err != nil {
 		return msg, err
 	}
 	ix, err := m.groupIndex(g)
@@ -320,15 +408,42 @@ func (m *AgentManager) appendGroupMessage(g *conversationGroup, msg groupMessage
 	if err != nil {
 		return msg, err
 	}
-	f, err := os.OpenFile(m.groupLogPath(g.ID), os.O_CREATE|os.O_WRONLY, 0600)
+	logPath := m.groupLogPath(g.ID)
+	if err := storage.CheckProfilePath(logPath); err != nil {
+		return msg, fmt.Errorf("群聊日志路径异常，原记录已保留: %w", err)
+	}
+	pre, lstatErr := os.Lstat(logPath)
+	if lstatErr == nil {
+		if storage.IsRedirectedEntry(logPath, pre) || !pre.Mode().IsRegular() {
+			return msg, fmt.Errorf("群聊日志不是普通文件，原记录已保留")
+		}
+	} else if !os.IsNotExist(lstatErr) {
+		return msg, lstatErr
+	}
+	openFlags := os.O_WRONLY
+	if lstatErr != nil {
+		openFlags = os.O_CREATE | os.O_EXCL | os.O_WRONLY
+	}
+	f, err := os.OpenFile(logPath, openFlags, 0600)
 	if err != nil {
 		return msg, err
+	}
+	fst, statErr := f.Stat()
+	if statErr != nil || !fst.Mode().IsRegular() || (lstatErr == nil && !os.SameFile(pre, fst)) {
+		_ = f.Close()
+		return msg, fmt.Errorf("群聊日志身份变化，原记录已保留")
 	}
 	if err = f.Truncate(ix.size); err == nil {
 		_, err = f.WriteAt(append(line, '\n'), ix.size)
 	}
 	if err == nil {
 		err = f.Sync()
+	}
+	var postSt os.FileInfo
+	if err == nil {
+		if st, statErr := f.Stat(); statErr == nil {
+			postSt = st
+		}
 	}
 	if closeErr := f.Close(); err == nil {
 		err = closeErr
@@ -339,9 +454,11 @@ func (m *AgentManager) appendGroupMessage(g *conversationGroup, msg groupMessage
 	ix.offsets = append(ix.offsets, ix.size)
 	ix.addRound(msg.Seq, msg.From)
 	ix.size += int64(len(line)) + 1
+	ix.fileInfo = postSt
 	if msg.Request != "" {
 		ix.requests[msg.Request] = msg.Seq
 	}
+	storeGroupLogLocked(logPath, ix)
 	g.Seq = msg.Seq
 	// The line is committed; a failed metadata write is caught up by the next read.
 	_ = m.writeGroup(g)
@@ -372,11 +489,30 @@ func (m *AgentManager) groupRange(g *conversationGroup, after, upto int64) ([]gr
 	if upto < n {
 		end = ix.offsets[upto]
 	}
-	f, err := os.Open(m.groupLogPath(g.ID))
+	const maxGroupRangeBytes = 64 << 20
+	if end < start || end-start > maxGroupRangeBytes {
+		return nil, fmt.Errorf("群聊历史单次读取超出大小限制")
+	}
+	logPath := m.groupLogPath(g.ID)
+	if err := storage.CheckProfilePath(logPath); err != nil {
+		return nil, fmt.Errorf("群聊日志路径异常: %w", err)
+	}
+	lst, err := os.Lstat(logPath)
+	if err != nil {
+		return nil, err
+	}
+	if storage.IsRedirectedEntry(logPath, lst) || !lst.Mode().IsRegular() {
+		return nil, fmt.Errorf("群聊日志不是普通文件")
+	}
+	f, err := os.Open(logPath)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
+	fst, err := f.Stat()
+	if err != nil || !fst.Mode().IsRegular() || !os.SameFile(lst, fst) {
+		return nil, fmt.Errorf("群聊日志身份变化")
+	}
 	buf := make([]byte, end-start)
 	if _, err = f.ReadAt(buf, start); err != nil && err != io.EOF {
 		return nil, err
@@ -548,10 +684,21 @@ func (m *AgentManager) stageGroupAvatar(g *conversationGroup, raw string) error 
 	if err != nil {
 		return err
 	}
-	if err = os.MkdirAll(m.groupDir(), 0700); err != nil {
+	groupDir := m.groupDir()
+	if err = storage.CheckProfilePath(groupDir); err != nil {
+		return fmt.Errorf("群聊目录路径异常: %w", err)
+	}
+	if err = os.MkdirAll(groupDir, 0700); err != nil {
 		return err
 	}
-	if err = privatefile.WriteSnapshot(m.groupAvatarSlot(g.ID, g.AvatarRev+1), data); err != nil {
+	if err = storage.CheckProfilePath(groupDir); err != nil {
+		return fmt.Errorf("群聊目录路径异常: %w", err)
+	}
+	slot := m.groupAvatarSlot(g.ID, g.AvatarRev+1)
+	if err = storage.CheckProfilePath(slot); err != nil {
+		return fmt.Errorf("群聊头像路径异常: %w", err)
+	}
+	if err = privatefile.WriteSnapshot(slot, data); err != nil {
 		return err
 	}
 	g.AvatarRev++
@@ -664,8 +811,14 @@ func (m *AgentManager) createGroup(ctx context.Context, name string, contacts []
 	var err error
 	if hostContact == "" {
 		workdir := filepath.Join(m.dir, "files")
+		if err := storage.CheckProfilePath(workdir); err != nil {
+			return nil, fmt.Errorf("群聊工作目录路径异常: %w", err)
+		}
 		if err := os.MkdirAll(workdir, 0700); err != nil {
 			return nil, err
+		}
+		if err := storage.CheckProfilePath(workdir); err != nil {
+			return nil, fmt.Errorf("群聊工作目录路径异常: %w", err)
 		}
 		host, err := m.Create(groupPermissions(ctx), m.owner, AgentSpec{Kind: "conversation", GroupID: id, RequestID: "group:" + id + ":host", ModelID: model,
 			Title: "Eyra", Prompt: runtimePrompt("子代/模板/群主持.txt"), Workdir: workdir, Tools: []string{"group"}})
@@ -707,6 +860,14 @@ func (m *AgentManager) groupPost(g *conversationGroup, from, text, kind, chain s
 }
 
 func (m *AgentManager) groupPostAttachments(g *conversationGroup, from, text, kind, chain string, depth int, request string, attachments []ComposerAttachment) (groupMessage, error) {
+	msg, err := m.groupCommitMessage(g, from, text, kind, request, attachments)
+	if err != nil {
+		return msg, err
+	}
+	return msg, m.groupDispatch(g, msg, chain, depth)
+}
+
+func (m *AgentManager) groupCommitMessage(g *conversationGroup, from, text, kind, request string, attachments []ComposerAttachment) (groupMessage, error) {
 	text = strings.TrimSpace(text)
 	if (text == "" && len(attachments) == 0) || len(text) > groupMessageLimit || !utf8.ValidString(text) {
 		return groupMessage{}, fmt.Errorf("消息为空或过长")
@@ -719,7 +880,7 @@ func (m *AgentManager) groupPostAttachments(g *conversationGroup, from, text, ki
 		if old.From != from || attachmentMessageHash(old.Text, old.Attachments) != attachmentMessageHash(text, attachments) {
 			return old, fmt.Errorf("request_id conflict")
 		}
-		return old, m.groupDispatch(g, old, chain, depth)
+		return old, nil
 	}
 	if len(attachments) > 0 {
 		settings, e := Load(m.config)
@@ -744,11 +905,7 @@ func (m *AgentManager) groupPostAttachments(g *conversationGroup, from, text, ki
 		// change must not deliver an old user message to the new coordinator.
 		targets = []string{g.coordinatorKey()}
 	}
-	msg, err := m.appendGroupMessage(g, groupMessage{From: from, Name: name, Text: text, Kind: kind, Mentions: targets, Request: request, Attachments: append([]ComposerAttachment(nil), attachments...)})
-	if err != nil {
-		return msg, err
-	}
-	return msg, m.groupDispatch(g, msg, chain, depth)
+	return m.appendGroupMessage(g, groupMessage{From: from, Name: name, Text: text, Kind: kind, Mentions: targets, Request: request, Attachments: append([]ComposerAttachment(nil), attachments...)})
 }
 
 func (m *AgentManager) groupDispatch(g *conversationGroup, msg groupMessage, chain string, depth int) error {
@@ -767,7 +924,17 @@ func (m *AgentManager) groupDispatch(g *conversationGroup, msg groupMessage, cha
 			return m.groupNote(g, "这一轮讨论已到自动接力上限，需要继续时请点名成员。", "limit:"+chain)
 		}
 		if err := m.groupDeliver(g, key, msg, chain, depth); err != nil {
-			return err
+			if msg.From == "user" {
+				return err
+			}
+			// Isolate per-target failures for agent-originated replies so one
+			// unconfigured/broken target never wedges the sender or drops other @mentions.
+			names := m.groupNames(g)
+			label := names[key]
+			if label == "" {
+				label = key
+			}
+			_ = m.groupNote(g, label+" 暂时无法接力："+clipRunes(m.redact(err.Error()), 120), fmt.Sprintf("deliver-err:%s:%d:%s", g.ID, msg.Seq, key))
 		}
 	}
 	return nil
@@ -902,8 +1069,24 @@ func (m *AgentManager) groupAccepted(g *conversationGroup, key string, generatio
 	if err := m.writeGroup(g); err != nil {
 		return err
 	}
-	go m.groupWatch(g.ID, key, member.Session, member.Await)
+	m.startGroupWatch(g.ID, key, member.Session, member.Await)
 	return nil
+}
+
+// startGroupWatch tracks the watcher goroutine on m.wg under m.mu so
+// AgentManager.Close waits for every in-flight group settle before releasing locks.
+func (m *AgentManager) startGroupWatch(group, key, session string, generation int) {
+	m.mu.Lock()
+	if m.ctx.Err() != nil {
+		m.mu.Unlock()
+		return
+	}
+	m.wg.Add(1)
+	m.mu.Unlock()
+	go func() {
+		defer m.wg.Done()
+		m.groupWatch(group, key, session, generation)
+	}()
 }
 
 // groupResume finishes a delivery whose checkpoint was lost: the agent's own
@@ -934,8 +1117,10 @@ func (m *AgentManager) groupWatch(group, key, session string, generation int) {
 		}
 		if r.Generation >= generation && !activeAgent(r.State) {
 			conversationGroupsMu.Lock()
-			if g, err := m.readGroup(group); err == nil {
-				_ = m.groupSettle(g, key)
+			if m.ctx.Err() == nil {
+				if g, err := m.readGroup(group); err == nil {
+					_ = m.groupSettle(g, key)
+				}
 			}
 			conversationGroupsMu.Unlock()
 			return
@@ -959,45 +1144,65 @@ func (m *AgentManager) groupSettle(g *conversationGroup, key string) error {
 	// Publish first, then release the wait: the result carries a request id, so a
 	// settle interrupted in between finds it committed and does not post twice.
 	chain, depth, request := member.Chain, member.Depth, fmt.Sprintf("result:%s:%d", member.Session, member.Await)
+	skipPost := false
 	if r.ChatRetryAttempt > 0 {
 		request = fmt.Sprintf("result:%s:%d:retry:%d", member.Session, r.Generation, r.ChatRetryAttempt)
-		if _, committed, err := m.groupFindRequest(g, request); err != nil || committed {
+		_, committed, err := m.groupFindRequest(g, request)
+		if err != nil {
 			return err
 		}
-		if r.State == "interrupted" || member.Await == 0 && strings.TrimSpace(r.Result) == groupPass {
-			return nil
+		if committed || r.State == "interrupted" || member.Await == 0 && strings.TrimSpace(r.Result) == groupPass {
+			skipPost = true
 		}
 	}
-	full, err := m.conversationResult(r.ID, r.Generation, r.Result)
-	if err != nil {
-		return err
-	}
-	text := strings.TrimSpace(full)
-	if r.State != "completed" {
-		reason := map[string]string{"cancelled": "已停止"}[r.State]
-		if reason == "" {
-			reason = "没有完成：" + clipRunes(m.redact(r.Error), 160)
+	var committedMsg groupMessage
+	var shouldDispatch bool
+	if !skipPost {
+		full, err := m.conversationResult(r.ID, r.Generation, r.Result)
+		if err != nil {
+			return err
 		}
-		err = m.groupNote(g, m.groupNames(g)[key]+" "+reason, request)
-	} else if text != "" && text != groupPass {
-		kind := "chat"
-		if groupTurnWorked(r) {
-			kind = "result"
+		text := strings.TrimSpace(full)
+		if r.State != "completed" {
+			reason := map[string]string{"cancelled": "已停止"}[r.State]
+			if reason == "" {
+				reason = "没有完成：" + clipRunes(m.redact(r.Error), 160)
+			}
+			err = m.groupNote(g, m.groupNames(g)[key]+" "+reason, request)
+		} else if text != "" && text != groupPass {
+			kind := "chat"
+			if groupTurnWorked(r) {
+				kind = "result"
+			}
+			committedMsg, err = m.groupCommitMessage(g, key, groupFit(m.redact(text), m.groupNames(g)[key]), kind, request, nil)
+			if err == nil {
+				shouldDispatch = true
+			}
 		}
-		_, err = m.groupPost(g, key, groupFit(m.redact(text), m.groupNames(g)[key]), kind, chain, depth+1, request)
-	}
-	if err != nil {
-		return err
+		if err != nil {
+			return err
+		}
 	}
 	if member = g.member(key); member == nil {
 		return m.writeGroup(g)
 	}
-	if member.Await == 0 {
+	wasAwaiting := member.Await != 0
+	if wasAwaiting {
+		// Clear and persist sender wait BEFORE dispatching downstream @mentions so
+		// a downstream delivery failure can never permanently wedge this member.
+		member.Await, member.Task, member.TaskAt = 0, "", ""
+		if err = m.writeGroup(g); err != nil {
+			return err
+		}
+	}
+	if shouldDispatch {
+		_ = m.groupDispatch(g, committedMsg, chain, depth+1)
+	}
+	if !wasAwaiting {
 		return nil
 	}
-	member.Await, member.Task, member.TaskAt = 0, "", ""
-	if err = m.writeGroup(g); err != nil {
-		return err
+	if member = g.member(key); member == nil {
+		return nil
 	}
 	if member.Pending {
 		return m.groupDeliver(g, key, groupMessage{Text: "（新的群消息）"}, member.Chain, member.Depth)
@@ -1097,6 +1302,14 @@ func (m *AgentManager) groupLive(member groupMember, name string, task bool) map
 	return row
 }
 
+func (m *AgentManager) redactGroupMessages(messages []groupMessage) []groupMessage {
+	for i := range messages {
+		messages[i].Text = m.redact(messages[i].Text)
+		messages[i].Brief = m.redact(messages[i].Brief)
+	}
+	return messages
+}
+
 // groupView returns new messages after a seq; without one, the latest page;
 // with before, the page just older than it, for reading back through history.
 func (m *AgentManager) groupView(g *conversationGroup, after, before int64) (map[string]any, error) {
@@ -1134,13 +1347,17 @@ func (m *AgentManager) groupView(g *conversationGroup, after, before int64) (map
 		lo = max(0, hi-groupViewPage)
 	case after <= 0:
 		lo = max(0, g.Seq-groupViewPage)
+	default:
+		hi = min(g.Seq, lo+groupViewPage)
 	}
 	messages, err := m.groupRange(g, lo, hi)
 	if err != nil {
 		return nil, err
 	}
+	messages = m.redactGroupMessages(messages)
 	older := (before > 0 || after <= 0) && lo > 0
-	return map[string]any{"id": g.ID, "name": g.Name, "avatar_rev": g.AvatarRev, "has_avatar": g.AvatarMIME != "", "host_contact": g.coordinatorContact(), "host_name": names[g.coordinatorKey()], "initial_host_contact": g.HostContact, "created_by": g.CreatedBy, "created": g.Created, "seq": g.Seq, "members": members, "messages": messages, "has_older": older}, nil
+	newer := hi >= 0 && hi < g.Seq
+	return map[string]any{"id": g.ID, "name": g.Name, "avatar_rev": g.AvatarRev, "has_avatar": g.AvatarMIME != "", "host_contact": g.coordinatorContact(), "host_name": names[g.coordinatorKey()], "initial_host_contact": g.HostContact, "created_by": g.CreatedBy, "created": g.Created, "seq": g.Seq, "members": members, "messages": messages, "has_older": older, "has_newer": newer}, nil
 }
 
 func (m *AgentManager) listGroups() ([]map[string]any, error) {
@@ -1148,7 +1365,11 @@ func (m *AgentManager) listGroups() ([]map[string]any, error) {
 }
 
 func (m *AgentManager) groupList(inbox bool) ([]map[string]any, error) {
-	paths, _ := filepath.Glob(filepath.Join(m.groupDir(), "*.json"))
+	groupDir := m.groupDir()
+	if err := storage.CheckProfilePath(groupDir); err != nil {
+		return nil, fmt.Errorf("群聊目录路径异常: %w", err)
+	}
+	paths, _ := filepath.Glob(filepath.Join(groupDir, "*.json"))
 	out := []map[string]any{}
 	for _, p := range paths {
 		g, err := m.readGroup(strings.TrimSuffix(filepath.Base(p), ".json"))
@@ -1189,7 +1410,7 @@ func (m *AgentManager) groupList(inbox bool) ([]map[string]any, error) {
 			row["presence"] = m.inboxPresence(speaker)
 		}
 		if last, _ := m.groupRange(g, g.Seq-1, g.Seq); len(last) == 1 {
-			preview := conversationPreview(last[0].From, last[0].Text, last[0].At)
+			preview := conversationPreview(last[0].From, m.redact(last[0].Text), last[0].At)
 			preview["name"] = last[0].Name
 			row["last"] = preview
 			row["activity"] = last[0].At
@@ -1363,6 +1584,7 @@ func (h *WorkspaceHost) groupCall(ctx context.Context, m *AgentManager, action s
 			}
 		}
 		g.Deleted = true
+		delete(groupLogs, m.groupLogPath(g.ID))
 		return map[string]any{"ok": true, "id": g.ID, "archived": true}, m.writeGroup(g)
 	}
 	return nil, fmt.Errorf("未知的群聊操作")
@@ -1507,7 +1729,11 @@ func executeGroupTool(ctx context.Context, call ToolCall) ToolboxResult {
 		if err != nil || record.Spec.GroupID != c.group || !m.currentConversationToolAllowed(record, "project") {
 			return fail("当前成员没有项目操作权限")
 		}
-		request := taskMessageHash(fmt.Sprintf("%s/%d/%s", c.session, record.Generation, call.ID))
+		invocation, _ := ctx.Value(toolInvocationKey{}).(string)
+		if invocation == "" {
+			invocation = call.ID
+		}
+		request := taskMessageHash(fmt.Sprintf("%s/%d/%s", c.session, record.Generation, invocation))
 		payload := rawJSON(map[string]any{"action": "program", "operation": "invoke", "arguments": map[string]any{
 			"id": "aieyra.coding", "operation": "canvas", "arguments": a.Canvas, "request_id": request}})
 		data, err := m.service.CallTool(ctx, "desktop", c.session, payload)
@@ -1542,11 +1768,15 @@ func executeGroupTool(ctx context.Context, call ToolCall) ToolboxResult {
 	var output any
 	switch a.Action {
 	case "post":
-		member, request := g.member(key), ""
-		if call.ID != "" {
-			request = "note:" + c.session + ":" + call.ID
+		invocation, _ := ctx.Value(toolInvocationKey{}).(string)
+		if invocation == "" {
+			invocation = call.ID
 		}
-		msg, err := m.groupPost(g, key, a.Text, "note", member.Chain, member.Depth+1, request)
+		member, request := g.member(key), ""
+		if invocation != "" {
+			request = "note:" + c.session + ":" + invocation
+		}
+		msg, err := m.groupPost(g, key, m.redact(a.Text), "note", member.Chain, member.Depth+1, request)
 		if err != nil {
 			return fail(err.Error())
 		}
@@ -1572,6 +1802,7 @@ func executeGroupTool(ctx context.Context, call ToolCall) ToolboxResult {
 		if err != nil {
 			return fail(err.Error())
 		}
+		messages = m.redactGroupMessages(messages)
 		output = map[string]any{"ok": true, "seq": g.Seq, "messages": messages, "has_older": lo > 0, "has_newer": hi < g.Seq}
 	case "members":
 		names := m.groupNames(g)

@@ -43,13 +43,15 @@ func CompactCut(messages []protocol.Message, keepTurns int, recallPrefix string)
 	for i, m := range messages {
 		if m.Role == protocol.RoleUser && !m.ContextObservation && len(pending) == 0 && !isRecall(m.Content, recallPrefix) {
 			start := i
-			for start > 0 && isRecall(messages[start-1].Content, recallPrefix) {
+			for start > 0 && messages[start-1].Role == protocol.RoleUser && !messages[start-1].ContextObservation && isRecall(messages[start-1].Content, recallPrefix) {
 				start--
 			}
 			starts = append(starts, start)
 		}
 		for _, call := range m.ToolCalls {
-			pending[call.ID] = true
+			if call.ID != "" {
+				pending[call.ID] = true
+			}
 		}
 		if m.Role == "tool" {
 			delete(pending, m.ToolCallID)
@@ -130,43 +132,87 @@ func KeepUserOriginals(previous *Originals, messages []protocol.Message, recallP
 // Recall 从被压缩的原文查找相关段落。只将实际取出的内容注入请求，
 // 不把本地路径冒充模型已能读取的工具；摘录作为不可信引用并保持原文。
 func Recall(original []protocol.Message, covered int, query string, tokenBudget int, recallPrefix string) string {
+	if tokenBudget <= 0 || covered <= 0 || len(original) == 0 {
+		return ""
+	}
+	const (
+		maxRecallQueryRunes = 2048
+		maxRecallTerms      = 64
+		maxRecallPieces     = 2048
+		maxRecallCandidates = 64
+	)
+	if qRunes := []rune(query); len(qRunes) > maxRecallQueryRunes {
+		query = string(qRunes[:maxRecallQueryRunes])
+	}
 	terms := map[string]bool{}
 	for _, word := range strings.FieldsFunc(strings.ToLower(query), func(r rune) bool {
 		return !unicode.IsLetter(r) && !unicode.IsNumber(r) && r != '_' && r != '/' && r != '.'
 	}) {
+		if len(terms) >= maxRecallTerms {
+			break
+		}
 		runes := []rune(word)
 		if len(runes) < 2 {
 			continue
 		}
 		terms[word] = true
-		if len(runes) > 2 && runes[0] > 127 {
-			for i := 0; i+2 <= len(runes); i++ {
-				terms[string(runes[i:i+2])] = true
-			}
+		if len(terms) >= maxRecallTerms {
+			break
 		}
+		// Generate bigrams across any non-ASCII run so mixed ASCII+CJK queries (e.g. "API接口配置") still recall.
+		for i := 0; i < len(runes) && len(terms) < maxRecallTerms; {
+			if runes[i] <= 127 {
+				i++
+				continue
+			}
+			j := i
+			for j < len(runes) && runes[j] > 127 {
+				j++
+			}
+			if j-i >= 2 {
+				for k := i; k+2 <= j && len(terms) < maxRecallTerms; k++ {
+					terms[string(runes[k:k+2])] = true
+				}
+			}
+			i = j
+		}
+	}
+	if len(terms) == 0 {
+		return ""
 	}
 	type candidate struct {
 		index, score int
 		text         string
 	}
-	var found []candidate
+	found := make([]candidate, 0, maxRecallCandidates)
+	piecesScanned := 0
 	for i, m := range original[:max(0, min(covered, len(original)))] {
+		if piecesScanned >= maxRecallPieces {
+			break
+		}
 		if isRecall(m.Content, recallPrefix) {
 			continue // 避免反复检索以前生成的引用而放大上下文。
 		}
 		paragraphs := strings.Split(m.Content, "\n\n")
 		for _, paragraph := range paragraphs {
+			if piecesScanned >= maxRecallPieces {
+				break
+			}
 			// 超长段落拆成有上下文的原文片段，防止一大段日志挤掉所有关键细节。
 			pieces := []string{paragraph}
 			if contextbudget.EstimateMessages([]protocol.Message{{Content: paragraph}}) > tokenBudget/2 {
 				pieces = nil
 				runes := []rune(paragraph)
 				size := max(64, tokenBudget/3)
-				for start := 0; start < len(runes); start += size {
+				for start := 0; start < len(runes) && len(pieces) < maxRecallPieces-piecesScanned; start += size {
 					pieces = append(pieces, "[长段落的局部原文]\n"+string(runes[max(0, start-64):min(len(runes), start+size+64)]))
 				}
 			}
 			for _, paragraph := range pieces {
+				if piecesScanned >= maxRecallPieces {
+					break
+				}
+				piecesScanned++
 				lower := strings.ToLower(paragraph)
 				score := 0
 				for term := range terms {
@@ -174,8 +220,22 @@ func Recall(original []protocol.Message, covered int, query string, tokenBudget 
 						score++
 					}
 				}
-				if score > 0 {
-					found = append(found, candidate{i, score, paragraph})
+				if score <= 0 {
+					continue
+				}
+				cand := candidate{i, score, paragraph}
+				if len(found) < maxRecallCandidates {
+					found = append(found, cand)
+					continue
+				}
+				minIdx := 0
+				for idx := 1; idx < len(found); idx++ {
+					if found[idx].score < found[minIdx].score {
+						minIdx = idx
+					}
+				}
+				if cand.score > found[minIdx].score {
+					found[minIdx] = cand
 				}
 			}
 		}

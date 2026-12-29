@@ -36,3 +36,33 @@ test('模型连接网络错误保留实际操作，普通错误遮住当前和�
  assert.match(await simulate('test',undefined,'fetch failed'),/测试模型失败.*网络/);
  assert.equal(await simulate('add',undefined,'连接错误 dummy-key previous-key'),'连接错误 [redacted] [redacted]');
 });
+
+test('provider-settings learn(refresh) uses profile connection_id rather than first provider connection',async t=>{
+ const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'prov-refresh-'));
+ t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+ const file=path.join(dir,'config.json');
+ const seenAuth=[];
+ const fetcher=async(url,opts)=>{
+  seenAuth.push({url:String(url),auth:opts?.headers?.Authorization||''});
+  return new Response(JSON.stringify({data:[{id:'deepseek-chat'}]}),{status:200,headers:{'content-type':'application/json'}});
+ };
+ const ps=require('../src/provider-settings.cjs').createProviderSettings(fetcher,file);
+ const base='https://api.deepseek.com';
+ const settings={
+  model_pool_version:1,
+  provider_connections:[
+   {id:'ds-expired',provider:'deepseek',base_url:base,api_key:'sk-EXPIRED-KEY-1',api_key_history:[],request_timeout_seconds:60,enabled:true},
+   {id:'ds-valid',provider:'deepseek',base_url:base,api_key:'sk-VALID-KEY-2',api_key_history:[],request_timeout_seconds:60,enabled:true},
+  ],
+  api_profiles:[
+   {id:'prof-2',name:'DS2',model:'deepseek-chat',provider:'deepseek',connection_id:'ds-valid',base_url:base,api_protocol:'responses',adapter:'deepseek',context_window:128000,enabled:true,tool_calls:true,parameters:{}},
+  ],
+  active_profile:'prof-2',matrix_profile:'prof-2'
+ };
+ const res=await ps.learn(settings,'prof-2','refresh');
+ assert.equal(res.ok,true,JSON.stringify(res.errors));
+ assert.ok(seenAuth.length>=1,'expected catalog request');
+ assert.equal(seenAuth.some(r=>r.auth==='Bearer sk-VALID-KEY-2'),true,'must authenticate with profile connection_id key');
+ assert.equal(seenAuth.some(r=>r.auth==='Bearer sk-EXPIRED-KEY-1'),false,'must not use unrelated first connection key');
+});

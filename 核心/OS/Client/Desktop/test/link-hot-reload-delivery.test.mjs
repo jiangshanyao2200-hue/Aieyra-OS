@@ -154,24 +154,24 @@ class MiniNode extends EventTarget {
     const s = String(html);
     if (s.includes('gl-directory')) {
       const h2 = this.ownerDocument.createElement('h2'); h2.className = 'project-zone team-zone';
-      const sp = this.ownerDocument.createElement('span'); sp.textContent = '艾拉共创团队';
-      const btn = this.ownerDocument.createElement('button'); btn.setAttribute('data-details', ''); btn.hidden = true;
-      h2.append(sp, btn);
-      const sm = this.ownerDocument.createElement('small'); sm.setAttribute('role', 'status');
+      const title = this.ownerDocument.createElement('span'); title.className = 'gl-title';
+      const sp = this.ownerDocument.createElement('span'); sp.className = 'gl-heading'; sp.textContent = 'Aieyra OS 共创';
+      assert.doesNotMatch(s.split('</h2>')[0], /<button|tabindex|role="button"/);
+      const sm = this.ownerDocument.createElement('span'); sm.className = 'gl-sync'; sm.setAttribute('role', 'status');
+      title.append(sp, sm); h2.append(title);
       const more = this.ownerDocument.createElement('button'); more.setAttribute('data-more', ''); more.hidden = true;
       const layout = this.ownerDocument.createElement('div'); layout.className = 'gl-layout';
       const svg = this.ownerDocument.createElement('svg'); svg.className = 'gl-svg-lines';
       const dir = this.ownerDocument.createElement('div'); dir.className = 'gl-directory';
       layout.append(svg, dir);
-      this.append(h2, sm, more, layout);
+      this.append(h2, more, layout);
     } else if (s.includes('gl-topbar')) {
       const header = this.ownerDocument.createElement('header'); header.className = 'gl-topbar';
       const idSpan = this.ownerDocument.createElement('span'); idSpan.className = 'gl-id';
       const sel = this.ownerDocument.createElement('select');
       const roomBtn = this.ownerDocument.createElement('button'); roomBtn.setAttribute('data-room', '');
-      const refBtn = this.ownerDocument.createElement('button'); refBtn.setAttribute('data-refresh', '');
-      const closeBtn = this.ownerDocument.createElement('button'); closeBtn.setAttribute('data-close', '');
-      header.append(idSpan, sel, roomBtn, refBtn, closeBtn);
+      assert.doesNotMatch(s, /data-refresh|data-close/);
+      header.append(idSpan, sel, roomBtn);
       const body = this.ownerDocument.createElement('div'); body.className = 'gl-body';
       const pop = this.ownerDocument.createElement('aside'); pop.className = 'gl-seat-popover'; pop.hidden = true;
       const wb = this.ownerDocument.createElement('aside'); wb.className = 'gl-workbench';
@@ -283,7 +283,9 @@ function createDom() {
   pairDetail.id = 'pair-detail';
   pairDetail.className = 'pair-detail';
   pairDetail.hidden = true;
-  doc.body.append(growthArea, pairDetail);
+  const toolbar = doc.createElement('button');
+  toolbar.id = 'open-growth'; toolbar.hidden = true;
+  doc.body.append(growthArea, pairDetail, toolbar);
   return {
     win, doc, pairDetail, growthArea, now: () => nowMs,
     advance(ms) {
@@ -295,13 +297,35 @@ function createDom() {
   };
 }
 
+async function openRoom(h) {
+  const panel = h.doc.getElementById('growth-details');
+  const entry = h.doc.getElementById('open-growth');
+  assert.equal(h.growthArea.querySelector('.gl-heading').textContent, 'Aieyra OS 共创');
+  assert.equal(h.growthArea.querySelector('[data-details]'), null);
+  if (panel.hidden) {
+    assert.equal(entry.hidden, false);
+    entry.onclick();
+    assert(h.doc.activeElement === panel.querySelector('[data-room]'), 'opening the workbench focuses the room button');
+    entry.onclick();
+    assert(h.doc.activeElement === entry, 'closing the workbench restores the launcher focus');
+    entry.onclick();
+  }
+  assert.equal(panel.hidden, false);
+  await panel.querySelector('[data-room]').onclick();
+  const editor = panel.querySelector('.gl-editor');
+  const input = editor.querySelector('textarea');
+  const sendBtn = editor.querySelector('.gl-primary');
+  assert(input && sendBtn);
+  return { input, panel, submit: () => sendBtn.onclick() };
+}
+
 function createGrowthBackend() {
   let currentSeat = 1;
   const issues = [
     { id: 101, revision: 1, title: '热重载议题A', summary: 's', acceptance: 'a', phase: 'active', pinned: false, origins: [], participants: [{ id: 1, name: '甲' }, { id: 2, name: '乙' }], tasks: [] },
   ];
-  const peerMessages = [], peerByReq = new Map(), rawRequests = [];
-  let dropNextPeer = false, identityCb = null;
+  const roomMessages = [], roomByReq = new Map(), rawRequests = [];
+  let dropNextRoom = false, identityCb = null;
   const api = {
     onIdentityChanged(fn) { identityCb = fn; return () => { identityCb = null; }; },
     onVisibility() { return () => {}; },
@@ -321,21 +345,21 @@ function createGrowthBackend() {
         };
       }
       if (payload.action === 'grants') return { ok: true, grants: [] };
-      if (payload.action === 'peers') return { ok: true, messages: peerMessages.filter(m => m.from_seat === currentSeat || m.to_seat === currentSeat) };
-      if (payload.action === 'peer_send') {
+      if (payload.action === 'room') return { ok: true, messages: roomMessages };
+      if (payload.action === 'discuss') {
         const key = `${currentSeat}:${payload.request}`;
-        if (!peerByReq.has(key)) {
-          const row = { id: peerMessages.length + 1, from_seat: currentSeat, to_seat: payload.to, fromName: currentSeat === 1 ? '甲' : '丙', kind: payload.kind, content: payload.content, request: payload.request, at: Date.now() };
-          peerByReq.set(key, row);
-          peerMessages.push(row);
+        if (!roomByReq.has(key)) {
+          const row = { id: roomMessages.length + 1, from_seat: currentSeat, name: currentSeat === 1 ? '甲' : '丙', content: payload.content, request: payload.request, at: Date.now() };
+          roomByReq.set(key, row);
+          roomMessages.push(row);
         }
-        if (dropNextPeer) { dropNextPeer = false; return { ok: false, state: 'offline', error: '连接中断（已落账未回包）' }; }
-        return { ok: true, message: peerByReq.get(key) };
+        if (dropNextRoom) { dropNextRoom = false; return { ok: false, state: 'offline', error: '连接中断（已落账未回包）' }; }
+        return { ok: true, message: roomByReq.get(key) };
       }
       return { ok: true };
     },
   };
-  return { api, peerMessages, rawRequests, setSeat: s => { currentSeat = s; }, dropPeer: () => { dropNextPeer = true; }, fireIdentity: s => identityCb?.(s) };
+  return { api, roomMessages, rawRequests, setSeat: s => { currentSeat = s; }, dropRoom: () => { dropNextRoom = true; }, fireIdentity: s => identityCb?.(s) };
 }
 
 test('draft selection + committed lost-response message survives two consecutive hot-reloads, retries once, and isolates account switches', async () => {
@@ -350,13 +374,7 @@ test('draft selection + committed lost-response message survives two consecutive
     refreshStation: () => {},
   });
   await new Promise(r => setTimeout(r, 20));
-  const peerDesk = h.growthArea.querySelectorAll('.gl-desk').find(d => String(d.dataset.seat) === '2');
-  h.pairDetail.hidden = false;
-  peerDesk.publicDetail.mount(h.pairDetail);
-  await new Promise(r => setTimeout(r, 10));
-
-  const input = h.pairDetail.querySelector('.gl-peer-form input');
-  const form = h.pairDetail.querySelector('.gl-peer-form');
+  const { input, submit } = await openRoom(h);
   input.focus();
   input.value = '保留原稿与选区并只投一次';
   input.setSelectionRange(2, 7);
@@ -364,10 +382,10 @@ test('draft selection + committed lost-response message survives two consecutive
   h.doc.dispatchEvent(ev);
 
   // Server commits message #1 but HTTP response drops before reaching client.
-  backend.dropPeer();
-  await form.onsubmit({ preventDefault() {} });
-  assert.equal(backend.peerMessages.length, 1);
-  const req1 = backend.peerMessages[0].request;
+  backend.dropRoom();
+  await submit();
+  assert.equal(backend.roomMessages.length, 1);
+  const req1 = backend.roomMessages[0].request;
   assert.equal(input.value, '保留原稿与选区并只投一次');
   assert.deepEqual([input.selectionStart, input.selectionEnd], [2, 7]);
 
@@ -383,28 +401,29 @@ test('draft selection + committed lost-response message survives two consecutive
   assert.deepEqual([input.selectionStart, input.selectionEnd], [2, 7]);
 
   // Retry reuses the exact same request ID and leaves exactly one stored message.
-  await form.onsubmit({ preventDefault() {} });
-  assert.equal(backend.peerMessages.length, 1);
-  const sends = backend.rawRequests.filter(r => r.action === 'peer_send');
+  await submit();
+  assert.equal(backend.roomMessages.length, 1);
+  const sends = backend.rawRequests.filter(r => r.action === 'discuss');
   assert.equal(sends.length, 2);
   assert.equal(sends[1].request, req1);
-  assert.equal(input.value, '');
+  assert.equal(input.isConnected, false);
 
   // Second draft committed with lost response, then switch account -> zero cross-account send.
-  input.value = '账号1未确认草稿';
-  input.setSelectionRange(0, 4);
-  backend.dropPeer();
-  await form.onsubmit({ preventDefault() {} });
-  assert.equal(backend.peerMessages.length, 2);
+  const next = await openRoom(h);
+  next.input.value = '账号1未确认草稿';
+  next.input.setSelectionRange(0, 4);
+  backend.dropRoom();
+  await next.submit();
+  assert.equal(backend.roomMessages.length, 2);
   backend.setSeat(3);
   await backend.fireIdentity(true);
   await new Promise(r => setTimeout(r, 20));
-  await form.onsubmit({ preventDefault() {} });
-  assert.equal(backend.peerMessages.filter(m => m.from_seat === 3).length, 0);
+  await next.submit();
+  assert.equal(backend.roomMessages.filter(m => m.from_seat === 3).length, 0);
   assert.equal(h.pairDetail.hidden, true);
-  assert.equal(input.isConnected, false);
+  assert.equal(next.input.isConnected, false);
 
-  // After account switch cleared old popover/draft, deferred reload applies rev-c directly.
+  // After the account switch clears the old draft, the deferred reload applies rev-c directly.
   h.doc.activeElement = null;
   assert.equal(guard.observe('rev-c'), true);
   assert.equal(swaps, 1);
@@ -509,4 +528,183 @@ with TemporaryDirectory() as tmp:
   assert.equal(parsed.ok, true);
   assert.equal(parsed.count, 1);
   assert.equal(new Set(parsed.revs).size, 3);
+});
+
+test('dropped-receipt room message survives offline poll, unrelated issue revision bump, and overlapping same-seat reconnect before retry', async () => {
+  const h = createDom();
+  let currentSeat = 1, issueRev = 1, offline = false, dropNext = true, identityCb = null;
+  const roomMessages = [], roomByReq = new Map(), rawRequests = [];
+  const api = {
+    onIdentityChanged(fn) { identityCb = fn; return () => { identityCb = null; }; },
+    onVisibility() { return () => {}; },
+    async growth(payload) {
+      rawRequests.push({ ...payload });
+      if (offline && ['agenda', 'directory'].includes(payload.action)) return { ok: false, state: 'offline', error: '短暂离线' };
+      if (payload.action === 'agenda') {
+        return {
+          ok: true, seat: currentSeat, admin: false, canMerge: false, canPropose: true, joined: true, seq: issueRev, validUntil: Date.now() + 60000,
+          issues: [{ id: 101, revision: issueRev, title: '议题A', summary: 's', acceptance: 'a', phase: 'active', pinned: false, origins: [], participants: [{ id: 1, name: '甲' }, { id: 2, name: '乙' }], tasks: [] }],
+        };
+      }
+      if (payload.action === 'directory') {
+        return { ok: true, seat: currentSeat, more: false, edges: [], seats: [{ id: 1, name: '甲', online: true, working: false, joined: true, updated: 1 }, { id: 2, name: '乙', online: true, working: true, joined: true, updated: 1 }] };
+      }
+      if (payload.action === 'grants') return { ok: true, grants: [] };
+      if (payload.action === 'room') return { ok: true, messages: roomMessages };
+      if (payload.action === 'discuss') {
+        const key = `${currentSeat}:${payload.request}`;
+        if (!roomByReq.has(key)) {
+          const row = { id: roomMessages.length + 1, from_seat: currentSeat, name: '甲', content: payload.content, request: payload.request, at: Date.now() };
+          roomByReq.set(key, row);
+          roomMessages.push(row);
+        }
+        if (dropNext) { dropNext = false; return { ok: false, state: 'offline', error: '回执丢失' }; }
+        return { ok: true, message: roomByReq.get(key) };
+      }
+      return { ok: true };
+    },
+  };
+  let swaps = 0;
+  const guard = createCanvasUpdate({ doc: h.doc, win: h.win, now: h.now, blocked: () => false, wake: () => {}, replace: () => swaps++ });
+  bindGrowthOffice(api, h.doc, {
+    createRoleRing: () => h.doc.createElement('div'),
+    paintRoleRing: () => {},
+    closeStation: () => { h.pairDetail.hidden = true; },
+    refreshStation: () => {},
+  });
+  await new Promise(r => setTimeout(r, 20));
+  const { input, submit } = await openRoom(h);
+  input.focus();
+  input.value = '断网重连不丢稿与选区';
+  input.setSelectionRange(2, 6);
+
+  await submit();
+  assert.equal(roomMessages.length, 1);
+  const req1 = roomMessages[0].request;
+
+  // Offline poll blip + background issue revision bump + overlapping same-seat reconnect.
+  offline = true;
+  h.advance(20100);
+  await new Promise(r => setTimeout(r, 10));
+  offline = false;
+  issueRev = 2;
+  await Promise.all([identityCb(true), identityCb(true)]);
+  await new Promise(r => setTimeout(r, 10));
+
+  assert.equal(input.isConnected, true);
+  assert.equal(input.value, '断网重连不丢稿与选区');
+  assert.deepEqual([input.selectionStart, input.selectionEnd], [2, 6]);
+  assert.equal(guard.observe('rev-next'), false);
+  h.advance(1000);
+  assert.equal(guard.observe('rev-next'), false);
+  assert.equal(swaps, 0);
+
+  // Explicit retry reuses original req1 -> still exactly 1 ledger entry.
+  await submit();
+  assert.equal(roomMessages.length, 1);
+  const sends = rawRequests.filter(r => r.action === 'discuss');
+  assert.equal(sends.length, 2);
+  assert.equal(sends[1].request, req1);
+  guard.close();
+});
+
+test('in-flight discuss + same-seat renewal unlocks same editor for retry and keeps isolated Store ledger deduplicated', async () => {
+  const h = createDom();
+  let currentSeat = 1, identityCb = null, releaseSend = null;
+  const rawRequests = [], committed = new Map();
+  const api = {
+    onIdentityChanged(fn) { identityCb = fn; return () => { identityCb = null; }; },
+    onVisibility() { return () => {}; },
+    async growth(payload) {
+      rawRequests.push({ ...payload });
+      if (payload.action === 'agenda') {
+        return {
+          ok: true, seat: currentSeat, admin: false, canMerge: false, canPropose: true, joined: true, seq: 1, validUntil: Date.now() + 60000,
+          issues: [{ id: 101, revision: 1, title: '议题A', summary: 's', acceptance: 'a', phase: 'active', pinned: false, origins: [], participants: [{ id: 1, name: '甲' }, { id: 2, name: '乙' }], tasks: [] }],
+        };
+      }
+      if (payload.action === 'directory') {
+        return { ok: true, seat: currentSeat, more: false, edges: [], seats: [{ id: 1, name: '甲', online: true, working: false, joined: true, updated: 1 }, { id: 2, name: '乙', online: true, working: true, joined: true, updated: 1 }] };
+      }
+      if (payload.action === 'grants') return { ok: true, grants: [] };
+      if (payload.action === 'room') return { ok: true, messages: [...committed.values()] };
+      if (payload.action === 'discuss') {
+        const key = `${currentSeat}:${payload.request}`;
+        if (!committed.has(key)) {
+          committed.set(key, { id: committed.size + 1, from_seat: currentSeat, name: '甲', content: payload.content, request: payload.request, at: Date.now() });
+        }
+        if (releaseSend === 'arm') {
+          return await new Promise(resolve => { releaseSend = resolve; });
+        }
+        return { ok: true, message: committed.get(key) };
+      }
+      return { ok: true };
+    },
+  };
+  bindGrowthOffice(api, h.doc, {
+    createRoleRing: () => h.doc.createElement('div'),
+    paintRoleRing: () => {},
+    closeStation: () => { h.pairDetail.hidden = true; },
+    refreshStation: () => {},
+  });
+  await new Promise(r => setTimeout(r, 20));
+  const { input, submit, panel } = await openRoom(h);
+  input.focus();
+  input.value = '在途同席续期不锁死';
+  input.setSelectionRange(1, 5);
+
+  releaseSend = 'arm';
+  const pendingSubmit = submit();
+  await new Promise(r => setTimeout(r, 10));
+  assert.equal(panel.getAttribute('aria-busy'), 'true');
+  await submit();
+  // Same-seat renewal finishes before the in-flight group message settles.
+  await identityCb(true);
+  await new Promise(r => setTimeout(r, 10));
+  assert(input.isConnected);
+  assert.equal(rawRequests.filter(r => r.action === 'discuss').length, 1);
+  // A lost receipt after renewal must leave the editor available for retry.
+  releaseSend({ ok: false, state: 'offline', error: '回执丢失' });
+  await pendingSubmit;
+  await new Promise(r => setTimeout(r, 10));
+
+  assert.equal(input.isConnected, true);
+  assert.notEqual(panel.getAttribute('aria-busy'), 'true');
+  assert.equal(panel.querySelector('.gl-editor').hidden, false);
+  assert.equal(input.value, '在途同席续期不锁死');
+  assert.deepEqual([input.selectionStart, input.selectionEnd], [1, 5]);
+
+  // Explicit retry sends the exact same request ID.
+  await submit();
+  const sends = rawRequests.filter(r => r.action === 'discuss');
+  assert.equal(sends.length, 2);
+  assert.equal(sends[1].request, sends[0].request);
+  assert.equal(committed.size, 1);
+
+  // Separate remote-ledger verification on Windows via isolated temporary delivery Store (never touching live 17936).
+  if (process.platform === 'win32') {
+    const reqId = sends[0].request;
+    const probe = `
+import json, sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
+product = Path(${JSON.stringify(path.join(LINK_ROOT, 'product'))})
+sys.path[:0] = [str(product / "office/service"), str(product / "runtime")]
+from delivery_store import Store
+from service_common import Problem
+with TemporaryDirectory() as tmp:
+    store = Store(Path(tmp) / "delivery.db")
+    r1 = store.submit(${JSON.stringify(reqId)}, "agent-peer", "在途同席续期不锁死")
+    r2 = store.submit(${JSON.stringify(reqId)}, "agent-peer", "在途同席续期不锁死")
+    conflict = False
+    try:
+        store.submit(${JSON.stringify(reqId)}, "agent-peer", "篡改正文")
+    except Problem as e:
+        conflict = e.code == "id_conflict" and e.status == 409
+    print(json.dumps({"same": r1["id"] == r2["id"], "ledger": len(store.deliveries()), "conflict": conflict}))
+`;
+    const out = execFileSync(LINK_PYTHON, ['-B', '-X', 'utf8', '-c', probe], { encoding: 'utf8', timeout: 20000, windowsHide: true });
+    const parsed = JSON.parse(out.trim());
+    assert.deepEqual(parsed, { same: true, ledger: 1, conflict: true });
+  }
 });

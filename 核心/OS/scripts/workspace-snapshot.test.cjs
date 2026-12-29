@@ -73,3 +73,26 @@ test('old unsealed snapshots stay readable, including files not yet containing c
  assert.equal(data.revision,6);assert.deepEqual(data.scene,scene);assert(!data.recovered);
  assert.equal(await fs.readFile(main,'utf8'),raw);
 });
+test('malformed snapshot missing scene or containing null scene entries throws domain errors instead of TypeError',async t=>{
+ const {main,projectId,desk,save}=await setup(t);
+ await fs.writeFile(main,JSON.stringify({revision:2,scene_sha256:'abc'}));
+ await assert.rejects(save(2),/画布快照校验失败/);
+ await assert.rejects(desk.invoke('save',{
+  projectId,revision:1,
+  scene:{canvasSchemaVersion:1,projectId,camera:{x:0,y:0,scale:1},artifacts:{a:null},placements:[],folders:[]}
+ }),/画布快照校验失败|作品缺少版本/);
+ // Restore valid scene then test null entries inside artifacts/placements/folders during save().
+ const valid=await desk.invoke('open');
+ for(const badScene of [
+  {canvasSchemaVersion:1,projectId,camera:{x:0,y:0,scale:1},artifacts:[],placements:[],folders:[]},
+  {canvasSchemaVersion:1,projectId,camera:{x:0,y:0,scale:1},artifacts:{a:null},placements:[],folders:[]},
+  {canvasSchemaVersion:1,projectId,camera:{x:0,y:0,scale:1},artifacts:{a:{artifactId:'a',versions:[null]}},placements:[],folders:[]},
+  {canvasSchemaVersion:1,projectId,camera:{x:0,y:0,scale:1},artifacts:{},placements:[null],folders:[]},
+  {canvasSchemaVersion:1,projectId,camera:{x:0,y:0,scale:1},artifacts:{},placements:[],folders:[null]},
+ ]){
+  await assert.rejects(desk.invoke('save',{projectId,revision:valid.revision,scene:badScene}),err=>{
+   assert(!(err instanceof TypeError),`expected domain Error, got TypeError: ${err.message}`);
+   return true;
+  });
+ }
+});

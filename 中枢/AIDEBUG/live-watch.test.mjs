@@ -2,8 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
 import {setTimeout as wait} from 'node:timers/promises';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import {watchLive,describeReload} from './live.mjs';
+import {watchLive,describeReload,summarizeLiveRuntimeHealth} from './live.mjs';
 import {parseHubOptions} from './hub.mjs';
 import storage from '../../核心/OS/Contracts/storage/profile.cjs';
 import registry from '../../核心/OS/Client/Desktop/host/modules/registry.cjs';
@@ -135,6 +137,37 @@ test('registered instance only uses identity and ui_observe and releases the con
  assert.equal(last,null);assert.equal(closed,4);assert.deepEqual(events.eventNames(),[]);
 });
 
+test('维修计划的进程和启动时间取自同一次宿主身份核对',async t=>{
+ const {readHandoffSignals}=await import('./agent-handoff.mjs');
+ const {profileDir}=await import('./desktop-status.mjs');
+ const prior=process.env.LOCALAPPDATA;
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'aieyra-probe-'));
+ process.env.LOCALAPPDATA=dir;
+ t.after(()=>{
+  if(prior===undefined)delete process.env.LOCALAPPDATA;else process.env.LOCALAPPDATA=prior;
+  fs.rmSync(dir,{recursive:true,force:true});
+ });
+ t.mock.method(storage,'readMarker',()=>({state:'ready',config:'Config/config.json'}));
+ t.mock.method(storage,'bind',()=>({}));
+ const calls=[];
+ let pid=12;
+ t.mock.method(registry,'connect',async()=>({info:{pid},close(){calls.push('close');},async request(method){
+  calls.push(method);
+  if(method==='identity')return snapshot().identity;
+  return {schema:'aieyra.hub.sense/1',hostPid:99,hostStartedAt:1};
+ }}));
+ const read=()=>readHandoffSignals({profile:profileDir(),exe,build,isLive:true,brief:true});
+ const {sense}=await read();
+ assert.equal(sense.identityMatch,true);
+ assert.equal(sense.hostPid,12);
+ assert.equal(sense.hostStartedAt,Date.parse(at));
+ pid=13;
+ const invalid=await read();
+ assert.equal(invalid.sense.online,false);
+ assert.equal(invalid.sense.hostPid,undefined);
+ assert.deepEqual(calls,['identity','ui_sense','close','identity','close']);
+});
+
 test('a large batch and a Link backend handoff keep their actual state and count',async()=>{
  const probes=['office-host','office-service'].map(kind=>{
   const r=reload('restart');
@@ -148,4 +181,28 @@ test('a large batch and a Link backend handoff keep their actual state and count
   assert.equal(r.latest.fileCount,99);
   assert.equal(r.link.state,'failed');
  }
+});
+
+test('summarizeLiveRuntimeHealth suppresses pre-build hostErrors (currentCount===0) and annotates pre-build system notices',()=>{
+ const {findings,runtimeHealth}=summarizeLiveRuntimeHealth({
+  activeSystemErrors:1,
+  unreadSystemErrors:1,
+  recentFailureDumps:0,
+  hostErrorCount:9,
+  systemClusters:[
+   {headline:'浏览器载荷不匹配',count:1,unread:1,priorCount:1,currentCount:0,nodeId:'browser.surface'},
+  ],
+  hostErrors:[
+   {phase:'ipc-error',detail:'browserUser:Error',nodeId:'browser.surface',count:6,priorCount:6,currentCount:0},
+   {phase:'ipc-error',detail:'moduleAction:Error',nodeId:'desktop.shell',count:3,priorCount:2,currentCount:1},
+  ],
+ },{stats:{errorIssues:0,warningIssues:0},issues:[]});
+ assert.equal(runtimeHealth.priorHostErrors,8);
+ assert.equal(runtimeHealth.currentHostErrors,1);
+ const hostFindings=findings.filter(f=>f.code==='host-error');
+ assert.equal(hostFindings.length,1,'pre-build-only host errors must not trigger active live alarms');
+ assert.match(hostFindings[0].label,/moduleAction:Error \(1 次\)/);
+ const sysFindings=findings.filter(f=>f.code==='runtime-system-error');
+ assert.equal(sysFindings.length,1);
+ assert.match(sysFindings[0].label,/早于当前构建/);
 });

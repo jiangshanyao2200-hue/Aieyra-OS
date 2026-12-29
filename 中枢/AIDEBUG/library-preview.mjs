@@ -1,5 +1,6 @@
 import {createSpatialDomain,yieldOffset} from '../UI/spatial-domain.mjs';
 import {floatingWindow} from '../UI/os-window-shell.mjs';
+import {createAgentSidebar} from '../UI/agent-sidebar.mjs';
 import {createAgentConversation} from '../UI/agent-conversation.mjs';
 import {createSessionReturn} from '../UI/session-return.mjs';
 import {bindCanvasPan,containViewport,createCanvasCamera,createCanvasToolbar,wheelPixels} from '../UI/infinite-canvas.mjs';
@@ -280,11 +281,13 @@ const samples={
  'ctrl.round-icon':({doc,demo,status})=>demo.append(setControlIcon(button(doc,'',()=>{status.textContent='已复位';}),'restore','复位')),
  'ctrl.tabs':({doc,demo,status})=>demo.append(choices(doc,[['overview','总览'],['detail','详情'],['history','历史']],
   key=>{status.textContent={overview:'总览',detail:'详情',history:'历史'}[key];},{tabs:true})),
- 'ctrl.glass-select':({doc,demo,status})=>{
+ 'ctrl.glass-select':({doc,demo,status,cleanup})=>{
   demo.classList.add('ui-select-fields');
   const select=element(doc,'select');select.setAttribute('aria-label','呈现方式');
   for(const value of ['自动','紧凑','宽松'])select.append(element(doc,'option','',value));
-  select.onchange=()=>{status.textContent=select.value;};demo.append(select);setupGlassSelects(demo);
+  select.onchange=()=>{status.textContent=select.value;};demo.append(select);
+  const stop=setupGlassSelects(demo);
+  if(typeof stop==='function')cleanup(stop);
  },
  'ctrl.switch':({doc,demo,status,glance})=>{
   const toggle=button(doc,'',()=>{const on=toggle.getAttribute('aria-checked')==='false';
@@ -337,13 +340,13 @@ const samples={
  },
  'id.empty-chat':({doc,demo,glance})=>{
   const identity=createEmptyChatIdentity(doc);
-  const profiles=[['matrix','Eyra'],['project','Vaya'],['execution','Cota']];
+  const profiles=['matrix','project','execution'].map(key=>[key,roleIdentity({},key).name]);
   identity.update(roleIdentity({},'matrix'));
   if(glance){demo.append(identity.node);return;}
   demo.append(identity.node,choices(doc,profiles,key=>identity.update(roleIdentity({},key))));
  },
  'id.thought-view':({doc,demo,cleanup,glance})=>{
-  const content=element(doc,'div','hv-thought'),view=createThoughtView({doc});
+  const content=element(doc,'div','hv-thought'),view=createThoughtView({doc,reduced:()=>glance});
   view.attach(content);
   // The shared thought view only paints once its reader is mounted.
   const frame=doc.defaultView.requestAnimationFrame(()=>view.update('### 对齐入口\n检查共用画布的原生布局。'));
@@ -375,11 +378,13 @@ const samples={
   const notice=element(doc,'p','hv-toast','已保存');
   if(glance){demo.append(notice);return;}
   notice.hidden=true;notice.role='status';
-  let timer;
-  const resume=()=>{clearTimeout(timer);if(!notice.hidden)timer=setTimeout(()=>{notice.hidden=true;},2200);};
-  const interaction=createNoticeInteraction(notice,locked=>locked?clearTimeout(timer):resume());
+  const win=doc.defaultView||globalThis;
+  let timer=0;
+  const clear=()=>{if(timer){win.clearTimeout(timer);timer=0;}};
+  const resume=()=>{clear();if(!notice.hidden)timer=win.setTimeout(()=>{timer=0;notice.hidden=true;},2200);};
+  const interaction=createNoticeInteraction(notice,locked=>locked?clear():resume());
   demo.append(button(doc,'显示提示',()=>{notice.hidden=false;animateUI(notice,[{opacity:0},{opacity:1}]);interaction.refresh();if(!interaction.locked)resume();}),notice);
-  cleanup(()=>{clearTimeout(timer);cancelMotion(notice);interaction.dispose();});
+  cleanup(()=>{clear();cancelMotion(notice);interaction.dispose();});
  },
  'fb.inline-feedback':({doc,demo})=>{
   const field=element(doc,'div','hv-field-sample'),name=element(doc,'input','ui-input'),feedback=element(doc,'div');
@@ -417,13 +422,31 @@ const samples={
   cleanup(()=>retainNode(row));
  },
  'fb.busy-control':({doc,demo,cleanup,glance})=>{
+  const win=doc.defaultView||globalThis;
   let timer=0;
   const run=setControlIcon(button(doc,'',()=>{
    run.setAttribute('aria-busy','true');run.disabled=true;
-   timer=setTimeout(()=>{run.removeAttribute('aria-busy');run.disabled=false;},900);
+   if(timer)win.clearTimeout(timer);
+   timer=win.setTimeout(()=>{timer=0;run.removeAttribute('aria-busy');run.disabled=false;},900);
   }),'restore','刷新');
   if(glance){run.setAttribute('aria-busy','true');run.disabled=true;}
-  demo.append(run);cleanup(()=>clearTimeout(timer));
+  demo.append(run);cleanup(()=>{if(timer){win.clearTimeout(timer);timer=0;}});
+ },
+ 'box.agent-sidebar':({doc,demo,status,glance,cleanup})=>{
+  const host=element(doc,'div','hv-sidebar-stage');
+  const work=element(doc,'div','hv-sidebar-work','画布');
+  const reopen=button(doc,'展开对话',()=>{panel.root.hidden=false;reopen.hidden=true;panel.input.focus({preventScroll:true});});
+  reopen.hidden=true;host.append(work,reopen);demo.append(host);
+  const toolsButton=element(doc,'button','','＋');
+  toolsButton.type='button';toolsButton.setAttribute('aria-label','对话工具');
+  const panel=createAgentSidebar(doc,{host,label:'侧栏对话样件',toolsButton,
+   selectors:element(doc,'span','','@　对话　生图'),
+   inputLabel:'侧栏草稿',transcript:element(doc,'div','',''),greeting:'从画布取一张图，聊聊创意。',
+   onLayout:({work:width})=>{work.style.width=width+'px';},
+   onCollapse(){panel.root.hidden=true;reopen.hidden=false;reopen.focus({preventScroll:true});}
+  });
+  cleanup(()=>panel.release());
+  if(!glance)status.textContent='拖动窗口边缘即可查看自适应布局，收起后再展开会保留草稿。';
  },
  'box.agent-conversation':({doc,demo,status,glance})=>{
   const identity=element(doc,'strong','','Iris'),transcript=element(doc,'div','');
@@ -558,6 +581,8 @@ const samples={
   status.textContent='沿用正文字体，默认最多显示四行';
  },
 };
+
+export const SAMPLE_IDS=Object.freeze(Object.keys(samples));
 
 // AI-SPEC: library.preview-only | 样件复用已有元件，只操作临时样本；离开节点撤下它的定时器、监听与动画 | 知识库/素材库/UI基建索引.md
 export function mountLibraryPreview(doc,id,{glance=false}={}){

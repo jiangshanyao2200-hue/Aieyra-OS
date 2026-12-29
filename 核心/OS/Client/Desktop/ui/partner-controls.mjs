@@ -11,8 +11,8 @@ export function setupPartnerControls(doc,action){
   owner=null;
  }
  // Keep an open stop menu attached to the generations the user saw.
- doc.addEventListener('pointerdown',e=>{if(shown()&&!menu.contains(e.target)&&!owner?.contains(e.target))close();},true);
- doc.addEventListener('keydown',e=>{
+ const onPointerDown=e=>{if(shown()&&!menu.contains(e.target)&&!owner?.contains(e.target))close();};
+ const onKeyDown=e=>{
   if(!shown())return;
   if(e.key==='Escape'&&!e.isComposing){e.preventDefault();e.stopImmediatePropagation();close(true);return;}
   if(e.key==='ArrowDown'||e.key==='ArrowUp'){
@@ -20,9 +20,13 @@ export function setupPartnerControls(doc,action){
    const rows=[...menu.children],i=rows.indexOf(doc.activeElement);
    rows[i<0?(e.key==='ArrowDown'?0:rows.length-1):(i+(e.key==='ArrowDown'?1:-1)+rows.length)%rows.length]?.focus();
   }
- },true);
- doc.addEventListener('focusin',e=>{if(shown()&&!menu.contains(e.target)&&!owner?.contains(e.target)&&e.target.id!=='message')close();});
- doc.addEventListener('visibilitychange',()=>{if(doc.hidden)close();});
+ };
+ const onFocusIn=e=>{if(shown()&&!menu.contains(e.target)&&!owner?.contains(e.target)&&e.target.id!=='message')close();};
+ const onVisibilityChange=()=>{if(doc.hidden)close();};
+ doc.addEventListener('pointerdown',onPointerDown,true);
+ doc.addEventListener('keydown',onKeyDown,true);
+ doc.addEventListener('focusin',onFocusIn);
+ doc.addEventListener('visibilitychange',onVisibilityChange);
  function open(anchor,entries){
   if(shown()&&owner===anchor){close(true);return;}
   close();
@@ -49,15 +53,12 @@ export function setupPartnerControls(doc,action){
   const key=JSON.stringify([pair,paired]);
   if(lastKey===key)return;
   if(header&&doc.body.dataset.form!=='folded'){
+   // Keep the composer #stop button (with .pair-menu when paired) as the single
+   // stop control; never inject a duplicate stop button above the chat stream.
    header.querySelector('[data-stop-run]')?.remove();
-   if(!paired&&pair?.primary?.active){
-    const a=pair.primary,local=button('停止 '+a.name,()=>{});
-    local.className='chat-stop-member';local.dataset.stopRun=a.id;local.dataset.generation=String(a.generation);
-    header.append(local);
-   }
   }
   if(!pair||previous?.primary?.id!==pair.primary?.id||previous?.secondary?.id!==pair.secondary?.id||
-   previous?.primary?.generation!==pair.primary.generation||previous?.secondary?.generation!==pair.secondary.generation)close();
+   previous?.primary?.generation!==pair.primary?.generation||previous?.secondary?.generation!==pair.secondary?.generation)close();
   lastKey=key;
   const stopAction=doc.getElementById('stop');
   if(stopAction){
@@ -69,12 +70,23 @@ export function setupPartnerControls(doc,action){
    if(stopAction.dataset.tip!==hint)stopAction.dataset.tip=hint;
   }
  }
- doc.addEventListener('click',e=>{
+ const onClick=e=>{
   const b=e.target.closest?.('button[data-stop-run]');
   if(!b||!pair)return;
   e.preventDefault();e.stopPropagation();
   const member=[pair.primary,pair.secondary].find(m=>m?.active&&m.id===b.dataset.stopRun&&String(m.generation)===b.dataset.generation);
   if(member)stop([member]);
- },true);
- return {paint,stopMenu,both:()=>!!(pair?.primary?.active&&pair?.secondary?.active)};
+ };
+ doc.addEventListener('click',onClick,true);
+ function dispose(){
+  close();
+  pair=null;owner=null;lastKey='';
+  doc.removeEventListener('pointerdown',onPointerDown,true);
+  doc.removeEventListener('keydown',onKeyDown,true);
+  doc.removeEventListener('focusin',onFocusIn);
+  doc.removeEventListener('visibilitychange',onVisibilityChange);
+  doc.removeEventListener('click',onClick,true);
+  menu.remove();
+ }
+ return {paint,stopMenu,both:()=>!!(pair?.primary?.active&&pair?.secondary?.active),dispose};
 }

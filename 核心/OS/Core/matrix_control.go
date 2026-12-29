@@ -10,6 +10,7 @@
 package CORE
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -28,7 +29,9 @@ import (
 	"time"
 
 	"github.com/aieyra/aieyra-os/CORE/internal/privatefile"
+	"github.com/aieyra/aieyra-os/contracts/privacy"
 	"github.com/aieyra/aieyra-os/contracts/protocol"
+	"github.com/aieyra/aieyra-os/contracts/storage"
 )
 
 // One authenticated endpoint per live Matrix session. Discovery files stay in
@@ -53,6 +56,14 @@ type MatrixControl struct {
 	registrationState    string
 }
 
+type agentActivityRequest struct {
+	TaskID string `json:"task_id"`
+	ID     string `json:"id"`
+	Since  int64  `json:"since"`
+	Before int64  `json:"before"`
+	Limit  int    `json:"limit"`
+}
+
 func NewMatrixControl(manager *AgentManager) (*MatrixControl, error) {
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -66,9 +77,17 @@ func NewMatrixControl(manager *AgentManager) (*MatrixControl, error) {
 	c := &MatrixControl{manager: manager, Commands: make(chan MatrixCommand, 8), token: hex.EncodeToString(secret[:]), address: "http://" + l.Addr().String(), done: make(chan struct{})}
 	c.server = &http.Server{Handler: http.HandlerFunc(c.serve), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192}
 	dir := PrivatePaths(manager.config).MatrixAPI
+	if err = storage.CheckProfilePath(dir); err != nil {
+		l.Close()
+		return nil, err
+	}
 	if err = os.MkdirAll(dir, 0700); err != nil {
 		l.Close()
 		return nil, err
+	}
+	if !ordinaryRuntimeDirectory(dir) {
+		l.Close()
+		return nil, fmt.Errorf("matrix control directory is redirected")
 	}
 	c.file = filepath.Join(dir, manager.owner+".json")
 	exe, _ := os.Executable()
@@ -101,8 +120,92 @@ func (c *MatrixControl) Close() {
 	if c == nil {
 		return
 	}
-	c.closeOnce.Do(func() { _ = c.server.Close(); <-c.done; _ = os.Remove(c.file) })
+	c.closeOnce.Do(func() {
+		_ = c.server.Close()
+		<-c.done
+		if c.file != "" && ordinaryRuntimeDirectory(filepath.Dir(c.file)) {
+			if st, err := os.Lstat(c.file); err == nil && st.Mode().IsRegular() && !storage.IsRedirectedEntry(c.file, st) {
+				_ = os.Remove(c.file)
+			}
+		}
+	})
 }
+func matrixControlActionTimeout(action string) time.Duration {
+	switch action {
+	case "workspace.updates", "workspace.computer", "workspace.program_images", "workspace.program_videos":
+		return 25 * time.Minute
+	default:
+		return 55 * time.Second
+	}
+}
+
+// Each RPC may contain thousands of JSON keys and values. Resolve the current
+// profile after the action (which can change settings), once per reply. Keep
+// decoding JSON for escaped secrets, including object keys and nested payloads.
+func redactMatrixReply(raw []byte, load func() ([]string, error)) ([]byte, error) {
+	keys, err := load()
+	if err != nil {
+		return nil, err
+	}
+	variants := privacy.SecretVariants(keys)
+	if len(variants) == 0 {
+		return raw, nil
+	}
+	return redactMatrixResponseJSON(raw, func(text string) string {
+		return privacy.RedactWithVariants(text, variants)
+	}), nil
+}
+
+func redactMatrixResponseJSON(raw []byte, redact func(string) string) []byte {
+	if redact == nil {
+		return raw
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var parsed any
+	if dec.Decode(&parsed) != nil {
+		return []byte(redact(string(raw)))
+	}
+	changed := false
+	var walk func(any) any
+	walk = func(v any) any {
+		switch typed := v.(type) {
+		case string:
+			next := redact(typed)
+			if next != typed {
+				changed = true
+			}
+			return next
+		case []any:
+			for i, item := range typed {
+				typed[i] = walk(item)
+			}
+			return typed
+		case map[string]any:
+			out := make(map[string]any, len(typed))
+			for k, val := range typed {
+				rk := redact(k)
+				if rk != k {
+					changed = true
+				}
+				out[rk] = walk(val)
+			}
+			return out
+		default:
+			return v
+		}
+	}
+	cleaned := walk(parsed)
+	if !changed {
+		return []byte(redact(string(raw)))
+	}
+	reencoded, err := json.Marshal(cleaned)
+	if err != nil {
+		return []byte(redact(string(raw)))
+	}
+	return []byte(redact(string(reencoded)))
+}
+
 func (c *MatrixControl) serve(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
@@ -110,12 +213,16 @@ func (c *MatrixControl) serve(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	write := func(status int, value any) { w.WriteHeader(status); _ = json.NewEncoder(w).Encode(value) }
 	provided, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if !bearer || r.Host != strings.TrimPrefix(c.address, "http://") || r.Header.Get("Origin") != "" || r.Header.Get("Sec-Fetch-Site") == "cross-site" || subtle.ConstantTimeCompare([]byte(provided), []byte(c.token)) != 1 {
+	if !bearer || r.Host != strings.TrimPrefix(c.address, "http://") || r.Header.Get("Origin") != "" || r.Header.Get("Sec-Fetch-Site") != "" || subtle.ConstantTimeCompare([]byte(provided), []byte(c.token)) != 1 {
 		write(403, map[string]any{"ok": false, "error": "unauthorized"})
 		return
 	}
 	if r.Method != "POST" || r.URL.Path != "/v1/rpc" {
 		write(404, map[string]any{"ok": false, "error": "unknown_endpoint"})
+		return
+	}
+	if strings.TrimSpace(r.Header.Get("Content-Encoding")) != "" {
+		write(415, map[string]any{"ok": false, "error": "content_encoding_unsupported"})
 		return
 	}
 	mediaType, _, mediaErr := mime.ParseMediaType(r.Header.Get("Content-Type"))
@@ -134,10 +241,7 @@ func (c *MatrixControl) serve(w http.ResponseWriter, r *http.Request) {
 	if len(p.Arguments) == 0 {
 		p.Arguments = json.RawMessage(`{}`)
 	}
-	timeout := 55 * time.Second
-	if p.Action == "workspace.updates" || p.Action == "workspace.computer" || p.Action == "workspace.program_images" {
-		timeout = 25 * time.Minute
-	}
+	timeout := matrixControlActionTimeout(p.Action)
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
 	value, err := c.Call(ctx, p.Action, p.Arguments)
@@ -154,13 +258,18 @@ func (c *MatrixControl) serve(w http.ResponseWriter, r *http.Request) {
 		write(400, result)
 		return
 	}
-	// Shared services already redact, with this final filter covering new fields.
+	// Shared services already redact, with this JSON-aware filter covering HTML-escaped secrets too.
 	b, err := json.Marshal(map[string]any{"ok": true, "data": value})
 	if err != nil {
 		write(500, map[string]any{"ok": false, "error": "encode_failed"})
 		return
 	}
-	_, _ = w.Write([]byte(c.manager.redact(string(b))))
+	clean, err := redactMatrixReply(b, c.manager.redactionSecrets)
+	if err != nil {
+		write(500, map[string]any{"ok": false, "error": "无法核对本机配置，请检查设置后重试"})
+		return
+	}
+	_, _ = w.Write(clean)
 }
 func (c *MatrixControl) Call(ctx context.Context, action string, args json.RawMessage) (any, error) {
 	if w := c.manager.workspace; w != nil && (strings.HasPrefix(action, "workspace.") || action == "matrix.status" || action == "matrix.send" || action == "matrix.cancel" || action == "matrix.events") {
@@ -170,13 +279,7 @@ func (c *MatrixControl) Call(ctx context.Context, action string, args json.RawMe
 		return c.scopedHuman(action, args)
 	}
 	if action == "agents.activity" {
-		var p struct {
-			TaskID string `json:"task_id"`
-			ID     string `json:"id"`
-			Since  int64  `json:"since"`
-			Before int64  `json:"before"`
-			Limit  int    `json:"limit"`
-		}
+		var p agentActivityRequest
 		if decodeHuman(args, &p) != nil {
 			return nil, fmt.Errorf("invalid activity arguments")
 		}

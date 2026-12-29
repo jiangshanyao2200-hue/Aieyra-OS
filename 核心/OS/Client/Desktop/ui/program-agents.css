@@ -26,13 +26,21 @@
 .reduce-motion :is(#desktop-dock button,.module-mark[data-program-icon]) > :is(svg,.dock-agent) { transition:none; }
 @media(prefers-reduced-motion:reduce) { :is(#desktop-dock button,.module-mark[data-program-icon]) > :is(svg,.dock-agent) { transition:none; } }
 /* The usage report can show an empty scope before a model is configured. */
-#session-indicators[data-unconfigured=true] #model-display { opacity:.65;width:calc(3em + 56px);min-width:calc(3em + 56px);transition:none; }
-#session-indicators[data-unconfigured=true] #model-name { display:inline;max-width:none;opacity:1;transform:none; }
+/* The same measured slot owns the hit area even before setup. */
+#session-indicators[data-unconfigured=true] #model-display { opacity:.65;transition:none; }
 .model-empty-orbit { display:none; }
 [data-unconfigured=true] .model-orbit { display:none; }
 [data-unconfigured=true] .model-empty-orbit { display:block; }
 
 body[data-program-agent=true] #screen { display:none!important; }
+/* Reserve a readable share for both identity and status. The tool line keeps
+   its measured slot; only the transcript may shrink as the task grows. */
+.chat-layer-mini .chat-layer-summary { min-width:0;align-items:center;overflow:hidden; }
+.chat-layer-mini .chat-layer-summary .chat-layer-name { flex:0 1 auto;min-width:0; }
+.chat-layer-mini .chat-layer-name:has(+ .chat-layer-status:not([hidden])) { max-width:54%; }
+.chat-layer-mini .chat-layer-summary .chat-layer-status { flex:1 1 0;min-width:0; }
+.chat-layer-mini .chat-layer-details > :is(.chat-layer-live,.chat-layer-tool-ticker) { min-width:0;max-width:100%; }
+.chat-layer-mini .chat-layer-tool-ticker-line { box-sizing:border-box; }
 body[data-program-sidebar=true] { background:transparent!important; }
 /* 侧栏是盖在程序页（含原生网页）之上的独立窗口，模糊不到下面的内容：叠两层 --ui-glass，下面的文字不再透上来。 */
 body[data-program-sidebar=true][data-program-expanded=true] { background:linear-gradient(var(--ui-glass),var(--ui-glass)),var(--ui-glass)!important;box-shadow:var(--ui-edge-hi),-18px 0 48px -24px #000000ad; }
@@ -118,5 +126,22 @@ body dialog.program-draft-review[open] {
  .program-review-copy { flex:none; }
  .program-review-actions { display:grid;grid-template-columns:repeat(2,minmax(0,1fr)); }
  .program-review-actions button:first-child { grid-column:1/-1;margin-right:0; }
+}
+@media (max-height:260px) {
+ body dialog.program-draft-review[open] {
+  gap:5px;padding:7px 9px;
+  width:min(620px,calc(100vw - 12px));max-height:calc(100dvh - 12px);
+  overflow:hidden;
+ }
+ .program-draft-review header { flex:none; }
+ .program-draft-review h2 { font-size:13px;line-height:1.25; }
+ .program-draft-review header p { margin-top:2px;font-size:11px;line-height:1.25;display:-webkit-box;-webkit-line-clamp:1;-webkit-box-orient:vertical;overflow:hidden; }
+ .program-review-copies { flex:1 1 auto;min-height:36px;gap:5px; }
+ .program-review-copy { padding:5px 7px; }
+ .program-review-copy h3 { font-size:11.5px; }
+ .program-review-text { margin-top:2px;font-size:11.5px;line-height:1.35; }
+ .program-review-actions { flex:none;display:flex;flex-wrap:nowrap;gap:3px;justify-content:flex-end; }
+ .program-review-actions button { min-width:0;min-height:24px;height:24px;padding:2px 5px;font-size:10.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis; }
+ .program-review-actions button:first-child { grid-column:auto;flex:none;margin-right:auto; }
 }
 

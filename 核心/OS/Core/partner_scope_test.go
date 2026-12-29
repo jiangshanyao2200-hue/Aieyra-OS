@@ -218,3 +218,136 @@ func TestPartnerScope(t *testing.T) {
 		t.Fatal("reopen started a run")
 	}
 }
+
+func TestCodingDispatchTaskResultProgressAndActivityBrief(t *testing.T) {
+	// 1. activityPreview prioritizes custom brief/description for link & general tools,
+	//    while privacy-locked tools (settings/browser/operations_canvas) never echo raw briefs.
+	dispatchCall := ToolCall{ID: "c1", Function: FunctionCall{Name: "link", Arguments: `{"action":"dispatch","brief":"在桌面创建鹈鹕骑自行车动画 HTML"}`}}
+	if got := activityPreview(dispatchCall, "c1", ""); got.Action != "dispatch" || !strings.Contains(got.Title, "在桌面创建鹈鹕骑自行车动画 HTML") {
+		t.Fatalf("unexpected dispatch preview: %+v", got)
+	}
+	pollCall := ToolCall{ID: "c2", Function: FunctionCall{Name: "link", Arguments: `{"action":"task_result","request_id":"req-1","generation":1}`}}
+	if got := activityPreview(pollCall, "c2", ""); got.Action != "task_result" || got.Title != "等待执行结果" {
+		t.Fatalf("unexpected task_result preview: %+v", got)
+	}
+	cmdCall := ToolCall{ID: "c3", Function: FunctionCall{Name: "exec_command", Arguments: `{"cmd":"dir","brief":"查看桌面目录现有文件"}`}}
+	if got := activityPreview(cmdCall, "c3", ""); got.Title != "查看桌面目录现有文件" {
+		t.Fatalf("unexpected brief-first exec preview: %+v", got)
+	}
+	settingsCall := ToolCall{ID: "c4", Function: FunctionCall{Name: "settings", Arguments: `{"action":"apply","brief":"SECRET_API_KEY_123"}`}}
+	if got := activityPreview(settingsCall, "c4", ""); got.Title != "" || strings.Contains(got.Title, "SECRET") {
+		t.Fatalf("settings leaked brief: %+v", got)
+	}
+	browserCall := ToolCall{ID: "c5", Function: FunctionCall{Name: "browser", Arguments: `{"action":"navigate","brief":"https://secret.invalid/token"}`}}
+	if got := activityPreview(browserCall, "c5", ""); got.Title != "" {
+		t.Fatalf("browser leaked brief: %+v", got)
+	}
+
+	// 2. While Aria is running, codingDispatch(task_result) returns structured progress telemetry.
+	useTestStage(t, ReleaseStage{OSFirstRing: true, ShellOnly: true})
+	ready, release := make(chan struct{}, 4), make(chan struct{})
+	m, dir := matrixTestManager(t, func(w http.ResponseWriter, r *http.Request) {
+		ready <- struct{}{}
+		select {
+		case <-release:
+			fixtureAnswer(w, "pair", "done-receipt", nil)
+		case <-r.Context().Done():
+		}
+	})
+	h, _ := openCoreLinkHome(t, m.config, dir)
+	defer h.Close()
+	defer close(release)
+
+	folder := filepath.Join(PrivatePaths(m.config).Programs, "workspace")
+	if e := os.MkdirAll(folder, 0700); e != nil {
+		t.Fatal(e)
+	}
+	if e := os.WriteFile(filepath.Join(folder, "projects.json"), []byte(`{"version":1,"projects":[{"id":"proj-p"}]}`), 0600); e != nil {
+		t.Fatal(e)
+	}
+	call := func(v map[string]any) any {
+		t.Helper()
+		x, err := h.conversationCall(context.Background(), rawJSON(v))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return x
+	}
+	mira := call(map[string]any{"action": "program_open", "program": "workspace", "project_id": "proj-p"}).(map[string]any)["session"].(map[string]any)["id"].(string)
+	aria := call(map[string]any{"action": "program_open", "program": "executor", "project_id": "proj-p"}).(map[string]any)["session"].(map[string]any)["id"].(string)
+	b := call(map[string]any{"action": "send", "id": mira, "request_id": "turn-1", "message": "go", "project_id": "proj-p"}).(AgentRecord)
+	cm, _ := h.conversationManager()
+	run := &portableRun{manager: cm, record: b, program: "workspace", scope: "project/proj-p"}
+	ctx := context.WithValue(context.Background(), programAgentContextKey{}, programAgentContext{program: "workspace", manager: cm, record: b})
+	dispatched, err := run.codingDispatch(ctx, rawJSON(map[string]any{"action": "dispatch", "project_id": "proj-p", "request_id": "pelican-1", "brief": "画鹈鹕骑自行车"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gen := dispatched.(map[string]any)["generation"].(int)
+	for range 2 {
+		select {
+		case <-ready:
+		case <-time.After(10 * time.Second):
+			t.Fatal("workers did not start")
+		}
+	}
+	// Backdate runStarted > 95s and seed a safe completed activity step on Aria.
+	cm.mu.Lock()
+	ariaJob := cm.jobs[aria]
+	ariaJob.runStarted.Store(time.Now().Add(-100 * time.Second).UnixMilli())
+	if ariaJob.activity == nil {
+		ariaJob.activity = newAgentActivityCache()
+	}
+	act := ariaJob.activity
+	cm.mu.Unlock()
+	act.mu.Lock()
+	act.put(AgentActivity{ID: "step-1", Generation: gen, Tool: "exec_command", Title: "检查桌面目录", State: "completed"})
+	act.mu.Unlock()
+
+	res, err := run.codingDispatch(ctx, rawJSON(map[string]any{"action": "task_result", "project_id": "proj-p", "request_id": "pelican-1", "generation": gen, "timeout_ms": 0}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := res.(map[string]any)
+	progress, ok := row["progress"].(map[string]any)
+	if !ok {
+		t.Fatalf("missing progress on running task_result: %+v", row)
+	}
+	if progress["tool_count"] != 1 {
+		t.Fatalf("expected tool_count=1, got %+v", progress)
+	}
+	if elapsed, _ := progress["elapsed_s"].(int); elapsed < 90 {
+		t.Fatalf("expected elapsed_s >= 90, got %+v", progress)
+	}
+	if hint, _ := progress["wait_hint"].(string); !strings.Contains(hint, "深度思考") {
+		t.Fatalf("expected long-running Chinese wait_hint, got %q", hint)
+	}
+	lastStep, _ := progress["last_step"].(map[string]any)
+	if lastStep["title"] != "检查桌面目录" {
+		t.Fatalf("expected last_step brief preserved, got %+v", lastStep)
+	}
+	// Verify dispatch returns natural handoff and WaitUntil wakes immediately on completion.
+	handoffText, _ := dispatched.(map[string]any)["handoff"].(string)
+	if strings.TrimSpace(handoffText) == "" {
+		t.Fatalf("expected dispatch to include default handoff cue, got %+v", dispatched)
+	}
+	waitDone := make(chan AgentRecord, 1)
+	go func() {
+		rec, err := cm.WaitUntil(context.Background(), cm.owner, aria, 5*time.Minute)
+		if err == nil {
+			waitDone <- rec
+		}
+	}()
+	// Cancel Aria while WaitUntil is blocking — WaitUntil must wake immediately (<2s) without waiting 5m.
+	if err := cm.CancelGeneration(cm.owner, aria, gen); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-waitDone:
+		if got.State != "cancelled" {
+			t.Fatalf("expected cancelled after WaitUntil wake, got %s", got.State)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("WaitUntil did not wake immediately after worker cancellation")
+	}
+}

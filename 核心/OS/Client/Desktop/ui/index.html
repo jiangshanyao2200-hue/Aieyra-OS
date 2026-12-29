@@ -35,6 +35,7 @@
   <link rel="stylesheet" href="groups.css">
 <!-- module:contacts:end -->
   <link rel="stylesheet" href="contacts.css">
+  <link rel="stylesheet" href="prompt-library.css">
     <link rel="stylesheet" href="image-gallery.css" />
 <!-- module:official-programs:start -->
     <link rel="stylesheet" href="browser.css" />
@@ -48,9 +49,6 @@
 <link rel="stylesheet" href="program-agents.css"><link rel="stylesheet" href="layered-chat.css">
 <link rel="stylesheet" href="../../../../../中枢/UI/chat-tool-stream.css">
 <link rel="stylesheet" href="../../../../../中枢/UI/os-window-shell.css">
-<!-- module:operations:start -->
-<link rel="stylesheet" href="../../../Program/operations/operations.css">
-<!-- module:operations:end -->
 <link rel="stylesheet" href="../../../../../中枢/UI/infinite-canvas.css">
 <!-- module:code:start -->
 <link rel="stylesheet" href="../../../Program/code/code.css">
@@ -85,10 +83,6 @@
       <!-- AI-CHAIN: ui.entry -> workspace.entry | Workspace 在 Code 右侧进入 | workspace | workspace.entry -->
       <button id="dock-workspace" class="quiet" type="button" data-view-key="workspace" aria-controls="workspace-module-view" aria-expanded="false" aria-label="Workspace" title="Workspace"></button>
       <!-- module:workspace:end -->
-      <!-- module:operations:start -->
-      <!-- AI-NODE: operations.entry | 运营 | #dock-operations | operations.entry -->
-      <button id="dock-operations" class="quiet" type="button" data-view-key="operations" aria-controls="operations-module-view" aria-expanded="false" aria-label="运营" title="运营"></button>
-      <!-- module:operations:end -->
       <!-- module:official-programs:start -->
       <!-- AI-NODE: browser.entry | 浏览器和 Navi 的共用入口 | #browser-bubble | browser.entry -->
       <!-- AI-CHAIN: ui.entry -> browser.entry | 进入共享浏览器 | browser | browser.entry -->
@@ -137,13 +131,10 @@
     </section>
     <nav id="os-tasks" aria-label="正在运行的系统程序" hidden></nav>
     <section id="os-home" aria-label="OS 首页"></section>
-<!-- module:operations:start -->
-    <!-- AI-NODE: operations.canvas | 运营项目画布 | #operations-module-view | operations.canvas -->
-    <section id="operations-module-view" aria-label="运营" hidden></section>
-<!-- module:operations:end -->
 <!-- module:code:start -->
     <!-- AI-NODE: code.canvas | Code 项目画布 | #code-module-view | workspace.guard -->
     <section id="code-module-view" aria-label="Code" hidden>
+      <!-- AI-NODE: code.activity | Code 编程协作操作流 | #code-module-view .code-viewport | workspace.guard -->
       <div class="canvas-surface code-viewport" role="region" aria-label="项目地图 · 只读">
         <div class="code-world"></div>
       </div>
@@ -258,7 +249,9 @@
       <div id="settings-body">
       <p id="settings-extension-status" role="status" aria-live="polite"></p>
       <section id="profile-settings" hidden>
-        <header class="settings-head"><h2>个人</h2></header>
+        <header class="settings-head"><h2>个人</h2>
+          <div class="settings-actions profile-actions"><span id="profile-status" role="status"></span><button id="save-profile" type="button">保存</button></div>
+        </header>
         <div class="settings-area profile-pair">
           <div class="profile-card user-profile" data-empty="true">
             <span class="avatar-slot" id="avatar-user" role="img" aria-label="你的头像"><img id="avatar-user-img" alt="" hidden><span class="avatar-initial" id="avatar-user-initial" aria-hidden="true"></span></span>
@@ -278,29 +271,21 @@
           </div>
           <div id="role-settings"></div>
         </div>
-        <section class="memory-preferences" aria-labelledby="memory-heading">
-          <div><h3 id="memory-heading">永久记忆</h3><small id="memory-state" role="status">正在读取</small></div>
-          <div class="memory-controls">
-            <label for="memory-budget">表层记忆</label>
-            <select id="memory-budget" aria-label="每次携带的表层记忆上限" disabled>
-              <option value="750">精简 · 750</option>
-              <option value="1500">适中 · 1500</option>
-              <option value="3000">丰富 · 3000</option>
-            </select>
-            <button id="memory-enabled" type="button" role="switch" aria-label="永久记忆" aria-checked="false" aria-describedby="memory-state" disabled>读取中</button>
-          </div>
-        </section>
         <div class="background-area">
-          <div class="area-head"><h3>背景与遮罩</h3></div>
+          <div class="area-head">
+            <h3>背景与遮罩</h3>
+          </div>
           <div class="background-grid">
             <div class="background-source">
               <div class="background-preview" id="background-preview" data-empty="true"><span class="bg-image"></span><span class="bg-veil"></span><span class="bg-chat">聊天层预览</span><span class="bg-ball" aria-hidden="true"></span><span class="bg-empty">尚未设置背景</span></div>
-              <div class="background-actions">
-                <button type="button" class="quiet" id="background-choose">选择背景</button>
-                <button type="button" class="quiet" id="background-custom">自定义</button>
-                <button type="button" class="quiet" id="background-random">随机</button>
-                <button type="button" class="quiet" id="background-clear">移除</button>
-                <span id="background-random-time"></span>
+              <div class="background-tools">
+                <div class="background-actions" role="group" aria-label="背景来源">
+                  <button type="button" class="quiet" id="background-choose">主题图库</button>
+                  <button type="button" class="quiet" id="background-custom">自选图片</button>
+                  <button type="button" class="quiet" id="background-random">随机</button>
+                  <button type="button" class="quiet" id="background-clear">移除</button>
+                </div>
+                <span id="background-random-time" hidden></span>
               </div>
             </div>
             <div class="background-controls">
@@ -311,7 +296,6 @@
             </div>
           </div>
         </div>
-        <div class="settings-actions profile-actions"><span id="profile-status" role="status"></span><button id="save-profile" type="button">保存</button></div>
       </section>
       <section id="appearance-settings" hidden>
         <header class="settings-head"><h2>外观</h2><nav class="look-tabs ui-tabs" id="look-tabs" role="tablist" aria-label="外观分类"></nav></header>
@@ -319,27 +303,76 @@
         <div id="look-fields"></div>
         <div class="settings-actions appearance-actions"><span id="look-status" role="status"></span><button id="look-theme-remove" type="button" class="quiet" hidden>移除主题</button><button id="look-reset" type="button" class="quiet">恢复默认</button><button id="look-save" type="button">保存外观</button></div>
       </section>
-      <section id="request-settings" hidden>
+      <section id="request-settings" tabindex="0" aria-label="请求记录" hidden>
         <header class="settings-head"><h2>请求记录</h2><span id="request-hint" hidden></span>
         <nav class="ui-tabs" id="request-sources" aria-label="记录来源"><button type="button" data-source="local" aria-selected="true">Aieyra OS</button><button type="button" data-source="official" aria-selected="false">账号全部</button></nav></header>
         <div class="request-summary-row"><dl class="request-summary" id="request-summary"></dl><nav id="request-range" class="ui-tabs" aria-label="请求时间范围"><button type="button" data-days="3" aria-selected="true">3天</button><button type="button" data-days="7" aria-selected="false">7天</button><button type="button" data-days="0" aria-selected="false">全部</button></nav></div>
         <div class="request-breakdown" id="request-breakdown" hidden></div>
-        <div class="settings-area request-area"><table class="request-table"><thead><tr><th>时间</th><th>模型</th><th id="request-role-head">来源</th><th>输入</th><th>输出</th><th id="request-cache-head">缓存</th><th id="request-extra-head">线路</th><th>耗时</th></tr></thead><tbody id="request-rows"></tbody></table><p class="request-empty" id="request-empty" hidden></p></div>
+        <div class="settings-area request-area" tabindex="0" role="region" aria-label="请求记录，聚焦后可滚动"><table class="request-table"><thead><tr><th>时间</th><th>模型</th><th id="request-role-head">来源</th><th>输入</th><th>输出</th><th id="request-cache-head">缓存</th><th id="request-extra-head">线路</th><th>耗时</th></tr></thead><tbody id="request-rows"></tbody></table><p class="request-empty" id="request-empty" hidden></p></div>
         <div class="settings-actions request-actions ui-pages"><span id="request-status" role="status" aria-live="polite"></span><button id="request-prev" type="button" class="quiet ui-outline">上一页</button><span id="request-pages" class="ui-page-numbers"></span><button id="request-next" type="button" class="quiet ui-outline">下一页</button><button id="request-reload" type="button" class="glass-pill">刷新</button></div>
       </section>
       <section id="updates-settings" hidden>
-        <header class="settings-head"><h2>更新</h2><div class="settings-head-actions"><button id="update-check" class="glass-pill" disabled>检查更新</button></div></header>
+        <header class="settings-head"><h2>版本与更新</h2><span id="release-account">正在确认登录状态</span></header>
         <div class="release-sheet">
-          <div class="release-brand"><div><strong>Aieyra OS</strong><span id="release-version"></span></div><span id="release-phase"></span></div>
-          <p id="release-message" role="status" aria-live="polite"></p>
-          <dl id="release-facts"></dl>
-          <div class="settings-actions">
-            <button id="update-assist" class="quiet" hidden>请 Sera 核对</button>
-            <button id="update-defer" class="quiet" hidden>稍后</button>
-            <button id="update-review" class="glass-pill" hidden>下载并核对</button>
-            <button id="update-quick" class="primary-pill" hidden>验证并在空闲时更新</button>
+          <div class="release-brand">
+            <svg class="release-mark" width="42" height="42" viewBox="0 0 44 44" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="22" cy="22" r="19" opacity=".18"/><path d="M6 22a16 16 0 0 1 28-10m4 10a16 16 0 0 1-28 10M34 6v6h-6m-18 26v-6h6"/><path d="M22 15v14m-5-5 5 5 5-5"/>
+            </svg>
+            <div><h3>Aieyra OS</h3><span id="release-phase">正在核对</span></div>
+          </div>
+          <dl class="release-versions">
+            <div><dt>当前版本</dt><dd id="release-version">读取中</dd></div>
+            <div><dt>最新系统版本</dt><dd id="release-latest">待检查</dd></div>
+            <div><dt>最新共创版本</dt><dd id="repo-latest">待检查</dd></div>
+          </dl>
+          <div class="release-news" role="status" aria-live="polite">
+            <p id="release-message"></p>
+            <p id="repo-feedback"></p>
+          </div>
+          <div class="release-controls" role="group" aria-label="更新操作">
+            <button type="button" id="update-check" class="glass-pill" disabled>检查更新</button>
+            <button type="button" id="update-review" class="primary-pill" hidden>下载并核对</button>
+            <button type="button" id="update-quick" class="primary-pill" disabled>立即更新</button>
+            <button type="button" id="update-rollback" class="quiet" aria-describedby="rollback-note" disabled>安全回滚</button>
+          </div>
+          <p id="rollback-note"></p>
+          <div id="rollback-confirm" hidden>
+            <p id="rollback-message"></p>
+            <button type="button" id="rollback-cancel" class="quiet">取消</button>
+            <button type="button" id="rollback-accept" class="glass-pill">确认恢复</button>
           </div>
         </div>
+        <details id="update-advanced">
+          <summary>高级选项<span>文件差异、冲突与安装记录</span></summary>
+          <div class="release-options">
+            <details class="release-details"><summary>安装记录与技术信息</summary><dl id="release-facts"></dl></details>
+            <button type="button" id="update-assist" class="quiet" hidden>请 Sera 核对系统更新</button>
+            <button type="button" id="update-defer" class="quiet" hidden>稍后安装</button>
+          </div>
+          <section id="repository-update" aria-label="共创文件">
+            <div class="repo-head"><h3>共创文件</h3><button type="button" id="repo-check" class="glass-pill" disabled>核对文件</button></div>
+            <p id="repo-guide">登录后检查更新，按需选择文件。写入前会备份原稿。</p>
+            <div id="repo-view" hidden>
+              <div id="repo-version"></div><div id="repo-summary" role="group" aria-label="按核对结果筛选"></div>
+              <details id="repo-branches"><summary>待审分支 · 仅供查看</summary><div></div></details>
+              <div class="repo-bar">
+                <input id="repo-query" type="search" aria-label="查找文件" placeholder="搜索文件或目录">
+                <select id="repo-filter" aria-label="文件状态">
+                  <option value="">全部文件</option><option value="pending">可更新</option>
+                  <option value="conflict">有冲突</option><option value="local">本地修改</option>
+                  <option value="same">一致</option><option value="preview">等待发布</option><option value="external">仅供查看</option><option value="blocked">受保护</option>
+                </select>
+                <button id="repo-page" class="quiet">选中本页可更新项</button><button id="repo-clear" class="quiet" hidden>清空选择</button>
+              </div>
+              <div id="repo-files" role="group" aria-label="核对结果"></div>
+              <div class="repo-bar"><span id="repo-range"></span><button id="repo-prev" class="quiet">上一页</button><button id="repo-next" class="quiet">下一页</button></div>
+              <div class="settings-actions">
+                <button id="repo-assist" class="quiet" disabled>请 Sera 提出合并方案</button>
+                <button id="repo-apply" class="primary-pill" disabled>更新所选文件</button>
+              </div>
+            </div>
+          </section>
+        </details>
       </section>
       <section id="prompt-settings" hidden>
         <header class="settings-head"><h2>提示词</h2><nav class="ui-tabs" id="prompt-modes" role="tablist" aria-label="提示词">
@@ -348,27 +381,27 @@
           <button type="button" role="tab" id="safety-tab" aria-controls="safety-prompts" aria-selected="false" tabindex="-1">安全</button>
         </nav></header>
         <div id="fixed-prompts" class="prompt-panel" role="tabpanel" aria-labelledby="fixed-tab">
-          <details id="prompt-legacy" hidden><summary>查看迁移原文 · 未分类内容暂留人格，保存后按三区生效</summary><pre></pre></details>
+          <details id="prompt-legacy" hidden><summary>查看迁移原文 · 未分类内容暂留人格，保存后按三区生效</summary><pre tabindex="0"></pre></details>
           <label class="sr-only" for="prompt-editor">人格正文</label>
           <textarea id="prompt-editor" spellcheck="false" disabled></textarea>
-          <div id="prompt-conflict" hidden><details><summary>查看已保存的人格</summary><pre id="prompt-latest"></pre></details><button id="prompt-rebase" type="button" class="quiet">以此版本继续编辑草稿</button></div>
-          <div class="settings-actions prompt-actions"><span id="prompt-status" role="status" aria-live="polite"></span><button id="undo-prompt" type="button" class="quiet" hidden>上一版</button><button id="reset-prompt" type="button" class="quiet">恢复默认</button><button id="save-prompt" type="button">保存</button></div>
+          <div id="prompt-conflict" hidden><details><summary>查看已保存的人格</summary><pre tabindex="0" id="prompt-latest"></pre></details><button id="prompt-rebase" type="button" class="quiet">以此版本继续编辑草稿</button></div>
+          <div class="settings-actions prompt-actions"><span id="prompt-status" role="status" aria-live="polite"></span><button id="history-prompt" type="button" class="quiet" aria-haspopup="dialog" disabled>历史版本</button><button id="templates-prompt" type="button" class="quiet" aria-haspopup="dialog" disabled>模板</button><button id="save-prompt" type="button">保存</button></div>
         </div>
         <div id="task-prompts" class="prompt-panel" role="tabpanel" aria-labelledby="task-tab" hidden>
           <label class="sr-only" for="task-prompt-editor">工作正文</label>
           <textarea id="task-prompt-editor" spellcheck="false" disabled></textarea>
-          <div id="task-prompt-conflict" hidden><details><summary>查看已保存的工作</summary><pre id="task-prompt-latest"></pre></details><button id="task-prompt-rebase" type="button" class="quiet">以此版本继续编辑草稿</button></div>
-          <div class="settings-actions prompt-actions"><span id="task-prompt-status" role="status" aria-live="polite"></span><button id="undo-task-prompt" type="button" class="quiet" hidden>上一版</button><button id="reset-task-prompt" type="button" class="quiet">恢复默认</button><button id="save-task-prompt" type="button">保存</button></div>
+          <div id="task-prompt-conflict" hidden><details><summary>查看已保存的工作</summary><pre tabindex="0" id="task-prompt-latest"></pre></details><button id="task-prompt-rebase" type="button" class="quiet">以此版本继续编辑草稿</button></div>
+          <div class="settings-actions prompt-actions"><span id="task-prompt-status" role="status" aria-live="polite"></span><button id="history-task-prompt" type="button" class="quiet" aria-haspopup="dialog" disabled>历史版本</button><button id="templates-task-prompt" type="button" class="quiet" aria-haspopup="dialog" disabled>模板</button><button id="save-task-prompt" type="button">保存</button></div>
         </div>
         <div id="safety-prompts" class="prompt-panel" role="tabpanel" aria-labelledby="safety-tab" hidden>
           <label class="sr-only" for="safety-prompt-editor">安全正文</label>
           <textarea id="safety-prompt-editor" spellcheck="false" disabled></textarea>
-          <div id="safety-prompt-conflict" hidden><details><summary>查看已保存的安全</summary><pre id="safety-prompt-latest"></pre></details><button id="safety-prompt-rebase" type="button" class="quiet">以此版本继续编辑草稿</button></div>
-          <div class="settings-actions prompt-actions"><span id="safety-prompt-status" role="status" aria-live="polite"></span><button id="undo-safety-prompt" type="button" class="quiet" hidden>上一版</button><button id="reset-safety-prompt" type="button" class="quiet">恢复默认</button><button id="save-safety-prompt" type="button">保存</button></div>
+          <div id="safety-prompt-conflict" hidden><details><summary>查看已保存的安全</summary><pre tabindex="0" id="safety-prompt-latest"></pre></details><button id="safety-prompt-rebase" type="button" class="quiet">以此版本继续编辑草稿</button></div>
+          <div class="settings-actions prompt-actions"><span id="safety-prompt-status" role="status" aria-live="polite"></span><button id="history-safety-prompt" type="button" class="quiet" aria-haspopup="dialog" disabled>历史版本</button><button id="templates-safety-prompt" type="button" class="quiet" aria-haspopup="dialog" disabled>模板</button><button id="save-safety-prompt" type="button">保存</button></div>
         </div>
       </section>
       <section id="aieyra-page" class="model-page" hidden>
-        <header class="settings-head"><h2>Aieyra API</h2><div class="settings-head-actions"><button id="aieyra-login" type="button" class="primary-pill">登录</button><button id="aieyra-sync" type="button" class="glass-pill" hidden title="同步当前登录账号的 Key 和可用状态"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5M6.1 7a7 7 0 0 1 11.6-1L20 9M4 15l2.3 3A7 7 0 0 0 17.9 17"/></svg><span>同步 Key</span></button><button id="aieyra-logout" type="button" class="glass-pill" hidden>退出</button></div></header>
+        <header class="settings-head"><h2>Aieyra API</h2><div class="settings-head-actions"><button id="aieyra-edit-card" type="button" class="glass-pill" hidden title="在 New API 修改头像、昵称与签名">编辑资料</button><button id="aieyra-login" type="button" class="primary-pill">登录</button><button id="aieyra-sync" type="button" class="glass-pill" hidden title="同步当前登录账号的 Key 和可用状态"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5M6.1 7a7 7 0 0 1 11.6-1L20 9M4 15l2.3 3A7 7 0 0 0 17.9 17"/></svg><span>同步 Key</span></button><button id="aieyra-logout" type="button" class="glass-pill" hidden>退出</button></div></header>
         <div class="aieyra-account" id="aieyra-account" data-signed-in="false">
           <span class="aieyra-avatar" id="aieyra-avatar" aria-hidden="true">A</span>
           <span class="aieyra-who"><strong id="aieyra-name">Aieyra 账号</strong><small id="aieyra-meta">尚未登录</small></span>

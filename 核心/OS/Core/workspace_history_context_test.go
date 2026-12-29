@@ -378,3 +378,20 @@ func verifySelectionRequest(t *testing.T, protocol string) {
 		}
 	}
 }
+
+func TestBeginContextBookSetsHistorySegment(t *testing.T) {
+	m, dir := matrixTestManager(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Error("beginContextBookLocked must not call model")
+	})
+	w := modeWorkspace(t, m.config, dir, HostOS)
+	w.mu.Lock()
+	if err := w.beginContextBookLocked(); err != nil {
+		w.mu.Unlock()
+		t.Fatalf("beginContextBookLocked failed: %v", err)
+	}
+	seg, after, initID := w.state.HistorySegment, w.state.HistoryAfter, w.initialContextID
+	w.mu.Unlock()
+	if initID == "" || seg != initID || after != "" {
+		t.Fatalf("expected HistorySegment=%q HistoryAfter=\"\", got seg=%q after=%q", initID, seg, after)
+	}
+}

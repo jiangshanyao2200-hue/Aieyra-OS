@@ -22,6 +22,20 @@ export function workingConversation(journal){
  turns.set(journal,result);return result;
 }
 
+
+// The latest body is already rendered by the current-work transcript. Keep
+// earlier progress lines in their original place between tool calls.
+export function inlineWorkNotes(journal, displayed){
+ const body=displayed&&displayed.key===journal.key?displayed.rows.find(r=>r.kind==='body'):null;
+ const notes=[];
+ for(const row of journal.rows){
+  if(row.kind!=='body'||body&&body.id===row.id)continue;
+  const text=row.text.trim().split(/\r?\n/)[0].slice(0,120);
+  if(text)notes.push({id:row.id,kind:'prose',text,ts:row.startedAt||0});
+ }
+ return notes;
+}
+
 export function paintWorkLines(host,groups){
  const signature=JSON.stringify(groups);
  if(host._workSignature===signature)return;
@@ -45,8 +59,7 @@ export function paintWorkLines(host,groups){
    if(label.dataset.active!==active)label.dataset.active=active;
   }
   while(row.children.length>group.calls.length)row.lastChild.remove();
-  const text=(parallel?'并行 · ':'')+group.calls.map(c=>c.text).join(' · ');
-  if(row.title!==text)row.title=text;
+  row.removeAttribute('title');
   const active=String(group.calls.some(c=>activeOperation(c.state)));
   if(row.dataset.active!==active)row.dataset.active=active;
  }

@@ -405,3 +405,127 @@ func TestWorkboxCompletionOutboxRetainsEveryGeneration(t *testing.T) {
 		t.Fatal("acknowledged notices replayed")
 	}
 }
+
+func TestWorkboxImageGenRejectsNullArgumentsWithoutPanic(t *testing.T) {
+	m, _ := matrixTestManager(t, func(http.ResponseWriter, *http.Request) { t.Error("unexpected model") })
+	inst := workbox.Instance{
+		Definition: workbox.Definition{
+			Steps: []workbox.Step{{ID: "img", Tool: "image_gen"}},
+		},
+		Tools: map[string]workbox.LockedTool{
+			"image_gen": {Identity: "image_gen"},
+		},
+		Steps: []workbox.StepState{{ID: "img", Receipt: "rcpt-null"}},
+	}
+	_, state, receipt, errText := m.workflowExecute(context.Background(), nil, inst, 0, json.RawMessage("null"))
+	if state != "failed" || receipt != "rcpt-null" || errText != "image input must be an object" {
+		t.Fatalf("unexpected null image_gen result: state=%q receipt=%q err=%q", state, receipt, errText)
+	}
+}
+
+func TestWorkboxRecoverPreservesCancelRequested(t *testing.T) {
+	m, dir := matrixTestManager(t, func(http.ResponseWriter, *http.Request) { t.Error("unexpected model") })
+	t.Setenv("AIEYRA_ROOT", mustProjectRoot(t))
+	ctx := context.Background()
+	identity := installWorkflowSample(t, m, "workbox-images")
+	i := workflowTestCall(t, m, ctx, identity, map[string]any{
+		"action":     "create",
+		"request_id": "cancel-recover",
+		"workdir":    dir,
+		"input":      map[string]any{"prompt": "test", "edit_prompt": "edit", "profile_id": "", "size": "1024x1024"},
+	})
+	store, err := m.workflowStore(testMatrixOwner, i.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.update(ctx, func(d *workboxDocument) error {
+		d.Instance.State = "cancel_requested"
+		workflowTouch(&d.Instance)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	i = workflowTestCall(t, m, ctx, identity, map[string]any{"action": "status", "id": i.ID})
+	i = workflowTestCall(t, m, ctx, identity, workflowCommandArgs("recover", i))
+	if i.State != "cancelled" {
+		t.Fatalf("workflowRecover clobbered cancel_requested into %q instead of cancelled", i.State)
+	}
+}
+
+func TestWorkboxCancelReplayDoesNotKillResumedSpecialistAndRecoverPreservesPreDispatchFailed(t *testing.T) {
+	m, dir := matrixTestManager(t, func(w http.ResponseWriter, r *http.Request) {
+		fixtureAnswer(w, "ok", "done", nil)
+	})
+	t.Setenv("AIEYRA_ROOT", mustProjectRoot(t))
+	ctx := context.Background()
+	identity := installWorkflowSample(t, m, "workbox-images")
+	i := workflowTestCall(t, m, ctx, identity, map[string]any{
+		"action":     "create",
+		"request_id": "cancel-replay-guard",
+		"workdir":    dir,
+		"input":      map[string]any{"prompt": "test", "edit_prompt": "edit", "profile_id": "", "size": "1024x1024"},
+	})
+	// Cancel once at rev 1.
+	cancelCmd := workflowCommandArgs("cancel", i)
+	i = workflowTestCall(t, m, ctx, identity, cancelCmd)
+	if i.State != "cancelled" {
+		t.Fatalf("expected cancelled, got %q", i.State)
+	}
+	// Simulate workflow recovered & resumed to running with an active specialist in workboxHost.
+	store, err := m.workflowStore(testMatrixOwner, i.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.update(ctx, func(d *workboxDocument) error {
+		d.Instance.State = "running"
+		d.Instance.AgentID = "specialist-new-run"
+		workflowTouch(&d.Instance)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Replaying the old cancel request_id must return the running snapshot without cancelling the new specialist.
+	replayed, err := m.workflowCall(ctx, testMatrixOwner, identity, rawJSON(cancelCmd))
+	if err != nil {
+		t.Fatalf("replaying old cancel failed unexpectedly: %v", err)
+	}
+	if replayed.State != "running" {
+		t.Fatalf("expected running snapshot on old cancel replay, got %q", replayed.State)
+	}
+
+	// Verify workflowRecover advances Revision by exactly 1 and preserves deterministic pre-dispatch failed step errors.
+	i2 := workflowTestCall(t, m, ctx, identity, map[string]any{
+		"action":     "create",
+		"request_id": "pre-dispatch-failed",
+		"workdir":    dir,
+		"input":      map[string]any{"prompt": "test", "edit_prompt": "edit", "profile_id": "", "size": "1024x1024"},
+	})
+	store2, err := m.workflowStore(testMatrixOwner, i2.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	i2, err = store2.update(ctx, func(d *workboxDocument) error {
+		d.Instance.State = "failed"
+		// Make step 0 use a non-image tool with empty invocation and deterministic pre-dispatch failure.
+		toolAlias := d.Instance.Definition.Steps[0].Tool
+		ref := d.Instance.Tools[toolAlias]
+		ref.Identity = "custom:unit_test_tool"
+		d.Instance.Tools[toolAlias] = ref
+		d.Instance.Steps[0].State = "failed"
+		d.Instance.Steps[0].Invocation = ""
+		d.Instance.Steps[0].Error = "pre-dispatch validation failed"
+		workflowTouch(&d.Instance)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	revBefore := i2.Revision
+	recovered := workflowTestCall(t, m, ctx, identity, workflowCommandArgs("recover", i2))
+	if recovered.Revision != revBefore+1 {
+		t.Fatalf("recover double-incremented revision: before=%d after=%d", revBefore, recovered.Revision)
+	}
+	if recovered.Steps[0].State != "failed" || recovered.Steps[0].Error != "pre-dispatch validation failed" {
+		t.Fatalf("recover overwrote deterministic pre-dispatch failure: state=%q err=%q", recovered.Steps[0].State, recovered.Steps[0].Error)
+	}
+}

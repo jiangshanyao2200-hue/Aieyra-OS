@@ -46,11 +46,11 @@ func classifyAgentFailure(err error, baseURL string) *AgentFailure {
 	}
 	var invalidTool *InvalidToolResponseError
 	if errors.As(err, &invalidTool) {
-		return &AgentFailure{"invalid_tool_response", invalidTool.Error(), "upstream", false}
+		return &AgentFailure{"invalid_tool_response", sanitizeFailureCredentials(invalidTool.Error()), "upstream", false}
 	}
 	var dialectErr *codec.ProtocolDialectError
 	if errors.As(err, &dialectErr) {
-		return &AgentFailure{"protocol_dialect_error", dialectErr.Error() + "（可在模型设置中切换为 Chat Completions 协议）", "upstream", false}
+		return &AgentFailure{"protocol_dialect_error", sanitizeFailureCredentials(dialectErr.Error()) + "（可在模型设置中切换为 Chat Completions 协议）", "upstream", false}
 	}
 	var output *OutputLimitError
 	if errors.As(err, &output) {
@@ -106,7 +106,7 @@ func classifyAgentFailure(err error, baseURL string) *AgentFailure {
 		case "insufficient_quota", "quota_exhausted":
 			return &AgentFailure{"quota", "上游账户额度不足", "upstream", false}
 		case "gateway_html_error":
-			title := strings.TrimSpace(api.Message)
+			title := sanitizeFailureCredentials(strings.TrimSpace(api.Message))
 			if title == "" {
 				title = fmt.Sprintf("中转网关返回网页异常（HTTP %d）", api.StatusCode)
 			}
@@ -176,16 +176,22 @@ func extractHTMLTitle(raw string) string {
 	if len(m) < 2 {
 		return ""
 	}
-	title := strings.Join(strings.Fields(strings.TrimSpace(m[1])), " ")
+	title := sanitizeFailureCredentials(strings.Join(strings.Fields(strings.TrimSpace(m[1])), " "))
 	if r := []rune(title); len(r) > 40 {
 		title = string(r[:40]) + "…"
 	}
 	return title
 }
 
+func sanitizeFailureCredentials(text string) string {
+	text = urlUserinfoLike.ReplaceAllString(text, "$1[已隐藏]@")
+	text = providerTokenLike.ReplaceAllString(text, "[已隐藏]")
+	return credentialLike.ReplaceAllString(text, "$1***")
+}
+
 func localErrorText(err error) string {
 	text := strings.TrimSpace(strings.SplitN(err.Error(), "\n", 2)[0])
-	text = credentialLike.ReplaceAllString(text, "$1***")
+	text = sanitizeFailureCredentials(text)
 	if r := []rune(text); len(r) > 160 {
 		text = string(r[:160]) + "…"
 	}
@@ -200,8 +206,10 @@ func failureHeading(r AgentRecord) string {
 }
 
 var (
-	modelReplacement = regexp.MustCompile(`(?i)\buse\s+([A-Za-z0-9._:/-]+)\s+instead`)
-	credentialLike   = regexp.MustCompile(`(?i)(sk-|bearer\s+|key[=:]\s*)[A-Za-z0-9._-]{8,}`)
+	modelReplacement  = regexp.MustCompile(`(?i)\buse\s+([A-Za-z0-9._:/-]+)\s+instead`)
+	credentialLike    = regexp.MustCompile(`(?i)(sk-|bearer\s+|basic\s+|key[=:]\s*|token[=:]\s*|secret[=:]\s*)[A-Za-z0-9._+/=-]{8,}`)
+	providerTokenLike = regexp.MustCompile(`\b(?:AIza[0-9A-Za-z_-]{16,}|gh[pousr]_[A-Za-z0-9_]{16,}|AKIA[0-9A-Z]{16})\b`)
+	urlUserinfoLike   = regexp.MustCompile(`(?i)(https?://)[^/\s:@]+:[^/\s@]+@`)
 )
 
 func modelAvailabilityFailure(api *APIError) *AgentFailure {
@@ -228,7 +236,7 @@ func upstreamErrorText(api *APIError) string {
 	if text == "" {
 		text = strings.TrimSpace(api.Type + " " + api.Code)
 	}
-	text = credentialLike.ReplaceAllString(strings.Join(strings.Fields(text), " "), "[已隐藏]")
+	text = sanitizeFailureCredentials(strings.Join(strings.Fields(text), " "))
 	if r := []rune(text); len(r) > 100 {
 		text = string(r[:100]) + "…"
 	}

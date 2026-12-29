@@ -28,11 +28,11 @@ export function reconcilePresentation(target,source,{doc=target.ownerDocument,fo
   return;
  }
  if(target.getAttributeNames&&source.getAttributeNames){
-  for(const key of target.getAttributeNames())if(key!=='open'&&!source.hasAttribute(key))target.removeAttribute(key);
-  for(const key of source.getAttributeNames())if(key!=='open'&&target.getAttribute(key)!==source.getAttribute(key))target.setAttribute(key,source.getAttribute(key));
+  for(const key of target.getAttributeNames())if(key!=='open'&&key!=='data-theme-node'&&!source.hasAttribute(key))target.removeAttribute(key);
+  for(const key of source.getAttributeNames())if(key!=='open'&&key!=='data-theme-node'&&target.getAttribute(key)!==source.getAttribute(key))target.setAttribute(key,source.getAttribute(key));
  }else{
   target.className=source.className;
-  for(const key of Object.keys(target.dataset||{}))if(!(key in (source.dataset||{})))delete target.dataset[key];
+  for(const key of Object.keys(target.dataset||{}))if(key!=='themeNode'&&!(key in (source.dataset||{})))delete target.dataset[key];
   Object.assign(target.dataset||{},source.dataset||{});
  }
  for(const name of ['onclick','onkeydown','oninput','onchange','onpointerdown'])target[name]=source[name]||null;

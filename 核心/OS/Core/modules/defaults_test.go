@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -400,5 +401,36 @@ func TestDefaultsReaderWaitsForSlowFirstCommit(t *testing.T) {
 	got := <-read
 	if got.err != nil || !got.result.OK || got.result.Revision != 1 || got.result.Item == nil || got.result.Item.Digest != pkg.Digest {
 		t.Fatalf("reader did not use the single committed registry: %+v, %v", got.result, got.err)
+	}
+}
+
+func TestLockRegistryRejectsUNCAndDecodeManifestRejectsCaseCollisionsControlsAndBlank(t *testing.T) {
+	for _, badRoot := range []string{`\\127.0.0.1\share\mods`, `//127.0.0.1/share/mods`, "C:\\bad\n\\mods"} {
+		m := New(badRoot, testHost())
+		if lock, err := m.lockRegistry(); err == nil {
+			_ = lock.Close()
+			t.Fatalf("lockRegistry accepted unsafe root %q", badRoot)
+		}
+	}
+	base := `{"schema":"aieyra.mod/1","id":"acme.demo","kind":"program","name":"Demo","summary":"Clean","version":"1.0.0","publisher":"acme","license":"MIT","contracts":{"core":"^1.0.0"},"capabilities":[],"clients":["desktop"],"platforms":["any"],"dependencies":[],"entrypoints":{"program":"index.html"},"permissions":[],"data":{"schema":1,"uninstall":"retain"},"files":{"index.html":{"sha256":"` + strings.Repeat("a", 64) + `","size":2}}}`
+	if _, err := DecodeManifest([]byte(base)); err != nil {
+		t.Fatalf("valid manifest rejected: %v", err)
+	}
+	for name, raw := range map[string]string{
+		"uppercase_key":   strings.Replace(base, `"id":"acme.demo"`, `"ID":"acme.demo"`, 1),
+		"duplicate_key":   strings.Replace(base, `"license":"MIT"`, `"license":"MIT","license":"Apache-2.0"`, 1),
+		"blank_name":      strings.Replace(base, `"name":"Demo"`, `"name":"   "`, 1),
+		"control_name":    strings.Replace(base, `"name":"Demo"`, `"name":"De\u0007mo"`, 1),
+		"control_license": strings.Replace(base, `"license":"MIT"`, `"license":"MIT\n"`, 1),
+	} {
+		if _, err := DecodeManifest([]byte(raw)); err == nil {
+			t.Fatalf("DecodeManifest accepted invalid case %s", name)
+		}
+	}
+	if ok, err := Satisfies("1.0.0", "^1.0.0\n>=1.0.0"); err == nil || ok {
+		t.Fatalf("Satisfies accepted newline control char in constraint: ok=%v err=%v", ok, err)
+	}
+	if ok, err := Satisfies("1.2.0", "^1.0.0 >=1.1.0"); err != nil || !ok {
+		t.Fatalf("valid Satisfies rejected: ok=%v err=%v", ok, err)
 	}
 }

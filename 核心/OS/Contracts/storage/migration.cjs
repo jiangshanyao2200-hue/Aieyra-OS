@@ -9,26 +9,49 @@
 
 'use strict';
 const fs=require('node:fs'),path=require('node:path');
-const {checkPath}=require('./ownership.cjs');
+const {checkPath}=require('./ownership.cjs'),origins=require('./origins.cjs');
 const barrier='.aieyra-migration.json',receiptFile='.aieyra-migration-receipt.json';
 const key=p=>process.platform==='win32'?path.resolve(p).toLowerCase():path.resolve(p);
+function isSafeMigrationPath(v){
+ return typeof v==='string'&&v.length>0&&!/[\x00-\x1f\x7f]/.test(v)&&!/^(?:[\\/]{2}|[\\/]\?\?(?:[\\/]|$))/.test(v)&&!v.replaceAll('\\','/').split('/').includes('..')&&path.isAbsolute(v);
+}
 function read(root,name){
+ if(name!==barrier&&name!==receiptFile)throw Error('Invalid migration metadata name');
  checkPath(root);
- const file=path.join(root,name);let st;try{st=fs.lstatSync(file);}catch(e){if(e.code==='ENOENT')return null;throw e;}
- if(!st.isFile()||st.isSymbolicLink()||st.size>8192||key(fs.realpathSync(root))!==key(root))throw Error('Invalid migration metadata');
- const fd=fs.openSync(file,'r');let bytes;
- try{const opened=fs.fstatSync(fd);if(opened.dev!==st.dev||opened.ino!==st.ino)throw Error('Migration metadata changed');const buf=Buffer.alloc(8193);bytes=buf.subarray(0,fs.readSync(fd,buf,0,buf.length,0));}finally{fs.closeSync(fd);}
+ const file=path.join(root,name);let st;try{st=fs.lstatSync(file,{bigint:true});}catch(e){if(e.code==='ENOENT')return null;throw e;}
+ if(!st.isFile()||st.isSymbolicLink()||st.nlink>1n||st.size>8192n||key(fs.realpathSync(root))!==key(root))throw Error('Invalid migration metadata');
+ const fd=fs.openSync(file,fs.constants.O_RDONLY|(fs.constants.O_NOFOLLOW||0)|(fs.constants.O_NONBLOCK||0));let bytes;
+ try{
+  const opened=fs.fstatSync(fd,{bigint:true});
+  if(!opened.isFile()||opened.nlink>1n||opened.dev!==st.dev||opened.ino!==st.ino||opened.size>8192n)throw Error('Migration metadata changed');
+  const chunks=[];let total=0;const buf=Buffer.allocUnsafe(8193);
+  for(;;){
+   const n=fs.readSync(fd,buf,0,buf.length,null);
+   if(n<=0)break;
+   total+=n;
+   if(total>8192)throw Error('Migration metadata exceeds limit');
+   chunks.push(Buffer.from(buf.subarray(0,n)));
+  }
+  bytes=Buffer.concat(chunks,total);
+ }finally{fs.closeSync(fd);}
  const m=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
- if(bytes.length>8192||!m||Array.isArray(m)||Object.keys(m).some(k=>!['schema','id','state','source_config','source_root','destination','profile_id','inventory_sha'].includes(k))||m.schema!==1||!/^[a-f0-9]{32}$/u.test(m.id)||!/^[a-f0-9]{32}$/u.test(m.profile_id)||!['copying','complete'].includes(m.state)||![m.source_config,m.source_root,m.destination].every(v=>typeof v==='string'&&path.isAbsolute(v))||key(m.source_root)===key(m.destination)||m.state==='complete'&&!/^[a-f0-9]{64}$/u.test(m.inventory_sha))throw Error('Damaged migration metadata; originals retained');
+ if(bytes.length>8192||!m||Array.isArray(m)||Object.keys(m).some(k=>!['schema','id','state','source_config','source_root','destination','profile_id','inventory_sha'].includes(k))||m.schema!==1||!/^[a-f0-9]{32}$/u.test(m.id)||!/^[a-f0-9]{32}$/u.test(m.profile_id)||!['copying','complete'].includes(m.state)||![m.source_config,m.source_root,m.destination].every(isSafeMigrationPath)||key(m.source_root)===key(m.destination)||m.state==='complete'&&!/^[a-f0-9]{64}$/u.test(m.inventory_sha))throw Error('Damaged migration metadata; originals retained');
  return m;
 }
 function resolve(config,readMarker){
+ if(typeof config!=='string'||!config.trim())throw Error('Configuration identity is required');
+ checkPath(config);
  let current=path.resolve(config);const seen=new Set();
  for(let n=0;n<16;n++){
   if(seen.has(key(current)))throw Error('Migration redirect cycle');seen.add(key(current));
   checkPath(current);
   const dir=path.dirname(current),canonical=path.basename(dir).toLowerCase()==='config',container=canonical?path.dirname(dir):dir,marker=readMarker(container);
   if(marker&&(marker.state!=='ready'||key(current)!==key(path.join(container,marker.config))))throw Error('User-data profile is incomplete');
+  if(marker){
+   const st=fs.lstatSync(current,{bigint:true});
+   if(!st.isFile()||st.isSymbolicLink()||st.nlink>1n||key(fs.realpathSync(current))!==key(current))throw Error('Declared configuration is missing or redirected');
+   origins.read(container,marker.id);
+  }
   const root=marker?container:canonical?path.join(container,'Data'):dir,m=read(root,barrier);if(!m)return current;
   if(m.state!=='complete'||key(m.source_config)!==key(current)||key(m.source_root)!==key(root))throw Error('Profile migration is incomplete; resume profile migrate');
   const receipt=read(m.destination,receiptFile),target=readMarker(m.destination);

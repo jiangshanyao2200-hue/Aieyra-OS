@@ -26,7 +26,11 @@ async function inventory({view,phase,picture}){
    const t=performance.now();
    const heart=item.hasAttribute('data-heart');
    const growth=id==='hub.growth';
-   const visual=()=>heart?card.querySelector('.hq-sense-brief strong'):growth?body.querySelector('#hub-growth :is(.hg-hero,.hg-empty)'):body.querySelector('.hub-page-cover,.hub-scene .hv-stage');
+   const material=item.dataset.kind==='function-card'?'.hub-function-card[aria-label] section':
+    item.dataset.kind==='motion-sample'?'.hub-motion-sample .hms-stage[inert] > *':
+    id==='hub.library'?'.hub-material-report[data-shelf=ui] .hub-shelf-demo[inert]':
+    id==='hub.functions'?'.hub-material-report[data-shelf=function] .hub-shelf-templates .hub-shelf-row':null;
+   const visual=()=>heart?card.querySelector('.hq-sense-brief strong'):growth?body.querySelector('#hub-growth :is(.hg-hero,.hg-empty)'):body.querySelector(material||'.hub-page-cover,.hub-scene .hv-stage');
    while(!visual()&&performance.now()-t<1250)await frame();
    const surface=visual(),current=card.querySelector('.hub-card-name').textContent,at=(heart?card.querySelector('.hq-content'):body)?.textContent?.trim()||'';
    if(!label||current!==label||!at||!surface||!surface.checkVisibility()||!card.checkVisibility({checkVisibilityCSS:true})||card.inert)bad.push([id,'read',current,at.length]);
@@ -39,7 +43,7 @@ async function inventory({view,phase,picture}){
     back.getAttribute('aria-label')!=='返回地图'||!back.querySelector('svg path')||r.left>=title.left||
     Math.abs(r.top+r.height/2-title.top-title.height/2)>=2)bad.push([id,'back alignment']);
    if(unsupported.length||card.querySelector('.hub-open-guide,#hub-viz-toggle,#hub-module-toggle'))bad.push([id,'action',unsupported[0]?.outerHTML.slice(0,96)]);
-   if(!heart&&!body.querySelector(growth?'#hub-growth :is(.hg-hero,.hg-empty)':'.hub-inline-facts,.hub-reading,.city-source'))bad.push([id,'empty']);
+   if(!heart&&!body.querySelector(growth?'#hub-growth :is(.hg-hero,.hg-empty)':material||'.hub-inline-facts,.hub-reading,.city-source'))bad.push([id,'empty']);
    if(heart&&!['history','observed','outcomes','supply','global'].every(name=>body.querySelector('.hq-'+name)))bad.push([id,'missing']);
    if(item.dataset.kind==='lib-comp'&&!surface?.inert)bad.push([id,'active component']);
    const header=card.querySelector('.hub-block-head');

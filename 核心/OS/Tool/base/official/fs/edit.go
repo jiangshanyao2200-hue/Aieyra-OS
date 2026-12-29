@@ -13,6 +13,8 @@ import (
 	"regexp"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/aieyra/aieyra-os/contracts/storage"
 )
 
 // omissionPlaceholderPattern catches lazy LLM placeholders like
@@ -84,6 +86,16 @@ func executeEdit(ctx context.Context, root, rawArgs string, relocate func(string
 			},
 		}
 	}
+	if len(newString) > MaxEditableFileSize {
+		return EditResult{
+			OK:   false,
+			Path: args.Path,
+			Error: &ErrorDetail{
+				Code:    "file_too_large",
+				Message: "new_string 超过 8 MiB 编辑上限",
+			},
+		}
+	}
 	abs, err := resolvePath(root, args.Path, relocate)
 	if err != nil {
 		return EditResult{OK: false, Path: args.Path, Error: &ErrorDetail{Code: "invalid_path", Message: err.Error()}}
@@ -101,6 +113,20 @@ func executeEdit(ctx context.Context, root, rawArgs string, relocate func(string
 				Hint:    "请只替换实际变更的代码片段，不要用占位符概括未改动代码",
 			},
 		}
+	}
+
+	if err := rejectSymlinkAncestors(abs); err != nil {
+		if errors.Is(err, errSymlinkNotAllowed) {
+			return EditResult{
+				OK:   false,
+				Path: abs,
+				Error: &ErrorDetail{
+					Code:    "symlink_not_allowed",
+					Message: "不支持直接或经由符号链接目录编辑文件，请改用目标真实文件路径",
+				},
+			}
+		}
+		return EditResult{OK: false, Path: abs, Error: &ErrorDetail{Code: "read_failed", Message: err.Error()}}
 	}
 
 	info, statErr := os.Lstat(abs)
@@ -133,13 +159,13 @@ func executeEdit(ctx context.Context, root, rawArgs string, relocate func(string
 	if statErr != nil {
 		return EditResult{OK: false, Path: abs, Error: &ErrorDetail{Code: "read_failed", Message: statErr.Error()}}
 	}
-	if info.Mode()&os.ModeSymlink != 0 {
+	if storage.IsRedirectedEntry(abs, info) {
 		return EditResult{
 			OK:   false,
 			Path: abs,
 			Error: &ErrorDetail{
 				Code:    "symlink_not_allowed",
-				Message: "不支持直接编辑符号链接，请改用目标真实文件路径",
+				Message: "不支持直接编辑符号链接或重解析点，请改用目标真实文件路径",
 			},
 		}
 	}
@@ -406,6 +432,37 @@ func regexTokenReplace(content, oldStr, newStr string) (string, bool, int, int) 
 		return "", false, 0, 0
 	}
 	start, end := locs[0][0], locs[0][1]
+	lineStart := strings.LastIndex(content[:start], "\n") + 1
+	if strings.Trim(content[lineStart:start], " \t") == "" {
+		start = lineStart
+		expandedNL := false
+		if strings.HasSuffix(oldStr, "\n") {
+			trail := end
+			for trail < len(content) && (content[trail] == ' ' || content[trail] == '\t') {
+				trail++
+			}
+			if trail < len(content) && content[trail] == '\n' {
+				end = trail + 1
+				expandedNL = true
+			}
+		}
+		srcBlock := content[start:end]
+		oldBlock := oldStr
+		newBlock := newStr
+		if expandedNL {
+			srcBlock = strings.TrimSuffix(srcBlock, "\n")
+			oldBlock = strings.TrimSuffix(oldBlock, "\n")
+			newBlock = strings.TrimSuffix(newBlock, "\n")
+		}
+		reindented := replacementLines(strings.Split(srcBlock, "\n"), strings.Split(oldBlock, "\n"), newBlock)
+		replaced := strings.Join(reindented, "\n")
+		if expandedNL && newStr != "" {
+			replaced += "\n"
+		}
+		sl := 1 + strings.Count(content[:start], "\n")
+		el := sl + strings.Count(strings.TrimSuffix(replaced, "\n"), "\n")
+		return content[:start] + replaced + content[end:], true, sl, el
+	}
 	sl := 1 + strings.Count(content[:start], "\n")
 	el := sl + strings.Count(newStr, "\n")
 	return content[:start] + newStr + content[end:], true, sl, el
@@ -572,12 +629,16 @@ func commitEdit(ctx context.Context, result EditResult, data []byte, mode os.Fil
 		}}
 	}
 	result.OK, result.SyntaxCheck = true, checked
+	captureFileDigest(ctx, data)
 	return result
 }
 
 func stageEdit(ctx context.Context, path string, data []byte, mode os.FileMode, create bool, expectedSHA256 []byte) (*SyntaxCheckResult, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if err := rejectSymlinkAncestors(path); err != nil {
+		return nil, errEditConflict
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".aieyra-edit-*"+filepath.Ext(path))
 	if err != nil {
@@ -597,21 +658,24 @@ func stageEdit(ctx context.Context, path string, data []byte, mode os.FileMode, 
 		return nil, err
 	}
 	checked := runQuickSyntaxCheck(ctx, path, tmpName, data)
-	if checked != nil && !checked.OK {
-		return checked, nil
-	}
 	if err = ctx.Err(); err != nil {
 		return nil, err
+	}
+	if checked != nil && !checked.OK {
+		return checked, nil
 	}
 	if err = os.Chmod(tmpName, mode); err != nil {
 		return nil, err
 	}
+	if err := rejectSymlinkAncestors(path); err != nil {
+		return checked, errEditConflict
+	}
 	if create {
 		// Publish the complete file without overwriting one created by another process.
-		return checked, os.Link(tmpName, path)
+		return checked, publishNewFile(tmpName, path, data, mode, os.Link)
 	}
 	st, statErr := os.Lstat(path)
-	if statErr != nil || st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular() {
+	if statErr != nil || storage.IsRedirectedEntry(path, st) || st.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !st.Mode().IsRegular() {
 		return checked, errEditConflict
 	}
 	if len(expectedSHA256) > 0 {
@@ -627,12 +691,68 @@ func stageEdit(ctx context.Context, path string, data []byte, mode os.FileMode, 
 	return checked, os.Rename(tmpName, path)
 }
 
+func publishNewFile(tmpName, path string, data []byte, mode os.FileMode, linkFn func(string, string) error) error {
+	err := linkFn(tmpName, path)
+	if err == nil || errors.Is(err, os.ErrExist) {
+		return err
+	}
+	// Filesystems without hardlink support (exFAT, FAT32, some SMB/FUSE mounts)
+	// still support atomic exclusive creation via O_CREATE|O_EXCL.
+	f, openErr := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
+	if openErr != nil {
+		return openErr
+	}
+	_, writeErr := f.Write(data)
+	syncErr := f.Sync()
+	closeErr := f.Close()
+	if writeErr != nil {
+		_ = os.Remove(path)
+		return writeErr
+	}
+	if syncErr != nil {
+		_ = os.Remove(path)
+		return syncErr
+	}
+	if closeErr != nil {
+		_ = os.Remove(path)
+		return closeErr
+	}
+	return nil
+}
+
 var (
-	errEditTooLarge   = errors.New("file exceeds editable size limit")
-	errEditNonRegular = errors.New("path is not a regular file")
+	errEditTooLarge      = errors.New("file exceeds editable size limit")
+	errEditNonRegular    = errors.New("path is not a regular file")
+	errSymlinkNotAllowed = errors.New("path traverses symlink or reparse point")
 )
 
+func rejectSymlinkAncestors(abs string) error {
+	for p := abs; ; p = filepath.Dir(p) {
+		info, err := os.Lstat(p)
+		if err == nil && (info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || storage.IsRedirectedEntry(p, info)) {
+			return fmt.Errorf("%w: %s", errSymlinkNotAllowed, p)
+		}
+		if err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		parent := filepath.Dir(p)
+		if parent == p {
+			return nil
+		}
+	}
+}
+
 func readBoundedRegularFile(path string, maxBytes int64) ([]byte, error) {
+	linfo, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if storage.IsRedirectedEntry(path, linfo) || !linfo.Mode().IsRegular() {
+		return nil, errEditNonRegular
+	}
+	if linfo.Size() > maxBytes {
+		return nil, errEditTooLarge
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -642,7 +762,7 @@ func readBoundedRegularFile(path string, maxBytes int64) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !fi.Mode().IsRegular() {
+	if !fi.Mode().IsRegular() || !os.SameFile(linfo, fi) {
 		return nil, errEditNonRegular
 	}
 	if fi.Size() > maxBytes {

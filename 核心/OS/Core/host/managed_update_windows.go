@@ -21,6 +21,14 @@ import (
 	"time"
 )
 
+var createUpdateMutexFn = func(name string) (windows.Handle, error) {
+	ptr, err := windows.UTF16PtrFromString(name)
+	if err != nil {
+		return 0, err
+	}
+	return windows.CreateMutex(nil, false, ptr)
+}
+
 func hideUpdateProcess(command *exec.Cmd) {
 	command.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
 }
@@ -29,7 +37,7 @@ func rejectUpdateHardlink(file string) error {
 	if err != nil {
 		return err
 	}
-	h, err := windows.CreateFile(p, 0, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	h, err := windows.CreateFile(p, 0, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
 	if err != nil {
 		return err
 	}
@@ -37,6 +45,9 @@ func rejectUpdateHardlink(file string) error {
 	var info windows.ByHandleFileInformation
 	if err = windows.GetFileInformationByHandle(h, &info); err != nil {
 		return err
+	}
+	if info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+		return fmt.Errorf("links are not update targets")
 	}
 	if info.NumberOfLinks > 1 {
 		return fmt.Errorf("hard links are not update targets")
@@ -48,20 +59,30 @@ func rejectUpdateHardlink(file string) error {
 // path aliases cannot acquire a second handoff. The mutex name exists only
 // while a handle is open. No thread ownership, lock file or stale lease.
 func claimUpdateStore(store string) (func(), error) {
+	linfo, err := os.Lstat(store)
+	if err != nil {
+		return nil, err
+	}
+	if isReparseOrLink(linfo) || !linfo.IsDir() {
+		return nil, fmt.Errorf("links are not update targets")
+	}
 	dir, err := os.Open(store)
 	if err != nil {
 		return nil, err
 	}
 	defer dir.Close()
+	dinfo, err := dir.Stat()
+	if err != nil || !dinfo.IsDir() || !os.SameFile(linfo, dinfo) {
+		return nil, fmt.Errorf("links are not update targets")
+	}
 	var info windows.ByHandleFileInformation
 	if err := windows.GetFileInformationByHandle(windows.Handle(dir.Fd()), &info); err != nil {
 		return nil, err
 	}
-	name, err := windows.UTF16PtrFromString(fmt.Sprintf("Global\\AieyraManagedUpdate-%08x-%08x%08x", info.VolumeSerialNumber, info.FileIndexHigh, info.FileIndexLow))
-	if err != nil {
-		return nil, err
-	}
-	guard, err := windows.CreateMutex(nil, false, name)
+	suffix := fmt.Sprintf("AieyraManagedUpdate-%08x-%08x%08x", info.VolumeSerialNumber, info.FileIndexHigh, info.FileIndexLow)
+	guard, err := createUpdateMutexFn("Global\\" + suffix)
+	// Access denied can mean a live owner in another session. A Local
+	// object cannot coordinate with that owner. Propagate the failure.
 	if err != nil {
 		if guard != 0 {
 			_ = windows.CloseHandle(guard)

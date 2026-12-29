@@ -367,3 +367,30 @@ test('wire conflicts keep the last committed scene and revision; legacy pins and
  await assert.rejects(save([first],1),/阻止覆盖/);
  assert.deepEqual((await open().invoke('open')).scene.links,[branch]);
 });
+
+test('chat references isolate thumbnail cache per project, invalidate deleted assets, and tolerate folders without ids',async t=>{
+ const {dataRoot,open}=await fixture(t),desk=open();
+ const {current:projectA}=await desk.invoke('open');
+ const a=await desk.invoke('import',{projectId:projectA,bytes:raw,name:'图.png'});
+ const makeScene=projectId=>({
+  canvasSchemaVersion:1,projectId,camera:{x:0,y:0,scale:1},
+  folders:[{name:'无ids文件夹',containerId:'f-no-ids',coordRef:'B1'}],
+  artifacts:{art:{name:'原图',artifactId:'art',versions:[{versionId:'v1',...a}]}},
+  placements:[{placementId:'p1',artifactId:'art',activeVersionId:'v1',x:10,y:20,coordRef:'A1'}]
+ });
+ await desk.invoke('save',{projectId:projectA,scene:makeScene(projectA),revision:0});
+ const optA=await desk.chat.options({project_id:projectA});
+ assert.match(optA.references.find(r=>r.kind==='image').thumbnail,/^data:image\/png/,'folder without ids must not crash and thumbnail populates for projectA');
+
+ // Switch to projectB without importing the asset into projectB -> must NOT leak projectA thumbnail!
+ const {current:projectB}=await desk.invoke('open',{create:true,name:'项目B'});
+ await desk.invoke('save',{projectId:projectB,scene:makeScene(projectB),revision:0});
+ const optB=await desk.chat.options({project_id:projectB});
+ assert.equal(optB.references.find(r=>r.kind==='image').thumbnail,'','projectB must not inherit cached thumbnail from projectA');
+
+ // Switch back to projectA, delete the asset on disk -> stale thumbnail must NOT be served!
+ await desk.invoke('open',{projectId:projectA});
+ await fs.unlink(path.join(dataRoot,'projects',projectA,'assets',a.file));
+ const optA2=await desk.chat.options({project_id:projectA});
+ assert.equal(optA2.references.find(r=>r.kind==='image').thumbnail,'','deleted asset must invalidate cached thumbnail');
+});

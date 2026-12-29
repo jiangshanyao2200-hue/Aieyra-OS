@@ -13,10 +13,10 @@ const {randomUUID}=require('node:crypto');
 
 // This adapter is the only bridge from the portable Link tool to the local
 // office. Keep credentials, transport failures and raw history on this side.
-async function linoOffice(args,{readOffice,confirmRetirement,checkCancelled,authorize,signal,fail,progress}){
+async function linoOffice(args,{readOffice,linkParticipation,callerSession,confirmRetirement,checkCancelled,authorize,signal,fail,progress}){
  const reject=()=>fail('INVALID_REQUEST','请按 Link 目录选择操作与外部工位。');
  const changed=()=>fail('LINK_CHANGED','办公室或工位已变化，请重新预检。');
- const fields= new Map([['pulse',[]],['roster',[]],['recall',['query']],['review',['seat']],['retire',['seat','revision','summary']]]);
+ const fields= new Map([['pulse',[]],['participate',['choice']],['roster',[]],['recall',['query']],['review',['seat']],['retire',['seat','revision','summary']]]);
  const action=args?.action;
  let keys=fields.get(action);
  if(progress===true&&action==='progress'){
@@ -37,6 +37,14 @@ async function linoOffice(args,{readOffice,confirmRetirement,checkCancelled,auth
  const office=await readOffice?.();
  if(!office?.available||!/^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(office.origin)||!/^[a-f0-9]{32}$/.test(office.office_id))
    fail('HOST_NOT_READY','本机 Link 尚未就绪。');
+ if(action==='participate'){
+   if(!['local','public','other','decline'].includes(args.choice)||progress)reject();
+   if(!await authorize())changed();
+   checkCancelled();
+   const participation=linkParticipation?.tool(callerSession,office.office_id,args);
+   if(!participation)changed();
+   return {participation};
+ }
  const {origin}=office;
  async function request(payload){
   checkCancelled();
@@ -80,12 +88,22 @@ async function linoOffice(args,{readOffice,confirmRetirement,checkCancelled,auth
   return {archived:true,seat:args.seat};
  }
  const data=await request(args);
- if(action==='progress')return {ok:true};
- if(action==='pulse')return {stations:count(data.stations),claims:count(data.claims),issues:count(data.issues),pending:count(data.pending)};
- if(action==='roster'&&Array.isArray(data.stations))return {total:count(data.total),stations:data.stations.slice(0,32).map(r=>{
-  if(!seat(r.seat)||!clean(r.name,128))changed();
-  return {name:r.name,seat:r.seat,reviewable:r.reviewable===true};
- })};
+ if(action==='progress'){
+   linkParticipation?.tool(callerSession,office.office_id,args);
+   return {ok:true};
+ }
+ const participation=action==='pulse'?linkParticipation?.tool(callerSession,office.office_id,args):null;
+ if(action==='pulse')return {...(participation?{participation}:{}),stations:count(data.stations),claims:count(data.claims),issues:count(data.issues),pending:count(data.pending)};
+ if(action==='roster'&&Array.isArray(data.stations)){
+  const roster=value=>{
+   if(!Array.isArray(value?.stations))changed();
+   return {total:count(value.total),stations:value.stations.slice(0,32).map(r=>{
+    if(!seat(r?.seat)||!clean(r.name,128))changed();
+    return {name:r.name,seat:r.seat,reviewable:r.reviewable===true};
+   })};
+  };
+  return {...roster(data),...(data.recycle_bin?{recycle_bin:roster(data.recycle_bin)}:{})};
+ }
  if(action==='recall'&&Array.isArray(data.items))return {items:data.items.slice(0,12).map(r=>{
   if(!['review','agreement','preference'].includes(r.kind)||!clean(r.fact,600))changed();
   return {kind:r.kind,fact:r.fact,stations:count(r.stations),evidence:count(r.evidence)};
@@ -95,7 +113,7 @@ async function linoOffice(args,{readOffice,confirmRetirement,checkCancelled,auth
 
 // Current-session module operations share the public runtime; legacy Link and
 // Eyra composer actions remain compatible. Removed canvas/editor actions reject.
-function createDesktopTools({surface,softwareAPI,modPackages,sessionId,readOffice,readProjectKnowledge,authorizeLink=fn=>fn(),authorizeSession=()=>false,confirmRetirement=options=>require("electron").dialog.showMessageBox(options)}={}){
+function createDesktopTools({surface,softwareAPI,modPackages,sessionId,readOffice,readProjectKnowledge,linkParticipation,authorizeLink=fn=>fn(),authorizeSession=()=>false,confirmRetirement=options=>require("electron").dialog.showMessageBox(options)}={}){
  const fail=(code,message)=>{throw Object.assign(Error(message),{code});};
  return {async call(p,callerSession,signal){
   if(callerSession!==sessionId&&!await authorizeSession(callerSession,p))fail('SESSION_CONFLICT','桌面能力需要当前 OS 或已绑定的程序会话。');
@@ -120,7 +138,7 @@ function createDesktopTools({surface,softwareAPI,modPackages,sessionId,readOffic
   }
   if(p.action==='lino_office'){
    if(!callerSession||callerSession===sessionId)fail('SESSION_CONFLICT','需要当前 Lino 程序会话。');
-   return authorizeLink(()=>linoOffice(p.arguments,{readOffice,confirmRetirement,checkCancelled,signal,fail,progress:p.progress===true,
+   return authorizeLink(()=>linoOffice(p.arguments,{readOffice,linkParticipation,callerSession,confirmRetirement,checkCancelled,signal,fail,progress:p.progress===true,
      authorize:()=>authorizeSession(callerSession,p)}));
   }
   if(p.action==='link_status')return authorizeLink(async()=>{

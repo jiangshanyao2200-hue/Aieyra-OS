@@ -71,7 +71,7 @@ function createProgramOverlayBridge({conversation,attachment,emit,homeRead,asser
 }
 // The shell cannot select another program/contact/session. Resolve ownership on
 // every call, including delayed attachment and model-menu submissions.
-async function programShellCall({record,args,invoke,electron,config,registerDrop}){
+async function programShellCall({record,args,invoke,electron,config,registerDrop,halo=null}){
  const target=record.window.host;
  if(!target||target.isDestroyed()||record.placement!=='detached')throw Error('程序窗口已放回 OS');
  // A window's navigation key is distinct from its immutable Agent binding.
@@ -99,16 +99,17 @@ async function programShellCall({record,args,invoke,electron,config,registerDrop
  };
  if(record.kind==='workspace'){
   if(args.method==='chat_toggle')return canvasCommand('toggle');
-  if(args.method==='openIrisModels')return canvasCommand('models');
-  if(args.method==='workspaceCanvas'&&p.action==='models'&&projectId&&p.projectId===projectId){
-   const result=check(await invoke('workspaceCanvas',{action:'models',projectId},target,record.window.webContents));
-   alive();
-   return {ok:true,value:{owner:result.value.owner}};
+  if(args.method==='workspaceCanvas'&&p.action==='iris_usage'&&projectId&&p.projectId===projectId){
+   const result=check(await invoke('workspaceCanvas',{action:'iris_usage',projectId},target,record.window.webContents));
+   assertReadable();
+   const {owner,summary,context}=result.value;
+   return {ok:true,value:{owner,summary,context}};
   }
  }
  if(record.kind==='code'){
   if(p.project_id&&projectId!==p.project_id)throw Error('编程项目已切换');
   if(args.method==='codeMap'&&projectId&&p.id===projectId){
+   if(String(p.action).startsWith('document_'))throw Error('请从 Code 编辑区访问源码');
    const result=await invoke('codeMap',p,target,record.window.webContents);
    alive();
    return result;
@@ -229,8 +230,9 @@ async function programShellCall({record,args,invoke,electron,config,registerDrop
     target.webContents.send('extension:foldedAction',value);
    };
    record.programOverlay=require('./folded-overlay.cjs').createFoldedOverlay({electron,win:target,registerDrop,detachedComposer:true,blocked:()=>record.modal===true,
-    theme:require('./window-theme.cjs').createWindowTheme(config),halo:require('../../../Halo/runtime/settings.cjs').createHaloStore(config),
+    theme:require('./window-theme.cjs').createWindowTheme(config),halo:halo||require('../../../Halo/runtime/settings.cjs').createHaloStore(config),
     onSystemMessage:text=>invoke('systemMessage',{text},target),
+    onChatMaterial:p=>invoke('chatLayerPreference',p,target),
     onAction:value=>{
      try{checkOverlay(value);}catch(error){return {ok:false,error:error.message};}
      if(programKind==='center'&&value.action==='board_hint'&&record.window.webContents&&!record.window.webContents.isDestroyed()){

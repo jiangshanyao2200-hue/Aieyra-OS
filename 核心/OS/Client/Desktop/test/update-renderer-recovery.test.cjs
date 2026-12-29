@@ -10,10 +10,11 @@ function renderer(){
   onComposerPrepareClose:f=>hooks.close=f,onComposerCloseResume:f=>hooks.cancel=f,
   composerCloseReady:async()=>({accepted:true}),updateAcknowledge:async p=>{receipts.push(p);return {ok:true}}};
  const field={value:''},draft={drain:async()=>{}};
- const values={api,document,closed:false,readsPaused:false,readEpoch:0,pollTimer:null,refreshInFlight:null,
+ const values={api,document,code:null,outbox:new Map(),closed:false,readsPaused:false,readEpoch:0,pollTimer:null,refreshInFlight:null,
   contacts:null,programAgents:null,dockAgents:null,sessionStatus:null,workspace:null,composing:false,sending:false,
   sendAttempt:null,attachments:[],snapshot:{session_id:'home'},primaryDraftSession:'home',poll(){},clearTimeout,setTimeout,
-  saveDraft(){},durableDraft:draft,$:()=>field,notice(){}};
+  // Home supplies this optional performance marker outside the listener block.
+  checkpoint(){},saveDraft(){},durableDraft:draft,$:()=>field,notice(){}};
  // Exercise the two real renderer listeners together, including shared pause and resume state.
  const start=body.indexOf('  let updateFrozen='),end=body.indexOf('  dockAgents=setupDockAgents(api);',start);
  assert(start>0&&end>start);
@@ -127,4 +128,13 @@ test('account recovery only refreshes a visible update page and never repeats a 
  emit();page.close();page.close();await settle();
  assert.equal(stop,1);
  assert.deepEqual(calls,['status','status','status']);
+});
+
+test('a Coding draft created while preparing an update blocks the handoff',async()=>{
+ const ui=renderer();let dirty=false;
+ ui.values.code={checkDrafts(){if(dirty)throw Error('未保存');}};
+ ui.draft.drain=async()=>{dirty=true;};
+ await ui.hooks.prepare({id:'draft'});
+ assert.equal(ui.receipts[0].ready,false);
+ assert.equal(ui.state().inert,false);
 });

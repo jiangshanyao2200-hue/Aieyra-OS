@@ -101,31 +101,56 @@ func (m *ShellManager) viewImage(ctx context.Context, call ToolCall) (ImageResul
 		return fail("persistence_failed", err.Error())
 	}
 	asset := filepath.Join(dir, hash+"."+format)
-	m.imageMu.Lock()
-	defer m.imageMu.Unlock()
-	out, err := os.OpenFile(asset, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if os.IsExist(err) {
-		old, e := os.ReadFile(asset)
-		if e != nil || !bytes.Equal(old, data) {
-			return fail("asset_conflict", "图片快照损坏，请检查会话资产目录")
+	persistAsset := func() (string, string) {
+		m.imageMu.Lock()
+		defer m.imageMu.Unlock()
+		if old, err := os.ReadFile(asset); err == nil {
+			if !bytes.Equal(old, data) {
+				return "asset_conflict", "图片快照损坏，请检查会话资产目录"
+			}
+			return "", ""
+		} else if !os.IsNotExist(err) {
+			return "persistence_failed", err.Error()
 		}
-	} else if err != nil {
-		return fail("persistence_failed", err.Error())
-	} else {
-		_, err = out.Write(data)
+		tmpFile, err := os.CreateTemp(dir, ".img-*.tmp")
+		if err != nil {
+			return "persistence_failed", err.Error()
+		}
+		tmpName := tmpFile.Name()
+		committed := false
+		defer func() {
+			if !committed {
+				_ = os.Remove(tmpName)
+			}
+		}()
+		_, err = tmpFile.Write(data)
 		if err == nil {
-			err = out.Sync()
+			err = tmpFile.Sync()
 		}
-		closeErr := out.Close()
+		closeErr := tmpFile.Close()
 		if err == nil {
 			err = closeErr
 		}
-		if err != nil {
-			return fail("persistence_failed", err.Error())
+		if err == nil {
+			err = os.Rename(tmpName, asset)
 		}
+		if err != nil {
+			return "persistence_failed", err.Error()
+		}
+		committed = true
+		return "", ""
+	}
+	if code, msg := persistAsset(); code != "" {
+		return fail(code, msg)
 	}
 	r.OK, r.State, r.ImageID = true, "completed", hash
 	attachment := ImageAttachment{Asset: asset, SHA256: hash, MIME: r.MIME, Detail: r.Detail, Width: r.Width, Height: r.Height, Bytes: len(data)}
+	if admit, ok := ctx.Value(toolVisionAdmissionKey{}).(toolVisionAdmission); ok {
+		if allowed, err := admit(ctx, attachment); err != nil || !allowed {
+			r.OK, r.State, r.ImageID = false, "rejected", ""
+			return fail("image_unsupported", "当前连接未通过图片验证或看图权限已变化，未向模型发送图片。")
+		}
+	}
 	if interpret, ok := ctx.Value(toolImageInterpreterKey{}).(toolImageInterpreter); ok {
 		observation, err := interpret(ctx, attachment, req.Description)
 		if err != nil {
@@ -156,7 +181,17 @@ func (m *ShellManager) viewImage(ctx context.Context, call ToolCall) (ImageResul
 // Every role uses this same adapter. Auxiliary vision requests stay in the
 // original job's quota, cancellation and receipt scope; local OCR never claims
 // understanding of shapes, colours or a scene without text.
-func (m *AgentManager) imageTools(ctx context.Context, job *agentJob, selected *Settings) context.Context {
+func (m *AgentManager) imageTools(ctx context.Context, job *agentJob, selected *Settings, turn *agentVisionTurn) context.Context {
+	// Defer the synthetic check until the requested image has passed all
+	// local validation. Never send an Astra attachment to another profile.
+	if selected.astraModel() && !SupportsToolImages(selected) {
+		if turn == nil || selected.probeVisionRoute() == (visionRouteKey{}) {
+			return WithToolImages(ctx, false)
+		}
+		return context.WithValue(WithToolImages(ctx, true), toolVisionAdmissionKey{}, toolVisionAdmission(func(inner context.Context, img ImageAttachment) (bool, error) {
+			return turn.admit(inner, m, job, selected, []ImageAttachment{img}, true)
+		}))
+	}
 	vision := m.conversationImageSettings(selected)
 	ctx = WithToolImages(ctx, SupportsToolImages(vision) || viewtool.OCRAvailable())
 	if SupportsToolImages(selected) {
@@ -175,6 +210,9 @@ func (m *AgentManager) imageTools(ctx context.Context, job *agentJob, selected *
 }
 
 func (m *AgentManager) imageToolAvailable(selected *Settings) bool {
+	if selected.astraModel() {
+		return SupportsToolImages(selected) || selected.probeVisionRoute() != (visionRouteKey{})
+	}
 	return SupportsToolImages(m.conversationImageSettings(selected)) || viewtool.OCRAvailable()
 }
 

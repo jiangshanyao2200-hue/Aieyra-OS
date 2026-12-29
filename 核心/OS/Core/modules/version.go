@@ -62,6 +62,11 @@ func Satisfies(release, constraint string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	for _, r := range constraint {
+		if r < 32 || r == 127 {
+			return false, fmt.Errorf("invalid version constraint: %q", constraint)
+		}
+	}
 	terms := strings.Fields(constraint)
 	if len(terms) == 0 || len(terms) > 8 {
 		return false, fmt.Errorf("invalid version constraint: %q", constraint)

@@ -39,10 +39,12 @@ function createNativePrograms({resolve,readPackage,verify=item=>catalog.verify(i
  }
  function followup(own,current,foreground){
   current.foregroundNext ||= foreground;
-  current.followup??=current.promise.then(()=>{
-   if(closed||current.generation!==generation)throw Object.assign(Error('程序状态已变化，请重试'),{code:'PROGRAM_ADMISSION_CHANGED'});
+  const runNext=()=>{
+   if(closed)throw Error('程序服务已关闭');
+   if(current.generation!==generation)throw Object.assign(Error('程序状态已变化，请重试'),{code:'PROGRAM_ADMISSION_CHANGED'});
    return admit(own.id,current.foregroundNext);
-  });
+  };
+  current.followup??=current.promise.then(runNext,runNext);
   return current.followup;
  }
  function admit(key,foreground=true){

@@ -4,6 +4,22 @@ const awaiting=new Set(['unknown','interrupted','persistence_failed','accounting
 const done=new Set(['completed','cancelled','failed']);
 const underway=new Set(['queued','prepared','submitting','running','cancelling']);
 const safe=n=>Number.isSafeInteger(n)&&n>0?n:0;
+// Only the exact feed result carries proof. No order or project identifiers
+// (or additional enumerable fields) travel with the existing display model.
+const verifiedOrders=new WeakMap();
+const deliverySteps=['receipt','canvas','original','reopened'];
+export function workspaceOperation(orders,now=Date.now()){
+ const proof=verifiedOrders.get(orders);
+ if(!proof||orders.state!=='已完成'||orders.waiting!==0||orders.active!==0||
+    orders.delivery?.stage!==proof.stage||!safe(now))return null;
+ const {startedAt,stage}=proof;
+ if(startedAt>now||now-startedAt>=15*60_000||stage==='recycled'||stage==='detached')return null;
+ const count=stage==='reopened'?4:stage==='saved'?3:stage==='original'?2:1;
+ const result={scenario:'workspace.delivery',startedAt,at:now,observed:deliverySteps.slice(0,count)};
+ if(stage==='snapshot'||stage==='mismatch')result.failed='canvas';
+ if(stage==='original')result.failed='original';
+ return result;
+}
 
 // Only these bounded facts may cross into the display. The service owns its
 // terminal status. A separate observation owns the saved canvas and file.
@@ -33,9 +49,27 @@ export function orderBadge(orders){
  if(d.stage==='recycled'||d.stage==='detached')return '已移出';
  return d.tone==='bad'?'验图异常':'等待核对';
 }
-function safeDelivery(d,row){
- if(!row||row.state!=='completed'||!d||d.id!==row.id||d.changed!==row.at||typeof d.stage!=='string'||!Object.hasOwn(stages,d.stage))return;
- return {stage:d.stage,iris:d.iris===true,otherVersion:d.otherVersion===true};
+function attachDelivery(packet,row,projectId){
+ if(!row||row.state!=='completed')return;
+ const d=packet?.projectId===projectId?packet.delivery:null;
+ row.receiptAt=0;
+ if(!d||d.id!==row.id||d.changed!==row.at||typeof d.stage!=='string'||!Object.hasOwn(stages,d.stage)){
+  delete row.delivery;
+  return;
+ }
+ row.delivery={stage:d.stage,iris:d.iris===true,otherVersion:d.otherVersion===true};
+ // The display can fall back to job.started for legacy rows. An operation
+ // requires an explicit changed time on the completed job in this same read.
+ if(typeof projectId!=='string'||!projectId.trim()||typeof d.id!=='string'||!safe(d.changed)||!Array.isArray(packet.jobs)||
+    d.projectId!==undefined&&d.projectId!==projectId)return;
+ let found=false;
+ for(const job of packet.jobs){
+  if(job?.id!==row.id)continue;
+  if(found||job.state!=='completed'||job.changed!==d.changed||
+     job.projectId!==undefined&&job.projectId!==projectId)return;
+  found=true;
+ }
+ if(found)row.receiptAt=d.changed;
 }
 export function createOrderFeed(read,changed){
  let checking=false,again=false,dirty=false;
@@ -52,17 +86,37 @@ export function createOrderFeed(read,changed){
   const value={state,waiting,active};
   if(state==='失败'&&last.at)value.failedAt=last.at;
   if(state==='已完成'&&last?.delivery)value.delivery=last.delivery;
-  const key=JSON.stringify(value);
-  if(presented!==key){presented=key;changed(value,announce);}
+  const receiptAt=value.delivery&&last.receiptAt||0;
+  const key=JSON.stringify(value)+'/'+receiptAt;
+  if(presented!==key){
+   presented=key;
+   if(receiptAt)verifiedOrders.set(value,{startedAt:receiptAt,stage:value.delivery.stage});
+   changed(value,announce);
+  }
+ }
+ function newerTerminal(a,b){
+  if(!b)return true;
+  if(a.id===b.id)return a.at>=b.at;
+  if(a.at!==b.at)return a.at>b.at;
+  if(a.started!==b.started)return a.started>b.started;
+  return a.id.localeCompare(b.id)>0;
  }
  function put(job){
   if(!job?.id||!/^canvas-[a-z0-9][a-z0-9_-]{0,82}$/.test(job.id)||job.projectId&&job.projectId!==projectId)return;
-  const {id,state}=job,at=safe(job.changed)||safe(job.started);
+  const {id,state}=job,started=safe(job.started),at=safe(job.changed)||started;
   const old=unresolved.get(id)||recent.get(id);
   if(!done.has(state)&&!awaiting.has(state)&&!underway.has(state))return;
-  if(old&&(old.at>at||old.at===at&&done.has(old.state)&&!done.has(state)))return;
-  const row={id,state,at};
-  if(old?.delivery&&old.at===at&&old.state===state)row.delivery=old.delivery;
+  // Terminal orders never regress back to running/unknown on late or retried receipts;
+  // completed orders never regress to failed/cancelled.
+  if(old){
+   if(done.has(old.state)&&!done.has(state))return;
+   if(old.state==='completed'&&state!=='completed')return;
+   if(old.at>at)return;
+  }
+  const row={id,state,at,started:started||old?.started||0};
+  if(old?.delivery&&old.at===at&&old.state===state){
+   row.delivery=old.delivery;row.receiptAt=old.receiptAt;
+  }
   if(!done.has(state)){
    recent.delete(id);
    unresolved.set(id,row);
@@ -70,13 +124,14 @@ export function createOrderFeed(read,changed){
    unresolved.delete(id);
    recent.delete(id);recent.set(id,row);
    if(recent.size>128)recent.delete(recent.keys().next().value);
-   if(!last||last.at<=at)last=row;
+   if(newerTerminal(row,last))last=row;
   }
  }
  // Coalesce concurrent saves. A stale read must never attach its result
  // to a different order, project or newly opened copy of the map.
  async function verify(source){
   if(backlog){dirty=true;return;}
+  if(blocked&&source)return start();
   if(!source||source!==projectId||last?.state!=='completed')return;
   if(checking){again=true;return;}
   checking=true;
@@ -84,13 +139,11 @@ export function createOrderFeed(read,changed){
   do{
    again=false;
    const wanted=last;
-   let value;
-   try{value=await read();}catch{}
+   let value,failed=false;
+   try{value=await read();}catch{failed=true;}
    if(ticket!==epoch)return;
-   if(wanted===last&&last?.state==='completed'){
-    const proof=value?.projectId===source?safeDelivery(value.delivery,last):undefined;
-    if(proof)last.delivery=proof;
-    else delete last.delivery;
+   if(!failed&&wanted===last&&last?.state==='completed'){
+    attachDelivery(value,last,source);
     send(true);
    }
   }while(again);
@@ -101,7 +154,7 @@ export function createOrderFeed(read,changed){
    if(source&&job?.id&&(!job.projectId||source===job.projectId))backlog.push({source,id:job.id,state:job.state,changed:job.changed,started:job.started});
   }else if(source&&source===projectId){
    const previous=last;put(job);send(true);
-   if(last!==previous&&last?.state==='completed'&&job?.output)void verify(source);
+   if(last!==previous&&last?.state==='completed'&&!last.delivery)void verify(source);
   }
  }
  function stop(){epoch++;clear();backlog=null;presented=null;checking=again=dirty=false;}
@@ -117,8 +170,7 @@ export function createOrderFeed(read,changed){
    if(value.projectId){
     projectId=value.projectId;
     for(const job of value.jobs)put(job);
-    const proof=safeDelivery(value.delivery,last);
-    if(proof)last.delivery=proof;
+    attachDelivery(value,last,projectId);
     for(const job of backlog)if(job.source===projectId){
      put(job);
      if(last?.id===job.id&&last.state==='completed'&&!last.delivery)dirty=true;

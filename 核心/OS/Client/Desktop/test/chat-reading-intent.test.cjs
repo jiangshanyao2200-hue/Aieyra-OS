@@ -48,6 +48,18 @@ test('a long scrollbar drag stays live until release, and a selection cancels a 
  reader.input(down);reader.input({type:'aieyra:brief-reading'});view.dispatchEvent(new Event('blur'));
  assert.equal(reader.scrolled(true),false);assert.equal(reader.following,false);
  reader.input(down);reader.reset();view.dispatchEvent(new Event('blur'));assert.equal(reader.scrolled(false),false);
+
+ // Hiding the document mid-drag must clear drag state so later layout scrolls cannot detach following.
+ const doc=Object.assign(new EventTarget(),{defaultView:view,hidden:false});
+ const downWithDoc={type:'pointerdown',pointerId:9,target:{ownerDocument:doc}};
+ reader.reset(true);
+ reader.input(downWithDoc);
+ doc.hidden=true;
+ doc.dispatchEvent(new Event('visibilitychange'));
+ current+=10;
+ assert.equal(reader.scrolled(false),false,'visibilitychange(hidden) must clear scrollbar drag state');
+ assert.equal(reader.following,true);
+ reader.close();
 });
 
 test('repainting an unchanged reading anchor does not interrupt a native scroll',async()=>{

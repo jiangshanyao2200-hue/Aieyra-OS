@@ -14,7 +14,9 @@ import {visibleViewportBounds} from './settings-page.mjs';
 // A native page follows the same navigation rectangle as other OS pages.
 export function setupModulePage(api,navigation,{key,title,entry,waitForLoad=true,doc=document,onError=()=>{}}){
  const host=doc.createElement('section');host.id=key+'-module-view';host.className='workspace-page module-content';doc.getElementById('view-content').append(host);navigation.register(host.id);
- let frame=0,signature='hidden',closed=false,latest=null,sending=false,opening=0,viewportRevision=0,view;
+ let frame=0,signature='hidden',closed=false,latest=null,sending=false,opening=0,viewportRevision=0,skippedRetries=0,staleRetries=0,retryTimer=0,view;
+ const win=doc.defaultView||globalThis;
+ const clearRetry=()=>{if(retryTimer){win.clearTimeout(retryTimer);retryTimer=0;}};
  async function load(){
   // Keep detached windows detached; never force-dock an already standalone program window on accidental click.
   const state=await api.extensionState?.().catch(()=>null);
@@ -40,15 +42,24 @@ export function setupModulePage(api,navigation,{key,title,entry,waitForLoad=true
       // A clipped owner needs a new measurement, not a context sync every frame.
       // A restore may already have happened while this reply was in flight.
       if(result.pendingBounds){if(revision!==viewportRevision)schedule();continue;}
-      // Context update may have raced ahead/behind extensionSurface; sync context and retry on the next frame.
-      await api.extensionContext?.({page:key}).catch(()=>{});
-      if(current())schedule();
+      // Context update may have raced ahead/behind extensionSurface; sync context and retry boundedly.
+      if(skippedRetries<5){
+       skippedRetries++;
+       await api.extensionContext?.({page:key}).catch(()=>{});
+       clearRetry();
+       if(current())retryTimer=win.setTimeout(()=>{retryTimer=0;if(current())schedule();},40*skippedRetries);
+      }
       continue;
      }
      if(result?.staleView&&next.view===view&&current()){
-      const fresh=await load();
-      if(current()&&fresh.placement==='attached'){view=fresh.surfaceView;signature='';schedule();}
+      if(staleRetries<3){
+       staleRetries++;
+       const fresh=await load();
+       if(current()&&fresh.placement==='attached'){view=fresh.surfaceView;signature='';schedule();}
+      }
+      continue;
      }
+     if(next.visible&&!result?.skipped&&!result?.staleView){skippedRetries=0;staleRetries=0;clearRetry();}
     }catch(e){if(latest===null)signature='';if(current())onError(e.message);}
    }
   }
@@ -67,8 +78,8 @@ export function setupModulePage(api,navigation,{key,title,entry,waitForLoad=true
  }
  const schedule=()=>{if(!frame&&!closed&&navigation.is(host.id))frame=requestAnimationFrame(layout);};
  // Hiding is immediate, including when the renderer is background-throttled.
- const invalidate=()=>{opening++;entry?.removeAttribute('aria-busy');};
- const changed=()=>{cancelAnimationFrame(frame);layout();};
+ const invalidate=()=>{opening++;skippedRetries=0;staleRetries=0;clearRetry();entry?.removeAttribute('aria-busy');};
+ const changed=()=>{cancelAnimationFrame(frame);clearRetry();skippedRetries=0;staleRetries=0;layout();};
  const remeasure=()=>{viewportRevision++;schedule();};
  doc.addEventListener('visibilitychange',remeasure);
  doc.defaultView?.addEventListener('resize',remeasure);

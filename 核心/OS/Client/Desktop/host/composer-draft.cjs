@@ -10,7 +10,7 @@
 'use strict';
 const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
 const {pathToFileURL}=require('node:url');
-const {isDeepStrictEqual}=require('node:util');
+const {isDeepStrictEqual,TextDecoder}=require('node:util');
 const {ordinaryDirectory,createAttachmentReferences}=require('./attachment-references.cjs');
 const {validateSelection}=require('./attachments.cjs');
 const {acquireDraftWriteLock}=require('./draft-write-lock.cjs');
@@ -52,7 +52,7 @@ const TRANSIENT=new Set(['EPERM','EACCES','EBUSY','ETXTBSY']);
 const isTransient=error=>TRANSIENT.has(String(error?.code||'').toUpperCase());
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 function createComposerDraft(config,workdir,{sessionID=''}={}){
- if(typeof workdir!=='string'||!path.isAbsolute(workdir))throw Error('草稿工作目录无效。');
+ if(typeof workdir!=='string'||!workdir||/[\x00-\x1f\x7f]/.test(workdir)||/^(?:\\\\|\/\/|\/\\|\\\/)/.test(workdir)||/^[\\/]\?\?[\\/]/.test(workdir)||workdir.split(/[\\/]+/).some(seg=>seg==='..')||!path.isAbsolute(workdir))throw Error('草稿工作目录无效。');
  if(sessionID&&!/^[a-f0-9]{32}$/.test(sessionID))throw Error('草稿所属会话无效。');
  const canonical=p=>process.platform==='win32'?path.resolve(p).toLowerCase():path.resolve(p);
  const scope=hash(canonical(require('../../../Contracts/storage/profile.cjs').identityConfig(config))+'\0'+(sessionID?'conversation:'+sessionID:canonical(workdir)));
@@ -63,9 +63,35 @@ function createComposerDraft(config,workdir,{sessionID=''}={}){
  let confirmedWrite='',draftGeneration=0;
  let loaded=false,expected='missing',state=empty(),tail=Promise.resolve(),lastSave=Promise.resolve(),closing=false,token='',sequence=0;
  function serial(fn){const result=tail.then(fn);tail=result.catch(()=>{});return result;}
+ function assertOrdinaryLeafIfExists(){
+  try{
+   const st=fs.lstatSync(file,{bigint:true});
+   if(!st.isFile()||st.isSymbolicLink()||st.nlink>1n)throw Error('本地草稿记录异常，原文件已保留。');
+  }catch(error){
+   if(error.code!=='ENOENT')throw error;
+  }
+ }
  function readBytesOnce(){
-  try {const st=fs.lstatSync(file);if(!st.isFile()||st.isSymbolicLink()||st.size>limit+1024)throw Error('本地草稿记录异常，原文件已保留。');return fs.readFileSync(file);}
+  const maxBytes=limit+1024;
+  let fd=null;
+  try {
+   const st=fs.lstatSync(file,{bigint:true});
+   if(!st.isFile()||st.isSymbolicLink()||st.nlink>1n||st.size>BigInt(maxBytes))throw Error('本地草稿记录异常，原文件已保留。');
+   fd=fs.openSync(file,fs.constants.O_RDONLY|(fs.constants.O_NOFOLLOW||0)|(fs.constants.O_NONBLOCK||0));
+   const fst=fs.fstatSync(fd,{bigint:true});
+   if(!fst.isFile()||fst.nlink>1n||fst.size>BigInt(maxBytes)||(st.ino!==0n&&fst.ino!==0n&&(fst.dev!==st.dev||fst.ino!==st.ino)))throw Error('本地草稿记录异常，原文件已保留。');
+   const chunks=[],buf=Buffer.allocUnsafe(Math.min(65536,maxBytes+1));let total=0;
+   for(;;){
+    const n=fs.readSync(fd,buf,0,Math.min(buf.length,maxBytes+1-total),null);
+    if(n<=0)break;
+    total+=n;
+    if(total>maxBytes)throw Error('本地草稿记录异常，原文件已保留。');
+    chunks.push(Buffer.from(buf.subarray(0,n)));
+   }
+   return Buffer.concat(chunks,total);
+  }
   catch(error){if(error.code==='ENOENT')return null;throw error;}
+  finally{if(fd!==null)try{fs.closeSync(fd);}catch{}}
  }
  async function readBytes(){
   for(let attempt=0;;attempt++){
@@ -82,7 +108,7 @@ function createComposerDraft(config,workdir,{sessionID=''}={}){
   await ordinaryDirectory(path.dirname(file));
   const bytes=await readBytes();
   if(bytes){
-   let saved;try{saved=JSON.parse(bytes.toString('utf8'));}catch{throw Error('本地草稿内容损坏，原文件已保留，请先复制当前输入。');}
+   let saved;try{saved=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));}catch{throw Error('本地草稿内容损坏，原文件已保留，请先复制当前输入。');}
    if(!saved||saved.version!==1||saved.scope!==scope)throw Error('本地草稿所属工作目录不符。');state=await validate(saved.draft);expected=hash(bytes);
   }
   loaded=true;
@@ -101,11 +127,14 @@ function createComposerDraft(config,workdir,{sessionID=''}={}){
    const bytes=await readBytes();
    if((bytes?hash(bytes):'missing')!==expected)throw Error('另一个窗口已更新本地草稿，当前输入已保留，请先核对其它窗口。');
    // Pin before committing. Failed writes conservatively retain snapshots.
-   await refs.pinSend('composer-draft',[...new Set([...hashesOf(state),...hashes])]);
+   const pinned=[...new Set([...hashesOf(state),...hashes])];
+   await refs.pinSend('composer-draft',pinned);
    const text=JSON.stringify({version:1,scope,draft:next});
     const temp=file+'.'+crypto.randomUUID()+'.tmp';let fd;
     try {
      fd=fs.openSync(temp,'wx',0o600);fs.writeFileSync(fd,text);fs.fsyncSync(fd);fs.closeSync(fd);fd=null;
+     await ordinaryDirectory(path.dirname(file));
+     assertOrdinaryLeafIfExists();
      for(let attempt=0;;attempt++){
       if(attempt>0){
        let current;
@@ -121,7 +150,7 @@ function createComposerDraft(config,workdir,{sessionID=''}={}){
    const previous=expected;
    state=next;expected=hash(text);confirmedWrite='';draftGeneration++;
    if(shared&&expected!==previous)token='';
-   await refs.pinSend('composer-draft',hashes);
+   if(hashes.length<pinned.length)await refs.pinSend('composer-draft',hashes).catch(()=>{});
    return {ok:true,revision:expected,draft:structuredClone(state)};
    }finally{await release();}
  }
@@ -154,10 +183,15 @@ function createComposerDraft(config,workdir,{sessionID=''}={}){
   open(){return serial(async()=>{await load();token=crypto.randomUUID();sequence=0;return {token,draft:structuredClone(state)};});},
   save(p){
    if(closing)return Promise.reject(Error('窗口正在关闭，草稿保存已收尾。'));
-   lastSave=serial(async()=>{
-   await load();if(!token||p.token!==token||!Number.isSafeInteger(p.sequence)||p.sequence<=sequence)return {ok:true,stale:true};
-   const result=await commit(p.draft);sequence=p.sequence;return {...result,sequence};
-  });return lastSave;},
+   const prior=lastSave;
+   const next=serial(async()=>{
+    await load();if(!token||p.token!==token||!Number.isSafeInteger(p.sequence)||p.sequence<=sequence)return {ok:true,stale:true};
+    const result=await commit(p.draft);sequence=p.sequence;return {...result,sequence};
+   });
+   lastSave=next.then(res=>res?.stale?prior:res);
+   lastSave.catch(()=>{});
+   return next;
+  },
   flush:()=>lastSave,
   async close(){closing=true;try{await tail;await lastSave;}catch(error){closing=false;throw error;}},
  };

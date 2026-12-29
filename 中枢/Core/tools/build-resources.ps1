@@ -22,16 +22,20 @@ if (-not (Test-Path $cvt)) { throw '图标构建需要 .NET cvtres.exe。' }
 New-Item -ItemType Directory -Force $out | Out-Null
 $versionParts=($Version -split '\.')
 if ($versionParts.Count -ne 3 -or $Version -notmatch '^\d+\.\d+\.\d+$') { throw '版本号应为 x.y.z。' }
+foreach ($vp in $versionParts) {
+ if ([int64]$vp -lt 0 -or [int64]$vp -gt 65535) { throw "版本号分段超出 0..65535：$Version" }
+}
 $quad=($versionParts -join ',')+',0'
 foreach ($kind in @('os','config','cli','link') | Where-Object { (!$LinkOnly -or $_ -eq 'link') -and (Test-Path -LiteralPath (Join-Path $core "cmd\aieyra-$_\main.go")) }) {
  $package=Join-Path $core "cmd\aieyra-$kind"
  $defaultName=if ($kind -eq 'os') { 'Aieyra OS' } elseif ($kind -eq 'link') { 'Aieyra Link' } elseif ($kind -eq 'cli') { 'Aieyra CLI' } else { 'Aieyra Config' }
  $name=if ($kind -eq 'os' -and $ProductName) { $ProductName } else { $defaultName }
  $origName=if ($kind -eq 'os' -and $ExecutableName) { $ExecutableName } else { "$name.exe" }
+ if ($name -match '[\x00-\x1f"\\]' -or $origName -match '[\x00-\x1f"\\]') { throw '产品名或可执行文件名包含非法字符。' }
  $icon=if ($kind -eq 'cli') { 'os' } else { $kind }
  $source=@"
 #pragma code_page(65001)
-1 ICON "../../../../核心/OS/Client/Desktop/assets/$icon.ico"
+1 ICON "$kind.ico"
 1 VERSIONINFO
  FILEVERSION $quad
  PRODUCTVERSION $quad
@@ -55,14 +59,15 @@ BEGIN
  END
 END
 "@
- $sourcePath=Join-Path $package 'resource.rc'
- $oldSource=if(Test-Path -LiteralPath $sourcePath){[IO.File]::ReadAllBytes($sourcePath)}
+ $sourcePath=Join-Path $out "$kind.rc"
  [IO.File]::WriteAllText($sourcePath,$source,[Text.UTF8Encoding]::new($false))
  $res=Join-Path $out "$kind.res"
- Push-Location -LiteralPath $package
+ Push-Location -LiteralPath $out
  try {
   if ($rc) {
-   & $rc.FullName /nologo /fo $res resource.rc
+   # Keep the RC input and relative icon name together, including on Unicode worktrees.
+   [IO.File]::Copy((Join-Path $project "核心/OS/Client/Desktop/assets/$icon.ico"),(Join-Path $out "$kind.ico"),$true)
+   & $rc.FullName /nologo /fo $res $sourcePath
   } else {
    node (Join-Path $PSScriptRoot 'windows-resources.mjs') (Join-Path $project "核心/OS/Client/Desktop/assets/$icon.ico") $res $name $origName $Version
   }
@@ -84,8 +89,5 @@ END
    $i+=1+$bytes[$at+17]
   }
   [IO.File]::WriteAllBytes((Join-Path $package 'resource_windows_amd64.syso'),$bytes)
- } catch {
-  if ($oldSource) { [IO.File]::WriteAllBytes($sourcePath,$oldSource) } else { Remove-Item -LiteralPath $sourcePath -ErrorAction SilentlyContinue }
-  throw
  } finally { Pop-Location }
 }

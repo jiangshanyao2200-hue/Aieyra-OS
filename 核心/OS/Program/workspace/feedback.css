@@ -61,20 +61,21 @@
 .ws-folder-ui .ws-link-port[data-side=right]{right:calc(-12px - 1px * var(--magnify))}
 .ws-link-port::before{
   content:"";width:12px;height:12px;box-sizing:border-box;border-radius:50%;
-  background:radial-gradient(circle,#e1f6ff 0 1.6px,#274963 2px 100%);
-  border:1.5px solid #e6f6ff;box-shadow:0 0 0 2px #13263c5c,0 2px 6px #05122755;
+  background:var(--ws-ink);border:2px solid #edf7ff;
+  box-shadow:0 0 0 1px #12345499,0 2px 4px #10263c42;
 }
-.ws-link-port[data-connected]::before{
-  background:#55c8fa;box-shadow:0 0 0 2px #15355380,0 0 6px #58cfff73
-}
+/* Both sides can start a wire. A connected socket changes its tap action. */
+#workspace-module-view .workspace-world .ws-link-port {cursor:crosshair}
+#workspace-module-view .workspace-world:not([data-linking]) .ws-link-port[data-connected] {cursor:pointer}
+.ws-link-port[data-connected]::before {background:#42bda9}
 .workspace-world:not([data-linking]) .ws-link-port[data-connected]:is(:hover,:focus-visible)::before{
-  background:linear-gradient(#fff,#fff) center/65% 2px no-repeat,#c05445;
-  box-shadow:0 0 0 4px #f1897654;scale:1.15
+  background:linear-gradient(white,white) center/65% 2px no-repeat,#bf554c;
+  box-shadow:0 0 0 1px #693b40,0 0 0 4px #ef98864d;scale:1.15
 }
 .ws-link-port:is(:hover,:focus-visible)::before,
 :is(.ws-card,.ws-folder)[data-link-side=left] .ws-link-port[data-side=left]::before,
 :is(.ws-card,.ws-folder)[data-link-side=right] .ws-link-port[data-side=right]::before{
-  background:#49b6e9;box-shadow:0 0 0 4px #72ceff54,0 2px 6px #10223855;scale:1.15
+  background:#41bda9;box-shadow:0 0 0 1px #124752,0 0 0 4px #63e1ce4d;scale:1.15
 }
 .workspace-world .ws-card[data-placement]:is(:hover,:has(button:focus-visible)) {z-index:7}
 @container (width < 100px) or (height < 90px) {
@@ -123,29 +124,52 @@
   .ws-card[data-member] .ws-link-port[data-side=left]::before{translate:calc(var(--port-hit) / -2) 0}
   .ws-link-port::before{width:9px;height:9px}
 }
-.workspace-world > svg.ws-wires {position:absolute;inset:0;width:100%;height:100%;z-index:2;overflow:visible;pointer-events:none;transform-origin:0 0}
-.ws-wire {color:var(--ws-wire,var(--wire-tint,#92d8fc));fill:none;stroke-linecap:round}
+.workspace-world > svg.ws-wires {position:absolute;inset:0;width:100%;height:100%;z-index:1;overflow:visible;pointer-events:none;transform-origin:0 0}
+/* All widths stay in screen pixels. The router owns the marker geometry. */
+.ws-wire {
+  --wire-accent:var(--ws-wire,var(--wire-tint,var(--ws-ink)));
+  color:color-mix(in srgb,var(--wire-accent) 64%,var(--ws-ink));
+  fill:none;stroke-linecap:round;stroke-linejoin:round;opacity:.76
+}
 .ws-wire path,.ws-wire circle {vector-effect:non-scaling-stroke}
-.ws-wire-halo {stroke:#0a1d39a6;stroke-width:5.2}
-.ws-wire-line {stroke:currentColor;stroke-width:2}
-.ws-wire-start {stroke:#164374;stroke-width:1.3;fill:currentColor}
-.ws-wire-end {fill:currentColor;stroke:#164374;stroke-width:.8;stroke-linejoin:round}
+.ws-wire-halo {stroke:#0c203c85;stroke-width:3.6}
+.ws-wire-line {stroke:currentColor;stroke-width:1.9}
+.ws-wire-start {stroke:#193855;stroke-width:1.2;fill:currentColor}
+.ws-wire-end {fill:currentColor;stroke:#17344ecc;stroke-width:.8}
 /* In a narrow gutter let the arrow overlap the edge of the picture. Keep
    the actual ports, tangent and hit path in their original positions. */
-.workspace-world > svg.ws-wires.is-short {z-index:8}
+.workspace-world > svg.ws-wires.is-front {z-index:8}
+.ws-wires.is-front * {pointer-events:none;vector-effect:non-scaling-stroke}
+.ws-wire-cap {color:var(--wire-tint,#85efda)}
+.ws-wire-cap .ws-wire-back {fill:#102541;stroke:currentColor;stroke-width:1.2}
+.ws-wire-bridge {fill:none;stroke-linecap:round;stroke-linejoin:round}
+.ws-wire-bridge.is-draft {stroke-dasharray:7 5}
+.ws-bridge-halo {stroke:#103449c9;stroke-width:3.8}
+.ws-bridge-line {stroke:#85efda;stroke-width:2.2}
 .ws-wire:not(.is-short) .ws-wire-back,.ws-wire.is-short .ws-wire-start {display:none}
 .ws-wire.is-short .ws-wire-back {fill:#102541;stroke:currentColor;stroke-width:1.2}
-.ws-wire-pulse {stroke:white;stroke-width:2.1;stroke-dasharray:6 18;opacity:0}
+.ws-wire-pulse {stroke:#f5fffd;stroke-width:1.6;stroke-dasharray:8 16;opacity:0}
 /* End the hit stroke at the edge, even when the actual gap is one pixel.
    A round cap would take clicks away from a tiny member's own socket. */
-.ws-wire-hit {stroke:transparent;stroke-width:13;stroke-linecap:butt;clip-path:var(--ws-wire-hit-area,none)}
+.ws-wire-hit {stroke:transparent;stroke-width:13;stroke-linecap:butt}
 .ws-wire:not(.is-draft) .ws-wire-hit {pointer-events:stroke;cursor:pointer}
-.ws-wire.is-draft {color:#bdfff2}
-.workspace-world:has(.ws-wire.is-traced) .ws-wire:not(.is-traced) {opacity:.38}
-.ws-wire.is-traced {color:#76ffdc}
-.ws-wire.is-traced .ws-wire-line {stroke-width:2.8}
-.ws-wire.is-traced .ws-wire-start {fill:#16384b;stroke:currentColor;stroke-width:4}
-.ws-wire.is-traced .ws-wire-end {stroke:currentColor;stroke-width:2}
+/* Keep shared runs quiet. Focus reveals the actual connected paths. */
+.ws-wire.is-bundled {opacity:.85}
+.ws-wire-count {
+  text-anchor:middle;dominant-baseline:central;pointer-events:none;
+  fill:currentColor;paint-order:stroke;stroke:#101c2d;stroke-width:4;
+  font:600 12px var(--ws-font,system-ui,sans-serif);user-select:none
+}
+.ws-wire.is-bundled .ws-wire-line {stroke-width:1.6}
+.ws-wire.is-related {opacity:1;color:var(--wire-accent)}
+.ws-wire.is-related .ws-wire-line {stroke-width:2.4}
+.ws-wire.is-muted {opacity:.25}
+.workspace-world:has(.ws-wire.is-traced) .ws-wire:not(.is-traced,.is-draft) {opacity:.24}
+.ws-wire:is(.is-traced,.is-draft) {opacity:1;color:#85efda}
+.ws-wire:is(.is-traced,.is-draft) .ws-wire-line {stroke-width:2.8}
+.ws-wire:is(.is-traced,.is-draft) .ws-wire-halo {stroke:#103449b3;stroke-width:4.6}
+.ws-wire:is(.is-traced,.is-draft) .ws-wire-start {fill:#15384a;stroke:currentColor;stroke-width:2}
+.ws-wire:is(.is-traced,.is-draft) .ws-wire-end {stroke:#103449;stroke-width:1}
 .ws-card[data-wire-endpoint] .ws-card-ui::before,
 .ws-folder[data-wire-endpoint] .ws-folder-ui::before {
   content:"";position:absolute;inset:0;pointer-events:none;
@@ -155,8 +179,8 @@
 #workspace-module-view .ws-card[data-wire-endpoint] .ws-card-tools button.ws-serial {
   background:#98ffe4;color:#123a45;text-shadow:none;transition:none
 }
-#workspace-module-view .ws-wire:focus-visible {outline:none}
-.ws-wire.is-draft .ws-wire-line {stroke-dasharray:5 5}
+#workspace-module-view .ws-wire:focus {outline:none}
+.ws-wire.is-draft .ws-wire-line {stroke-dasharray:7 5}
 .workspace-world[data-linking] :is(.ws-card,.ws-folder) {cursor:crosshair}
 .ws-folder.is-link-source,.ws-folder.is-link-target {outline:2px solid #83daff;outline-offset:1px}
 .ws-folder.is-link-target {outline-color:#93f5d5}
@@ -165,16 +189,17 @@
 .workspace-world[data-linking] .ws-card .ws-card-tools button.ws-serial,
 .workspace-world[data-linking] .ws-wire-hit {pointer-events:none}
 .workspace-world[data-link-rejected] .is-link-rejected,
-.workspace-world[data-link-rejected] .is-link-rejected .ws-link-port {cursor:not-allowed}
+#workspace-module-view .workspace-world[data-link-rejected] .is-link-rejected .ws-link-port {cursor:not-allowed}
 .ws-card.is-link-rejected .ws-picture,.ws-folder.is-link-rejected {outline:2px dashed #efad8e;outline-offset:2px}
 #workspace-module-view .is-link-rejected .ws-link-port {opacity:1;pointer-events:auto}
 .ws-card.is-link-source .ws-picture,.ws-card.is-link-target .ws-picture {outline:2px solid #83daff;outline-offset:3px}
-.ws-card.is-link-target .ws-picture {outline-color:#93f5d5;box-shadow:0 0 22px #42ddb755}
-@keyframes ws-wire-live {from{stroke-dashoffset:48;opacity:.9}to{stroke-dashoffset:0;opacity:.9}}
+.ws-card.is-link-target .ws-picture {outline-color:#93f5d5;box-shadow:0 0 0 4px #42ddb733}
+@keyframes ws-wire-live {from{stroke-dashoffset:48;opacity:.72}to{stroke-dashoffset:0;opacity:.72}}
 @keyframes ws-opinion-in {from{opacity:0;transform:translateY(4px) scale(.965)}}
 @keyframes ws-dim {from{opacity:0}}
 @media(prefers-reduced-motion:no-preference){
-  body:not(.reduce-motion) .ws-wire:is(.is-traced,.is-draft) .ws-wire-pulse {animation:ws-wire-live .95s linear infinite}
+  body:not(.reduce-motion) .ws-wire {transition:color .14s,opacity .14s}
+  body:not(.reduce-motion) .ws-wire-bridge .ws-wire-pulse {animation:ws-wire-live 1.2s linear infinite}
   body:not(.reduce-motion) .ws-link-port::before {transition:box-shadow .18s,scale .18s}
   body:not(.reduce-motion) .ws-feedback-editor[open] {animation:ws-opinion-in .17s ease-out}
   body:not(.reduce-motion) .ws-feedback-editor[open]::backdrop {animation:ws-dim .16s ease-out}
@@ -219,15 +244,26 @@
 /* A handle is separate from the last picture and its feedback. */
 /* The frame is in world units. Give its label and grips the same screen
    pixel basis as image badges, including during a local container zoom. */
-.ws-folder-ui {--head:calc(33px * var(--magnify))}
+/* The first tile starts at 35 world units. Keep the row against the top
+   edge, capping its height in screen pixels without shifting it on zoom. */
+.ws-folder-ui {--head:min(32px,calc(33px * var(--magnify)))}
 .ws-folder-ui :is(.ws-folder-title,.ws-folder-grip){pointer-events:auto}
 .ws-folder-ui .ws-folder-title {
-  position:absolute;top:min(calc(var(--head) - 15px),max(0px,calc((var(--head) - 32px) / 2)));inset-inline:clamp(4px,3cqw,12px);
-  height:clamp(15px,var(--head),32px);gap:clamp(4px,2cqw,9px);min-width:0
+  position:absolute;top:0;inset-inline:0;height:var(--head);min-width:0;
+  container:ws-heading / size;gap:clamp(4px,2cqw,9px)
 }
 .ws-folder-ui .ws-folder-title b{min-width:0;font-weight:550}
 #workspace-module-view .ws-folder-ui .ws-folder-title .ws-folder-menu{
-  flex:none;min-width:0;padding:0;width:clamp(16px,var(--head),25px);height:clamp(15px,var(--head),25px)
+  flex:none;min-width:0;padding:0;width:min(26px,100%);height:min(100%,26px);place-content:center
+}
+/* Only condense when the scaled space above the first row actually runs out. */
+@container ws-heading (height < 17px){
+  .ws-folder-title b{line-height:1}
+  .ws-folder-title small{display:none}
+}
+@container ws-heading (height < 12px){
+  .ws-folder-title :is(b,small,.ws-container-number){display:none}
+  .ws-folder-title .ws-folder-menu{margin-inline:auto}
 }
 @container (width < 190px){
   .ws-folder-ui .ws-folder-title small{display:none}
@@ -276,7 +312,7 @@
 #workspace-module-view .ws-folder .ws-folder-grip[data-axis=y]::before {width:min(36px,70%);height:3px}
 #workspace-module-view .ws-folder .ws-folder-grip:hover::before {opacity:1}
 .ws-container-number,.ws-job-number {color:var(--ws-ink);font:600 11px/1.5 system-ui;font-variant-numeric:tabular-nums;white-space:nowrap}
-.ws-container-number {border-right:var(--ws-edge);padding-right:8px}
+.ws-container-number {border-right:var(--ws-edge);padding-right:8px;line-height:12px}
 .ws-job-number {position:absolute;top:12px;left:14px}
 .ws-card[data-member] .ws-thumb {object-fit:contain;object-position:center}
 .ws-card[data-member] {border-radius:12px}

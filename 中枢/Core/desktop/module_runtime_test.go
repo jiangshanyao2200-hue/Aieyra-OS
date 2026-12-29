@@ -11,11 +11,15 @@ package desktop
 
 import (
 	"encoding/json"
+	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestRuntimeLaunchAuthenticatesAndForwardsModule(t *testing.T) {
@@ -180,4 +184,314 @@ func TestDesktopModuleValidationIncludesActualProgramNavigation(t *testing.T) {
 	if ValidateDesktopModule(isolated, "../sample") == nil {
 		t.Fatal("traversing Program catalogue admitted")
 	}
+}
+
+func TestAcquireRuntimeRecoversFromStalePortCollisionAndCorruptDiscovery(t *testing.T) {
+	t.Run("recycled loopback port with unheld runtime.lock self-heals", func(t *testing.T) {
+		runtimeDir := t.TempDir()
+		modDir := filepath.Join(runtimeDir, "modules")
+		if err := os.MkdirAll(modDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		// Unrelated local service occupying the old port from a crashed OS session.
+		unrelated, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer unrelated.Close()
+		go func() {
+			conn, err := unrelated.Accept()
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			_, _ = conn.Write([]byte("HTTP/1.1 400 Bad Request\r\n\r\n"))
+		}()
+		record := map[string]any{
+			"protocol": "aieyra-module/1",
+			"id":       "os",
+			"pid":      999999,
+			"port":     unrelated.Addr().(*net.TCPAddr).Port,
+			"token":    strings.Repeat("c", 64),
+		}
+		raw, _ := json.Marshal(record)
+		if err := os.WriteFile(filepath.Join(modDir, "os.json"), raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		unlock, reused, err := acquireRuntimeLockOptions(modDir, runtimeDir, LaunchOptions{})
+		if err != nil || reused || unlock == nil {
+			t.Fatalf("expected self-heal lock acquisition, got unlock=%v reused=%v err=%v", unlock != nil, reused, err)
+		}
+		unlock()
+	})
+
+	t.Run("corrupted os.json with unheld runtime.lock self-heals", func(t *testing.T) {
+		runtimeDir := t.TempDir()
+		modDir := filepath.Join(runtimeDir, "modules")
+		if err := os.MkdirAll(modDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(modDir, "os.json"), []byte("{truncated"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		unlock, reused, err := acquireRuntimeLockOptions(modDir, runtimeDir, LaunchOptions{})
+		if err != nil || reused || unlock == nil {
+			t.Fatalf("expected self-heal on corrupt os.json, got unlock=%v reused=%v err=%v", unlock != nil, reused, err)
+		}
+		unlock()
+	})
+
+	t.Run("held runtime.lock preserves authentic identity error", func(t *testing.T) {
+		runtimeDir := t.TempDir()
+		modDir := filepath.Join(runtimeDir, "modules")
+		if err := os.MkdirAll(modDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		lockFile, err := os.OpenFile(filepath.Join(modDir, "runtime.lock"), os.O_CREATE|os.O_RDWR, 0600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer lockFile.Close()
+		if err := lockModuleRuntime(lockFile); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(modDir, "os.json"), []byte("{corrupt"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		unlock, reused, err := acquireRuntimeLockOptions(modDir, runtimeDir, LaunchOptions{})
+		if err == nil || unlock != nil || reused {
+			t.Fatalf("expected error while runtime.lock is held, got unlock=%v reused=%v err=%v", unlock != nil, reused, err)
+		}
+	})
+}
+
+func TestReuseModuleRuntimeAtSelfHealsCorruptOrRecycledWithoutLock(t *testing.T) {
+	t.Run("corrupt os.json without runtime.lock falls through to spawn", func(t *testing.T) {
+		runtimeDir := t.TempDir()
+		modDir := filepath.Join(runtimeDir, "modules")
+		if err := os.MkdirAll(modDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(modDir, "os.json"), []byte("{truncated"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		reused, handedOff, err := reuseModuleRuntimeAt(runtimeDir, LaunchOptions{})
+		if err != nil || reused || handedOff {
+			t.Fatalf("expected clean fallback without runtime.lock, got reused=%v handedOff=%v err=%v", reused, handedOff, err)
+		}
+	})
+
+	t.Run("stale os.json on recycled loopback port without runtime.lock falls through", func(t *testing.T) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ln.Close()
+		go func() {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			_, _ = conn.Write([]byte("HTTP/1.1 400 Bad Request\r\n\r\n"))
+		}()
+		runtimeDir := t.TempDir()
+		modDir := filepath.Join(runtimeDir, "modules")
+		if err := os.MkdirAll(modDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		port := ln.Addr().(*net.TCPAddr).Port
+		stale := fmt.Sprintf(`{"protocol":"aieyra-module/1","id":"os","port":%d,"pid":999999,"token":"%s"}`, port, strings.Repeat("a", 64))
+		if err := os.WriteFile(filepath.Join(modDir, "os.json"), []byte(stale), 0600); err != nil {
+			t.Fatal(err)
+		}
+		reused, handedOff, err := reuseModuleRuntimeAt(runtimeDir, LaunchOptions{})
+		if err != nil || reused || handedOff {
+			t.Fatalf("expected clean fallback on stale port collision, got reused=%v handedOff=%v err=%v", reused, handedOff, err)
+		}
+	})
+
+	t.Run("held runtime.lock preserves non-transient discovery error", func(t *testing.T) {
+		runtimeDir := t.TempDir()
+		modDir := filepath.Join(runtimeDir, "modules")
+		if err := os.MkdirAll(modDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		lockFile, err := os.OpenFile(filepath.Join(modDir, "runtime.lock"), os.O_CREATE|os.O_RDWR, 0600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer lockFile.Close()
+		if err := lockModuleRuntime(lockFile); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(modDir, "os.json"), []byte("{corrupt"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		reused, handedOff, err := reuseModuleRuntimeAt(runtimeDir, LaunchOptions{})
+		if err == nil || reused || handedOff {
+			t.Fatalf("expected error while runtime.lock held, got reused=%v handedOff=%v err=%v", reused, handedOff, err)
+		}
+	})
+}
+
+func TestModuleRuntimeRejectsOversizedDiscoveryAndNonRegularLock(t *testing.T) {
+	t.Run("oversized os.json fails with invalid discovery error", func(t *testing.T) {
+		runtimeDir := t.TempDir()
+		modDir := filepath.Join(runtimeDir, "modules")
+		if err := os.MkdirAll(modDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(modDir, "os.json"), []byte(strings.Repeat(" ", 9000)), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := reuseModuleAtOptions(runtimeDir, LaunchOptions{}); err == nil || !strings.Contains(err.Error(), "模块发现记录无效") {
+			t.Fatalf("expected invalid discovery error for oversized os.json, got %v", err)
+		}
+	})
+
+	t.Run("directory planted at runtime.lock is rejected", func(t *testing.T) {
+		modDir := filepath.Join(t.TempDir(), "modules")
+		if err := os.MkdirAll(filepath.Join(modDir, "runtime.lock"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if unlock, busy, err := tryAcquireRuntimeLock(modDir); err == nil || busy || unlock != nil {
+			t.Fatalf("expected rejection for non-regular runtime.lock, got unlock=%v busy=%v err=%v", unlock != nil, busy, err)
+		}
+	})
+
+	t.Run("oversized handoff.json returns false safely", func(t *testing.T) {
+		dir := t.TempDir()
+		config := filepath.Join(dir, "config.json")
+		modDir := filepath.Join(dir, "runtime", "modules")
+		if err := os.MkdirAll(modDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(modDir, "handoff.json"), []byte(strings.Repeat("x", 20000)), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if handoffMainHidden(config) {
+			t.Fatal("oversized handoff.json must not hide main window")
+		}
+	})
+}
+
+func TestAcquireRuntimeLockRetriesStaleDiscoveryAndHandshakeEOFWhileBusy(t *testing.T) {
+	t.Run("retries corrupt os.json while runtime.lock busy and succeeds once lock released", func(t *testing.T) {
+		runtimeDir := t.TempDir()
+		modDir := filepath.Join(runtimeDir, "modules")
+		if err := os.MkdirAll(modDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		lockFile, err := os.OpenFile(filepath.Join(modDir, "runtime.lock"), os.O_CREATE|os.O_RDWR, 0600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := lockModuleRuntime(lockFile); err != nil {
+			lockFile.Close()
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(modDir, "os.json"), []byte("{corrupt"), 0600); err != nil {
+			lockFile.Close()
+			t.Fatal(err)
+		}
+		go func() {
+			time.Sleep(300 * time.Millisecond)
+			_ = lockFile.Close()
+		}()
+		unlock, reused, err := acquireRuntimeLockOptions(modDir, runtimeDir, LaunchOptions{})
+		if err != nil || reused || unlock == nil {
+			t.Fatalf("expected retry to acquire lock after peer release, got unlock=%v reused=%v err=%v", unlock != nil, reused, err)
+		}
+		unlock()
+	})
+
+	t.Run("retries handshake EOF while peer is draining runtime.lock", func(t *testing.T) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ln.Close()
+		go func() {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			// Simulate peer closing listener mid-shutdown right after accept
+			_ = conn.Close()
+			_ = ln.Close()
+		}()
+
+		runtimeDir := t.TempDir()
+		modDir := filepath.Join(runtimeDir, "modules")
+		if err := os.MkdirAll(modDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		lockFile, err := os.OpenFile(filepath.Join(modDir, "runtime.lock"), os.O_CREATE|os.O_RDWR, 0600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := lockModuleRuntime(lockFile); err != nil {
+			lockFile.Close()
+			t.Fatal(err)
+		}
+		port := ln.Addr().(*net.TCPAddr).Port
+		rec := fmt.Sprintf(`{"protocol":"aieyra-module/1","id":"os","port":%d,"pid":999999,"token":"%s"}`, port, strings.Repeat("b", 64))
+		if err := os.WriteFile(filepath.Join(modDir, "os.json"), []byte(rec), 0600); err != nil {
+			lockFile.Close()
+			t.Fatal(err)
+		}
+		go func() {
+			time.Sleep(350 * time.Millisecond)
+			_ = lockFile.Close()
+		}()
+		unlock, reused, err := acquireRuntimeLockOptions(modDir, runtimeDir, LaunchOptions{})
+		if err != nil || reused || unlock == nil {
+			t.Fatalf("expected retry after handshake EOF to acquire lock, got unlock=%v reused=%v err=%v", unlock != nil, reused, err)
+		}
+		unlock()
+	})
+}
+
+func TestReadBoundedRegularFileAndRuntimeLockRejectUNCAndRedirectedDir(t *testing.T) {
+	for _, bad := range []string{`\\127.0.0.1\share\os.json`, `//127.0.0.1/share/os.json`} {
+		if _, err := readBoundedRegularFile(bad, 1024); err == nil {
+			t.Fatalf("readBoundedRegularFile accepted UNC path %q", bad)
+		}
+	}
+	root := t.TempDir()
+	realDir := filepath.Join(root, "real")
+	if err := os.MkdirAll(realDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(realDir, "os.json"), []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	linkDir := filepath.Join(root, "link")
+	if runtime.GOOS == "windows" {
+		if out, err := exec.Command("cmd.exe", "/C", "mklink", "/J", linkDir, realDir).CombinedOutput(); err != nil {
+			t.Fatalf("mklink /J failed: %v (%s)", err, out)
+		}
+	} else if err := os.Symlink(realDir, linkDir); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	if _, err := readBoundedRegularFile(filepath.Join(linkDir, "os.json"), 1024); err == nil {
+		t.Fatal("readBoundedRegularFile followed redirected ancestor")
+	}
+	if unlock, _, err := tryAcquireRuntimeLock(linkDir); err == nil {
+		if unlock != nil {
+			unlock()
+		}
+		t.Fatal("tryAcquireRuntimeLock accepted redirected directory")
+	}
+	// Counterexample: real directory lock acquires, excludes concurrent owner, and releases cleanly.
+	unlock, busy, err := tryAcquireRuntimeLock(realDir)
+	if err != nil || busy || unlock == nil {
+		t.Fatalf("real dir lock failed: busy=%v err=%v", busy, err)
+	}
+	if _, busy2, err2 := tryAcquireRuntimeLock(realDir); err2 != nil || !busy2 {
+		unlock()
+		t.Fatalf("expected busy on concurrent lock, got busy=%v err=%v", busy2, err2)
+	}
+	unlock()
 }

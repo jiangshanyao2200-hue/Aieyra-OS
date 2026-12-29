@@ -172,3 +172,84 @@ func TestSearchRequiresActualCompletionEvidence(t *testing.T) {
 		t.Fatal("acknowledged empty search lost", r, err)
 	}
 }
+
+func TestSearchNewNormalizesGeminiAndOpenAIEndpoints(t *testing.T) {
+	cases := []struct {
+		name string
+		cfg  Config
+		want string
+	}{
+		{
+			name: "gemini_missing_v1beta_and_models_prefix",
+			cfg:  Config{BaseURL: "https://generativelanguage.googleapis.com", APIKey: "fixture-key", Protocol: protocol.ProtocolGoogle, Model: "models/gemini-3.1-pro"},
+			want: "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-pro:generateContent",
+		},
+		{
+			name: "gemini_google_prefix",
+			cfg:  Config{BaseURL: "https://generativelanguage.googleapis.com", APIKey: "fixture-key", Protocol: protocol.ProtocolGoogle, Model: "google/gemini-3.1-pro"},
+			want: "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-pro:generateContent",
+		},
+		{
+			name: "openai_pasted_chat_completions_route",
+			cfg:  Config{BaseURL: "https://api.openai.com/v1/chat/completions", APIKey: "fixture-key", Protocol: protocol.ProtocolChat, Model: "gpt-5.4"},
+			want: "https://api.openai.com/v1/responses",
+		},
+		{
+			name: "openai_pasted_responses_route",
+			cfg:  Config{BaseURL: "https://api.openai.com/v1/responses", APIKey: "fixture-key", Protocol: protocol.ProtocolResponses, Model: "gpt-5.4"},
+			want: "https://api.openai.com/v1/responses",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := New(tc.cfg)
+			if c.Endpoint != tc.want {
+				t.Fatalf("got endpoint %q, want %q", c.Endpoint, tc.want)
+			}
+		})
+	}
+}
+
+func TestParseGeminiIncludesThoughtsTokenCountAndCacheBounds(t *testing.T) {
+	body := `{"usageMetadata":{"promptTokenCount":500,"candidatesTokenCount":120,"thoughtsTokenCount":1800,"totalTokenCount":2420,"cachedContentTokenCount":200},"candidates":[{"content":{"parts":[{"text":"grounded answer"}]},"finishReason":"STOP","groundingMetadata":{"webSearchQueries":["go 1.26"],"groundingChunks":[{"web":{"title":"Go","uri":"https://go.dev/"}}]}}]}`
+	var r WebSearchResult
+	if err := ParseGemini([]byte(body), &r); err != nil {
+		t.Fatalf("ParseGemini failed: %v", err)
+	}
+	if r.Usage == nil || r.Usage.PromptTokens != 500 || r.Usage.CompletionTokens != 1920 || r.Usage.TotalTokens != 2420 {
+		t.Fatalf("thoughtsTokenCount not included in completion tokens: %+v", r.Usage)
+	}
+	if r.Usage.CompletionTokensDetails == nil || r.Usage.CompletionTokensDetails.ReasoningTokens != 1800 {
+		t.Fatalf("missing reasoning_tokens detail: %+v", r.Usage)
+	}
+	if !r.Usage.CacheHitKnown || r.Usage.PromptCacheHitTokens != 200 || !r.Usage.CacheMissKnown || r.Usage.PromptCacheMissTokens != 300 {
+		t.Fatalf("unexpected cache hit/miss accounting: %+v", r.Usage)
+	}
+	// Counterexample: negative cachedContentTokenCount must not be accepted as known cache hit.
+	badCache := `{"usageMetadata":{"promptTokenCount":100,"candidatesTokenCount":10,"cachedContentTokenCount":-5},"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP","groundingMetadata":{"webSearchQueries":["q"]}}]}`
+	var r2 WebSearchResult
+	if err := ParseGemini([]byte(badCache), &r2); err != nil || r2.Usage == nil || r2.Usage.CacheHitKnown {
+		t.Fatalf("negative cache count must be ignored: err=%v usage=%+v", err, r2.Usage)
+	}
+}
+
+func TestQwenResponsesSearchPreservesModelAndEndpoint(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"status":"completed","output":[{"type":"web_search_call","status":"completed","action":{"query":"go 1.26","sources":[{"title":"Go","url":"https://go.dev/"}]}},{"type":"message","content":[{"type":"output_text","text":"answer"}]}]}`))
+	}))
+	defer srv.Close()
+	client := &Client{
+		Kind:      "qwen",
+		Model:     "qwen-plus",
+		Key:       "fixture-key",
+		Responses: srv.URL + "/responses",
+		Client:    srv.Client(),
+	}
+	res := WebSearchResult{Query: "go 1.26", Provider: "qwen", Model: "qwen-plus", Endpoint: "https://old.example/chat"}
+	if err := client.qwenResponsesSearch(context.Background(), "go 1.26", &res); err != nil {
+		t.Fatalf("qwenResponsesSearch failed: %v", err)
+	}
+	if res.Model != "qwen-plus" || res.Endpoint != client.Responses {
+		t.Fatalf("qwenResponsesSearch dropped metadata: model=%q endpoint=%q", res.Model, res.Endpoint)
+	}
+}

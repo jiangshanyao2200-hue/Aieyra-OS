@@ -88,10 +88,87 @@ function computeHandoffPlan({wasMainOpen = true, activePage = 'home', detached =
   };
 }
 
-function writeHandoff(config, plan) {
+// Coordinates are Electron DIPs, including negative origins to the left or
+// above the primary screen. Never persist a native handle or a display ID.
+function rectangle(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const {x, y, width, height} = value;
+  if (![x, y, width, height].every(n => Number.isSafeInteger(n) && Math.abs(n) <= 1_000_000) ||
+      width <= 0 || height <= 0 || (x === -32000 && y === -32000)) return null;
+  return {x, y, width, height};
+}
+
+function mainWindowState(value) {
+  const bounds = rectangle(value?.bounds);
+  if (!bounds || typeof value.minimized !== 'boolean' || typeof value.maximized !== 'boolean') return null;
+  return {bounds, minimized: value.minimized, maximized: value.maximized};
+}
+
+function captureMainWindow(win) {
+  try {
+    if (!win || win.isDestroyed()) return null;
+    // Minimized and maximized rectangles do not describe the restored window.
+    return mainWindowState({bounds: win.getNormalBounds(), minimized: win.isMinimized(), maximized: win.isMaximized()});
+  } catch { return null; }
+}
+
+// Save the private layout alongside chat keys, never on the launcher reply.
+// An absent or invalid optional field leaves schema 1's startup policy intact.
+function mainWindowPlacement(plan, screen) {
+  const saved = plan?.main_open === true && mainWindowState(plan.main_window);
+  if (!saved) return null;
+  const b = saved.bounds;
+  let primary, areas;
+  try {
+    primary = rectangle(screen.getPrimaryDisplay().workArea);
+    areas = screen.getAllDisplays().map(d => rectangle(d?.workArea)).filter(Boolean);
+  } catch { return null; }
+  let area = primary, best = 0;
+  for (const a of areas) {
+    const width = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
+    const height = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
+    if (width > 0 && height > 0 && width * height > best) {
+      best = width * height;
+      area = a;
+    }
+  }
+  if (!area) return null;
+  const minWidth = Math.min(960, area.width), minHeight = Math.min(600, area.height);
+  const width = Math.min(area.width, Math.max(minWidth, b.width));
+  const height = Math.min(area.height, Math.max(minHeight, b.height));
+  // Recenter only when the old display disappeared. Otherwise retain as much
+  // of the user's position as possible, keeping the custom title bar in reach.
+  const place = (at, start, room) => start + (best ? Math.min(room, Math.max(0, at - start)) : Math.floor(room / 2));
+  return {bounds: {x: place(b.x, area.x, area.width - width), y: place(b.y, area.y, area.height - height), width, height},
+    minWidth, minHeight, minimized: saved.minimized, maximized: saved.maximized};
+}
+
+// ready-to-show, did-finish-load and the Windows post-load fallback can all
+// fire for one startup. A passive callback must never undo a user's minimize.
+function mainPresenter(placement) {
+  let first = true;
+  return (win, userRequested = false) => {
+    const initial = first;
+    first = false;
+    if (initial && placement?.minimized && !userRequested) {
+      if (placement.maximized) win.once('restore', () => { if (!win.isDestroyed()) win.maximize(); });
+      win.minimize();
+      return;
+    }
+    if (!userRequested && !initial && placement && (placement.minimized || win.isMinimized())) return;
+    if (win.isMinimized()) win.restore();
+    if (initial && placement?.maximized) win.maximize();
+    win.show();
+    win.focus();
+  };
+}
+
+function writeHandoff(config, plan, {mainWindow, chats} = {}) {
   const file = handoffFile(config);
   fs.mkdirSync(path.dirname(file), {recursive: true});
-  atomicWriteJson(file, plan);
+  const state = plan.main_open && captureMainWindow(mainWindow);
+  const keys = chatKeys(chats);
+  atomicWriteJson(file, {...plan, ...(keys.length ? {chat_windows: keys} : {}), ...(state ? {main_window: state} : {})});
   return file;
 }
 
@@ -99,14 +176,37 @@ function clearHandoff(config) {
   try { fs.unlinkSync(handoffFile(config)); } catch {}
 }
 
+function readBoundedHandoff(file, limit = 16384) {
+  const st = fs.lstatSync(file, {bigint: true});
+  if (!st.isFile() || st.isSymbolicLink() || st.nlink > 1n || st.size > BigInt(limit)) return null;
+  const flags = (fs.constants?.O_RDONLY ?? 0) | (fs.constants?.O_NOFOLLOW || 0);
+  const fd = fs.openSync(file, flags);
+  try {
+    const fst = fs.fstatSync(fd, {bigint: true});
+    if (!fst.isFile() || fst.nlink > 1n || fst.size > BigInt(limit) || (st.ino !== 0n && (fst.dev !== st.dev || fst.ino !== st.ino))) return null;
+    const chunks = [], buf = Buffer.allocUnsafe(Math.min(4096, limit + 1));
+    let total = 0;
+    for (;;) {
+      const n = fs.readSync(fd, buf, 0, Math.min(buf.length, limit + 1 - total), null);
+      if (n <= 0) break;
+      total += n;
+      if (total > limit) return null;
+      chunks.push(Buffer.from(buf.subarray(0, n)));
+    }
+    return Buffer.concat(chunks, total).toString('utf8');
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 function consumeHandoff(config, {maxAgeMs = DEFAULT_MAX_AGE_MS, now = Date.now()} = {}) {
   const file = handoffFile(config);
   let raw;
-  try { raw = fs.readFileSync(file, 'utf8'); }
+  try { raw = readBoundedHandoff(file, 16384); }
   catch { return null; }
   // Consume immediately so an interrupted startup never replays stale layout state.
   try { fs.unlinkSync(file); } catch {}
-  if (raw.length > 16384) return null;
+  if (typeof raw !== 'string' || raw.length > 16384) return null;
   let value;
   try { value = JSON.parse(raw); }
   catch { return null; }
@@ -115,6 +215,7 @@ function consumeHandoff(config, {maxAgeMs = DEFAULT_MAX_AGE_MS, now = Date.now()
   if (age < -5000 || age > maxAgeMs) return null;
   const detached = uniqueModules(value.detached);
   const chats = chatKeys(value.chat_windows);
+  const state = value.main_open && mainWindowState(value.main_window);
   const activePage = typeof value.active_page === 'string' && VALID_MODULE_ID.test(value.active_page) ? value.active_page : 'home';
   return {
     schema: SCHEMA,
@@ -123,7 +224,8 @@ function consumeHandoff(config, {maxAgeMs = DEFAULT_MAX_AGE_MS, now = Date.now()
     active_page: value.main_open && !detached.includes(activePage) ? activePage : 'home',
     detached,
     ...(chats.length ? {chat_windows: chats} : {}),
+    ...(state ? {main_window: state} : {}),
   };
 }
 
-module.exports = {handoffFile, computeHandoffPlan, writeHandoff, clearHandoff, consumeHandoff, windowOwners, chatRequest, checkOfficeDraft};
+module.exports = {handoffFile, computeHandoffPlan, mainWindowPlacement, mainPresenter, writeHandoff, clearHandoff, consumeHandoff, windowOwners, chatRequest, checkOfficeDraft};

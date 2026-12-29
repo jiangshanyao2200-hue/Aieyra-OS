@@ -14,8 +14,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 )
 
@@ -88,8 +90,10 @@ func enterProfile(p Profile) (func(), error) {
 		if _, err := rand.Read(nonce[:]); err != nil {
 			return nil, err
 		}
-		file := filepath.Join(dir, fmt.Sprintf("%d-%s.json", os.Getpid(), hex.EncodeToString(nonce[:])))
-		f, err := os.OpenFile(file, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		name := fmt.Sprintf("%d-%s.json", os.Getpid(), hex.EncodeToString(nonce[:]))
+		file := filepath.Join(dir, name)
+		tmp := filepath.Join(dir, "."+name+".tmp")
+		f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 		if err != nil {
 			return nil, err
 		}
@@ -102,9 +106,13 @@ func enterProfile(p Profile) (func(), error) {
 			err = closed
 		}
 		if err == nil {
+			err = os.Rename(tmp, file)
+		}
+		if err == nil {
 			err = CheckAvailable(p.Root)
 		}
 		if err != nil {
+			_ = os.Remove(tmp)
 			_ = os.Remove(file)
 			return nil, err
 		}
@@ -141,10 +149,21 @@ func Owners(root string) ([]Owner, error) {
 	if err != nil {
 		return nil, err
 	}
+	rootDir, err := os.OpenRoot(dir)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rootDir.Close()
 	var out []Owner
 	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
 		file := filepath.Join(dir, e.Name())
-		st, err := os.Lstat(file)
+		st, err := rootDir.Lstat(e.Name())
 		if os.IsNotExist(err) {
 			continue
 		}
@@ -154,12 +173,22 @@ func Owners(root string) ([]Owner, error) {
 		if IsRedirectedEntry(file, st) || !st.Mode().IsRegular() || st.Size() > 4096 {
 			return nil, fmt.Errorf("invalid profile owner record")
 		}
-		data, err := os.ReadFile(file)
+		f, err := rootDir.Open(e.Name())
 		if os.IsNotExist(err) {
 			continue
 		}
 		if err != nil {
 			return nil, err
+		}
+		opened, statErr := f.Stat()
+		if statErr != nil || !opened.Mode().IsRegular() || !os.SameFile(st, opened) || opened.Size() > 4096 {
+			_ = f.Close()
+			return nil, fmt.Errorf("invalid profile owner record")
+		}
+		data, readErr := io.ReadAll(io.LimitReader(f, 4097))
+		_ = f.Close()
+		if readErr != nil {
+			return nil, readErr
 		}
 		var o Owner
 		if len(data) > 4096 || json.Unmarshal(data, &o) != nil || o.Schema != 1 || o.PID <= 0 || o.Config == "" {

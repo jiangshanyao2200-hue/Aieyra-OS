@@ -78,7 +78,8 @@ export function haloRuntime(doc=document){
   for(const record of records){if(record.type==='attributes'){
    if(record.target===doc.body){
     if(record.attributeName==='data-visible'||record.attributeName==='hidden')rest.visibility();
-    schedule();
+    if(doc.body.dataset.visible==='false'||doc.body.hidden){win.clearTimeout(timer);timer=0;}
+    else schedule();
    }else if(instances.has(record.target)){
     const item=instances.get(record.target),state=record.target.dataset.state;
     if(state!==item.state){
@@ -91,7 +92,7 @@ export function haloRuntime(doc=document){
   }if(record.target.isConnected&&record.target.matches?.(surfaces))mount(record.target);for(const node of record.addedNodes)if(node.isConnected)visit(node);for(const node of record.removedNodes)visit(node,release);}
  }):null;
  mutations?.observe(doc.body,{childList:true,subtree:true,attributes:true,attributeFilter:['data-state','data-effect','data-visible','hidden','class']});visit(doc.body);
- function schedule(){if(!closed&&!timer&&!doc.hidden)timer=win.setTimeout(tick,180);}
+ function schedule(){if(!closed&&!timer&&!doc.hidden&&doc.body.dataset.visible!=='false'&&!doc.body.hidden)timer=win.setTimeout(tick,180);}
  function tick(){
   timer=0;if(closed||doc.hidden)return;let active=false;
   const reduced=doc.body.classList.contains('reduce-motion')||win.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
@@ -120,7 +121,7 @@ export function haloRuntime(doc=document){
 export function connectHalo(api,{doc=document}={}){
  const runtime=haloRuntime(doc);let closed=false,revision=0;
  const refresh=async()=>{const ticket=++revision;try{const value=await api.halo?.({action:'read'});if(!closed&&ticket===revision)runtime.apply(value?.selection);}catch{if(!closed&&ticket===revision)runtime.apply(null);}};
- const stop=api.onSettingsChanged?.(value=>{if(value.method==='halo')void refresh();});
+ const stop=api.onSettingsChanged?.(value=>{if(value?.method==='halo')void refresh();});
  void refresh();
  const close=()=>{if(closed)return;closed=true;stop?.();runtime.close();doc.defaultView.removeEventListener('pagehide',close);};
  doc.defaultView.addEventListener('pagehide',close,{once:true});return close;

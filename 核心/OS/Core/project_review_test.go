@@ -124,3 +124,35 @@ func TestProjectPlanReview(t *testing.T) {
 		})
 	}
 }
+
+func TestProjectPlanReviewReplayRejectsMismatchedRevisionOrBinding(t *testing.T) {
+	h := planTestHost(t, func(w http.ResponseWriter, r *http.Request) {
+		fixtureAnswer(w, "project_review_fp", "核对完成", nil)
+	})
+	call := func(a projectPlanAction) projectSheet { t.Helper(); return planCall(t, h, "proj-a", a) }
+	zero, one, two := 0, 1, 2
+	call(projectPlanAction{Operation: "record", ID: "req-1", Section: "request", Expected: &zero, Text: "初始范围"})
+	first := call(projectPlanAction{Operation: "review", ID: "rev-id-1", Expected: &one})
+	if first.Review == nil {
+		t.Fatal("expected review stamp")
+	}
+	cm, _ := h.conversationManager()
+	if _, err := cm.Wait(context.Background(), cm.owner, first.Review.Agent, 10000); err != nil {
+		t.Fatal(err)
+	}
+	// Exact same ID + Expected + Binding replays cleanly.
+	exactReplay := call(projectPlanAction{Operation: "review", ID: "rev-id-1", Expected: &one})
+	if !exactReplay.Replayed || exactReplay.Conflict {
+		t.Fatalf("expected clean replay for identical revision+binding, got %+v", exactReplay)
+	}
+	// Reusing the same ID with a different Expected revision must report Conflict, not Replayed!
+	diffRev := call(projectPlanAction{Operation: "review", ID: "rev-id-1", Expected: &two})
+	if !diffRev.Conflict || diffRev.Replayed {
+		t.Fatalf("expected conflict when reusing review ID with different revision, got Replayed=%v Conflict=%v", diffRev.Replayed, diffRev.Conflict)
+	}
+	// Reusing the same ID with a different Binding must also report Conflict, not Replayed!
+	diffBinding := call(projectPlanAction{Operation: "review", ID: "rev-id-1", Expected: &one, Binding: "other-binding"})
+	if !diffBinding.Conflict || diffBinding.Replayed {
+		t.Fatalf("expected conflict when reusing review ID with different binding, got Replayed=%v Conflict=%v", diffBinding.Replayed, diffBinding.Conflict)
+	}
+}

@@ -26,6 +26,14 @@ type Media struct {
 	Codec   string  `json:"codec"`
 }
 
+func isMP4Brand(brand string) bool {
+	switch brand {
+	case "isom", "iso2", "iso5", "iso6", "mp41", "mp42", "avc1", "hvc1", "hev1", "av01", "M4V ", "dash", "msdh", "msix":
+		return true
+	}
+	return false
+}
+
 // InspectMP4 checks box bounds and reads actual movie/track metadata without
 // loading the media body into memory or executing an external codec. Decoding
 // every frame and playback compatibility remain separate GUI validation.
@@ -36,13 +44,20 @@ func InspectMP4(source io.ReaderAt, size int64) (Media, error) {
 	}
 	read := func(at int64, n int) ([]byte, error) {
 		b := make([]byte, n)
-		_, err := source.ReadAt(b, at)
+		k, err := source.ReadAt(b, at)
+		if err == io.EOF && k == n {
+			err = nil
+		}
 		return b, err
 	}
-	ftyp, movie, payload := false, false, false
+	ftyp, movie, hasMVHD, payload := false, false, false, false
 	boxes := 0
-	var walk func(int64, int64, int, *Media) error
-	walk = func(start, end int64, depth int, track *Media) error {
+	type trackMeta struct {
+		Media
+		handler string
+	}
+	var walk func(int64, int64, int, *trackMeta) error
+	walk = func(start, end int64, depth int, track *trackMeta) error {
 		if depth > 6 {
 			return fmt.Errorf("视频容器层级异常")
 		}
@@ -78,15 +93,34 @@ func InspectMP4(source io.ReaderAt, size int64) (Media, error) {
 				if at != 0 || limit-content < 8 {
 					return fmt.Errorf("视频缺少有效MP4标识")
 				}
+				ftypLen := int(min(limit-content, 256))
+				fb, e := read(content, ftypLen)
+				if e != nil {
+					return fmt.Errorf("视频标识头不可读")
+				}
+				validBrand := isMP4Brand(string(fb[0:4]))
+				for off := 8; !validBrand && off+4 <= len(fb); off += 4 {
+					validBrand = isMP4Brand(string(fb[off : off+4]))
+				}
+				if !validBrand {
+					return fmt.Errorf("视频缺少有效MP4品牌标识")
+				}
 				ftyp = true
 			case depth == 0 && kind == "mdat":
 				payload = payload || limit-content > 0
 			case depth == 0 && kind == "moov":
+				if movie {
+					return fmt.Errorf("视频包含重复moov结构")
+				}
 				movie = true
 				if err = walk(content, limit, depth+1, nil); err != nil {
 					return err
 				}
 			case depth == 1 && kind == "mvhd":
+				if hasMVHD {
+					return fmt.Errorf("视频包含重复mvhd结构")
+				}
+				hasMVHD = true
 				if limit-content < 20 {
 					return fmt.Errorf("视频时长信息截断")
 				}
@@ -103,19 +137,32 @@ func InspectMP4(source io.ReaderAt, size int64) (Media, error) {
 				} else {
 					return fmt.Errorf("视频时长版本尚不支持")
 				}
-				if scale == 0 || duration == 0 || duration == math.MaxUint32 || duration == math.MaxUint64 {
+				unknownDuration := (b[0] == 0 && duration == math.MaxUint32) || (b[0] == 1 && duration == math.MaxUint64)
+				if scale == 0 || duration == 0 || unknownDuration {
 					return fmt.Errorf("视频时长未知，原文件保留待核对")
 				}
-				media.Seconds = float64(duration) / float64(scale)
+				secs := float64(duration) / float64(scale)
+				if math.IsNaN(secs) || math.IsInf(secs, 0) || secs <= 0 || secs > 1e8 {
+					return fmt.Errorf("视频时长超出合理范围，原文件保留待核对")
+				}
+				media.Seconds = secs
 			case depth == 1 && kind == "trak":
-				t := &Media{}
+				t := &trackMeta{}
 				if err = walk(content, limit, depth+1, t); err != nil {
 					return err
 				}
-				if t.Width > 0 && t.Height > 0 && t.Codec != "" && media.Width == 0 {
+				if (t.handler == "" || t.handler == "vide") && t.Width > 0 && t.Height > 0 && t.Codec != "" && media.Width == 0 {
 					media.Width, media.Height, media.Codec = t.Width, t.Height, t.Codec
 				}
-			case track != nil && kind == "tkhd":
+			case track != nil && depth == 3 && kind == "hdlr":
+				if limit-content >= 12 {
+					hb, e := read(content, 12)
+					if e != nil {
+						return fmt.Errorf("视频轨道类型不可读")
+					}
+					track.handler = string(hb[8:12])
+				}
+			case track != nil && depth == 2 && kind == "tkhd":
 				if limit-content < 84 {
 					return fmt.Errorf("视频尺寸信息截断")
 				}
@@ -131,11 +178,11 @@ func InspectMP4(source io.ReaderAt, size int64) (Media, error) {
 				}
 				track.Width = int(binary.BigEndian.Uint32(b[i:i+4]) >> 16)
 				track.Height = int(binary.BigEndian.Uint32(b[i+4:i+8]) >> 16)
-			case track != nil && (kind == "mdia" || kind == "minf" || kind == "stbl"):
+			case track != nil && ((depth == 2 && kind == "mdia") || (depth == 3 && kind == "minf") || (depth == 4 && kind == "stbl")):
 				if err = walk(content, limit, depth+1, track); err != nil {
 					return err
 				}
-			case track != nil && kind == "stsd":
+			case track != nil && depth == 5 && kind == "stsd":
 				if limit-content < 16 {
 					return fmt.Errorf("视频编码信息截断")
 				}

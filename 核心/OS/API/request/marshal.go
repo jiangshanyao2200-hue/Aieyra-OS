@@ -31,6 +31,15 @@ func cloneValue(value any) any {
 	switch value := value.(type) {
 	case map[string]any:
 		return cloneOptions(value)
+	case map[string]string:
+		if value == nil {
+			return map[string]string(nil)
+		}
+		cp := make(map[string]string, len(value))
+		for k, v := range value {
+			cp[k] = v
+		}
+		return cp
 	case []any:
 		if value == nil {
 			return []any(nil)
@@ -61,15 +70,35 @@ func mergeRequestOptions(base any, extra map[string]any) ([]byte, error) {
 		return nil, err
 	}
 	for k, v := range extra {
-		if nested, ok := v.(map[string]any); ok && body[k] != nil {
-			var existing map[string]any
-			if json.Unmarshal(body[k], &existing) == nil && existing != nil {
-				MergeParameterMaps(existing, nested)
-				body[k] = rawJSON(existing)
-				continue
+		var nested map[string]any
+		switch m := v.(type) {
+		case map[string]any:
+			nested = m
+		case map[string]string:
+			nested = make(map[string]any, len(m))
+			for mk, mv := range m {
+				nested[mk] = mv
 			}
 		}
-		body[k] = rawJSON(v)
+		if body[k] != nil {
+			if nested != nil {
+				var existing map[string]any
+				if json.Unmarshal(body[k], &existing) == nil && existing != nil {
+					MergeParameterMaps(existing, nested)
+					encoded, merr := json.Marshal(existing)
+					if merr != nil {
+						return nil, merr
+					}
+					body[k] = encoded
+				}
+			}
+			continue
+		}
+		encoded, merr := json.Marshal(v)
+		if merr != nil {
+			return nil, merr
+		}
+		body[k] = encoded
 	}
 	return json.Marshal(body)
 }
@@ -96,14 +125,14 @@ func (r ChatRequest) MarshalJSON() ([]byte, error) {
 		return json.Marshal(body)
 	}
 	type request ChatRequest
-	extra := r.extra
-	if (r.requireReasoningContent || r.imageMessages != nil) && r.Messages != nil {
+	if r.deepSeekChat && r.Thinking != nil {
+		// Official Chat expects the effort at the top level only. Replace
+		// the pointer on this wire copy, leaving the caller's snapshot intact.
+		r.Thinking = &Thinking{Type: r.Thinking.Type}
+	}
+	if (r.deepSeekChat || r.requireReasoningContent || r.imageMessages != nil) && r.Messages != nil {
 		// BuildRequest has already removed reasoning from other providers.
 		// Empty means no reasoning was supplied; never invent replacement text.
-		extra = make(map[string]any, len(r.extra)+1)
-		for key, value := range r.extra {
-			extra[key] = value
-		}
 		messages := make([]any, 0, len(r.Messages))
 		for i, message := range r.Messages {
 			var wire any = message
@@ -112,6 +141,13 @@ func (r ChatRequest) MarshalJSON() ([]byte, error) {
 					Message
 					ReasoningContent string `json:"reasoning_content"`
 				}{message, message.ReasoningContent}
+			} else if r.deepSeekChat && message.Role == RoleTool && message.Content == "" {
+				// Empty output is still a tool result. The provider requires
+				// content even when the archive omits an empty string.
+				wire = struct {
+					Message
+					Content string `json:"content"`
+				}{message, ""}
 			}
 			// A user's image parts replace that user's wire content; tool image
 			// observations remain after the complete tool-result sequence.
@@ -122,9 +158,13 @@ func (r ChatRequest) MarshalJSON() ([]byte, error) {
 				messages = append(messages, r.imageMessages[i])
 			}
 		}
-		extra["messages"] = messages
+		r.Messages = nil
+		return mergeRequestOptions(struct {
+			request
+			Messages []any `json:"messages"`
+		}{request(r), messages}, r.extra)
 	}
-	return mergeRequestOptions(request(r), extra)
+	return mergeRequestOptions(request(r), r.extra)
 }
 func (r ResponsesRequest) MarshalJSON() ([]byte, error) {
 	type request ResponsesRequest

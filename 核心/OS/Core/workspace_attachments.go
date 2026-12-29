@@ -65,6 +65,80 @@ func attachmentContent(text string, attachments []ComposerAttachment) string {
 	return text + runtimePrompt("Matrix/辅助指令/用户附件清单.txt") + string(manifest)
 }
 
+func decodeStrictJSONValue(dec *json.Decoder, depth int) (any, error) {
+	if depth > 32 {
+		return nil, fmt.Errorf("json nesting too deep")
+	}
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok {
+		return tok, nil
+	}
+	switch delim {
+	case '{':
+		obj := map[string]any{}
+		for dec.More() {
+			keyTok, err := dec.Token()
+			if err != nil {
+				return nil, err
+			}
+			key, ok := keyTok.(string)
+			if !ok {
+				return nil, fmt.Errorf("expected string key")
+			}
+			if _, dup := obj[key]; dup {
+				return nil, fmt.Errorf("duplicate json key")
+			}
+			val, err := decodeStrictJSONValue(dec, depth+1)
+			if err != nil {
+				return nil, err
+			}
+			obj[key] = val
+		}
+		end, err := dec.Token()
+		if err != nil || end != json.Delim('}') {
+			return nil, fmt.Errorf("expected object end")
+		}
+		return obj, nil
+	case '[':
+		arr := []any{}
+		for dec.More() {
+			val, err := decodeStrictJSONValue(dec, depth+1)
+			if err != nil {
+				return nil, err
+			}
+			arr = append(arr, val)
+		}
+		end, err := dec.Token()
+		if err != nil || end != json.Delim(']') {
+			return nil, fmt.Errorf("expected array end")
+		}
+		return arr, nil
+	default:
+		return nil, fmt.Errorf("unexpected delimiter")
+	}
+}
+
+func decodeStrictWebRefObject(raw []byte) (map[string]any, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	val, err := decodeStrictJSONValue(dec, 0)
+	if err != nil {
+		return nil, err
+	}
+	obj, ok := val.(map[string]any)
+	if !ok || obj == nil {
+		return nil, fmt.Errorf("expected json object")
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, fmt.Errorf("trailing json data")
+	}
+	return obj, nil
+}
+
 func prepareComposerAttachments(config string, attachments []ComposerAttachment, settings *Settings) ([]ImageAttachment, error) {
 	if err := ValidatePrivateProfile(config); err != nil {
 		return nil, err
@@ -79,7 +153,8 @@ func prepareComposerAttachments(config string, attachments []ComposerAttachment,
 	var images []ImageAttachment
 	total, imageBytes := 0, 0
 	labels := map[string]bool{}
-	for _, a := range attachments {
+	for i := range attachments {
+		a := attachments[i]
 		if a.Label != "" {
 			if !composerLabel(a) || labels[a.Label] {
 				return nil, fmt.Errorf("附件记录无效")
@@ -102,38 +177,57 @@ func prepareComposerAttachments(config string, attachments []ComposerAttachment,
 		if total > 64<<20 {
 			return nil, fmt.Errorf("附件合计超过 64 MiB")
 		}
-		stat, e := os.Lstat(asset)
-		if e != nil || !stat.Mode().IsRegular() || stat.Size() != int64(a.Bytes) {
-			return nil, fmt.Errorf("附件快照缺失或大小已变化")
+		dirs := []string{PrivatePaths(config).Runtime, root}
+		if assetRoot != root {
+			dirs = append(dirs, assetRoot)
 		}
-		// Reject redirects beneath the snapshot root, including directory links.
-		realRoot, e := filepath.EvalSymlinks(assetRoot)
+		for _, dir := range dirs {
+			if !ordinaryRuntimeDirectory(dir) {
+				return nil, fmt.Errorf("附件目录不可用")
+			}
+		}
+		dirRoot, e := os.OpenRoot(assetRoot)
 		if e != nil {
 			return nil, fmt.Errorf("附件目录不可用")
 		}
-		realAsset, e := filepath.EvalSymlinks(asset)
-		if e != nil || filepath.Clean(realAsset) != filepath.Join(realRoot, a.SHA256) {
-			return nil, fmt.Errorf("附件快照路径已变化")
+		stat, e := dirRoot.Lstat(a.SHA256)
+		if e != nil || !stat.Mode().IsRegular() || stat.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || stat.Size() != int64(a.Bytes) {
+			_ = dirRoot.Close()
+			return nil, fmt.Errorf("附件快照缺失或大小已变化")
 		}
-		f, e := os.Open(asset)
+		f, e := dirRoot.Open(a.SHA256)
 		if e != nil {
+			_ = dirRoot.Close()
 			return nil, fmt.Errorf("附件快照不可读")
+		}
+		openedStat, statErr := f.Stat()
+		if statErr != nil || !openedStat.Mode().IsRegular() || !os.SameFile(stat, openedStat) {
+			_ = f.Close()
+			_ = dirRoot.Close()
+			return nil, fmt.Errorf("附件快照路径已变化")
 		}
 		data, e := io.ReadAll(io.LimitReader(f, int64(a.Bytes)+1))
 		_ = f.Close()
+		_ = dirRoot.Close()
 		if e != nil || len(data) != a.Bytes || fmt.Sprintf("%x", sha256.Sum256(data)) != a.SHA256 {
 			return nil, fmt.Errorf("附件快照摘要不匹配，待发送消息已保留")
 		}
 		if len(a.WebReference) > 0 {
-			var claimed, stored map[string]any
-			if a.Kind != "file" || len(data) > 60000 || json.Unmarshal(a.WebReference, &claimed) != nil || json.Unmarshal(data, &stored) != nil || claimed == nil || stored == nil {
+			if a.Kind != "file" || len(a.WebReference) > 60000 || len(data) > 60000 {
 				return nil, fmt.Errorf("网页引用快照无效")
 			}
-			left, _ := json.Marshal(claimed)
-			right, _ := json.Marshal(stored)
-			if !bytes.Equal(left, right) {
+			claimed, errClaimed := decodeStrictWebRefObject(a.WebReference)
+			stored, errStored := decodeStrictWebRefObject(data)
+			if errClaimed != nil || errStored != nil {
+				return nil, fmt.Errorf("网页引用快照无效")
+			}
+			left, errL := json.Marshal(claimed)
+			right, errR := json.Marshal(stored)
+			if errL != nil || errR != nil || !bytes.Equal(left, right) {
 				return nil, fmt.Errorf("网页引用与保存的快照不一致")
 			}
+			// Replace caller-supplied raw JSON with verified canonical snapshot bytes.
+			attachments[i].WebReference = json.RawMessage(right)
 		}
 		cfg, format, imageErr := image.DecodeConfig(bytes.NewReader(data))
 		if a.Kind == "file" {
@@ -149,7 +243,7 @@ func prepareComposerAttachments(config string, attachments []ComposerAttachment,
 		if _, _, err := image.Decode(bytes.NewReader(data)); err != nil {
 			return nil, fmt.Errorf("图片内容不完整或损坏，请重新添加")
 		}
-		if SupportsToolImages(settings) {
+		if SupportsToolImages(settings) || settings.probeVisionRoute() != (visionRouteKey{}) {
 			images = append(images, ImageAttachment{Name: a.Name, Label: a.Label, Asset: asset, SHA256: a.SHA256, MIME: a.MIME, Detail: "auto", Bytes: a.Bytes, Width: cfg.Width, Height: cfg.Height})
 		}
 	}

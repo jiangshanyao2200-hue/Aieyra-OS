@@ -129,3 +129,59 @@ func TestChatPageGroupPagesBackwardsWithoutLossOrDuplicates(t *testing.T) {
 		}
 	}
 }
+
+func TestChatPageGroupDoesNotSplitRoundAcross200MessageChunk(t *testing.T) {
+	m, _ := matrixTestManager(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Error("chat_page should not invoke model")
+	})
+	h := NewWorkspaceHost(m.config, "", "")
+	t.Cleanup(h.Close)
+	call := func(p map[string]any) map[string]any {
+		t.Helper()
+		v, err := h.conversationCall(context.Background(), rawJSON(p))
+		if err != nil {
+			t.Fatal(p["action"], err)
+		}
+		return v.(map[string]any)
+	}
+	jia := call(map[string]any{"action": "contact_create", "request_id": "c-split", "model_id": "local-model", "name": "甲", "prompt_text": "p"})["id"].(string)
+	gid := call(map[string]any{"action": "group_create", "request_id": "g-split", "name": "跨块不拆轮", "members": []string{jia}})["id"].(string)
+
+	// Append 1 user message + 200 system messages + 1 agent reply in the same round.
+	conversationGroupsMu.Lock()
+	g, err := h.conversations.readGroup(gid)
+	if err != nil {
+		conversationGroupsMu.Unlock()
+		t.Fatal(err)
+	}
+	if _, err := h.conversations.appendGroupMessage(g, groupMessage{From: "user", Name: "用户", Kind: "message", Text: "跨块提问"}); err != nil {
+		conversationGroupsMu.Unlock()
+		t.Fatal(err)
+	}
+	for i := 0; i < 200; i++ {
+		if _, err := h.conversations.appendGroupMessage(g, groupMessage{From: "system", Name: "系统", Kind: "system", Text: "notice"}); err != nil {
+			conversationGroupsMu.Unlock()
+			t.Fatal(err)
+		}
+	}
+	if _, err := h.conversations.appendGroupMessage(g, groupMessage{From: jia, Name: "甲", Kind: "message", Text: "跨块回答"}); err != nil {
+		conversationGroupsMu.Unlock()
+		t.Fatal(err)
+	}
+	conversationGroupsMu.Unlock()
+
+	page := call(map[string]any{"action": "chat_page", "id": gid, "kind": "group", "limit_rounds": 1})
+	entries := page["entries"].([]map[string]any)
+	if len(entries) != 2 {
+		t.Fatalf("expected both user prompt and reply in the single round page across 200 system messages, got %d entries: %+v", len(entries), entries)
+	}
+	if entries[0]["text"] != "跨块提问" || entries[1]["text"] != "跨块回答" {
+		t.Fatalf("unexpected entries order/content: %+v", entries)
+	}
+	if entries[0]["round_id"] != entries[1]["round_id"] {
+		t.Fatalf("entries should share the same round_id: %v vs %v", entries[0]["round_id"], entries[1]["round_id"])
+	}
+	if page["has_more"] != false {
+		t.Fatalf("expected has_more=false after loading entire round, got %+v", page)
+	}
+}

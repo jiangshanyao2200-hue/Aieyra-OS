@@ -1,5 +1,5 @@
 @echo off
-setlocal
+setlocal DisableDelayedExpansion
 set "AIEYRA_CONTROL_HOME="
 set "AIEYRA_CONTROL_DATA="
 set "AIEYRA_CONTROL_STORAGE="
@@ -8,6 +8,11 @@ if not defined AIEYRA_RESEARCH_LINK_PROFILE set "AIEYRA_RESEARCH_LINK_PROFILE=%L
 if not defined AIEYRA_RESEARCH_LINK_PORT set "AIEYRA_RESEARCH_LINK_PORT=17936"
 if not defined AIEYRA_RESEARCH_LINK_PROJECT for %%I in ("%~dp0..\..\..\..\..") do set "AIEYRA_RESEARCH_LINK_PROJECT=%%~fI"
 if /I "%~1"=="office" goto office
+rem Keep the original cmd /c invocation as data. Batch argument expansion
+rem drops everything after a quoted line break in PowerShell arguments.
+setlocal EnableDelayedExpansion
+set "AIEYRA_LINK_CMDLINE=!cmdcmdline!"
+setlocal DisableDelayedExpansion
 "%~dp0product\runtime\python\python.exe" -B -X utf8 "%~dp0product\office\scripts\link-office.py" %*
 exit /b %errorlevel%
 

@@ -18,6 +18,8 @@ import (
 	"reflect"
 	"strings"
 	"time"
+
+	"github.com/aieyra/aieyra-os/contracts/storage"
 )
 
 var errRegistryBusy = errors.New("package registry busy")
@@ -25,8 +27,8 @@ var errRegistryBusy = errors.New("package registry busy")
 const registryWriteWait = 2 * time.Second
 
 func (m *Manager) lockRegistry() (*os.File, error) {
-	if !filepath.IsAbs(m.Root) {
-		return nil, fmt.Errorf("package store must be absolute")
+	if strings.ContainsAny(m.Root, "\x00\r\n") || !filepath.IsAbs(m.Root) || isUNCSource(m.Root) {
+		return nil, fmt.Errorf("package store must be absolute local path")
 	}
 	if err := ordinaryPath(m.Root); err != nil {
 		return nil, err
@@ -35,24 +37,43 @@ func (m *Manager) lockRegistry() (*os.File, error) {
 		return nil, err
 	}
 	name := filepath.Join(m.Root, "registry.lock")
-	if err := ordinaryPath(name); err != nil {
-		return nil, err
-	}
-	lock, err := os.OpenFile(name, os.O_CREATE|os.O_RDWR, 0600)
-	if err != nil {
-		if lockContended(err) {
-			return nil, fmt.Errorf("%w: %w", errRegistryBusy, err)
+	for attempt := 0; attempt < 8; attempt++ {
+		if err := ordinaryPath(name); err != nil {
+			return nil, err
 		}
-		return nil, err
-	}
-	if err = lockFile(lock); err != nil {
-		lock.Close()
-		if lockContended(err) {
-			return nil, fmt.Errorf("%w: %w", errRegistryBusy, err)
+		lock, err := openRegistryLockFile(name)
+		if err != nil {
+			if lockContended(err) {
+				return nil, fmt.Errorf("%w: %w", errRegistryBusy, err)
+			}
+			return nil, err
 		}
-		return nil, err
+		if err = lockFile(lock); err != nil {
+			_ = lock.Close()
+			if lockContended(err) {
+				return nil, fmt.Errorf("%w: %w", errRegistryBusy, err)
+			}
+			return nil, err
+		}
+		// Verify locked descriptor matches the current unredirected path after
+		// lock acquisition so an unlink race cannot grant two concurrent owners.
+		opened, statErr := lock.Stat()
+		current, lstatErr := os.Lstat(name)
+		if statErr == nil && lstatErr == nil && opened.Mode().IsRegular() && current.Mode().IsRegular() && !storage.IsRedirectedEntry(name, current) && os.SameFile(opened, current) {
+			return lock, nil
+		}
+		_ = lock.Close()
+		if statErr != nil {
+			return nil, statErr
+		}
+		if lstatErr != nil && !os.IsNotExist(lstatErr) {
+			return nil, lstatErr
+		}
+		if lstatErr == nil && (!current.Mode().IsRegular() || storage.IsRedirectedEntry(name, current)) {
+			return nil, fmt.Errorf("linked or non-regular registry lock: %s", name)
+		}
 	}
-	return lock, nil
+	return nil, fmt.Errorf("registry lock path changed concurrently: %s", name)
 }
 
 func (m *Manager) waitForRegistry(ctx context.Context, maxWait time.Duration) (*os.File, error) {
@@ -91,7 +112,10 @@ func (m *Manager) storeObject(ctx context.Context, pkg *Package) error {
 	if err := ordinaryPath(m.directory(pkg.Digest)); err != nil {
 		return err
 	}
-	if _, err := os.Stat(m.directory(pkg.Digest)); err == nil {
+	if info, err := os.Lstat(m.directory(pkg.Digest)); err == nil {
+		if storage.IsRedirectedEntry(m.directory(pkg.Digest), info) {
+			return fmt.Errorf("existing package object is redirected")
+		}
 		existing, err := Load(ctx, m.directory(pkg.Digest))
 		if err != nil || existing.Digest != pkg.Digest {
 			return fmt.Errorf("existing package object is corrupt")

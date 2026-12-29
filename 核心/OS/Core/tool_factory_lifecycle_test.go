@@ -125,3 +125,47 @@ func TestCustomToolLifecycleThroughToolbox(t *testing.T) {
 		t.Fatal("reopen restored removed version")
 	}
 }
+
+func TestToolFactoryRemoveEnforcesCallerPermissionsAndRegisterVerifiesExistingIntegrity(t *testing.T) {
+	m, dir := matrixTestManager(t, func(w http.ResponseWriter, r *http.Request) { fixtureAnswer(w, "ok", "ready", nil) })
+	w := &Workspace{manager: m}
+	privilegedCtx := WithAgentManager(context.WithValue(context.Background(), workspaceContextKey{}, workspaceContext{w, WorkspaceMatrix}), m, testMatrixOwner, nil)
+	privilegedCtx = WithToolPermissions(privilegedCtx, []string{"tool_factory", "apply_patch"})
+	manifest := map[string]any{
+		"action":       "register",
+		"name":         "patch_helper",
+		"description":  "privileged custom helper",
+		"code":         "return { ok: true };",
+		"capabilities": []string{"apply_patch"},
+		"schema":       map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false},
+	}
+	res, err := m.toolFactory(privilegedCtx, rawJSON(manifest))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := res.(map[string]any)["id"].(string)
+
+	// Subagent with tool_factory only (no WorkspaceMatrix and no apply_patch) must not delete privileged custom tools.
+	unprivilegedChild := WithToolPermissions(context.Background(), []string{"tool_factory"})
+	if _, err := m.toolFactory(unprivilegedChild, rawJSON(map[string]any{"action": "remove", "id": id})); err == nil {
+		t.Fatal("unprivileged subagent deleted parent's custom tool")
+	}
+	// Even a Matrix caller missing apply_patch capability must not delete an apply_patch custom tool.
+	missingCapCtx := WithAgentManager(context.WithValue(context.Background(), workspaceContextKey{}, workspaceContext{w, WorkspaceMatrix}), m, testMatrixOwner, nil)
+	missingCapCtx = WithToolPermissions(missingCapCtx, []string{"tool_factory"})
+	if _, err := m.toolFactory(missingCapCtx, rawJSON(map[string]any{"action": "remove", "id": id})); err == nil {
+		t.Fatal("caller missing tool capability deleted privileged custom tool")
+	}
+	// Corrupting the on-disk manifest must cause duplicate register to fail integrity check instead of returning registered:true.
+	toolFile, err := m.toolPath(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(toolFile, []byte("{corrupted"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.toolFactory(privilegedCtx, rawJSON(manifest)); err == nil {
+		t.Fatal("register reported registered:true on corrupted on-disk manifest")
+	}
+	_ = dir
+}

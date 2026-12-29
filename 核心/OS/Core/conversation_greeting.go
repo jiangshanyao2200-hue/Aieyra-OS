@@ -13,10 +13,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/aieyra/aieyra-os/CORE/internal/privatefile"
+	"github.com/aieyra/aieyra-os/contracts/storage"
 )
 
 type conversationGreeting struct {
@@ -58,10 +62,15 @@ func (m *AgentManager) greetConversation(ctx context.Context, id string) (any, e
 	}
 	var last time.Time
 	gate := filepath.Join(m.dir, ".greeting-rate.json")
-	data, readErr := os.ReadFile(gate)
-	invalid := readErr != nil && !os.IsNotExist(readErr)
-	if readErr == nil {
-		invalid = json.Unmarshal(data, &last) != nil
+	invalid := storage.CheckProfilePath(gate) != nil
+	if !invalid {
+		if gf, openErr := privatefile.OpenSnapshot(gate); openErr == nil {
+			data, readErr := io.ReadAll(io.LimitReader(gf, 4096+1))
+			_ = gf.Close()
+			invalid = readErr != nil || len(data) > 4096 || json.Unmarshal(data, &last) != nil
+		} else if !os.IsNotExist(openErr) {
+			invalid = true
+		}
 	}
 	if invalid || !last.IsZero() && time.Since(last) < 30*time.Second {
 		m.mu.Unlock()
@@ -98,12 +107,12 @@ func (m *AgentManager) greetConversation(ctx context.Context, id string) (any, e
 		return greeting, nil
 	}
 	started := time.Now()
-	answer, usage, requestErr := completeAgentObserved(request, newModelClient(settings, m.providerHTTP), settings, messages, nil, nil)
+	tracedReq, trace := startModelRequestTrace(request, started)
+	answer, usage, requestErr := completeAgentObserved(tracedReq, newModelClient(settings, m.providerHTTP), settings, messages, nil, trace.observe)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	j.greetingCancel = nil
-	u := estimateUsage(agentUsage(j.record.Requests+1, "greeting", time.Since(started), usage), messages, answer)
-	u.Model, u.Host = settings.Model, usageHost(settings.BaseURL)
+	u := finalizeModelUsage(request, agentUsage(j.record.Requests+1, "greeting", time.Since(started), usage), settings, trace.snapshot(), trace.attempt(), requestErr, trace.sawPartial(), messages, nil, answer, usage)
 	m.appendUsageLedger(j, u)
 	if m.jobs[id] != j || j.record.DeletionPending {
 		return greeting, nil
@@ -114,7 +123,7 @@ func (m *AgentManager) greetConversation(ctx context.Context, id string) (any, e
 	if requestErr == nil && request.Err() == nil && j.record.Generation == 0 && strings.TrimSpace(answer.Content) != "" {
 		next := greeting
 		next.State = "online"
-		next.Text = utf8Prefix(strings.TrimSpace(answer.Content), 2048)
+		next.Text = utf8Prefix(strings.TrimSpace(m.redact(answer.Content)), 2048)
 		j.record.Greeting = &next
 	}
 	if err = m.saveLocked(j); err != nil {

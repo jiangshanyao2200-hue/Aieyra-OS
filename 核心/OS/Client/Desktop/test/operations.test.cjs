@@ -55,8 +55,13 @@ test('operations fit uses project coordinates and leaves the bottom controls acc
 
 test('mounted operations keeps each project at its own coordinates and sends wheel to the explicit target only',async t=>{
  const {setupOperations}=await import('../../../Program/operations/operations.mjs');
+ let resize;
  const doc=new EventTarget(),win=Object.assign(new EventTarget(),{
-  ResizeObserver:class{observe(){}disconnect(){}},setInterval(){},clearInterval(){},clearTimeout(){},cancelAnimationFrame(){}
+  ResizeObserver:class{
+   constructor(fn){this.fn=fn;}
+   observe(node){if(node.className==='ops-viewport')resize=this.fn;}
+   disconnect(){}
+  },setInterval(){},clearInterval(){},clearTimeout(){},cancelAnimationFrame(){}
  });
  function element(tag){
   const classes=new Set(),attrs=new Map();
@@ -103,5 +108,23 @@ test('mounted operations keeps each project at its own coordinates and sends whe
  root.querySelector('.canvas-fit').onclick();
  assert.equal(a.style.scale,'');assert.equal(world.style.transform,initial);
  click(title);click(input);assert(!selected());assert(!b.hasAttribute('data-canvas-focus'));
+ let reads=0,dimensions=0,tick;
+ const rect=viewport.getBoundingClientRect;
+ viewport.getBoundingClientRect=()=>{reads++;return rect();};
+ Object.defineProperties(viewport,{
+  clientWidth:{get(){dimensions++;return 1000;}},
+  clientHeight:{get(){dimensions++;return 650;}}
+ });
+ doc.body.classList.contains=()=>false;
+ win.performance={now:()=>0};win.requestAnimationFrame=fn=>{tick=fn;return 1;};
+ for(let i=0;i<12;i++)emit('wheel',input,{deltaY:-1,deltaMode:i%2,clientX:108+i});
+ assert.deepEqual([reads,dimensions],[1,0]);
+ resize([{contentRect:{width:0,height:0}}]);
+ emit('wheel',input,{deltaY:-2});
+ assert.deepEqual([reads,dimensions],[2,0]);
+ tick(150);
+ assert.notEqual(world.style.transform,initial);
+ emit('wheel',input,{deltaX:.1,deltaMode:2});
+ assert.deepEqual([reads,dimensions],[3,1]);
  assert.deepEqual(calls,['read']);
 });

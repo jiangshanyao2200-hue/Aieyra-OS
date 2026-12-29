@@ -11,5 +11,5 @@
 const {app}=require('electron');
 const {show}=require('./styled-dialog.cjs');
 const message=process.env.AIEYRA_STARTUP_ERROR||'启动失败，请检查应用目录和配置。';delete process.env.AIEYRA_STARTUP_ERROR;
-app.whenReady().then(async()=>{await show(null,{title:'Aieyra 启动失败',message});app.quit();});
+app.whenReady().then(async()=>{try{await show(null,{title:'Aieyra 启动失败',message});}finally{app.quit();}}).catch(()=>app.quit());
 app.on('window-all-closed',()=>{});

@@ -62,9 +62,11 @@ test('Nova doctor attributes a live unread Core notice without exposing its text
 test('ecosystem doctor reads the Core items envelope on an isolated profile',async t=>{
  const dir=temporaryProfile(t),api=path.join(dir,'matrix-api');
  fs.mkdirSync(api);
- fs.writeFileSync(path.join(api,'mock.json'),JSON.stringify({url:'test:fixture',token:'fixture'}));
+ const url='http://127.0.0.1:1/fixture';
+ fs.writeFileSync(path.join(api,'mock.json'),JSON.stringify({url,token:'fixture'}));
  t.mock.method(CoreClient.prototype,'call',async function(action){
-  assert.equal(this.url,'test:fixture');
+  assert.equal(this.url,url);
+  assert.equal(this.isLive,false);
   if(action==='describe')return {actions:['workspace.system_error_records']};
   assert.equal(action,'workspace.system_error_records');
   return page;

@@ -29,14 +29,28 @@ function update(s,p,editExisting=false){
  if(!editExisting&&prior&&base!==prior.base_url&&!patch.api_key)throw Error('新地址需要对应密钥');
  if(editExisting&&Object.hasOwn(patch,'api_key')&&typeof patch.api_key!=='string')throw Error('新 Key 格式无效');
  const supplied=editExisting?String(patch.api_key??'').trim():'';
+ let sameOrigin=true;
+ if(prior&&base!==prior.base_url){
+  sameOrigin=false;
+  try{sameOrigin=new URL(base).origin===new URL(prior.base_url).origin;}catch{}
+ }
+ if(editExisting&&prior&&base!==prior.base_url&&!supplied&&!sameOrigin)throw Error('跨站点修改接口地址时必须提供新站点密钥');
  if(editExisting&&supplied&&p.replace_key!==true)throw Error('请明确确认替换 Key');
  const key=editExisting&&!supplied?prior.api_key:editExisting?supplied:String(patch.api_key??prior?.api_key??'').trim();
  const local=isLoopbackURL(base);
- if((!key&&!local)||key.length>4096||/[\r\n]/.test(key)||editExisting&&supplied&&/[\s\x00-\x1f]/.test(key))throw Error('请输入有效密钥');
- // A deliberate replacement cannot silently fall back to the previous credential.
- const history=editExisting?(supplied?[key]:structuredClone(prior.api_key_history||[])):patch.api_key_history||[...new Set([key,...prior?.api_key_history||[],prior?.api_key].filter(Boolean))];
- if(!Array.isArray(history)||history.length>8)throw Error('每个连接最多8把历史密钥；更多密钥请建立独立连接');
- if(editExisting&&Object.hasOwn(patch,'name')&&(typeof patch.name!=='string'||!patch.name.trim()||patch.name.trim().length>80||/[\x00-\x1f]/.test(patch.name)))throw Error('名称需为 1–80 个有效字符');
+ if((!key&&!local)||key.length>4096||/[\r\n\x00-\x1f\x7f]/.test(key)||editExisting&&supplied&&/[\s\x00-\x1f]/.test(key))throw Error('请输入有效密钥');
+ // A deliberate replacement or cross-origin URL change must never retain prior credentials.
+ const priorKeys=new Set([prior?.api_key,...(prior?.api_key_history||[])].filter(Boolean));
+ const history=editExisting
+  ?(supplied||!sameOrigin?[...(key?[key]:[])]:structuredClone(prior.api_key_history||[]))
+  :patch.api_key_history!==undefined
+   ?patch.api_key_history
+   :sameOrigin
+    ?[...new Set([key,...prior?.api_key_history||[],prior?.api_key].filter(Boolean))]
+    :[...(key?[key]:[])];
+ if(!Array.isArray(history)||history.length>8||history.some(k=>typeof k!=='string'||!k||k.length>4096||/[\r\n\x00-\x1f\x7f]/.test(k)))throw Error('每个连接最多8把有效历史密钥；更多密钥请建立独立连接');
+ if(!sameOrigin&&patch.api_key_history!==undefined&&history.some(k=>priorKeys.has(k)&&k!==key))throw Error('跨站点修改接口地址时不能沿用旧站点密钥');
+ if(Object.hasOwn(patch,'name')&&(typeof patch.name!=='string'||!patch.name.trim()||patch.name.trim().length>80||/[\x00-\x1f\x7f]/.test(patch.name)))throw Error('名称需为 1–80 个有效字符');
  if(editExisting&&(supplied||base!==prior.base_url||provider!==prior.provider)&&s.provider_connections.some(c=>c.id!==id&&String(c.base_url||'').replace(/\/+$/,'')===base&&((c.api_key||'')===key||(key&&c.api_key_history?.includes(key)))))throw Error('相同地址的这把 Key 已存在，请编辑原连接');
  const name=editExisting?(Object.hasOwn(patch,'name')?patch.name.trim():prior.name):String(patch.name??prior?.name??fixed?.name??'第三方').slice(0,80);
  const connection={...prior,id,name,provider,base_url:base,api_key:key,api_key_history:history,request_timeout_seconds:patch.request_timeout_seconds??prior?.request_timeout_seconds??300};

@@ -14,12 +14,18 @@ const key=p=>process.platform==='win32'?path.resolve(p).toLowerCase():path.resol
 // Validate from the volume down. A missing suffix belongs to a new
 // installation. Never probe a child through a link, even in legacy layouts.
 function checkPath(file){
+ if(typeof file!=='string'||!file.trim()||/[\x00-\x1f\x7f]/.test(file))throw Error('Invalid user-data path');
+ const raw=file.trim();
+ if(/^(?:[\\/]{2}|[\\/]\?\?(?:[\\/]|$))/.test(raw))throw Error('UNC or device path is not allowed for user-data');
+ if(raw.replaceAll('\\','/').split('/').includes('..'))throw Error('Traversal segment is not allowed in user-data path');
+ const resolved=path.resolve(raw);
+ if(/^(?:[\\/]{2}|[\\/]\?\?(?:[\\/]|$))/.test(resolved))throw Error('UNC or device path is not allowed for user-data');
  const parts=[];
- for(let p=path.resolve(file);;p=path.dirname(p)){parts.push(p);if(path.dirname(p)===p)break;}
+ for(let p=resolved;;p=path.dirname(p)){parts.push(p);if(path.dirname(p)===p)break;}
  let last;
  for(let i=parts.length-1;i>=0;i--){
   const p=parts[i];let st;
-  try{st=fs.lstatSync(p);}catch(err){if(err?.code==='ENOENT')break;throw err;}
+  try{st=fs.lstatSync(p,{bigint:true});}catch(err){if(err?.code==='ENOENT')break;throw err;}
   if(st.isSymbolicLink())throw Error('User-data path is redirected');
   last=p;
  }
@@ -30,10 +36,12 @@ function enter(p){
  available(p.root);const id=key(p.root);let lease=leases.get(id);
  if(!lease){
   const dir=path.join(p.root,directory);checkPath(dir);fs.mkdirSync(dir,{recursive:true,mode:0o700});
-  if(key(fs.realpathSync(dir))!==key(dir))throw Error('Profile owner directory is redirected');
-  const file=path.join(dir,process.pid+'-'+crypto.randomBytes(16).toString('hex')+'.json');let fd;
-  try{fd=fs.openSync(file,'wx',0o600);fs.writeFileSync(fd,JSON.stringify({schema:1,pid:process.pid,config:p.config}));fs.fsyncSync(fd);fs.closeSync(fd);fd=undefined;available(p.root);}
-  catch(e){if(fd!==undefined)fs.closeSync(fd);try{fs.unlinkSync(file);}catch{}throw e;}
+  const dst=fs.lstatSync(dir,{bigint:true});
+  if(dst.isSymbolicLink()||!dst.isDirectory()||key(fs.realpathSync(dir))!==key(dir))throw Error('Profile owner directory is redirected');
+  const name=process.pid+'-'+crypto.randomBytes(16).toString('hex')+'.json';
+  const file=path.join(dir,name),tmp=path.join(dir,'.'+name+'.tmp');let fd;
+  try{fd=fs.openSync(tmp,'wx',0o600);fs.writeFileSync(fd,JSON.stringify({schema:1,pid:process.pid,config:p.config}));fs.fsyncSync(fd);fs.closeSync(fd);fd=undefined;fs.renameSync(tmp,file);available(p.root);}
+  catch(e){if(fd!==undefined)fs.closeSync(fd);try{fs.unlinkSync(tmp);}catch{}try{fs.unlinkSync(file);}catch{}throw e;}
   lease={file,users:0};leases.set(id,lease);
  }
  lease.users++;let released=false;

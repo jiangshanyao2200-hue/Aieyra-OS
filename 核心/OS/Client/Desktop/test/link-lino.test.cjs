@@ -21,7 +21,9 @@ function fixture(t){
   const args=JSON.parse(opt.body);
   state.requests.push(args.action);
   const data={pulse:{stations:3,claims:2,issues:1,pending:0},review:state.review,retire:{archived:true,seat},
-   recall:{items:[{kind:'review',fact:'提要',stations:1,evidence:2,raw:'private'}]},roster:{total:1,stations:[{name:'测试',seat,reviewable:true,raw:'private'}]}};
+   recall:{items:[{kind:'review',fact:'提要',stations:1,evidence:2,raw:'private'}]},
+   roster:{total:1,stations:[{name:'在线',seat:'ext-seat-live',reviewable:false,raw:'private'}],
+    recycle_bin:{total:1,stations:[{name:'待整理',seat,reviewable:true,raw:'private'}]}}};
   return Response.json({ok:true,office_id:office.office_id,...data[args.action],raw:'private'});
  });
  const desktop=createDesktopTools({sessionId:'home',readOffice:async()=>state.office,
@@ -48,6 +50,10 @@ test('short results omit transport fields and history',async t=>{
  const f=fixture(t);
  for(const action of ['pulse','roster','recall','review']){
   const result=await f.call(action==='review'?{action,seat}:{action});
+  if(action==='roster'){
+   assert.deepEqual(result.stations.map(s=>s.seat),['ext-seat-live']);
+   assert.deepEqual(result.recycle_bin,{total:1,stations:[{name:'待整理',seat,reviewable:true}]});
+  }
   assert.doesNotMatch(JSON.stringify(result),/private|office_id|csrf|raw/);
  }
  assert.deepEqual(f.requests,['pulse','roster','recall','review']);

@@ -9,6 +9,7 @@ import time
 import unicodedata
 
 from service_common import Problem
+from station_channel import observed_time
 from build_queue import build_queue
 
 CATEGORIES = ("connection", "delivery", "status", "layout", "conflict", "other")
@@ -107,8 +108,20 @@ def roster(stations, claims=()):
         row = facts(s)
         if row.get("binding_invalid"):
             row.update(connected=False, reported=False, state="stale")
-        elif row["reported"] and row["state"] in ("running", "waiting_user"):
+        else:
             work = s.get("last_work_report") or {}
+            # An explicit work estimate keeps a card readable after a quiet
+            # heartbeat. It must not extend the agent's running status.
+            at = observed_time(work.get("at"))
+            until = observed_time(work.get("expected_until"))
+            pending = (row["connected"] and row["state"] == "deferred"
+                       and row.get("transport") == "connected" and work.get("summary")
+                       and abs(at - observed_time(row.get("reported_at"))) < .001
+                       and until == observed_time(row.get("expected_until"))
+                       and 0 < at <= time.time() < until <= at + 14400)
+            if not pending and not (row["reported"] and row["state"] in ("running", "waiting_user")):
+                rows.append(row)
+                continue
             task = work.get("task")
             owned = assigned.get(row["actor"], set())
             if task and task not in owned:
@@ -118,7 +131,12 @@ def roster(stations, claims=()):
             else:
                 if task:
                     row["reported_task"] = task
-                row["brief"] = (work.get("public_title") or work.get("summary") or "")[:240]
+                if pending:
+                    row["pending_work"] = True
+                if work.get("public_title"):
+                    row["agenda_title"] = work["public_title"][:120]
+                if not pending:
+                    row["brief"] = (work.get("public_title") or work.get("summary") or "")[:240]
         rows.append(row)
     return rows
 
@@ -411,6 +429,10 @@ def board(view, value, *, current_tasks=None):
             result["task_claims"] = list(task_claims(view))
             if action != "diagnose":
                 result["stations"] = roster(view["stations"], result["task_claims"])
+                # The service applies both permissions after the ledger lock.
+                # A shared-folder reader cannot opt anyone in.
+                if view["project"] == "os":
+                    result["development"] = []
             result["groups"] = claim_groups(result["claims"]+result["task_claims"])
             if actor!="owner" and "seen" in result:
                 result["recovery"]=recovery(db,actor,view,result)

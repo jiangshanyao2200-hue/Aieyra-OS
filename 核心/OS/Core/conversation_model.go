@@ -39,6 +39,9 @@ func (m *AgentManager) configureSessionModel(id string, revision int, model stri
 	if j == nil || j.record.Spec.Kind != "conversation" || j.record.DeletionPending {
 		return nil, fmt.Errorf("会话不存在或正在清理")
 	}
+	if j.record.Link != nil || j.record.Spec.GroupID != "" {
+		return nil, fmt.Errorf("协作成员或群聊会话不能直接修改模型，请从原私聊修改")
+	}
 	if j.record.ConversationRevision != revision {
 		return nil, fmt.Errorf("设置已更新，请重新读取后保存")
 	}

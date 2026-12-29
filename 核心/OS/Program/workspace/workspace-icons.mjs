@@ -1,5 +1,8 @@
 // Shared line icons for workspace actions. User text only goes through textContent.
 const paths={
+  '列表查看':'M4 5h1m4 0h11M4 12h1m4 0h11M4 19h1m4 0h11',
+  '恢复大小':'M3 8h5V3m8 0v5h5m0 8h-5v5m-8 0v-5H3',
+  '展开样图':'M7 10l5 5 5-5',
   '角色档案库':'M15.5 19.5v-1a6 6 0 0 0-12 0v1M13.2 7.5a3.7 3.7 0 1 1-7.4 0 3.7 3.7 0 1 1 7.4 0M16 4.5a3.4 3.4 0 0 1 0 6.5m1 2.5c2.6.8 3.5 3 3.5 5',
   '存档':'M3 4h18v4H3zM5 8v12h14V8m-10 4h6',
   '作品信息':'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M11 11h1v5m-1 0h2M12 7.5v.25',

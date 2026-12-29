@@ -15,7 +15,7 @@ const linkPath='核心/OS/Program/official/link';
 const program=path.join(assembly,linkPath);
 const resolveOffice=config=>path.join(paths.dataDir(config),'Programs','Link Office');
 
-module.exports=async function link({home,owner,config,core,folder,probe,check,picture,officialAccount,extensions}){
+module.exports=async function link({home,owner,config,core,folder,probe,check,picture,officialAccount,extensions,handlers}){
  const call=q=>probe.command(q);
  const reveal=async()=>call({surface:'link',op:'hover',...await view(()=>({x:innerWidth-6,y:innerHeight-6})),ms:220});
  const onLink=async q=>{
@@ -24,7 +24,7 @@ module.exports=async function link({home,owner,config,core,folder,probe,check,pi
  };
  const click=(selector,ms=210)=>onLink({op:'click',selector,ms});
  const wait=(selector,ms=6500)=>onLink({op:'wait',selector,ms});
- const waitFor=(name,fn)=>wire.waitFor(name,fn,8500);
+ const waitFor=(name,fn,timeout=8500)=>wire.waitFor(name,fn,timeout);
  const actualConfig=path.resolve(process.env.AIEYRA_FOREGROUND_DEMO||'.'),scratch=await fs.realpath(process.env.TEMP);
  const data=resolveOffice(config),rel=path.relative(scratch,data);
  assert(actualConfig===path.resolve(config)&&/^aieyra-ui-session-/.test(path.basename(scratch))&&rel&&!path.isAbsolute(rel)&&!rel.startsWith('..'+path.sep));
@@ -132,28 +132,318 @@ module.exports=async function link({home,owner,config,core,folder,probe,check,pi
    const rect=el.getBoundingClientRect();
    return {id:el.dataset.seat,x:rect.x,y:Math.round(rect.y),right:rect.right,bottom:rect.bottom};
   }).sort((a,b)=>a.y-b.y||a.x-b.x);
-  return {order:rows.map(r=>r.id),lines:new Set(rows.map(r=>r.y)).size,width:innerWidth,
+  const bands=[...new Set(rows.map(r=>r.y))].map(y=>rows.filter(r=>r.y===y).length);
+  return {order:rows.map(r=>r.id),lines:bands.length,bands,width:innerWidth,
+   layout:document.getElementById('surface').dataset.projectLayout,
    visible:rows.every(r=>r.x>=-1&&r.right<=innerWidth+1&&r.y>=-1&&r.bottom<=innerHeight+1),
    separate:rows.every((r,i)=>rows.slice(i+1).every(o=>r.right<=o.x+1||r.bottom<=o.y+1))};
  });
  const resize=async width=>{
   const native=await call({op:'resize',width,height:720});
   assert(Math.abs(native.size[0]-width)<=2,JSON.stringify(native.size));
-  const surface=native.surfaces.find(item=>item.page==='link'&&item.visible);
-  const {viewport}=await onLink({op:'viewport'});
-  assert(surface&&Math.abs(surface.bounds.width-viewport.width*surface.zoom)<=3,JSON.stringify({surface,viewport}));
+  // Docking and resizing can commit native bounds, CSS width and zoom on
+  // different frames. Re-sample the same embedded view without resizing it again.
+  let surface,viewport,previous='';
+  await waitFor('Link 窗口、页面宽度和缩放一致',async()=>{
+   const rows=await call({op:'surfaces'});
+   surface=rows.find(item=>item.id===embedded.id&&item.page==='link'&&item.visible);
+   if(!surface){previous='';return false;}
+   ({viewport}=await onLink({op:'viewport'}));
+   if(!viewport.width||!(surface.zoom>0)||Math.abs(surface.bounds.width-viewport.width*surface.zoom)>3){
+    previous='';return false;
+   }
+   const key=[surface.id,surface.bounds.width,surface.zoom,viewport.width,viewport.dpr].join('/');
+   const settled=previous===key;previous=key;return settled;
+  }).catch(error=>{throw Error(error.message+' '+JSON.stringify({surface,viewport}));});
+  assert.equal(surface.id,embedded.id);
+  assert(Math.abs(surface.bounds.width-viewport.width*surface.zoom)<=3,JSON.stringify({surface,viewport}));
   return {native:native.size[0],css:viewport.width,zoom:surface.zoom,dpr:viewport.dpr};
  };
+ // These read-only samples live only inside the temporary replay process.
+ // Keep the original renderer, preload, IPC access checks and surface rules.
+ const avatar='data:image/png;base64,'+(await fs.readFile(path.join(__dirname,'../../Client/Desktop/assets/os.png'))).toString('base64');
+ const photo=id=>({ok:true,avatar:id===71?avatar:''});
+ const people=[
+  {id:21,name:'青禾',username:'青禾公开名',accountCard:true,joined:true,online:true,updated:1},
+  {id:71,name:'清溪',username:'清溪本人名',station:'开发席',hasAvatar:true,accountCard:false,joined:true,online:true,updated:1},
+  {id:91,name:'隐藏姓名',username:'私有登录名',nickname:'私有昵称',station:'整理工位',accountCard:false,online:false,updated:1}
+ ];
+ const capture=async name=>require('../window-contrast.cjs').captureWindow(owner,path.join(folder,name));
+ async function publicDesks(phase){
+  const bridge=require('../../Client/Desktop/host/growth-surface.cjs'),original=bridge.growthSurface;
+  let seat=71,offline=false;
+  const rejected=[];
+  const client={growth(p){
+   if(offline)return {ok:false,state:'offline',error:'隔离断线'};
+   if(p.action==='avatar')return photo(p.seat);
+   if(p.action==='directory')return {ok:true,seat,seats:people,edges:[]};
+   if(p.action==='grants')return {ok:true,grants:[]};
+   if(p.action==='agenda')return {ok:true,seat,seq:1,admin:false,canMerge:false,joined:true,
+    self:people.find(m=>m.id===seat),issues:[],tracks:p.member?[{member:p.member,seat:'os-test',ref:'SCOPE-1',
+     station:'测试工位',title:'核对公开议程',paths:['sample.mjs']}]:[]};
+   rejected.push(p.action);return {ok:false};
+  }};
+  const local={localStatus:()=>({leaderConnected:true,leaderOnline:false,member:seat,worker:'test'}),read:()=>[]};
+  const signal=()=>wc.send('link:identity-changed',true);
+  const synced=(id,timeout)=>waitFor('共创目录显示当前账号',()=>view(id=>{
+   const a=document.querySelector('#growth-office'),self=a.querySelectorAll('.gl-desk[data-self=true]');
+   return a.querySelector('.gl-sync').dataset.sync==='live'&&self.length===1&&Number(self[0].dataset.seat)===id&&
+    a.querySelectorAll('.gl-desk').length===3&&a.dataset.connected==='true';
+  },id),timeout);
+  try{
+   phase('隔离目录样本 · 本人突出、他人只读、领导空闲仍保有归属');
+   bridge.growthSurface=(c,area,p,...rest)=>area==='link'?original(client,area,p,null,local):original(c,area,p,...rest);
+   signal();await synced(71);await fit();
+   const peer='.gl-desk[data-seat="21"]';
+   const desk=await view(q=>{
+    const self=document.querySelector('.gl-desk[data-self=true]'),other=document.querySelector(q);
+    return {mine:self.querySelector('.name small').textContent,ratio:self.getBoundingClientRect().width/other.getBoundingClientRect().width};
+   },peer);
+   assert.equal(desk.mine,'我');assert(desk.ratio>1.1);
+   await waitFor('本人可见头像解码成功',()=>view(()=>document.querySelector('.gl-desk[data-self=true] img.role-face')?.naturalWidth>0));
+   const names=()=>view(()=>Object.fromEntries([...document.querySelectorAll('.gl-desk')].map(n=>[n.dataset.seat,n.querySelector('.name span').textContent])));
+   const before=await names();
+   await capture('link-self.png');
+   assert.deepEqual(before,{21:'青禾公开名',71:'清溪本人名',91:'整理工位'});
+   await click(peer,390);
+   await waitFor('他人仅有公开议程',()=>view(()=>{
+    const pane=document.querySelector('#pair-detail .gl-seat-popover');
+    return pane?.checkVisibility()&&pane.innerText.includes('青禾公开名')&&pane.innerText.includes('核对公开议程')&&
+     !pane.querySelector('input,textarea,form')&&!/邀请|接入|认领|发送/.test(pane.innerText);
+   }));
+   await capture('link-peer.png');await click('.gl-pop-close');
+   phase('断连一轮保留工位并自动恢复');
+   offline=true;
+   // Allow one normal 20 s poll, then one 10 s retry, with rendering headroom.
+   await waitFor('正在重连且工位保留',()=>view(()=>document.querySelector('.gl-sync')?.dataset.sync==='retrying'&&
+    document.querySelectorAll('.gl-desk[data-online=true]').length===2),25500);
+   await capture('link-retry.png');offline=false;await synced(71,15500);
+   phase('全览计入共创工位，切号清除原本人标识');
+   for(let i=0;i<8&&await view(()=>document.getElementById('surface').dataset.view==='stations');i++)await click('#minus',230);
+   await waitFor('项目全览计入三个公开工位',()=>view(()=>{
+    const g=document.querySelector('#project-names [data-kind=community]');
+    return g?.checkVisibility({visibilityProperty:true})&&g.innerText.includes('3 个工位');
+   }));
+   await capture('link-community-overview.png');await fit();seat=21;signal();await synced(21);
+   const after=await names();
+   await capture('link-switch.png');
+   assert.deepEqual(after,{21:'青禾公开名',71:'开发席',91:'整理工位'});
+   assert(await view(()=>!document.querySelector('.gl-desk[data-seat="71"] img.role-face')&&
+    !/清溪本人名|私有登录名|隐藏姓名|私有昵称/.test(document.querySelector('#growth-office').innerText)));
+   assert.deepEqual(rejected,[]);
+   return {source:'隔离目录样本',desk,readOnly:true,reconnected:true,overviewCount:3,switched:true,before,after};
+  }finally{
+   bridge.growthSurface=original;
+   wc.send('link:identity-changed',false);
+  }
+ }
+ async function inspectHub(phase){
+  phase('隔离中枢样本 · 本人与所绑定工位的动作和只读议程');
+  const handler=handlers.get('hub'),{growthAgenda}=require('../../Client/Desktop/host/growth-surface.cjs');
+  const until=Date.now()+120000;
+  const track={seat:'os-123456789abc',member:71,station:'核验工位',ref:'SCOPE-1',
+   title:'核对文件状态',activity:'testing',working:true,until,paths:['sample.mjs']};
+  const sample={growth:p=>{
+   if(p.action==='avatar')return photo(p.seat);
+   if(p.action==='directory')return {ok:true,seat:71,seats:people,more:false};
+   assert.equal(p.action,'agenda');
+   return {ok:true,seq:1,seat:71,validUntil:until,issues:[],tracks:[track],review:{pending:0,ready:0},counts:{working:1,active:1}};
+  }};
+  const self='.hg-person[data-self=true][data-seat="71"]';
+  const station='.hg-person[data-kind=station][data-member="71"]';
+  try{
+   handlers.set('hub',(p,...a)=>p?.action==='growth'?growthAgenda(sample,null,p):handler(p,...a));
+   await call({op:'click',selector:'#dock-hub',ms:330});
+   await call({op:'wait',selector:'#hub-view [data-node="hub.growth"] .hg-caption',ms:20000});
+   await call({op:'key',key:'0'});
+   await waitFor('中枢分开显示本人和所属工位',()=>host(([a,b])=>{
+    const own=document.querySelector(a),work=document.querySelector(b);
+    const roster=Array.from(document.querySelectorAll('.hg-person'),n=>n.textContent).join(' ');
+    return own?.checkVisibility()&&own.textContent.includes('清溪本人名 · 我')&&work?.checkVisibility()&&work.textContent.includes('核验工位')
+     &&roster.includes('青禾公开名')&&roster.includes('整理工位')&&!/私有登录名|隐藏姓名|私有昵称/.test(roster);
+   },[self,station]));
+   const evidence=[];
+   for(const [selector,title] of [[self,'我的开发议程'],[station,'工位任务']]){
+    await call({op:'click',selector,ms:420});
+    const result=await waitFor(title,()=>host(title=>{
+     const panel=document.querySelector('#hub-growth'),t=panel?.innerText||'';
+     // The fixture's username contains 本人 even when it labels the owner of
+     // a station. Only the banner's status line identifies the account view.
+     const status=panel?.querySelector('.hg-member-info > strong')?.textContent;
+     const account=title==='我的开发议程';
+     const active=document.querySelectorAll('.hg-branch[data-reporting=true]');
+     const related=active.length===1&&active[0].dataset.member==='71'&&active[0].dataset.seat==='os-123456789abc';
+     return panel?.checkVisibility()&&t.includes(title)&&status===(account?'本人 · 工位工作中':'报工 · 测试')&&
+      t.includes('核对文件状态')&&t.includes('报工 · 测试')&&t.includes('登记 1 项')&&t.includes('sample.mjs')&&
+      related&&!document.querySelector('.hg-sprout,.hg-beam[data-state=working]')&&
+      {title,readOnly:!panel.querySelector('textarea,input,[contenteditable=true]'),
+       owner:status.startsWith('本人 · '),status};
+    },title));
+    assert(result.readOnly);assert.equal(result.owner,selector===self);
+    await capture(selector===self?'hub-self.png':'hub-station.png');evidence.push(result);
+    await call({op:'key',key:'Escape',ms:240});
+    await waitFor('关闭议程后回到中枢地图',()=>host(()=>document.getElementById('hub-node-card').hidden));
+   }
+   return evidence;
+  }finally{
+   handlers.set('hub',handler);home.send('workspace:growthChanged');
+  }
+ }
+ async function inspectSurfaces(phase){
+  const base=handlers.get('settingsUpdates'),room=handlers.get('growthRoom');
+  const settings=async selector=>call({op:'click',surface:'settings',selector,ms:260});
+  const result={};
+  try{
+   phase('本机设置 · 未登录的版本与操作门禁');
+   await call({op:'click',selector:'#api-bubble'});
+   const pane=webContents.fromId((await call({op:'wait-surface',surface:'settings'})).id);
+   await settings('#updates-tab');
+   const readUpdates=()=>wire.evaluate(pane,()=>{
+    const el=id=>document.getElementById(id);
+    return {phase:el('release-phase').textContent,account:el('release-account').textContent,
+     version:el('release-version').textContent,check:!el('update-check').disabled,rollback:!el('update-rollback').disabled};
+   });
+   result.local=await waitFor('未登录仍显示本地构建',async()=>{
+    const r=await readUpdates();return r.phase==='本地构建'&&r.account==='未登录'&&r.version&&r;
+   });
+   assert(!result.local.check&&!result.local.rollback);
+   await capture('settings-local.png');
+   phase('隔离设置样本 · 登录后检查、按需差异、无备份禁用恢复');
+   const status={...await base({action:'status'}),repositorySignedIn:true,signedIn:true};
+   const requests=[];
+   handlers.set('settingsUpdates',async p=>{
+    requests.push(p);
+    if(['status','integrity'].includes(p.action))return status;
+    if(p.action==='repository_check')return {ok:true,round:'local-round',version:'1.2.3',rollback:null,canDiff:true,
+     files:[{path:'sample.mjs',state:'update',base:'abc',local:'abc',digest:'def'}]};
+    if(p.action==='repository_diff'&&p.round==='local-round'&&p.path==='sample.mjs'){
+     const lines=Array.from({length:36},(_,i)=>'第 '+(i+1)+' 行').join('\n');
+     return {ok:true,before:'更新前正文\n'+lines+'\n原稿末行',after:'更新后正文\n'+lines+'\n新版末行'};
+    }
+    return {ok:false};
+   });
+   await settings('#profile-tab');await settings('#updates-tab');
+   await waitFor('隔离登录样本可以检查',async()=>{const s=await readUpdates();return s.account==='Aieyra 已登录'&&s.check;});
+   await settings('#update-check');
+   await waitFor('文件结果已就绪',()=>wire.evaluate(pane,()=>!!document.querySelector('#repo-files details')));
+   assert(!requests.some(p=>p.action==='repository_diff'));
+   await settings('#update-advanced > summary');
+   await settings('#repo-files details > summary');
+   await waitFor('差异显示原稿和新版',()=>wire.evaluate(pane,()=>{
+    const text=document.querySelector('#repo-files').innerText;return text.includes('更新前正文')&&text.includes('更新后正文');
+   }));
+   result.sample=await readUpdates();assert(!result.sample.rollback);
+   assert.deepEqual(requests.filter(p=>p.action.startsWith('repository_')).map(p=>p.action),['repository_check','repository_diff']);
+   const revealLine=async (wc,selector)=>{
+    await wire.evaluate(wc,q=>document.querySelector(q).scrollIntoView({block:'center',behavior:'instant'}),selector);
+    await waitFor('正文和操作位于可见区域 '+selector,()=>wire.evaluate(wc,q=>{
+     const n=document.querySelector(q),r=n.getBoundingClientRect();
+     const at=document.elementFromPoint(r.left+Math.min(25,r.width/2),r.top+r.height/2);
+     return r.width>0&&r.height>0&&r.top>=0&&r.bottom<=innerHeight&&!!at&&(n.contains(at)||at.contains(n));
+    },selector));
+    await delay(160);
+   };
+   await revealLine(pane,'#repo-files [data-change=delete]');
+   await capture('settings-diff.png');
+   await revealLine(pane,'#repo-files [data-change=add]:last-child');
+   assert(await wire.evaluate(pane,()=>document.querySelector('#repo-files [data-change=add]:last-child').innerText.includes('新版末行')));
+   await capture('settings-diff-end.png');
+   await revealLine(pane,'#repo-apply');
+   await capture('settings-bottom.png');
+   handlers.set('settingsUpdates',base);
+   await call({op:'key',key:'Escape',surface:'settings'});await call({op:'wait-surface',surface:'settings',visible:false});
+   phase('隔离联系人样本 · 展示公开用户名和工位名，隐藏私有资料');
+   let viewer=71,notifyAccount;
+   const forbidden=[];
+   const messages=people.map(({id,...card},i)=>({...card,id:i+1,seat:id,voice:'owner',kind:'discuss',
+    content:'共创群核验消息 '+(i+1),at:new Date().toISOString()}));
+   handlers.set('growthRoom',require('../../Client/Desktop/host/contacts-room.cjs').createContactsRoom({
+    subscribe(fn){notifyAccount=fn;},status:()=>({signedIn:true,user:{id:viewer}}),
+    async growth(p){
+     const seat=viewer;
+     if(p.action==='avatar'){
+      if(p.seat===91||p.seat===71&&seat!==71)forbidden.push(p.seat);
+      return photo(p.seat);
+     }
+     if(p.action==='directory'){
+      // Let the first room messages arrive before the switched directory.
+      if(seat===21)await delay(550);
+      return {ok:true,seat,seats:people,more:false};
+     }
+     if(p.action==='room')return {ok:true,seat,messages,unchanged:p.last===messages.length};
+     if(p.action==='discuss')forbidden.push('discuss');
+     return {ok:true,seat};
+    }
+   }));
+   home.send('workspace:growthChanged');
+   const select=selector=>call({op:'click',selector,ms:410});
+   await select('#dock-sessions');await select('#sd-tab-people');
+   result.contacts=await waitFor('共创公开身份与隐私边界',()=>host(()=>{
+    const all=[...document.querySelectorAll('#home-inbox [data-growth-seat]')].filter(n=>n.checkVisibility());
+    const text=all.map(n=>n.innerText).join(' ');
+    return all.length===3&&{rows:all.length,redacted:!/私有昵称|私有登录名|隐藏姓名/.test(text),
+     publicName:text.includes('青禾公开名'),ownName:text.includes('清溪本人名'),station:text.includes('整理工位')};
+   }));
+   await revealLine(home,'#home-inbox [data-growth-seat="91"]');
+   await capture('contacts-public.png');
+   assert.deepEqual(result.contacts,{rows:3,redacted:true,publicName:true,ownName:true,station:true});
+   phase('隔离共创群 · 换号时消息先到，核对本人标记、群成员与隐藏头像');
+   await select('#sd-tab-groups');await select('#home-inbox [data-public-room="eyra"]');
+   const inspectRoom=async (id,area)=>waitFor('群聊身份与名片 '+id+' '+area,()=>host(([id,area])=>{
+    const root=document.querySelector(area);
+    if(!root?.checkVisibility())return;
+    const row=n=>root.querySelector('[data-growth-seat="'+n+'"]');
+    const name=n=>row(n)?.querySelector('.chat-name')?.textContent||'';
+    const me=row(id);
+    if(!name(21).includes('青禾公开名')||!name(71).includes(id===71?'清溪本人名':'开发席')||
+       !name(91).includes('整理工位')||me?.dataset.growthSelf!=='true')return;
+    if(area==='.gr-messages'&&me.querySelector('.gr-badge')?.textContent!=='我')return;
+    const portrait=row(71).querySelector('img.role-face');
+    if(id===71?!portrait?.naturalWidth:!!portrait)return;
+    return {self:root.querySelectorAll('[data-growth-self=true]').length,
+     hidden:!row(91).querySelector('img.role-face')&&!/私有登录名|隐藏姓名|私有昵称/.test(root.innerText)};
+   },[id,area]));
+   result.room=[];
+   for(const id of [71,21]){
+    if(id!==viewer){viewer=id;notifyAccount(true);home.send('workspace:growthChanged');}
+    for(const area of ['.gr-messages','.gr-members']){
+     if(area==='.gr-members')await select('.gr-room [data-members]');
+     const received=await inspectRoom(id,area);
+     assert.deepEqual(received,{self:1,hidden:true});
+     result.room.push({id,area,...received});
+     await capture('room-'+id+'-'+area.slice(4)+'.png');
+     if(area==='.gr-members')await select('.gr-room [data-drawer-close]');
+    }
+   }
+   assert.deepEqual(forbidden,[]);
+   await host(()=>document.querySelector('.gr-room textarea').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true})));
+   if(await host(()=>document.querySelector('#dock-sessions').getAttribute('aria-expanded')==='true'))await select('#dock-sessions');
+   return result;
+  }finally{
+   handlers.set('settingsUpdates',base);handlers.set('growthRoom',room);home.send('workspace:growthChanged');
+  }
+ }
  const min=owner.getMinimumSize(),original=owner.getSize();
  owner.setMinimumSize(440,480);
  try{
-  // AI-CHECK: link.entry | chain | blocking
-  await check('link.entry',async phase=>{
+  // Exercise the real public directory polling cycle in its own check.
+  // AI-CHECK: link.directory | chain | blocking
+  let directory;
+  await check('link.directory',async phase=>{
    phase('隔离办公室配置');
    await fs.mkdir(path.join(data,'config'),{recursive:true});
-   await fs.writeFile(path.join(data,'config/control.json'),JSON.stringify({coordination_mode:'local',foreground_only:true,
+   // The isolated legacy recovery case explicitly tests inbox probes. Daily offices stay passive.
+   await fs.writeFile(path.join(data,'config/control.json'),JSON.stringify({coordination_mode:'local',foreground_only:true,station_inbox_probes:true,
     local_projects:[{id:'os',name:'OS',root:path.join(path.dirname(config),'Project'),source:'AGENTS.md'}]}),{flag:'wx'});
    await resizeHost(1180);
+   let surfaces;
+   try{
+    surfaces=await inspectSurfaces(phase);
+    surfaces.growth=await inspectHub(phase);
+   }catch(error){
+    await capture('link-related-failure.png').catch(()=>{});
+    throw error;
+   }
    phase('顶栏打开 Link');
    await call({op:'click',selector:'#dock-link',ms:80});
    embedded=await available();wc=webContents.fromId(embedded.id);await ready();
@@ -164,17 +454,16 @@ module.exports=async function link({home,owner,config,core,folder,probe,check,pi
    const board=await core('workspace.snapshot',{view:'internal_link'});
    const team=await view(async()=> (await window.linkDesktop.osSeats())?.map(s=>s.id));
    const source={mother:!!board.mother,conversation:!!board.mother?.id,programs:board.programs?.map(s=>s.program),team};
-   assert(source.mother&&source.programs?.length===10&&source.programs.includes('iris')&&team?.length===11,JSON.stringify(source));
+   assert(source.mother&&source.programs?.length===9&&source.programs.includes('iris')&&!source.programs.includes('operations')&&team?.length===10&&!team.includes('operations'),JSON.stringify(source));
    assert.deepEqual([...team].sort(),['core',...source.programs].sort());
-   await waitFor('系统角色来自当前发行目录',()=>view(()=>document.querySelectorAll('.seat[data-program]').length===9));
+   await waitFor('系统角色来自当前发行目录',()=>view(()=>document.querySelectorAll('.seat[data-program]').length===8));
    await fit();
    await waitFor('工位首帧已停止合成缩放',()=>view(()=>!document.querySelector('#surface[data-moving]')));
    const roster=await view(()=>Object.fromEntries([...document.querySelectorAll('.seat[data-program]')].map(n=>[n.dataset.program,
      [n.querySelector('.name span').textContent,n.querySelector('.name small').textContent,n.dataset.state]])));
    const roles={core:['Eyra · Vera','系统协同'],executor:['Aria · Mira','Code 项目'],iris:['Iris','Workspace 绘图'],browser:['Navi','互联网'],
-     link:['Lino','Link 协同'],center:['Nova','神经中枢'],settings:['Sera','设置'],center_lab:['Vex','沙箱验真'],operations:['Orin','运营分析']};
+     link:['Lino','Link 协同'],center:['Nova','神经中枢'],settings:['Sera','设置'],center_lab:['Vex','沙箱验真']};
    const teamShot='link-team.png',idleShot='link-standby.png',zoomShot='link-vector.png';
-   const capture=async name=>require('../window-contrast.cjs').captureWindow(owner,path.join(folder,name));
    await capture(teamShot);
    phase('公共工位常驻本地工位同一画布');
    // The section is a world-space label. Only signed-in desks and actions
@@ -187,10 +476,23 @@ module.exports=async function link({home,owner,config,core,folder,probe,check,pi
    await waitFor('公共区域身份就绪',()=>view(()=>document.querySelector('#growth-office')?.dataset.state==='signedOut'));
    assert(await view(()=>{
     const el=document.querySelector('#growth-office'),r=el.getBoundingClientRect();
+    const title=el.querySelector('h2 .gl-title'),status=title?.querySelector('.gl-sync[role=status]');
     return !document.querySelector('#growth-open, #growth-office .gl-surface, dialog#growth-office')&&el.checkVisibility()
      &&getComputedStyle(el).pointerEvents==='none'&&!el.querySelector('button:not([hidden]),.gl-desk')
-     &&r.top>0&&r.bottom<=innerHeight&&el.innerText.includes('艾拉共创团队')&&el.innerText.includes('登录');
+     &&r.top>0&&r.bottom<=innerHeight&&title?.querySelector('.gl-heading')?.textContent==='Aieyra OS 共创'
+     &&status?.dataset.sync==='signedOut'&&status.checkVisibility()&&status.innerText.includes('登录')
+     &&!el.querySelector('.gl-peer-form')&&!el.innerText.includes('未接入项目领导工位');
    }));
+   const publicOffice=await publicDesks(phase);
+   await waitFor('隔离样本退出并清空旧工位',()=>view(()=>document.querySelector('.gl-sync')?.dataset.sync==='signedOut'&&!document.querySelector('.gl-desk')));
+   directory={source,roster,roles,surfaces,publicOffice,teamShot,idleShot,zoomShot};
+   return {source,roster,surfaces,publicOffice,teamShot};
+  },'link');
+
+  // AI-CHECK: link.entry | chain | blocking
+  await check('link.entry',async phase=>{
+   const {source,roster,roles,surfaces,publicOffice,teamShot,idleShot,zoomShot}=directory;
+   await fit();
    const original=await mapPose();
    await capture('link-eyra-area.png');
    assert.deepEqual((await mapPose()).seats,original.seats);
@@ -222,7 +524,7 @@ module.exports=async function link({home,owner,config,core,folder,probe,check,pi
        }),crisp:!document.querySelector('#studio-light,.studio .aura,.studio radialGradient,.studio filter')&&team.every(el=>
         getComputedStyle(el.querySelector('.seat-art'),'::after').boxShadow==='none')};
    });
-   assert.deepEqual(studio,{centered:true,colors:9,transparent:true,crisp:true});
+   assert.deepEqual(studio,{centered:true,colors:Object.keys(roles).length,transparent:true,crisp:true});
    phase('同项目拖动换位、取消和还原，不触发单击展开');
    const orderAt=()=>view(()=>[...document.querySelectorAll('.seat[data-program]')].filter(n=>n.dataset.program).map(n=>{
     const r=n.getBoundingClientRect();
@@ -277,9 +579,9 @@ module.exports=async function link({home,owner,config,core,folder,probe,check,pi
    await waitFor('两人的工作详情',()=>view(()=>document.querySelector('#surface[data-pair-phase=expanded] .pair-detail:not([hidden])')?.innerText.includes('Mira')));
    const corners=await view(()=>{
     const radius=id=>parseFloat(getComputedStyle(document.getElementById(id)).borderTopLeftRadius);
-    return {note:radius('station-note'),detail:radius('pair-detail'),menu:radius('map-options'),button:radius('fit')};
+    return {note:radius('station-note'),detail:radius('pair-detail'),button:radius('fit')};
    });
-   assert(corners.note===corners.detail&&corners.note<=10&&corners.note>corners.menu&&corners.menu>corners.button&&corners.button>0,JSON.stringify(corners));
+   assert(corners.note===corners.detail&&corners.note<=10&&corners.note>corners.button&&corners.button>0,JSON.stringify(corners));
    const pairPanel=await floating(beforeDesk);
    await capture('link-partners.png');
    const detailZoom=await wheelOnMap({selector:'#pair-detail'});
@@ -405,12 +707,20 @@ module.exports=async function link({home,owner,config,core,folder,probe,check,pi
    const fitted=await view(()=>[...document.querySelectorAll('#nodes .seat')].every(seat=>
     seat.querySelector('.seat-state')?.textContent.trim()&&!seat.getAnimations().some(animation=>animation.transitionProperty==='transform')));
    assert(fitted);
+   phase('复位后确认本轮发言工位正在工作');
+   assert.equal((await seed('report-active-worker',fixture.current)).seat,fixture.worker);
+   await waitFor('公开摘要的发言工位在线',async()=>{
+    const worker=await stationState(fixture.worker);
+    return worker?.state==='working'&&worker.brief==='工位详情';
+   });
    phase('公开摘要自动冒泡');
+   assert.equal((await seed('announce-worker')).seat,fixture.worker);
    const summary=await wire.waitFor('公开工位气泡',()=>view(async selector=>{
     const bubble=document.querySelector(selector+' .speech');
     if(!bubble?.checkVisibility({visibilityProperty:true})||!bubble.textContent.includes('画布记录已核对'))return;
     const feed=await fetch('/api/canvas-chat?recent=bubbles').then(r=>r.json());
-    return {publicOnly:feed.scope==='bubbles'&&feed.messages.every(row=>!('body' in row)),
+    return {publicOnly:feed.scope==='bubbles'&&feed.messages.some(row=>row.brief==='画布记录已核对')&&
+      feed.messages.every(row=>!('body' in row)),
      single:document.querySelectorAll(selector+' .speech').length===1,noBody:!bubble.textContent.includes('AIDEBUG_PRIVATE_BODY')};
    },selector(fixture.worker)),18000);
    assert.deepEqual(summary,{publicOnly:true,single:true,noBody:true});
@@ -427,7 +737,7 @@ module.exports=async function link({home,owner,config,core,folder,probe,check,pi
    await capture('link-exchange.png');
    await click(selector(fixture.worker),480);
    assert.deepEqual(await mapPose(),speakerPose);
-   phase('项目标题留白与同席投递矢量回执');
+   phase('项目标题留白、真实提及共用工位连线与回执落点');
    const routesAtRest=await view(()=>{
     const labels=[...document.querySelectorAll('#zones h2')],clip=document.querySelector('#route-labels path');
     const covers=(x,y)=>clip?.isPointInFill(new DOMPoint(x,y));
@@ -435,9 +745,13 @@ module.exports=async function link({home,owner,config,core,folder,probe,check,pi
      const z=n.__data__,name=n.firstElementChild;
      return name?.offsetWidth>0&&!covers(z.left+z.width/2,z.top+name.offsetHeight/2)&&covers(z.left+z.width/2,z.top-8);
     });
+    const paths=[...document.querySelectorAll('#lines path')];
+    const pairs=new Set(paths.map(p=>JSON.stringify([p.__data__.a,p.__data__.b].sort())));
     return {zones:lanes.length,clear:lanes.every(Boolean),
-     clipped:getComputedStyle(document.querySelector('#lines path')).clipPath.includes('route-labels'),
-     mark:!!document.querySelector('#delivery-lines .delivery-pin')&&!document.querySelector('#delivery-lines circle')};
+     clipped:paths.length>0&&paths.every(p=>p.getTotalLength()>0&&getComputedStyle(p).clipPath.includes('route-labels')),
+     mark:pairs.size===paths.length&&paths.every(p=>p.__data__.interactionAt>0&&p.__data__.a!==p.__data__.b)&&
+      !document.querySelector('#delivery-lines,#speech-lines,#lines marker,#lines circle')&&
+      !!document.querySelector('#nodes .seat .seat-arrival')};
    });
    assert(routesAtRest.zones>0&&routesAtRest.clear&&routesAtRest.clipped&&routesAtRest.mark,JSON.stringify(routesAtRest));
    const speechShot=await picture('link'),windowShot='link-speech.png';
@@ -462,7 +776,7 @@ module.exports=async function link({home,owner,config,core,folder,probe,check,pi
    assert(screen.hosted==='true'&&!screen.header&&screen.tools.right>=screen.width-24&&screen.tools.bottom>=screen.height-24&&screen.font.includes('Aieyra Inter'));
    assert(!/repeating-|url\(/.test(screen.background),screen.background);
    phase('画布截图');
-   return {source,roster,studio,matrixOrder,spread,reversal,roundTrip,teamShot,idleShot,zoomShot,empty,vector,
+   return {source,roster,surfaces,publicOffice,studio,matrixOrder,spread,reversal,roundTrip,teamShot,idleShot,zoomShot,empty,vector,
     standbyPanel,resizedPanel,pairPanel,exchangePanel,detailZoom,seatZoom,inputZoom,
     surface:embedded.id,office:fixture.office,port:new URL(origin).port,screen,corners,resources,speechShot,windowShot,summary,routesAtRest,shot:await picture('link')};
 
@@ -492,7 +806,7 @@ module.exports=async function link({home,owner,config,core,folder,probe,check,pi
     active:document.querySelectorAll('.seat[data-state=working] .status-signal').length,
     old:!!document.querySelector('.work-orbit,#inspector,[data-permanent=archive],.studio .emitter,.studio .readout')
    }));
-   assert(counts.team===9&&counts.unique===9&&counts.members===11&&counts.outside>=2&&counts.symbols>=2&&counts.active&&!counts.old,JSON.stringify(counts));
+   assert(counts.team===8&&counts.unique===8&&counts.members===10&&counts.outside>=2&&counts.symbols>=2&&counts.active&&!counts.old,JSON.stringify(counts));
    return counts;
   },'link');
 
@@ -567,7 +881,7 @@ module.exports=async function link({home,owner,config,core,folder,probe,check,pi
    await reveal();
    const tools=await view(()=>{
     const bar=document.querySelector('.zoom-tools.canvas-toolbar');
-    return {scale:bar.querySelector('.canvas-zoom output').textContent,compact:document.getElementById('copy-access').hidden,more:!document.getElementById('copy-access-more').hidden,corner:bar.querySelectorAll('.paper-quick button,.canvas-zoom button,.canvas-fit').length,merged:['open-share','copy-access'].every(id=>bar.querySelector('.link-corner-actions #'+id))&&!document.querySelector('.station-actions'),controls:[...bar.querySelectorAll('button:not([hidden])')].map(button=>{
+    return {scale:bar.querySelector('.canvas-zoom output').textContent,compact:document.getElementById('copy-access').hidden,more:!!document.getElementById('map-more'),corner:bar.querySelectorAll('.paper-quick button,.canvas-zoom button,.canvas-fit').length,merged:['open-share','copy-access'].every(id=>bar.querySelector('.link-corner-actions #'+id))&&!document.querySelector('.station-actions'),controls:[...bar.querySelectorAll('button:not([hidden])')].map(button=>{
      const {width,height}=button.getBoundingClientRect();
      return {id:button.id,label:button.getAttribute('aria-label'),width,height,glyph:!!button.querySelector('svg path,i[data-icon]')};
     })};
@@ -576,20 +890,16 @@ module.exports=async function link({home,owner,config,core,folder,probe,check,pi
    assert(tools.merged,JSON.stringify(tools));
    assert.equal(tools.scale,Math.round(before.scale*100)+'%');
    const wide=await projectRow();
-   assert(wide.order.length===5&&wide.lines===1&&wide.separate&&wide.visible,JSON.stringify(wide));
-   assert.equal(tools.compact,tools.more,JSON.stringify(tools));
-   assert(['open-share',tools.compact?'map-more':'copy-access','minus','plus','fit'].every(id=>tools.controls.some(c=>c.id===id&&c.label&&c.glyph&&Math.min(c.width,c.height)>=32)),JSON.stringify(tools));
-   if(tools.compact){
-    await reveal();
-    await click('#map-more');
-    assert(await view(()=>document.querySelector('#map-options:popover-open #copy-access-more')?.checkVisibility()));
-    await click('#map-more');
-   }
+   assert(wide.layout==='collaboration'&&wide.order.length===5&&wide.separate&&wide.visible,JSON.stringify(wide));
+   assert.deepEqual(wide.bands,[1,3,1]);
+   assert(!tools.compact&&!tools.more,JSON.stringify(tools));
+   assert(['open-share','open-inbox','copy-access','minus','plus','fit'].every(id=>tools.controls.some(c=>c.id===id&&c.label&&c.glyph&&Math.min(c.width,c.height)>=32)),JSON.stringify(tools));
    const original=zoom();
    const near=await onLink({op:'scroll',...before.at,dy:-140,ms:340});
    const first=await readPose();
    const enlarged=await projectRow();
-   assert.equal(enlarged.lines,1);
+   assert.deepEqual(enlarged.bands,wide.bands);
+   assert(enlarged.separate);
    assert.deepEqual(enlarged.order,wide.order);
    await onLink({op:'scroll',...before.at,dy:140,ctrlKey:true,ms:340});
    const last=await readPose();
@@ -604,14 +914,14 @@ module.exports=async function link({home,owner,config,core,folder,probe,check,pi
    await call({op:'scroll',selector:'#dock-link',dy:120,ctrlKey:true,effect:'interface-zoom',ms:330});
    await waitFor('原生比例恢复',()=>home.getZoomFactor()===homeZoom&&zoom()===original);
    await fit();
-   phase('同项目五席同排、窄窗换行和复位');
+   phase('同项目五席协作排列、窄窗适配和复位');
    const wideShot=await picture('link');
    await resize(440);await fit();
    phase('核查宿主缩放后的实际宽度与窄画布复制入口');
    const size=await view(()=>{
     const canvas=document.getElementById('canvas'),surface=document.getElementById('surface');
     const state={width:surface.clientWidth,max:canvas.style.maxWidth,margin:canvas.style.marginLeft,
-      direct:!document.getElementById('copy-access').hidden,menu:!document.getElementById('copy-access-more').hidden};
+      direct:!document.getElementById('copy-access').hidden,menu:!!document.getElementById('map-more')};
     return state;
    });
    assert.notEqual(size.direct,size.menu,JSON.stringify(size));
@@ -622,13 +932,12 @@ module.exports=async function link({home,owner,config,core,folder,probe,check,pi
      const node=document.getElementById('canvas');
      node.style.maxWidth='440px';node.style.marginLeft='auto';
     });
-    await waitFor('窄画布工具折入更多',()=>view(()=>document.getElementById('surface').clientWidth<=440&&
-      document.getElementById('copy-access').hidden&&!document.getElementById('map-more').hidden));
     await reveal();
-    await click('#map-more');
-    await waitFor('窄窗接入命令可达',()=>view(()=>document.querySelector('#map-options:popover-open #copy-access-more')?.checkVisibility()));
+    await waitFor('窄窗可直接复制接入命令',()=>view(()=>{
+     const button=document.getElementById('copy-access'),rect=button.getBoundingClientRect();
+     return document.getElementById('surface').clientWidth<=440&&button.checkVisibility()&&rect.left>=0&&rect.right<=innerWidth&&!document.querySelector('#map-more,#map-options');
+    }));
     await require('../window-contrast.cjs').captureWindow(owner,path.join(folder,'link-compact-copy.png'));
-    await click('#map-more');
    }finally{
     if(size.width>440)await view(prev=>{
      const node=document.getElementById('canvas');
@@ -637,10 +946,11 @@ module.exports=async function link({home,owner,config,core,folder,probe,check,pi
    }
    await waitFor('恢复实际宿主宽度',()=>view(w=>document.getElementById('surface').clientWidth===w,size.width));
    await fit();
-   const narrow=await waitFor('五席换行且相互无遮挡',async()=>{
+   const narrow=await waitFor('五席保持协作排列且相互无遮挡',async()=>{
     const snapshot=await projectRow();
     return snapshot.order.length===5&&snapshot.lines>1&&snapshot.visible&&snapshot.separate&&snapshot;
    });
+   assert.deepEqual(narrow.bands,wide.bands);
    assert.deepEqual(narrow.order,wide.order);
    await waitFor('气泡避开换行后的工位',()=>view(()=>{
     const desks=[...document.querySelectorAll('#nodes .seat')].map(el=>el.getBoundingClientRect());
@@ -652,9 +962,10 @@ module.exports=async function link({home,owner,config,core,folder,probe,check,pi
    }));
    const narrowShot=await picture('link');
    await resize(1180);await fit();
-   await waitFor('宽窗重新显示复制命令',()=>view(()=>!document.getElementById('copy-access').hidden&&document.getElementById('copy-access-more').hidden));
+   await waitFor('宽窗重新显示复制命令',()=>view(()=>!document.getElementById('copy-access').hidden&&!document.getElementById('map-more')));
    const restored=await projectRow();
-   assert.equal(restored.lines,1);
+   assert.deepEqual(restored.bands,wide.bands);
+   assert(restored.separate&&restored.visible);
    assert.deepEqual(restored.order,wide.order);
    return {before,first,last,tools,anchorError:drift(before,first),uiZoom:[original,changed,zoom()],
     project:{wide:wide.lines,hostWidth:size.width,compactWidth:Math.min(size.width,440),narrow:narrow.lines,scaled:enlarged.lines,restored:restored.lines,wideShot,narrowShot}};
@@ -726,13 +1037,30 @@ module.exports=async function link({home,owner,config,core,folder,probe,check,pi
    const progress=await seed('report-active-worker',fixture.current);
    assert.equal(progress.seat,fixture.worker);
    const agent=await readSeat(fixture.worker);
-   assert(agent.work_report_current&&agent.presence.source==='agent_report'&&progress.at>stale.presence.at);
-   await waitFor('工作工位显示本轮报工',async()=>{
-    const s=await stationState(fixture.worker);return s?.state==='working'&&s.brief==='工位详情';
-   });
+   assert(agent.work_report_current&&agent.presence.source==='agent_report'&&progress.at>stale.presence.at&&
+    agent.actor_id===fixture.actor&&agent.runtime.work_report?.task===fixture.current&&agent.runtime.work_report.at===progress.at);
+   // The office verdict may describe a peer with no task. Check its report
+   // prefix, then verify this worker's exact heartbeat and ticket on the same frame.
+   const stationProof=await waitFor('工位画布读回本轮报工和在办工单',()=>view(({q,actor,task,at})=>{
+    const node=document.querySelector(q),desk=node?.__data__,runtime=desk?.runtime;
+    const report=runtime?.work_report,ticket=desk?.task;
+    if(report?.at!==at||node?.dataset.state!=='working'||node.querySelector('.seat-brief')?.textContent!=='工位详情')return;
+    const proof=window[Symbol.for('aieyra.link.station-proof')]();
+    if(!proof)return;
+    const reported=Math.trunc(at*1000),label=node.querySelector('.seat-state-label');
+    return {scenario:proof.scenario,first:proof.observed?.[0],
+     fresh:Number.isSafeInteger(proof.startedAt)&&Number.isSafeInteger(proof.at)&&
+      reported<=proof.startedAt&&proof.startedAt<=proof.at&&proof.at<=Date.now()&&
+      proof.at<reported+45000&&proof.at<runtime.lease_until*1000,
+     assigned:desk.work_report_current===true&&desk.actor_id===actor&&runtime.seat_id===node.dataset.seat&&
+      report.task===task&&ticket?.id===task&&ticket.status==='doing'&&ticket.project===desk.project&&
+      (ticket.owner||ticket.assignee)===actor,
+     rendered:node.dataset.actor===actor&&label?.textContent.trim()==='工作中'&&label.checkVisibility()};
+   },{q:selector(fixture.worker),actor:fixture.actor,task:fixture.current,at:progress.at}));
+   assert.deepEqual(stationProof,{scenario:'link.station',first:'report',fresh:true,assigned:true,rendered:true});
    const active=await stationState(fixture.worker);
    assert.deepEqual(active,{state:'working',label:'工作中',brief:'工位详情',animation:'signal-flow'});
-   return {active,motion,advanced,activeReportAt:progress.at,retainedTransport:stale.connected,probeAt:stale.presence.at,renewedAt:renewal.at,
+   return {active,stationProof,motion,advanced,activeReportAt:progress.at,retainedTransport:stale.connected,probeAt:stale.presence.at,renewedAt:renewal.at,
     acknowledgedAt:restored.presence.at,reportedAt:report.at,nativeProbeInbox:route.misrouted,
     lostShot,recoveredShot,workingShot:await picture('link')};
   },'link');
@@ -964,17 +1292,19 @@ module.exports=async function link({home,owner,config,core,folder,probe,check,pi
     const binding=await window.aieyraExtension.program({method:'conversation',args:{action:'program',program:'link'}});
     return !!binding.session?.id&&!binding.session.model_override;
    }));
-   const oldStatus=officialAccount.status,oldRefresh=officialAccount.refresh;
+   const oldStatus=officialAccount.status,oldRefresh=officialAccount.refresh,oldIfNeeded=officialAccount.refreshIfNeeded;
    try{
     const sample={signedIn:true,user:{name:'Link 样本账号',quota:1500000,usedQuota:500000,requestCount:8}};
-    officialAccount.status=()=>sample;officialAccount.refresh=async()=>sample;extensions.broadcast('accountChanged',sample);
+    officialAccount.status=()=>sample;officialAccount.refresh=officialAccount.refreshIfNeeded=async()=>sample;
+    extensions.broadcast('accountChanged',sample);
     await waitFor('独立窗用户入口可用',()=>wire.evaluate(bar,()=>document.querySelector('#account-status')?.checkVisibility()));
     const accountCard=await openCard('#account-status');
     toolbar.account=await picture(accountCard);
     assert(await wire.evaluate(webContents.fromId(accountCard),()=>document.body.innerText.includes('Link 样本账号')));
     await closeCard(accountCard);
    }finally{
-    officialAccount.status=oldStatus;officialAccount.refresh=oldRefresh;extensions.broadcast('accountChanged',oldStatus());
+    officialAccount.status=oldStatus;officialAccount.refresh=oldRefresh;officialAccount.refreshIfNeeded=oldIfNeeded;
+    extensions.broadcast('accountChanged',oldStatus());
    }
    const opened=await host(()=>window.aieyra.moduleAction({module:'home',action:'open'}));
    assert.equal(opened.main_open,true);
@@ -1056,6 +1386,15 @@ module.exports=async function link({home,owner,config,core,folder,probe,check,pi
    },actor));
    assert.deepEqual(arrival.duties,duties);
    assert(arrival.active&&arrival.text.includes('接岗验证工位')&&arrival.text.includes('中枢负责人'));
+   arrival.caption=await waitFor('接岗动效保留读屏通知且无底部文字栏',()=>view(()=>{
+    const node=document.querySelector('#activity');
+    const rect=node.getBoundingClientRect(),style=getComputedStyle(node);
+    if(!node.textContent.includes('接岗验证工位')||node.getAttribute('role')!=='status'||
+        node.closest('[hidden],[aria-hidden=true],[inert]')||style.display==='none'||style.visibility==='hidden'||
+        rect.width>1||rect.height>1||style.clipPath!=='inset(50%)'||style.pointerEvents!=='none')return;
+    return {width:rect.width,height:rect.height,role:node.role,clipped:true};
+   }));
+   await capture('link-bottom-live.png');
    assert(await view(actor=>document.querySelector('.seat[data-permanent=core]:not([data-duty])')?.dataset.actor===actor,lead.actor));
    await waitFor('同一工位的双岗归属',()=>view(([actor,duties])=>duties.every(duty=>{
     const seat=document.querySelector('.seat[data-duties~='+duty+']');
@@ -1113,9 +1452,16 @@ module.exports=async function link({home,owner,config,core,folder,probe,check,pi
     if(attached)await wc.debugger.sendCommand('Emulation.setEmulatedMedia',{features:[]});
     else wc.debugger.detach();
    }
-   await waitFor('接岗反馈按时结束',()=>view(()=>!document.getElementById('activity').textContent));
+   // A pending delivery may reclaim the live region after the arrival.
+   const arrivalEnded=()=>view(()=>{
+    const node=document.getElementById('activity');
+    const receipt=node.querySelector(':scope > .delivery-activity[data-phase]');
+    return !node.classList.contains('away')&&!node.textContent.includes('已接任')&&
+     (!node.textContent||!!receipt&&node.childNodes.length===1&&!!receipt.querySelector('.delivery-stage'));
+   });
+   await waitFor('接岗反馈按时结束并归还读屏区域',arrivalEnded);
    await delay(3200);
-   assert.equal(await view(()=>document.getElementById('activity').textContent),'');
+   assert.equal(await arrivalEnded(),true);
    for(const duty of duties)await ensureVisible('.seat[data-duties~='+duty+']');
    // Verify detached Link hides its OS topbar icon (matching Hub & Settings) and restores it when docked back.
    const detachRes=await wire.evaluate(home,()=>window.aieyra.moduleAction({module:'link',action:'detach'}));
@@ -1163,36 +1509,33 @@ module.exports=async function link({home,owner,config,core,folder,probe,check,pi
    await click('#open-share');
    await waitFor('认领与跟进已投影到只读动态',()=>view(()=>{
     const box=document.querySelector('#station-board:popover-open'),list=document.querySelector('#share-list');
-    return box&&list.querySelector('details[data-feed="issue:2"]')&&list.querySelector('details[data-feed="scope:1"]')&&
-      document.querySelector('#share-summary').textContent.trim().length>0&&!!document.querySelector('#share-members .feed-member-line');
+    return box&&list.querySelector('article[data-feed="issue:2"]')?.innerText.includes('正在核对记录')&&
+      list.querySelector('article[data-feed="scope:1"]')?.innerText.includes('调整首页的消息区域');
    }));
    assert(await view(()=>{
     const board=document.querySelector('#station-board'),list=document.querySelector('#share-list');
     return board.getAttribute('aria-label')==='项目动态'&&board.scrollWidth<=board.clientWidth+1&&list.scrollWidth<=list.clientWidth+1&&
       !board.querySelector('form,input,textarea,[contenteditable=true],#share-issue,#share-compose,#share-send,#share-brief,#share-nav')&&
-      !board.textContent.includes('隔离计划的原话样本')&&!board.querySelector('details[open]')&&
-      [...list.querySelectorAll('.feed-row')].every(row=>row.querySelector('.feed-headline')?.textContent.trim())&&
+      !board.textContent.includes('隔离计划的原话样本')&&!list.querySelector('button,details,time')&&
+      getComputedStyle(list).scrollbarWidth==='none'&&getComputedStyle(list).overflowY==='auto'&&
+      [...list.querySelectorAll('.feed-row')].every(row=>row.querySelector('i[data-icon][aria-label]')&&
+        row.querySelector('.feed-author')?.textContent.trim()&&row.querySelector('.feed-headline')?.textContent.trim())&&
       !document.querySelector('#open-share').hasAttribute('aria-describedby');
    }));
    await require('../window-contrast.cjs').captureWindow(owner,path.join(folder,'link-board.png'));
-   phase('逐条查看跟进原文、认领路径与来源');
-   for(const [id,expected] of [['issue:2',['核对上一回合','正在核对记录','ISSUE-2']],['scope:1',['调整首页的消息区域','Client/Home','SCOPE-1']]]){
-    const item='#share-list details[data-feed="'+id+'"]';
-    await view(q=>document.querySelector(q+' summary').scrollIntoView({block:'center',behavior:'instant'}),item);
-    await click(item+' summary');
-    const evidence=await view(q=>document.querySelector(q+'[open]')?.innerText||'',item);
-    assert(expected.every(t=>evidence.includes(t)),JSON.stringify({id,evidence}));
-    await click(item+' summary');
-   }
-   phase('成员接续信息折叠展示，不泄露私聊或将失联标为已收取');
-   await click('#share-more summary');
-   await waitFor('工位诊断和接续记录可读',()=>view(()=>{
-    const list=document.querySelector('#share-more[open] #share-members'),rows=[...list?.querySelectorAll('.feed-member-line')||[]];
-    const native=rows.find(n=>n.textContent.includes('原生探测失联工位'));
-    return Boolean(native&&!native.textContent.includes('手动查收')&&rows.length>=2&&rows.every(row=>
-      row.querySelector('.feed-member-top strong')?.textContent.trim()&&row.textContent.includes('最后步骤')&&row.textContent.includes('接续')));
+   phase('协作收件箱显示公开认领人和路径，不展开私信');
+   await click('#inbox-view');
+   await waitFor('公开范围可见且列表保持只读',()=>view(()=>{
+    const list=document.querySelector('#collaboration-inbox'),row=list.querySelector('.inbox-row[data-kind=owned]');
+    return list.checkVisibility()&&document.querySelector('#share-list').hidden&&
+      row?.querySelector('.feed-author')?.textContent.trim()&&row.innerText.includes('Client/Home')&&
+      !/隔离计划的原话样本|等待主动查收|静默记录/.test(list.textContent)&&
+      !list.querySelector('button,select,details,form,input,textarea,[contenteditable=true],time')&&
+      getComputedStyle(list).scrollbarWidth==='none'&&getComputedStyle(list).overflowY==='auto'&&
+      list.scrollWidth<=list.clientWidth+1;
    }));
    await require('../window-contrast.cjs').captureWindow(owner,path.join(folder,'link-delivery.png'));
+   await click('#feed-view');
    await click('#open-share');
    await waitFor('关闭项目动态',()=>view(()=>!document.querySelector('#station-board:popover-open')));
    phase('从中枢画布打开 Link 项目共享并核对观察范围');
@@ -1208,7 +1551,7 @@ module.exports=async function link({home,owner,config,core,folder,probe,check,pi
    await call({op:'click',selector:ring,ms:530});
    const pane=await waitFor('中枢项目共享首屏直接展示观察范围',()=>host(()=>{
      const panel=document.querySelector('#hub-doc-view'),stage=panel?.querySelector('.hv-stage');
-     if(!stage?.checkVisibility()||!['项目动态','隔离窗口','进行中','认领','待处理'].every(s=>stage.innerText.includes(s)))return;
+     if(!stage?.checkVisibility()||!['项目动态','隔离窗口','进行中','认领','待关注'].every(s=>stage.innerText.includes(s)))return;
      const values=[...stage.querySelectorAll('.hv-kpi strong')].map(x=>x.textContent);
      return {width:panel.clientWidth,overflow:panel.scrollWidth-panel.clientWidth,
       title:document.querySelector('#hub-node-name')?.textContent,

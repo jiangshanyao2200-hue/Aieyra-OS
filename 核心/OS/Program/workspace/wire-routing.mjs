@@ -1,6 +1,6 @@
 // AI-CHAIN: workspace.canvas -> lib.canvas | Live artwork bounds and directed placement links | studio | studio.assets, studio.persist
-// Geometry stays in world coordinates. Clearances, bend costs and hit sizes
-// are screen distances. A port's vector always points OUT of its own card.
+// A connection belongs to two visible objects. Nothing between them can
+// move a socket or change the curve. Distances here are in world units.
 const normals={left:[-1,0],right:[1,0],top:[0,-1],bottom:[0,1]};
 const opposite={left:'right',right:'left'};
 const distance=(a,b)=>Math.abs(a.x-b.x)+Math.abs(a.y-b.y);
@@ -41,238 +41,149 @@ function compact(points){
   return result;
 }
 
-// Charge a crossing once and make tracing along another wire expensive.
-// A common stem is still legal where several links leave the same port.
-function congestion(a,b,lanes,k){
-  let cost=0;
-  const h=a.y===b.y,lo=h?Math.min(a.x,b.x):Math.min(a.y,b.y),
-    hi=h?Math.max(a.x,b.x):Math.max(a.y,b.y),at=h?a.y:a.x;
-  for(const s of lanes){
-    if(h===s.h){
-      if(Math.abs(at-s.at)*k<6)cost+=Math.max(0,Math.min(hi,s.hi)-Math.max(lo,s.lo))*1.7;
-    }else if(s.at>lo&&s.at<=hi&&at>s.lo&&at<s.hi)cost+=72/k;
+// Only a backwards pin or an obstructed same-side loop needs a return.
+// Take the gap between vertically separated ends. Otherwise pass above
+// the pair, never switching to the other side to save a few pixels.
+function turn(p,q,from,to,a,b,k,free,frame,returning){
+  const u=bounds(a,0),v=bounds(b,0);
+  const top=Math.max(u.top,v.top),bottom=Math.min(u.bottom,v.bottom);
+  const gap=top>bottom;
+  const run=Math.min(42/k,Math.max(a.h,b.h)*.5,Math.max(10/k,Math.hypot(q.x-p.x,q.y-p.y)*.18));
+  for(const size of [run,18/k,8/k,3/k,1/k,.25/k,.01/k]){
+    let d=Math.min(size,run);
+    if(gap)d=Math.min(d,(top-bottom)/2);
+    if(frame)d=Math.min(d,frame.right-p.x,p.x-frame.left,frame.right-q.x,q.x-frame.left);
+    if(d<=0)continue;
+    const ends=free?[bounds(a,d)]:[bounds(a,d),bounds(b,d)];
+    // Reuse exact boundary coordinates even at fractional zoom.
+    const s={x:ends[0][from],y:p.y},t=free?q:{x:ends[1][to],y:q.y};
+    const rails=gap?[(top+bottom)/2]:[Math.min(u.top,v.top)-d,Math.max(u.bottom,v.bottom)+d];
+    if(returning)rails.reverse();
+    for(const rail of rails){
+      const points=[s,{x:s.x,y:rail},{x:t.x,y:rail},t];
+      if(points.some((pt,i)=>i&&blocked(points[i-1],pt,ends)))continue;
+      return {path:compact([p,...points,q]),radius:d};
+    }
   }
-  return cost;
+  // Two endpoints can overlap while moving. Only their own silhouettes
+  // can hide a socket. Stay attached until the endpoints separate again.
+  const s=move(p,normals[from],12/k),t=free?q:move(q,normals[to],12/k);
+  return {path:compact([p,s,{x:s.x,y:t.y},t,q]),radius:0};
 }
 
-// A* on the padded rectangle boundaries. Build only visited intersections,
-// never a full width × height bitmap or a grid proportional to canvas size.
-function detour(start,end,boxes,lanes,k,first,last,margin,room){
-  const xs=new Set([start.x,end.x]),ys=new Set([start.y,end.y]);
-  const l=Math.min(start.x,end.x)-margin,r=Math.max(start.x,end.x)+margin,
-    t=Math.min(start.y,end.y)-margin,b=Math.max(start.y,end.y)+margin;
-  // Distant cards must not split a short hop into hundreds of grid cells.
-  // If this corridor is sealed, the caller retries on the full canvas.
-  boxes=boxes.filter(box=>box.right>=l&&box.left<=r&&box.bottom>=t&&box.top<=b);
-  lanes=lanes.filter(s=>s.h?s.hi>=l&&s.lo<=r&&s.at>=t&&s.at<=b:s.hi>=t&&s.lo<=b&&s.at>=l&&s.at<=r);
+const xy=p=>p.x+' '+p.y;
+const mid=(a,b)=>({x:(a.x+b.x)/2,y:(a.y+b.y)/2});
+const cubic=(a,b,q)=>' C'+xy(a)+' '+xy(b)+' '+xy(q);
+
+// Check only the endpoints when a broad loop could cut across its own card.
+function clear(p,a,b,q,boxes,depth=0){
+  const l=Math.min(p.x,a.x,b.x,q.x),r=Math.max(p.x,a.x,b.x,q.x);
+  const t=Math.min(p.y,a.y,b.y,q.y),d=Math.max(p.y,a.y,b.y,q.y);
   for(const box of boxes){
-    if(box.left>=l)xs.add(box.left);
-    if(box.right<=r)xs.add(box.right);
-    if(box.top>=t)ys.add(box.top);
-    if(box.bottom<=b)ys.add(box.bottom);
+    if(r<=box.left||l>=box.right||d<=box.top||t>=box.bottom)continue;
+    if(depth===7||p.x>box.left&&p.x<box.right&&p.y>box.top&&p.y<box.bottom)return false;
+    const u=mid(p,a),v=mid(a,b),w=mid(b,q),s=mid(u,v),e=mid(v,w),m=mid(s,e);
+    return clear(p,u,s,m,boxes,depth+1)&&clear(m,e,w,q,boxes,depth+1);
   }
-  // Offer adjacent lanes for recent runs. All prior runs still affect costs,
-  // but the search grid does not grow by two new axes per wire segment.
-  for(const s of lanes.slice(-12)){
-    const axis=s.h?ys:xs;
-    if(s.at-10/k>(s.h?t:l))axis.add(s.at-10/k);
-    if(s.at+10/k<(s.h?b:r))axis.add(s.at+10/k);
-  }
-  if(room){
-    for(const u of xs)if(u<room.left||u>room.right)xs.delete(u);
-    for(const v of ys)if(v<room.top||v>room.bottom)ys.delete(v);
-    xs.add(Math.max(l,room.left)).add(Math.min(r,room.right));
-    ys.add(Math.max(t,room.top)).add(Math.min(b,room.bottom));
-  }
-  const sorted=s=>[...s].sort((a,b)=>a-b),x=sorted(xs),y=sorted(ys);
-  const best=new Map(),open=[],rows=new Map(),cols=new Map();
-  function queue(i,j,h,prev,cost){
-    const key=(j*x.length+i)*2+Number(h);
-    if(best.get(key)<=cost)return;
-    best.set(key,cost);
-    const n={x:x[i],y:y[j],i,j,h,key,cost,prev};
-    n.rank=cost+distance(n,end);
-    // Min-heap, with no dependence on obstacle insertion or DOM order.
-    let at=open.length;
-    while(at){
-      const parent=(at-1)>>1;
-      if(open[parent].rank<=n.rank)break;
-      open[at]=open[parent];at=parent;
-    }
-    open[at]=n;
-  }
-  queue(x.indexOf(start.x),y.indexOf(start.y),first,null,0);
-  while(open.length){
-    const n=open[0],tail=open.pop();
-    if(open.length){
-      let at=0;
-      while(2*at+1<open.length){
-        let child=2*at+1;
-        if(child+1<open.length&&open[child+1].rank<open[child].rank)child++;
-        if(tail.rank<=open[child].rank)break;
-        open[at]=open[child];at=child;
-      }
-      open[at]=tail;
-    }
-    if(n.cost!==best.get(n.key))continue;
-    if(n.x===end.x&&n.y===end.y){
-      const points=[];
-      for(let p=n;p;p=p.prev)points.push(p);
-      return points.reverse();
-    }
-    function visit(i,j,h){
-      if(i<0||i>=x.length||j<0||j>=y.length)return;
-      const next={x:x[i],y:y[j]};
-      const strip=h?rows.get(j):cols.get(i);
-      if(blocked(n,next,strip.boxes))return;
-      const bend=Number(n.h!==h)+Number(next.x===end.x&&next.y===end.y&&h!==last);
-      queue(i,j,h,n,n.cost+distance(n,next)+bend*22/k+congestion(n,next,strip.lanes,k));
-    }
-    if(!rows.has(n.j))rows.set(n.j,{boxes:boxes.filter(r=>n.y>r.top&&n.y<r.bottom),
-      lanes:lanes.filter(s=>s.h?Math.abs(s.at-n.y)*k<6:n.y>s.lo&&n.y<s.hi)});
-    if(!cols.has(n.i))cols.set(n.i,{boxes:boxes.filter(r=>n.x>r.left&&n.x<r.right),
-      lanes:lanes.filter(s=>!s.h?Math.abs(s.at-n.x)*k<6:n.x>s.lo&&n.x<s.hi)});
-    visit(n.i,n.j-1,false);visit(n.i,n.j+1,false);
-    visit(n.i-1,n.j,true);visit(n.i+1,n.j,true);
-  }
+  return true;
 }
 
-function trace(p,q,from,to,boxes,lanes,k,d,free,room){
-  const s=move(p,normals[from],d),t=free?q:move(q,normals[to],d);
-  if(room&&[s,t].some(v=>v.x<room.left||v.x>room.right||v.y<room.top||v.y>room.bottom))return;
-  if(blocked(s,s,boxes)||blocked(t,t,boxes))return;
-  const h=!!normals[from][0],last=!!normals[to][0];
-  // Straight and gently stepped runs avoid constructing a search graph.
-  const mid=h?(s.x+t.x)/2:(s.y+t.y)/2;
-  const direct=h!==last?[s,h?{x:t.x,y:s.y}:{x:s.x,y:t.y},t]:
-    h?[s,{x:mid,y:s.y},{x:mid,y:t.y},t]:[s,{x:s.x,y:mid},{x:t.x,y:mid},t];
-  if(direct.every((v,i)=>i===0||!blocked(direct[i-1],v,boxes)&&!congestion(direct[i-1],v,lanes,k)))return direct;
-  // A dense mosaic usually has a clear row or column between the cards.
-  // Compare several local gutters before doing a full intersection search.
-  if(boxes.length>16&&h===last){
-    const center=h?(s.y+t.y)/2:(s.x+t.x)/2,rails=new Set();
-    for(const r of boxes)rails.add(h?r.top:r.left).add(h?r.bottom:r.right);
-    let best,minimum=Infinity,clear=0;
-    for(const line of [...rails].sort((a,b)=>Math.abs(a-center)-Math.abs(b-center)||a-b)){
-      if(room&&(h?line<room.top||line>room.bottom:line<room.left||line>room.right))continue;
-      const u=h?{x:s.x,y:line}:{x:line,y:s.y},v=h?{x:t.x,y:line}:{x:line,y:t.y};
-      if(blocked(s,u,boxes)||blocked(u,v,boxes)||blocked(v,t,boxes))continue;
-      const cost=distance(s,u)+distance(v,t)+congestion(s,u,lanes,k)+congestion(u,v,lanes,k)+congestion(v,t,lanes,k);
-      if(cost<minimum){minimum=cost;best=[s,u,v,t];}
-      if(++clear===4)break;
-    }
-    if(best)return best;
+// Open space uses horizontal tangents at the actual sockets. Split only
+// when sharing a socket: move both inner handles with the join so neither
+// the arrow nor the tangent through the join changes direction.
+function sweep(p,q,from,to,k,branch,boxes,returning){
+  const sign=normals[from][0],dx=(q.x-p.x)*sign,dy=q.y-p.y;
+  if(from===to){
+    if(!dy)return;
+    const reach=Math.min(88/k,Math.abs(dy)*.52)+branch*22/k;
+    const x=p.x+sign*(Math.max(0,dx)+reach);
+    const a={x,y:p.y},b={x,y:q.y};
+    if(clear(p,a,b,q,boxes))return {curve:'M'+xy(p)+cubic(a,b,q),path:[p,a,b,q]};
+    return;
   }
-  return detour(s,t,boxes,lanes,k,h,last,96/k,room)??detour(s,t,boxes,lanes,k,h,last,Infinity,room);
+  if(dx<=0)return;
+  const x=(p.x+q.x)/2,a={x,y:p.y},b={x,y:q.y};
+  if(returning||branch&&dy){
+    // Two different member pairs can project to opposing frame links.
+    // Keep their hit strokes distinct even when the ports are level.
+    const shift=returning?sign*Math.min(26/k,dx*.24):
+      Math.sign(dy)*Math.min(22*branch/k,dx*.24,Math.abs(dy)*.65);
+    const u=mid(p,a),v=mid(a,b),w=mid(b,q);
+    for(const offset of returning?[shift,-shift]:[shift]){
+      const s=mid(u,v),e=mid(v,w);
+      s.y+=offset;e.y+=offset;
+      const m=mid(s,e);
+      if(clear(p,u,s,m,boxes)&&clear(m,e,w,q,boxes))
+        return {curve:'M'+xy(p)+cubic(u,s,m)+cubic(e,w,q),path:[p,u,{x:u.x,y:m.y},{x:w.x,y:m.y},w,q]};
+    }
+  }
+  if(clear(p,a,b,q,boxes))return {curve:'M'+xy(p)+cubic(a,b,q),path:[p,a,b,q]};
 }
 
-function rounded(points,radius){
-  const xy=p=>p.x+' '+p.y;
+function rounded(points,radius,k,boxes){
   let path='M'+xy(points[0]);
   for(let i=1;i<points.length-1;i++){
     const p=points[i],a=points[i-1],b=points[i+1];
-    // A quadratic bend cuts at most one quarter of its radius off the
-    // nearest straight. Stay inside the reserved clearance at obstacles.
-    const r=Math.min(radius*2.8,distance(p,a)*(i===1?.84:.49),
-      distance(p,b)*(i===points.length-2?.84:.49));
-    const cut=v=>({x:p.x+Math.sign(v.x-p.x)*r,y:p.y+Math.sign(v.y-p.y)*r});
-    path+=' L'+xy(cut(a))+' Q'+xy(p)+' '+xy(cut(b));
+    const limit=Math.min(distance(p,a)*(i===1?.9:.49),distance(p,b)*(i===points.length-2?.9:.49));
+    const cut=(v,r)=>({x:p.x+Math.sign(v.x-p.x)*r,y:p.y+Math.sign(v.y-p.y)*r});
+    // Use spare room for a broad arc. Inside a tight aisle the smaller
+    // radius is bounded by the padding that the search already reserved.
+    let r=Math.min(82/k,limit);
+    const safe=Math.min(radius*2.8,limit);
+    if(r>safe&&!clear(cut(a,r),cut(a,r*.45),cut(b,r*.45),cut(b,r),boxes))r=safe;
+    path+=' L'+xy(cut(a,r))+cubic(cut(a,r*.45),cut(b,r*.45),cut(b,r));
   }
   return path+' L'+xy(points.at(-1));
 }
 
-// A frame reuses its obstacle bounds and reserves lanes in scene order.
-// The draft comes last, so moving the pointer cannot disturb existing wires.
+// Track actual sockets, not coordinates. Two different pictures can
+// momentarily coincide. A preview reads the counters without changing them.
 export function createWireRouter(cards,k){
-  const margins=new Map(),lanes=[];
-  const frames=cards.filter(c=>c.folder),solids=frames.length?cards.filter(c=>!c.folder):cards;
-  const outlines=solids.filter(c=>!c.grip).map(c=>bounds(c,0));
-  const grips=solids.filter(c=>c.grip).map(c=>bounds(c,7/k));
-  function exposed(card,side){
-    // Temporary overlap during a drag must not rewrite the saved handle.
-    // Prefer an uncovered edge until the original one is accessible again.
+  const sockets=new WeakMap();
+  function socket(card,side){
+    let ports=sockets.get(card);
+    if(!ports)sockets.set(card,ports={});
+    return ports[side]??={count:0,targets:new Set()};
+  }
+  function exposed(card,side,peer){
     const open=name=>{
       const p=anchor(card,name);
-      return !blocked(p,move(p,normals[name],.0001),outlines);
+      const tip=move(p,normals[name],.0001);
+      // Two overlapping silhouettes can trap *both* inward-facing pins
+      // in opposite corners, even with their exact centres still exposed.
+      return !(tip.x>peer.left&&tip.x<peer.right&&card.y+card.h/2>peer.top&&card.y-card.h/2<peer.bottom);
     };
     return !open(side)&&open(opposite[side])?opposite[side]:side;
   }
-  function route(a,b,fromSide,toSide,reserve=true){
+  return function route(a,b,fromSide,toSide,reserve=true){
     const free=!b.w&&!b.h;
     let [from,to]=attachmentSides(a,b,k,fromSide,toSide);
-    from=exposed(a,from);
-    if(!free)to=exposed(b,to);
-    // A side is a single physical socket. Shared links may branch only
-    // beyond the edge, never by shifting the socket along it.
+    const ends=[bounds(a,0)];
+    if(!free){
+      ends.push(bounds(b,0));
+      from=exposed(a,from,ends[1]);
+      to=exposed(b,to,ends[0]);
+    }
     const p=anchor(a,from);
     if(!free&&!distance(p,anchor(b,to)))to=opposite[to];
     const q=anchor(b,to);
-    // During a drag a tile can leave its old frame before the drop commits.
-    const frame=a.member&&a.member===b.member&&frames.find(f=>f.folder===a.member&&
-      [a,b].every(c=>Math.abs(c.x-f.x)*2+c.w<=f.w&&Math.abs(c.y-f.y)*2+c.h<=f.h));
-    const outside=frames.filter(f=>f.folder!==a.member&&f.folder!==b.member);
-    let path,radius,curve;
-    // A horizontal S curve remains inside this clear rectangle. Keep the
-    // obstacle-aware lanes for crowded runs, backtracking and tight turns.
-    if(!free&&from===to&&p.x===q.x&&!frame&&Math.abs(q.y-p.y)>30/k){
-      const reach=Math.min(54/k,Math.abs(q.y-p.y)*.34);
-      const x=p.x+normals[from][0]*reach;
-      const run={x,y:q.y};
-      if(!blocked(p,run,outlines)&&!blocked(p,run,grips)&&!blocked(p,run,outside.map(f=>bounds(f,0)))){
-        path=[p,{x,y:p.y},run,q];
-        curve='M'+p.x+' '+p.y+' C'+x+' '+p.y+' '+x+' '+q.y+' '+q.x+' '+q.y;
-      }
+    const start=socket(a,from),end=free?null:socket(b,to);
+    const branch=Math.min(4,Math.max(start.count,end?.count||0));
+    const returning=!!end?.targets.has(start);
+    if(reserve&&end){
+      start.count++;end.count++;
+      start.targets.add(end);
     }
-    if(!free&&from!==to&&(q.x-p.x)*normals[from][0]>13/k&&p.y!==q.y&&
-        !blocked(p,q,outlines)&&!blocked(p,q,outside.map(f=>bounds(f,0)))&&
-        !blocked(p,q,grips)){
-      const x=(p.x+q.x)/2;
-      // Reserve the control polygon as the guide for subsequent routes.
-      path=[p,{x,y:p.y},{x,y:q.y},q];
-      curve='M'+p.x+' '+p.y+' C'+x+' '+p.y+' '+x+' '+q.y+' '+q.x+' '+q.y;
-    }
-    const pads=from===to?[32,18,8,3,1,.25,.01]:[18,8,3,1,.25,.01];
-    let penalty=Infinity,attempts=0;
-    for(const pad of pads){
-      if(curve)break;
-      const d=pad/k;
-      if(!margins.has(d))margins.set(d,solids.map(c=>bounds(c,d)));
-      // Members may cross their own frame. Keep unrelated frames, even
-      // their empty regions, clear of passing wires.
-      let boxes=margins.get(d);
-      if(outside.length)boxes=boxes.concat(outside.map(f=>bounds(f,d)));
-      // Prefer the narrow internal aisles to leaving a common container.
-      const run=trace(p,q,from,to,boxes,lanes,k,d,free,frame&&bounds(frame,-d));
-      if(run){
-        // Sharing the pin is intentional, sharing an entire flight or
-        // crossing a parallel approach is not. Try two closer clearances
-        // only on a conflict. Never change a previously placed wire.
-        const points=compact([p,...run,q]);
-        let cost=0;
-        for(let i=2;i<points.length-1;i++)cost+=congestion(points[i-1],points[i],lanes,k);
-        if(cost<penalty){path=points;radius=d;penalty=cost;}
-        if(!cost||++attempts===3)break;
-      }
-    }
-    // A dragged card can temporarily cover a port. Hidden segments are
-    // masked by the artwork layer. Keep both endpoints bound to the cards.
-    if(!path){
-      const s=move(p,normals[from],12/k),t=free?q:move(q,normals[to],12/k);
-      path=compact([p,s,{x:s.x,y:t.y},t,q]);
-    }
-    for(let i=1;reserve&&i<path.length;i++){
-      const a=path[i-1],b=path[i],h=a.y===b.y;
-      lanes.push({h,at:h?a.y:a.x,lo:h?Math.min(a.x,b.x):Math.min(a.y,b.y),hi:h?Math.max(a.x,b.x):Math.max(a.y,b.y)});
-    }
+    // Links between siblings are normally suppressed by the projection.
+    const frame=a.member&&a.member===b.member&&cards.find(f=>f.folder===a.member);
+    const direct=!frame&&sweep(p,q,from,free?opposite[from]:to,k,branch,ends,returning);
+    const {path,curve,radius}=direct||turn(p,q,from,to,a,b,k,free,frame&&bounds(frame,0),returning);
     const v=path.at(-2)??p,angle=Math.atan2(q.y-v.y,q.x-v.x)*180/Math.PI;
-    // A free cursor has no receiving port. The last unobstructed approach
-    // can change as the pointer passes a corner of an intervening card.
     if(free)to=q.x===v.x?(q.y>v.y?'top':'bottom'):(q.x>v.x?'left':'right');
-    return {path:curve||rounded(path,radius||0),angle,x:p.x,y:p.y,u:q.x,v:q.y,fromSide:from,toSide:to};
-  }
-  return route;
+    return {path:curve||rounded(path,radius,k,ends),angle,x:p.x,y:p.y,u:q.x,v:q.y,fromSide:from,toSide:to};
+  };
 }
 
 export function cable(a,b,k=1,fromSide,toSide,obstacles=[]){
-  return createWireRouter(b.w||b.h?[a,b,...obstacles]:[a,...obstacles],k)(a,b,fromSide,toSide);
+  return createWireRouter(obstacles,k)(a,b,fromSide,toSide);
 }

@@ -12,6 +12,7 @@ import math
 import os
 import random
 import re
+import stat
 from bisect import bisect_right
 from datetime import datetime
 from pathlib import Path
@@ -19,6 +20,7 @@ import tempfile
 import time
 import uuid
 import body_report
+import catalog
 import host_observations
 from atlas import source_context
 
@@ -45,6 +47,51 @@ def _loads(value, default):
         return default
 
 
+def _read_bounded_unlinked(path: Path, max_bytes: int, *, base_root: Path | None = None) -> bytes:
+    """Read a regular non-linked local file via single fd + O_NOFOLLOW + bounded chunks."""
+    if base_root is not None:
+        if not catalog.unlinked_within(path, base_root):
+            raise ValueError("Linked or redirected path outside base root rejected")
+    elif not catalog.unlinked(path):
+        raise ValueError("Linked or redirected path rejected")
+    lst = os.lstat(path)
+    if not stat.S_ISREG(lst.st_mode):
+        raise ValueError("Path is not a regular file")
+    if lst.st_size > max_bytes:
+        raise ValueError(f"File size exceeds limit ({lst.st_size} > {max_bytes})")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    fd = os.open(str(path), flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError("Opened descriptor is not a regular file")
+        if lst.st_ino and st.st_ino and (lst.st_ino != st.st_ino or lst.st_dev != st.st_dev):
+            raise ValueError("File identity changed during open")
+        if st.st_size > max_bytes:
+            raise ValueError(f"File size exceeds limit ({st.st_size} > {max_bytes})")
+        chunks = []
+        total = 0
+        while True:
+            chunk = os.read(fd, min(65536, max_bytes + 1 - total))
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise ValueError(f"File grew past limit ({max_bytes} bytes)")
+            chunks.append(chunk)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
+def _read_json_unlinked(path: Path, default, max_bytes: int = 8 * 1024 * 1024, *, base_root: Path | None = None):
+    try:
+        raw = _read_bounded_unlinked(path, max_bytes, base_root=base_root)
+        return json.loads(raw.decode("utf-8"))
+    except (OSError, ValueError, TypeError):
+        return default
+
+
 def _db_path(db) -> Path | None:
     row = db.execute("pragma database_list").fetchone()
     if not row or not row[2]:
@@ -52,76 +99,163 @@ def _db_path(db) -> Path | None:
     return Path(row[2])
 
 
+def _ensure_safe_dir(directory: Path, base_root: Path | None = None) -> Path:
+    if base_root is not None:
+        if base_root.is_symlink():
+            raise ValueError(f"Unsafe symlinked base directory: {base_root}")
+        resolved_base = base_root.resolve()
+        cur = resolved_base
+        rel = os.path.relpath(str(directory), str(base_root))
+        if rel == ".." or rel.startswith(".." + os.sep) or os.path.isabs(rel):
+            raise ValueError(f"Directory escapes base root: {directory}")
+        for part in Path(rel).parts:
+            if part in ("", "."):
+                continue
+            cur = cur / part
+            if cur.exists() or cur.is_symlink():
+                if cur.is_symlink() or not cur.is_dir():
+                    raise ValueError(f"Unsafe non-directory or symlink path component: {cur}")
+            else:
+                cur.mkdir(exist_ok=True)
+        resolved_dir = directory.resolve()
+        try:
+            resolved_dir.relative_to(resolved_base)
+        except ValueError as err:
+            raise ValueError(f"Resolved directory escapes base root: {directory}") from err
+        return resolved_dir
+    if directory.is_symlink():
+        raise ValueError(f"Unsafe symlinked directory: {directory}")
+    directory.mkdir(parents=True, exist_ok=True)
+    if directory.is_symlink() or not directory.is_dir():
+        raise ValueError(f"Unsafe target directory: {directory}")
+    return directory.resolve()
+
+
+def _assert_safe_replace_target(dest: Path, directory: Path) -> None:
+    if dest.is_symlink():
+        raise ValueError(f"Refusing to replace symlink target: {dest}")
+    try:
+        st = os.lstat(dest)
+    except FileNotFoundError:
+        return
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode) or st.st_nlink > 1:
+        raise ValueError(f"Refusing to replace non-regular or hardlinked target: {dest}")
+    resolved_dir = directory.resolve()
+    try:
+        dest.resolve().relative_to(resolved_dir)
+    except ValueError as err:
+        raise ValueError(f"Target escapes directory: {dest}") from err
+
+
 def _model_dir(db) -> Path:
     path = _db_path(db)
-    directory = (path.parent if path else Path.cwd()) / "subconscious"
-    directory.mkdir(parents=True, exist_ok=True)
-    (directory / "checkpoints").mkdir(exist_ok=True)
+    if path is not None:
+        base_root = path.parent
+        directory = _ensure_safe_dir(base_root / "subconscious", base_root=base_root)
+        _ensure_safe_dir(directory / "checkpoints", base_root=base_root)
+        return directory
+    mem_base = Path(tempfile.gettempdir()) / f"aieyra-subconscious-mem-{os.getpid()}"
+    directory = _ensure_safe_dir(mem_base / "subconscious")
+    _ensure_safe_dir(directory / "checkpoints", base_root=directory)
     return directory
 
 
-def setup(db):
-    """Create the append-only subconscious stores in the existing map DB."""
-    db.executescript(
-        """
-        create table if not exists sc_observations(
+_REQUIRED_SC_TABLES = (
+    "sc_observations",
+    "sc_memories",
+    "sc_memory_terms",
+    "sc_memory_access",
+    "sc_dreams",
+    "sc_situations",
+    "sc_examples",
+    "sc_models",
+    "sc_training_runs",
+    "sc_inference_metrics",
+)
+_SETUP_STATEMENTS = (
+    """create table if not exists sc_observations(
           id text primary key, kind text not null, source text not null,
           at real not null, revision text, payload text not null,
-          provenance text not null, quality real not null default 1.0);
-        create index if not exists sc_observations_at on sc_observations(at desc);
-        create index if not exists sc_os_stream on sc_observations(json_extract(provenance,'$.dataRoot'), at desc)
-            where kind='os-runtime';
-        create table if not exists sc_memories(
+          provenance text not null, quality real not null default 1.0)""",
+    "create index if not exists sc_observations_at on sc_observations(at desc)",
+    """create index if not exists sc_os_stream on sc_observations(json_extract(provenance,'$.dataRoot'), at desc)
+            where kind='os-runtime'""",
+    """create table if not exists sc_memories(
           id text primary key, memory_key text not null, value text not null,
           memory_kind text not null, confidence real not null, source text not null,
           version integer not null, supersedes text, active integer not null,
-          created_at real not null, updated_at real not null);
-        create index if not exists sc_memories_key on sc_memories(memory_key, active);
-        create index if not exists sc_active_memory_key_nocase on sc_memories(memory_key collate nocase)
-            where active=1;
-        create table if not exists sc_memory_terms(
+          created_at real not null, updated_at real not null)""",
+    "create index if not exists sc_memories_key on sc_memories(memory_key, active)",
+    """create index if not exists sc_active_memory_key_nocase on sc_memories(memory_key collate nocase)
+            where active=1""",
+    """create table if not exists sc_memory_terms(
           term text not null, memory_id text not null, weight integer not null,
-          primary key(term,memory_id)) without rowid;
-        create index if not exists sc_terms_by_memory on sc_memory_terms(memory_id);
-        create table if not exists sc_memory_access(
+          primary key(term,memory_id)) without rowid""",
+    "create index if not exists sc_terms_by_memory on sc_memory_terms(memory_id)",
+    """create table if not exists sc_memory_access(
           session text not null, memory_id text not null,
-          primary key(session,memory_id)) without rowid;
-        create table if not exists sc_dreams(
+          primary key(session,memory_id)) without rowid""",
+    """create table if not exists sc_dreams(
           id text primary key, at real not null, trigger text not null,
-          content text not null, status text not null, provenance text not null);
-        create index if not exists sc_recovery_stream on sc_dreams(json_extract(provenance,'$.dataRoot'),at desc)
-            where trigger='observed-recovery' and status='hypothesis';
-        create table if not exists sc_situations(
+          content text not null, status text not null, provenance text not null)""",
+    """create index if not exists sc_recovery_stream on sc_dreams(json_extract(provenance,'$.dataRoot'),at desc)
+            where trigger='observed-recovery' and status='hypothesis'""",
+    """create table if not exists sc_situations(
           id text primary key, at real not null, freshness text not null,
-          payload text not null, model_version text, source_ids text not null);
-        create table if not exists sc_examples(
+          payload text not null, model_version text, source_ids text not null)""",
+    """create table if not exists sc_examples(
           id text primary key, at real not null, features text not null,
-          target text not null, source text not null, split text, observation_id text);
-        create index if not exists sc_examples_at on sc_examples(at);
-        create index if not exists sc_example_target_time on sc_examples(target,at,id);
-        create table if not exists sc_models(
+          target text not null, source text not null, split text, observation_id text)""",
+    "create index if not exists sc_examples_at on sc_examples(at)",
+    "create index if not exists sc_example_target_time on sc_examples(target,at,id)",
+    """create table if not exists sc_models(
           version text primary key, algorithm text not null, trained_at real not null,
           document text not null, metrics text not null, state text not null,
-          checkpoint text);
-        create table if not exists sc_training_runs(
+          checkpoint text)""",
+    """create table if not exists sc_training_runs(
           id text primary key, started_at real not null, ended_at real,
           state text not null, model_version text, resumed_from text,
-          metrics text not null, resources text not null, error text);
-        create table if not exists sc_inference_metrics(
-          id integer primary key, at real not null, operation text not null, duration_ms real not null);
-        create index if not exists sc_inference_metrics_operation on sc_inference_metrics(operation, at desc);
-        """
-    )
+          metrics text not null, resources text not null, error text)""",
+    """create table if not exists sc_inference_metrics(
+          id integer primary key, at real not null, operation text not null, duration_ms real not null)""",
+    "create index if not exists sc_inference_metrics_operation on sc_inference_metrics(operation, at desc)",
+)
+MAX_INFERENCE_METRICS_ROWS = 2000
+MAX_SITUATIONS_ROWS = 500
+
+
+def setup(db):
+    """Create the append-only subconscious stores in the existing map DB without implicit-commit churn."""
+    placeholders = ",".join("?" for _ in _REQUIRED_SC_TABLES)
+    present = db.execute(
+        f"select count(*) from sqlite_master where type='table' and name in ({placeholders})",
+        _REQUIRED_SC_TABLES,
+    ).fetchone()[0]
+    if present < len(_REQUIRED_SC_TABLES):
+        if db.in_transaction:
+            for stmt in _SETUP_STATEMENTS:
+                db.execute(stmt)
+        else:
+            with db:
+                db.execute("begin immediate")
+                for stmt in _SETUP_STATEMENTS:
+                    db.execute(stmt)
     # A writable owner upgrades existing indexes. A one-shot session reader
     # may open the profile first and must still answer without writing to it.
     if not _has_current_memory_index(db):
-        with db:
-            db.execute("begin immediate")
-            if not _has_current_memory_index(db):
-                db.execute("delete from sc_memory_terms")
-                for row in db.execute("select id,memory_key,value from sc_memories where active=1"):
-                    _index_memory(db, *row)
-                db.execute("insert or replace into meta values('scMemoryTermsV2','1')")
+        if db.in_transaction:
+            db.execute("delete from sc_memory_terms")
+            for row in db.execute("select id,memory_key,value from sc_memories where active=1"):
+                _index_memory(db, *row)
+            db.execute("insert or replace into meta values('scMemoryTermsV2','1')")
+        else:
+            with db:
+                db.execute("begin immediate")
+                if not _has_current_memory_index(db):
+                    db.execute("delete from sc_memory_terms")
+                    for row in db.execute("select id,memory_key,value from sc_memories where active=1"):
+                        _index_memory(db, *row)
+                    db.execute("insert or replace into meta values('scMemoryTermsV2','1')")
 
 
 def _root(db) -> Path | None:
@@ -185,15 +319,20 @@ def _metric_trends(db, stream, at, metrics, build_id=None, host_source=None, fra
         current_source = (host_source if name in host_observations.UNITS else
                           frame_source if name in host_observations.FRAME_UNITS else
                           queue_source if name in host_observations.AGENT_COUNTS else None)
-        current_at = current_source["sampledAt"] if current_source else at
+        current_at = current_source.get("sampledAt") if isinstance(current_source, dict) else at
+        if type(current_at) not in (int, float) or not math.isfinite(current_at):
+            continue
         series = []
         for stamp, values, host, frame, queue in history:
-            if current_source:
+            if current_source is not None:
                 source = queue if name in host_observations.AGENT_COUNTS else frame if name in host_observations.FRAME_UNITS else host
-                if source.get("fields", {}).get(name, {}).get("state") != "observed":
+                if not isinstance(source, dict):
+                    continue
+                fields = source.get("fields")
+                if not isinstance(fields, dict) or not isinstance(fields.get(name), dict) or fields[name].get("state") != "observed":
                     continue
                 stamp = source.get("sampledAt")
-            if stamp is None or stamp >= current_at or not isinstance(values, dict):
+            if type(stamp) not in (int, float) or not math.isfinite(stamp) or stamp >= current_at or not isinstance(values, dict):
                 continue
             if type(values.get(name)) in (int, float) and math.isfinite(values[name]):
                 series.append((stamp, values[name]))
@@ -201,8 +340,10 @@ def _metric_trends(db, stream, at, metrics, build_id=None, host_source=None, fra
             series = sorted(dict(series).items(), reverse=True)
             previous_at, previous = series[0]
             oldest_at, oldest = series[-1]
-            trends[name] = {"previousAt": previous_at, "windowStart": oldest_at, "samples": len(series) + 1,
-                            "delta": value - previous, "perMinute": 60 * (value - oldest) / (current_at - oldest_at)}
+            span = current_at - oldest_at
+            if span > 0:
+                trends[name] = {"previousAt": previous_at, "windowStart": oldest_at, "samples": len(series) + 1,
+                                "delta": value - previous, "perMinute": 60 * (value - oldest) / span}
     return trends
 
 
@@ -244,19 +385,22 @@ def observe_os(db, root=None, telemetry=None, data_root=None, learn=False, sampl
         data_root = data_root.parent
     health_path = data_root / "center" / "health-model.json"
     status_path = data_root / "center" / "status-log.json"
-    health_data = _loads(health_path.read_text(encoding="utf-8"), {}) if health_path.is_file() else {}
-    status_data = _loads(status_path.read_text(encoding="utf-8"), {}) if status_path.is_file() else {}
+    health_data = _read_json_unlinked(health_path, {}, base_root=data_root) if health_path.exists() else {}
+    status_data = _read_json_unlinked(status_path, {}, base_root=data_root) if status_path.exists() else {}
     runtime_telemetry = {}
     telemetry_path = Path(telemetry) if telemetry else data_root / "center" / "telemetry.json"
+    telemetry_base = None if telemetry else data_root
     telemetry_state = "missing"
-    if telemetry_path.is_file():
-        value = _loads(telemetry_path.read_text(encoding="utf-8"), {})
+    if telemetry_path.exists():
+        value = _read_json_unlinked(telemetry_path, {}, base_root=telemetry_base)
         if isinstance(value, dict) and value.get("schema") == "aieyra.center-telemetry/1":
             try:
                 stamp = datetime.fromisoformat(value["observedAt"].replace("Z", "+00:00"))
                 if stamp.utcoffset() is None:
                     raise ValueError("timezone missing")
                 telemetry_at = stamp.timestamp()
+                if not math.isfinite(telemetry_at) or telemetry_at > _now() + 60.0:
+                    raise ValueError("future telemetry timestamp")
             except (KeyError, AttributeError, ValueError, OverflowError, OSError):
                 telemetry_state = "invalid"
             else:
@@ -281,10 +425,11 @@ def observe_os(db, root=None, telemetry=None, data_root=None, learn=False, sampl
     dynamic_metrics.update(frame_metrics)
     metrics.update({name: value for name, value in dynamic_metrics.items() if isinstance(value, (int, float)) and math.isfinite(value)})
     agents = []
-    agent_root = root / "Agent" / "official"
+    os_root = root / "核心" / "OS" if (root / "核心" / "OS" / "Agent" / "official").is_dir() else root
+    agent_root = os_root / "Agent" / "official"
     for manifest in sorted(agent_root.glob("*/manifest.json")):
-        data = _loads(manifest.read_text(encoding="utf-8"), {})
-        if data.get("kind") == "agent":
+        data = _read_json_unlinked(manifest, {}, max_bytes=256 * 1024, base_root=agent_root)
+        if isinstance(data, dict) and data.get("kind") == "agent":
             agents.append({"id": data.get("id"), "name": data.get("name"), "version": data.get("version"), "state": "registered", "path": manifest.parent.relative_to(root).as_posix()})
     runtime_agents = runtime_telemetry.get("system", {}).get("agents") if isinstance(runtime_telemetry.get("system"), dict) else None
     runtime_items = runtime_telemetry.get("system", {}).get("items") if isinstance(runtime_telemetry.get("system"), dict) else None
@@ -320,10 +465,14 @@ def observe_os(db, root=None, telemetry=None, data_root=None, learn=False, sampl
     assessments = aidebug_health(db)
     investigation = None
     if _db_path(db) == data_root.resolve() / "center/local-model/map.db":
-        from profile_store import published_assessments
-        investigation = published_assessments(data_root.resolve())
-        if investigation["state"] == "available":
-            assessments = investigation["scenes"]
+        try:
+            from profile_store import published_assessments
+        except ImportError:
+            published_assessments = None
+        if published_assessments is not None:
+            investigation = published_assessments(data_root.resolve())
+            if investigation["state"] == "available":
+                assessments = investigation["scenes"]
     failed_aidebug = any(item["state"] == "failed" for item in assessments)
     needs_retest = (bool(investigation and investigation["state"] == "invalid")
                     or any(item["state"] == "unverified" and item["lastKnownState"] == "failed" for item in assessments))
@@ -341,7 +490,8 @@ def observe_os(db, root=None, telemetry=None, data_root=None, learn=False, sampl
     build = runtime.get("build") if isinstance(runtime, dict) else None
     build_id = build.get("build_id") if isinstance(build, dict) else None
     if not isinstance(build_id, str) or not re.fullmatch(r"[a-f0-9]{8,64}", build_id):
-        build_id = None
+        top_build = runtime_telemetry.get("buildId")
+        build_id = top_build if isinstance(top_build, str) and re.fullmatch(r"[a-f0-9]{8,64}", top_build) else None
     trends = _metric_trends(db, stream, observed_at, metrics, build_id, host_source, frame_source, queue_source) if telemetry_state == "present" else {}
     quality = 1.0 if health_path.is_file() and status_path.is_file() else 0.5
     status = "unverified" if needs_retest else "passed"
@@ -429,7 +579,7 @@ def memory(db, key=None, value=None, *, kind="fact", confidence=1.0, source="loc
         previous = db.execute("select * from sc_memories where memory_key=? and active=1 order by version desc limit 1", (key,)).fetchone()
         if corrects:
             target = db.execute("select * from sc_memories where id=? and active=1", (corrects,)).fetchone()
-            if target is None or (previous and previous["id"] != corrects):
+            if target is None or target["memory_key"] != str(key) or (previous and previous["id"] != corrects):
                 raise ValueError("Memory correction targets an outdated or conflicting record")
             previous = target
         version = int(previous["version"] + 1) if previous else 1
@@ -444,6 +594,38 @@ def memory(db, key=None, value=None, *, kind="fact", confidence=1.0, source="loc
         ))
         _index_memory(db, row_id, str(key), encoded)
     return _memory_row(db.execute("select * from sc_memories where id=?", (row_id,)).fetchone())
+
+
+def upsert_memory(db, key, value, *, kind="fact", confidence=1.0, source="local"):
+    """Atomically compare-and-upsert an active memory inside a single BEGIN IMMEDIATE transaction."""
+    setup(db)
+    now = _now()
+    encoded = _json(value) if not isinstance(value, str) else value
+    with db:
+        db.execute("begin immediate")
+        previous = db.execute(
+            "select * from sc_memories where memory_key=? and active=1 order by version desc limit 1",
+            (str(key),),
+        ).fetchone()
+        if previous is not None and previous["value"] == encoded:
+            return "unchanged", _memory_row(previous)
+        row_id = _record_id("mem")
+        version = int(previous["version"] + 1) if previous else 1
+        supersedes = previous["id"] if previous else None
+        if previous:
+            db.execute("update sc_memories set active=0,updated_at=? where id=?", (now, previous["id"]))
+            db.execute("delete from sc_memory_terms where memory_id=?", (previous["id"],))
+        db.execute(
+            "insert into sc_memories values(?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                row_id, str(key), encoded,
+                kind, max(0.0, min(1.0, float(confidence))), source, version, supersedes,
+                1, now, now,
+            ),
+        )
+        _index_memory(db, row_id, str(key), encoded)
+        inserted = db.execute("select * from sc_memories where id=?", (row_id,)).fetchone()
+    return ("updated" if previous is not None else "created"), _memory_row(inserted)
 
 
 def _memory_row(row):
@@ -658,18 +840,50 @@ def _softmax(scores):
     return {k: v / total for k, v in exps.items()}
 
 
-def _score_eb_table(table, features, all_labels, global_priors=None, collect_drivers=False):
+def _parent_bucket_prob(parent_table, key, bucket, lbl, v_size, alpha=1.0):
+    if not isinstance(parent_table, dict):
+        return 1.0 / max(1, v_size)
+    p_vocab = parent_table.get("featureVocabulary", {})
+    p_v = p_vocab.get(key)
+    if not p_v:
+        return 1.0 / max(1, v_size)
+    p_fc = parent_table.get("featureCounts", {}).get(bucket, {})
+    p_ft = parent_table.get("featureTotals", {}).get(key, {})
+    return (p_fc.get(lbl, 0) + alpha) / (p_ft.get(lbl, 0) + alpha * p_v)
+
+
+def _score_eb_table(table, features, all_labels, global_priors=None, collect_drivers=False, parent_table=None):
     alpha = 1.0
-    total_rows = sum(table.get("labelCounts", {}).values())
+    label_counts = table.get("labelCounts", {})
+    total_rows = sum(label_counts.values())
     priors = global_priors or {lbl: 1.0 / max(1, len(all_labels)) for lbl in all_labels}
     prior_strength = 8.0
     prior_scores = {}
     ll_scores = {lbl: 0.0 for lbl in all_labels}
     drivers = []
     for lbl in all_labels:
-        c = table.get("labelCounts", {}).get(lbl, 0)
+        c = label_counts.get(lbl, 0)
         p_prior = max(1e-3, float(priors.get(lbl, 1.0 / max(1, len(all_labels)))))
         prior_scores[lbl] = math.log((c + prior_strength * p_prior) / (total_rows + prior_strength))
+    observed_classes = sum(1 for lbl in all_labels if label_counts.get(lbl, 0) > 0)
+    # A per-build table that observed fewer than 2 classes has no discriminative
+    # feature contrast; evaluating standalone Laplace likelihoods on it makes
+    # unseen classes fall back to 1/V and invert healthy builds into degraded.
+    # Keep only the shrunk build class prior and borrow parent feature likelihoods.
+    if parent_table is not None and observed_classes < 2:
+        p_scores, p_drivers, p_matched = _score_eb_table(
+            parent_table, features, all_labels, global_priors=priors, collect_drivers=True
+        )
+        p_total = sum(parent_table.get("labelCounts", {}).values())
+        p_priors = {}
+        for lbl in all_labels:
+            pc = parent_table.get("labelCounts", {}).get(lbl, 0)
+            pp = max(1e-3, float(priors.get(lbl, 1.0 / max(1, len(all_labels)))))
+            p_priors[lbl] = math.log((pc + prior_strength * pp) / (p_total + prior_strength))
+        totals_out = {lbl: prior_scores[lbl] + (p_scores[lbl] - p_priors[lbl]) for lbl in all_labels}
+        if collect_drivers:
+            return totals_out, p_drivers, p_matched
+        return totals_out
     cuts = table.get("numericCuts", {})
     weights = table.get("featureWeights", {})
     vocab = table.get("featureVocabulary", {})
@@ -677,6 +891,7 @@ def _score_eb_table(table, features, all_labels, global_priors=None, collect_dri
     f_totals = table.get("featureTotals", {})
     buckets = {}
     temp = max(0.35, float(table.get("temperature", 1.0)))
+    matched = 0
     for key, value in features.items():
         if key == "_build":
             continue
@@ -684,14 +899,25 @@ def _score_eb_table(table, features, all_labels, global_priors=None, collect_dri
         v_size = vocab.get(key)
         if not v_size:
             continue
+        b_counts = f_counts.get(buckets[key])
+        # Unseen categorical buckets must stay neutral instead of inheriting
+        # denominator asymmetry toward the minority class under class imbalance.
+        if not b_counts:
+            continue
+        matched += 1
         w = weights.get(key, 1.0)
-        b_counts = f_counts.get(buckets[key], {})
         k_totals = f_totals.get(key, {})
         per_lbl = {}
+        tau_feat = max(1.0, alpha * float(v_size))
         for lbl in all_labels:
-            num = b_counts.get(lbl, 0) + alpha
-            den = k_totals.get(lbl, 0) + alpha * v_size
-            term = w * math.log(num / den)
+            if parent_table is not None:
+                p_ref = _parent_bucket_prob(parent_table, key, buckets[key], lbl, v_size, alpha=alpha)
+                num = b_counts.get(lbl, 0) + tau_feat * p_ref
+                den = k_totals.get(lbl, 0) + tau_feat
+            else:
+                num = b_counts.get(lbl, 0) + alpha
+                den = k_totals.get(lbl, 0) + alpha * v_size
+            term = w * math.log(max(1e-12, num / den))
             ll_scores[lbl] += term
             if collect_drivers:
                 per_lbl[lbl] = term / temp
@@ -705,15 +931,24 @@ def _score_eb_table(table, features, all_labels, global_priors=None, collect_dri
         v_size = vocab.get(joint_key)
         if not v_size:
             continue
-        w = pair.get("weight", 0.5)
         jb = f"{joint_key}:{buckets[k1]}|{buckets[k2]}"
-        b_counts = f_counts.get(jb, {})
+        b_counts = f_counts.get(jb)
+        if not b_counts:
+            continue
+        matched += 1
+        w = pair.get("weight", 0.5)
         k_totals = f_totals.get(joint_key, {})
         per_lbl = {}
+        tau_feat = max(1.0, alpha * float(v_size))
         for lbl in all_labels:
-            num = b_counts.get(lbl, 0) + alpha
-            den = k_totals.get(lbl, 0) + alpha * v_size
-            term = w * math.log(num / den)
+            if parent_table is not None:
+                p_ref = _parent_bucket_prob(parent_table, joint_key, jb, lbl, v_size, alpha=alpha)
+                num = b_counts.get(lbl, 0) + tau_feat * p_ref
+                den = k_totals.get(lbl, 0) + tau_feat
+            else:
+                num = b_counts.get(lbl, 0) + alpha
+                den = k_totals.get(lbl, 0) + alpha * v_size
+            term = w * math.log(max(1e-12, num / den))
             ll_scores[lbl] += term
             if collect_drivers:
                 per_lbl[lbl] = term / temp
@@ -721,81 +956,150 @@ def _score_eb_table(table, features, all_labels, global_priors=None, collect_dri
             drivers.append((joint_key, jb, per_lbl))
     totals_out = {lbl: prior_scores[lbl] + ll_scores[lbl] / temp for lbl in all_labels}
     if collect_drivers:
-        return totals_out, drivers
+        return totals_out, drivers, matched
     return totals_out
 
 
-def _predict(document, features):
+_OS_RUNTIME_HINT_KEYS = frozenset({
+    "hostSource", "frameSource", "queueSource",
+    "cpu_percent", "memory_percent", "disk_free_percent", "app_processes",
+    "center_frame_p95_ms", "center_raf_hz", "agents_queued", "agents_waiting",
+    "alerted_subsystems", "link_attention", "integrity_attention",
+    "browser_attention", "updates_attention",
+    "diskUsedPercent", "memoryUsedPercent", "cpuPercent",
+    "longTaskMs", "frameP95Ms", "heapUsedMiB",
+})
+
+
+def _infer_feature_domain(features, source=""):
+    if not isinstance(features, dict):
+        return None
+    kind = features.get("kind")
+    if kind in {"os-runtime", "aidebug-replay"}:
+        return kind
+    src = str(source or "").lower()
+    if "replay_scene" in features or "aidebug" in src or "replay" in src:
+        return "aidebug-replay"
+    if "eyra.os" in src or any(k in _OS_RUNTIME_HINT_KEYS for k in features):
+        return "os-runtime"
+    return None
+
+
+def _predict(document, features, source=""):
     algo = document.get("algorithm")
     build_id = features.get("_build")
     if algo == "structured-hierarchical-eb/4":
-        global_table = document.get("global") or {}
-        all_labels = list(global_table.get("labels", {}).keys())
+        q_domain = _infer_feature_domain(features, source)
+        by_domain = document.get("byDomain")
+        domain_prefix = ""
+        global_table = document.get("global")
+        by_build = document.get("byBuild")
+        if q_domain and isinstance(by_domain, dict) and by_domain:
+            if q_domain not in by_domain:
+                g_vocab = (global_table or {}).get("featureVocabulary") if isinstance(global_table, dict) else None
+                if isinstance(g_vocab, dict) and any(k in g_vocab for k in features):
+                    return {"abstained": "domain-training-unavailable"}
+                return {"abstained": "no-matching-features"}
+            head = by_domain.get(q_domain)
+            if not isinstance(head, dict) or len(head.get("labels") or {}) < 2:
+                return {"abstained": "domain-single-class-training"}
+            global_table = head.get("global")
+            by_build = head.get("byBuild")
+            domain_prefix = f"domain:{q_domain}:"
+        if not isinstance(global_table, dict) or not isinstance(global_table.get("labels"), dict) or not isinstance(global_table.get("labelCounts"), dict):
+            return {"abstained": "invalid-model"}
+        all_labels = list(global_table["labels"].keys())
         if len(all_labels) < 2:
             return {"abstained": "single-class-training"}
-        g_total = max(1, sum(global_table["labelCounts"].values()))
+        g_total = max(1, sum(v for v in global_table["labelCounts"].values() if type(v) in (int, float) and math.isfinite(v) and v >= 0))
         g_priors = {lbl: global_table["labelCounts"].get(lbl, 0) / g_total for lbl in all_labels}
-        g_scores, g_drivers = _score_eb_table(global_table, features, all_labels, g_priors, collect_drivers=True)
+        g_scores, g_drivers, g_matched = _score_eb_table(global_table, features, all_labels, g_priors, collect_drivers=True)
         g_probs = _softmax(g_scores)
-        build_table = document.get("byBuild", {}).get(build_id) if build_id else None
-        source = "cross-build-prior" if build_id else "global"
+        build_table = by_build.get(build_id) if (build_id and isinstance(by_build, dict)) else None
+        source = domain_prefix + ("cross-build-prior" if build_id else "global")
         probs = g_probs
         scores = g_scores
         lam = 0.0
         b_driver_map = {}
-        if build_table and sum(build_table.get("labelCounts", {}).values()) > 0:
-            n_b = sum(build_table["labelCounts"].values())
+        b_bucket_map = {}
+        b_matched = 0
+        b_counts = build_table.get("labelCounts") if isinstance(build_table, dict) else None
+        if isinstance(b_counts, dict) and sum(b_counts.values()) > 0:
+            n_b = sum(b_counts.values())
             tau = float(document.get("shrinkageTau", 8.0))
             lam = n_b / (n_b + tau)
-            b_scores, b_drivers = _score_eb_table(build_table, features, all_labels, g_priors, collect_drivers=True)
+            b_scores, b_drivers, b_matched = _score_eb_table(
+                build_table, features, all_labels, g_priors, collect_drivers=True, parent_table=global_table
+            )
             b_driver_map = {feat: per_lbl for feat, _, per_lbl in b_drivers}
+            b_bucket_map = {feat: bkt for feat, bkt, _ in b_drivers}
             b_probs = _softmax(b_scores)
             blended = {lbl: math.log(max(1e-12, (1.0 - lam) * g_probs[lbl] + lam * b_probs[lbl])) for lbl in all_labels}
             probs = _softmax(blended)
             scores = blended
-            source = "hierarchical-build"
+            source = domain_prefix + "hierarchical-build"
+        if g_matched == 0 and b_matched == 0:
+            return {"abstained": "no-matching-features"}
         ranked = sorted(all_labels, key=lambda item: (probs[item], item), reverse=True)
         best = ranked[0]
         runner_up = ranked[1]
         second = probs[runner_up]
+        g_driver_map = {feat: (bucket, per_lbl) for feat, bucket, per_lbl in g_drivers}
+        all_driver_feats = list(dict.fromkeys([feat for feat, _, _ in g_drivers] + list(b_driver_map.keys())))
         driver_rows = []
-        for feat, bucket, g_per in g_drivers:
-            g_diff = g_per.get(best, 0.0) - g_per.get(runner_up, 0.0)
+        for feat in all_driver_feats:
+            if feat in g_driver_map:
+                bucket, g_per = g_driver_map[feat]
+                g_diff = g_per.get(best, 0.0) - g_per.get(runner_up, 0.0)
+            else:
+                bucket = b_bucket_map.get(feat, feat)
+                g_diff = 0.0
             if feat in b_driver_map:
                 b_per = b_driver_map[feat]
                 b_diff = b_per.get(best, 0.0) - b_per.get(runner_up, 0.0)
                 diff = (1.0 - lam) * g_diff + lam * b_diff
             else:
-                diff = g_diff
+                diff = (1.0 - lam) * g_diff if b_driver_map else g_diff
             driver_rows.append({"feature": feat, "bucket": bucket, "logOdds": round(diff, 4)})
         driver_rows.sort(key=lambda r: (-abs(r["logOdds"]), r["feature"]))
         return {
             "label": _loads(best, best),
+            "driverTarget": _loads(best, best),
+            "driverContrast": _loads(runner_up, runner_up),
             "confidence": round(probs[best], 4),
             "margin": round(probs[best] - second, 4),
             "source": source,
+            "matchedFeatures": g_matched + b_matched,
             "topDrivers": driver_rows[:4],
             "probabilities": {k: round(v, 6) for k, v in probs.items()},
             "scores": {k: round(v, 6) for k, v in scores.items()},
         }
     if algo == "structured-naive-bayes/3":
-        document = document.get("byBuild", {}).get(build_id) if build_id else document.get("unattributed")
-        if not document or len(document.get("labels", {})) < 2:
+        by_build_map = document.get("byBuild")
+        document = (by_build_map.get(build_id) if isinstance(by_build_map, dict) else None) if build_id else document.get("unattributed")
+        if not isinstance(document, dict) or len(document.get("labels", {}) or {}) < 2:
             return {"abstained": "build-training-unavailable"}
     elif build_id:
         return {"abstained": "build-training-unavailable"}
     labels = document.get("labels", {})
-    if not labels:
+    if not isinstance(labels, dict) or not labels:
         return {}
-    scores = {label: math.log(count + 1) for label, count in document.get("labelCounts", {}).items()}
+    label_counts = document.get("labelCounts", {})
+    if not isinstance(label_counts, dict) or not label_counts:
+        return {}
+    scores = {label: math.log(count + 1) for label, count in label_counts.items()}
     if document.get("algorithm") == "structured-naive-bayes/2":
+        vocab_map = document.get("featureVocabulary") if isinstance(document.get("featureVocabulary"), dict) else {}
+        cuts_map = document.get("numericCuts") if isinstance(document.get("numericCuts"), dict) else {}
+        counts_map = document.get("featureCounts") if isinstance(document.get("featureCounts"), dict) else {}
+        totals_map = document.get("featureTotals") if isinstance(document.get("featureTotals"), dict) else {}
         for key, value in features.items():
-            vocabulary = document["featureVocabulary"].get(key)
+            vocabulary = vocab_map.get(key)
             if vocabulary is None:
                 continue
-            bucket = _bucket(document["numericCuts"], key, value)
-            counts = document["featureCounts"].get(bucket, {})
-            totals = document["featureTotals"][key]
+            bucket = _bucket(cuts_map, key, value)
+            counts = counts_map.get(bucket, {})
+            totals = totals_map.get(key, {})
             for label in scores:
                 scores[label] += math.log((counts.get(label, 0) + 1) / (totals.get(label, 0) + vocabulary + 1))
         label = max(scores, key=lambda item: (scores[item], item))
@@ -835,7 +1139,7 @@ def _situation_payload(db, max_age=300, rows=None):
     latest_sources = {}
     for row, payload in zip(rows, payloads):
         latest_sources.setdefault((row["kind"], row["source"]), (row["at"], payload))
-    failures = any(str(payload.get("status", "")).lower() in {"failed", "failure", "error", "degraded"}
+    failures = any(str(payload.get("status", "")).lower() in {"fail", "failed", "failure", "error", "degraded"}
                    for at, payload in latest_sources.values() if 0 <= now - at <= max_age)
     state = "degraded" if failures else "nominal"
     awaiting_retest = not failures and payloads[0].get("status") == "unverified"
@@ -846,26 +1150,36 @@ def _situation_payload(db, max_age=300, rows=None):
         state = "unknown"
     tone = "alert" if state == "degraded" else "cautious" if state == "unknown" else "calm"
     program = "investigate" if state == "degraded" or awaiting_retest else "refresh-observation" if state == "unknown" else "continue"
-    features = _features({"state": state, "freshness": freshness, "kind": latest["kind"], "source": latest["source"]})
-    features.update(_features(payloads[0]))
+    features = _features(payloads[0])
     health_payload = payloads[0].get("health")
     if isinstance(health_payload, dict) and isinstance(health_payload.get("metrics"), dict):
         features.update(_health_features(health_payload))
+    # Trusted row metadata always wins over observation payload keys so an
+    # observation cannot hijack domain routing or spoof freshness/state.
+    features.update(_features({"state": state, "freshness": freshness, "kind": latest["kind"], "source": latest["source"]}))
     model_row = db.execute("select * from sc_models where state='active' order by trained_at desc limit 1").fetchone()
     model_info = {"adapter": "structured-local-v1", "state": "fallback"}
     prediction = {}
     if model_row:
         document = _loads(model_row["document"], {})
         model_info = {"adapter": document.get("algorithm", "structured-local-v1"), "state": "active", "version": model_row["version"]}
-        evaluated_through = _loads(model_row["metrics"], {}).get("split", {}).get("validateThrough")
+        raw_metrics = _loads(model_row["metrics"], {})
+        split_meta = raw_metrics.get("split") if isinstance(raw_metrics, dict) else None
+        evaluated_through = split_meta.get("validateThrough") if isinstance(split_meta, dict) else None
+        evaluated_through_valid = type(evaluated_through) in (int, float) and math.isfinite(evaluated_through)
+        doc_labels = document.get("labels") if isinstance(document.get("labels"), dict) else (
+            document.get("global", {}).get("labels")
+            if isinstance(document.get("global"), dict) and isinstance(document.get("global").get("labels"), dict)
+            else {}
+        )
         if awaiting_retest:
             model_info["abstained"] = "awaiting-retest"
-        elif len(document.get("labels", {})) < 2:
+        elif len(doc_labels) < 2:
             model_info["abstained"] = "single-class-training"
-        elif latest["kind"] == "os-runtime" and evaluated_through is not None and evaluated_through >= latest["at"]:
+        elif latest["kind"] in {"os-runtime", "aidebug-replay"} and evaluated_through_valid and evaluated_through >= latest["at"]:
             model_info["abstained"] = "observation-in-model-window"
         elif freshness == "fresh":
-            prediction = _predict(document, features)
+            prediction = _predict(document, features, source=latest["source"])
             if prediction.get("abstained"):
                 model_info["abstained"] = prediction["abstained"]
                 prediction = {}
@@ -892,9 +1206,18 @@ def situation(db, max_age=300):
     at = _now()
     row_id = _record_id("sit")
     with db:
+        db.execute("begin immediate")
         db.execute("insert into sc_situations values(?,?,?,?,?,?)", (
             row_id, at, payload["freshness"], _json(payload), payload["model"].get("version"), _json(source_ids)
         ))
+        sit_count = db.execute("select count(*) from sc_situations").fetchone()[0]
+        if sit_count > MAX_SITUATIONS_ROWS + 50:
+            db.execute(
+                """delete from sc_situations where rowid in (
+                     select rowid from sc_situations order by at desc, rowid desc limit -1 offset ?
+                   )""",
+                (MAX_SITUATIONS_ROWS,),
+            )
     return {"id": row_id, "at": at, **payload, "sourceIds": source_ids}
 
 
@@ -941,8 +1264,9 @@ def _publish_latest_advisory(db, root):
         themes = [{"node": r["term"], "occurrences": r["occurrences"], "lastObservedAt": r["latest"]} for r in recent]
         if themes:
             result["recoveryReflection"] = {"epistemic": "non-factual", "themes": themes}
-    directory = root / "center"
-    directory.mkdir(parents=True, exist_ok=True)
+    directory = _ensure_safe_dir(root / "center", base_root=root)
+    dest = directory / "advisory.json"
+    _assert_safe_replace_target(dest, directory)
     with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", delete=False, dir=directory) as stream:
         path = Path(stream.name)
         try:
@@ -954,7 +1278,8 @@ def _publish_latest_advisory(db, root):
             path.unlink(missing_ok=True)
             raise
     try:
-        path.replace(directory / "advisory.json")
+        _assert_safe_replace_target(dest, directory)
+        path.replace(dest)
     finally:
         path.unlink(missing_ok=True)
     return result
@@ -1044,7 +1369,7 @@ def _engineering_quality(db, root_path):
     candidates.append(Path(__file__).resolve().parents[1] / "network.json")
     for net_file in candidates:
         if net_file.is_file():
-            net = _loads(net_file.read_text(encoding="utf-8"), {})
+            net = _read_json_unlinked(net_file, {}, max_bytes=16 * 1024 * 1024, base_root=net_file.parent)
             if isinstance(net, dict) and isinstance(net.get("nodes"), list):
                 all_cids = set()
                 for n in net.get("nodes", []):
@@ -1058,6 +1383,7 @@ def _engineering_quality(db, root_path):
                     nodes=len(net.get("nodes", [])),
                     edges=len(net.get("edges", [])),
                     checks=len(all_cids),
+                    specs=len(net.get("specs", [])) if isinstance(net.get("specs"), list) else 0,
                     modules=len(net.get("modules", [])),
                 )
                 break
@@ -1087,24 +1413,47 @@ def learning_summary(db):
                    "rejected": "本次候选未通过验证", "running": "训练进行中",
                    "warming": "继续积累样本", "empty": "暂无训练记录"}.get(latest, "状态待核实")
     forecasts, verified = 0, 0
+    forecast_scored, forecast_brier, forecast_fail_rate = 0, None, None
     if db.execute("select 1 from sqlite_master where type='table' and name='sc_replay_forecasts'").fetchone():
         forecasts, verified = db.execute("select count(*), count(feedback) from sc_replay_forecasts").fetchone()
+        if verified:
+            briers = []
+            fails = 0
+            for (raw_fb,) in db.execute("select feedback from sc_replay_forecasts where feedback is not null"):
+                fb = _loads(raw_fb, {})
+                if not isinstance(fb, dict):
+                    continue
+                if fb.get("outcome") == "fail":
+                    fails += 1
+                bs = fb.get("brierScore")
+                if type(bs) in (int, float) and math.isfinite(bs) and 0.0 <= bs <= 1.0:
+                    briers.append(float(bs))
+            forecast_scored = len(briers)
+            forecast_brier = round(sum(briers) / len(briers), 4) if briers else None
+            forecast_fail_rate = round(fails / verified, 4)
     return {"recent": len(runs), "states": states, "latest": latest, "outcome": outcome,
-            "forecasts": forecasts, "withFeedback": verified}
+            "forecasts": forecasts, "withFeedback": verified,
+            "forecastScored": forecast_scored, "forecastBrier": forecast_brier,
+            "forecastFailRate": forecast_fail_rate}
 
 
 def health(db):
     setup(db)
     source_root = db.execute("select value from meta where key='root'").fetchone()
     rows = db.execute("select state,count(*) as count from jobs group by state").fetchall()
-    latest = db.execute("select * from sc_situations order by at desc limit 1").fetchone()
+    obs_count = db.execute("select count(*) from sc_observations").fetchone()[0]
+    if obs_count:
+        live_situation, _ = _situation_payload(db)
+    else:
+        latest = db.execute("select * from sc_situations order by at desc limit 1").fetchone()
+        live_situation = _loads(latest["payload"], {}) if latest else None
     model = db.execute("select version,algorithm,trained_at,metrics,state from sc_models where state='active' order by trained_at desc limit 1").fetchone()
     return {"jobs": {row["state"]: row["count"] for row in rows}, "assessments": aidebug_health(db),
             "learning": learning_summary(db),
             "engineeringQuality": _engineering_quality(db, Path(source_root[0]) if source_root else None),
-            "situation": _loads(latest["payload"], {}) if latest else None,
+            "situation": live_situation,
             "model": dict(model) if model else {"state": "fallback"},
-            "observations": db.execute("select count(*) from sc_observations").fetchone()[0],
+            "observations": obs_count,
             "memories": db.execute("select count(*) from sc_memories where active=1").fetchone()[0],
             "at": _now()}
 
@@ -1135,22 +1484,41 @@ def context_tail(db, query="", max_items=12):
             }
     duration_ms = round((time.perf_counter() - started) * 1000, 4)
     with db:
+        db.execute("begin immediate")
         db.execute("insert into sc_inference_metrics(at,operation,duration_ms) values(?,?,?)", (_now(), "context-tail", duration_ms))
+        inf_count = db.execute("select count(*) from sc_inference_metrics").fetchone()[0]
+        if inf_count > MAX_INFERENCE_METRICS_ROWS + 200:
+            db.execute(
+                """delete from sc_inference_metrics where id in (
+                     select id from sc_inference_metrics order by at desc, id desc limit -1 offset ?
+                   )""",
+                (MAX_INFERENCE_METRICS_ROWS,),
+            )
     result["latencyMs"] = duration_ms
     return result
 
 
-def _split_examples(db):
+def _split_examples(db, persist=True):
+    if persist:
+        db.execute("begin immediate")
+        try:
+            rows = db.execute("select * from sc_examples order by at, id").fetchall()
+            boundaries = [i for i in range(1, len(rows)) if rows[i]["at"] != rows[i - 1]["at"]]
+            cut = min(boundaries, key=lambda i: abs(i - int(len(rows) * 0.8))) if boundaries else len(rows)
+            result = []
+            for index, row in enumerate(rows):
+                split = "train" if index < cut else "validation"
+                db.execute("update sc_examples set split=? where id=?", (split, row["id"]))
+                result.append((row, split))
+            db.commit()
+            return result
+        except Exception:
+            db.rollback()
+            raise
     rows = db.execute("select * from sc_examples order by at, id").fetchall()
     boundaries = [i for i in range(1, len(rows)) if rows[i]["at"] != rows[i - 1]["at"]]
     cut = min(boundaries, key=lambda i: abs(i - int(len(rows) * 0.8))) if boundaries else len(rows)
-    result = []
-    with db:
-        for index, row in enumerate(rows):
-            split = "train" if index < cut else "validation"
-            db.execute("update sc_examples set split=? where id=?", (split, row["id"]))
-            result.append((row, split))
-    return result
+    return [(row, "train" if index < cut else "validation") for index, row in enumerate(rows)]
 
 
 def _automatic_training_rows(db):
@@ -1226,20 +1594,29 @@ def _bucket(cuts, key, value):
 def _mutual_information(bucket_label_counts, label_counts, n_total):
     if n_total <= 0 or len(label_counts) < 2:
         return 0.0
+    present_labels = {}
+    n_present = 0
+    for b_counts in bucket_label_counts.values():
+        for lbl, c in b_counts.items():
+            if c > 0:
+                present_labels[lbl] = present_labels.get(lbl, 0) + c
+                n_present += c
+    if n_present <= 0 or sum(1 for c in present_labels.values() if c > 0) < 2:
+        return 0.0
     mi = 0.0
     for b_counts in bucket_label_counts.values():
-        b_total = sum(b_counts.values())
+        b_total = sum(c for c in b_counts.values() if c > 0)
         if b_total <= 0:
             continue
         for lbl, c in b_counts.items():
             if c <= 0:
                 continue
-            p_by = c / n_total
-            p_b = b_total / n_total
-            p_y = label_counts.get(lbl, 0) / n_total
+            p_by = c / n_present
+            p_b = b_total / n_present
+            p_y = present_labels.get(lbl, 0) / n_present
             if p_b > 0 and p_y > 0:
                 mi += p_by * math.log(p_by / (p_b * p_y))
-    return max(0.0, mi)
+    return max(0.0, (n_present / n_total) * mi)
 
 
 def _fit_eb_table(rows, include_interactions=True, calibrate_temp=True):
@@ -1344,47 +1721,90 @@ def _fit_eb_table(rows, include_interactions=True, calibrate_temp=True):
         "labels": labels,
     }
     if calibrate_temp and len(labels) >= 2 and n_total >= 16:
-        cut = max(8, int(n_total * 0.75))
-        sub_train = list(rows)[:cut]
-        sub_val = parsed_rows[cut:]
+        rows_list = list(rows)
+        # Split strictly on a timestamp boundary so identical-timestamp batch rows
+        # never leak across internal calibration train/validation sets.
+        target_cut = max(8, int(n_total * 0.75))
+        at_boundaries = [
+            i for i in range(8, n_total - 1)
+            if rows_list[i]["at"] != rows_list[i - 1]["at"]
+        ]
+        cut = min(at_boundaries, key=lambda i: abs(i - target_cut)) if at_boundaries else None
+        sub_train = rows_list[:cut] if cut is not None else []
+        sub_val = parsed_rows[cut:] if cut is not None else []
         sub_counts = {}
         for _, lbl in sub_val:
             sub_counts[lbl] = sub_counts.get(lbl, 0) + 1
-        if sub_val and len(sub_counts) >= 1:
+        if sub_val and len(sub_counts) >= 2:
             sub_table = _fit_eb_table(sub_train, include_interactions=include_interactions, calibrate_temp=False)
-            all_lbls = list(labels.keys())
-            sub_tot = max(1, sum(sub_table["labelCounts"].values()))
-            priors = {lbl: sub_table["labelCounts"].get(lbl, 0) / sub_tot for lbl in all_lbls}
-            best_temp, best_loss = default_temp, float("inf")
-            for cand_t in (0.65, 0.85, 1.0, 1.25, 1.6, 2.0):
-                sub_table["temperature"] = cand_t
-                loss = 0.0
-                for feats, label in sub_val:
-                    probs = _softmax(_score_eb_table(sub_table, feats, all_lbls, priors))
-                    cls_w = len(sub_val) / (len(sub_counts) * max(1, sub_counts.get(label, 1)))
-                    loss -= cls_w * math.log(max(1e-9, probs.get(label, 1e-9)))
-                if loss < best_loss:
-                    best_loss, best_temp = loss, cand_t
-            table["temperature"] = best_temp
+            # Only tune temperature when the chronological training prefix actually
+            # observed at least two classes; optimize proper unweighted NLL over
+            # damping temperatures >= 1.0 with Laplace-smoothed priors.
+            if len(sub_table["labelCounts"]) >= 2:
+                sub_lbls = list(sub_table["labelCounts"].keys())
+                sub_val_seen = [(feats, lbl) for feats, lbl in sub_val if lbl in sub_table["labelCounts"]]
+                if len({lbl for _, lbl in sub_val_seen}) >= 2:
+                    sub_tot = max(1, sum(sub_table["labelCounts"].values()))
+                    priors = {lbl: (sub_table["labelCounts"].get(lbl, 0) + 1.0) / (sub_tot + len(sub_lbls)) for lbl in sub_lbls}
+                    best_temp, best_loss = default_temp, float("inf")
+                    for cand_t in (1.0, 1.25, 1.6, 2.0):
+                        sub_table["temperature"] = cand_t
+                        loss = 0.0
+                        for feats, label in sub_val_seen:
+                            probs = _softmax(_score_eb_table(sub_table, feats, sub_lbls, priors))
+                            loss -= math.log(max(1e-9, probs.get(label, 1e-9)))
+                        if loss < best_loss:
+                            best_loss, best_temp = loss, cand_t
+                    table["temperature"] = best_temp
     return table
+
+
+def _fit_build_table(rows, parent_table):
+    bt = _fit_eb_table(rows, include_interactions=False, calibrate_temp=False)
+    if len(bt.get("labelCounts", {})) < 2 and isinstance(parent_table, dict):
+        p_weights = parent_table.get("featureWeights") or {}
+        bt["featureWeights"] = {k: p_weights.get(k, 0.05) for k in bt.get("featureVocabulary", {})}
+    return bt
 
 
 def _fit(rows):
     by_build = {}
+    by_domain_rows = {}
     for row in rows:
-        build = _loads(row["features"], {}).get("_build")
+        feats = _loads(row["features"], {})
+        build = feats.get("_build")
         if isinstance(build, str) and re.fullmatch(r"[a-f0-9]{8,64}", build):
             by_build.setdefault(build, []).append(row)
+        dom = _infer_feature_domain(feats, row["source"] if "source" in row.keys() else "")
+        if dom:
+            by_domain_rows.setdefault(dom, []).append(row)
     global_table = _fit_eb_table(rows, include_interactions=True)
     counts = dict(global_table["labelCounts"])
     recent_builds = sorted(by_build, key=lambda b: (by_build[b][-1]["at"], b), reverse=True)[:16]
+    by_domain = {}
+    for dom, d_rows in sorted(by_domain_rows.items()):
+        d_by_build = {}
+        for d_row in d_rows:
+            b = _loads(d_row["features"], {}).get("_build")
+            if isinstance(b, str) and re.fullmatch(r"[a-f0-9]{8,64}", b):
+                d_by_build.setdefault(b, []).append(d_row)
+        d_global = _fit_eb_table(d_rows, include_interactions=True)
+        d_recent = sorted(d_by_build, key=lambda b: (d_by_build[b][-1]["at"], b), reverse=True)[:16]
+        by_domain[dom] = {
+            "samples": len(d_rows),
+            "labels": dict(d_global["labelCounts"]),
+            "global": d_global,
+            "byBuild": {b: _fit_build_table(d_by_build[b], d_global) for b in d_recent},
+        }
     return {
         "algorithm": "structured-hierarchical-eb/4",
         "shrinkageTau": 8.0,
         "labels": counts,
         "labelCounts": counts,
+        "trainedBuilds": sorted(by_build.keys()),
         "global": global_table,
-        "byBuild": {build: _fit_eb_table(by_build[build], include_interactions=False, calibrate_temp=False) for build in recent_builds},
+        "byBuild": {build: _fit_build_table(by_build[build], global_table) for build in recent_builds},
+        "byDomain": by_domain,
     }
 
 
@@ -1425,16 +1845,24 @@ def _fit_class_counts(rows):
 def _score(document, rows):
     if not rows:
         return {"samples": 0, "accuracy": None, "correct": 0, "incorrect": 0, "abstained": 0,
-                "coverage": None, "accuracyWhenDecided": None, "macroF1": None, "brierScore": None,
-                "ece": None, "abstentionReasons": {}}
+                "coverage": None, "accuracyWhenDecided": None, "macroF1": None, "macroF1WhenDecided": None,
+                "brierScore": None, "ece": None, "abstentionReasons": {}}
     correct, decided = 0, 0
     targets, reasons = {}, {}
-    tp, fp, fn = {}, {}, {}
+    tp, fp, fn_all, fn_decided = {}, {}, {}, {}
     brier_sum = 0.0
     bins = [[0, 0.0, 0.0] for _ in range(10)]
-    known_labels = list((document.get("labelCounts") or document.get("labels") or {}).keys())
+    label_src = document.get("labelCounts") if isinstance(document.get("labelCounts"), dict) else (
+        document.get("labels") if isinstance(document.get("labels"), dict) else (
+            document.get("global", {}).get("labelCounts")
+            if isinstance(document.get("global"), dict) and isinstance(document.get("global").get("labelCounts"), dict)
+            else {}
+        )
+    )
+    known_labels = list(label_src.keys())
     for row in rows:
-        result = _predict(document, _features(_loads(row["features"], {})))
+        row_source = row["source"] if (isinstance(row, dict) and "source" in row) or (hasattr(row, "keys") and "source" in row.keys()) else ""
+        result = _predict(document, _features(_loads(row["features"], {})), source=row_source)
         label = _label_key(_loads(row["target"], row["target"]))
         targets[label] = targets.get(label, 0) + 1
         if "label" in result:
@@ -1446,7 +1874,8 @@ def _score(document, rows):
                 tp[label] = tp.get(label, 0) + 1
             else:
                 fp[pred] = fp.get(pred, 0) + 1
-                fn[label] = fn.get(label, 0) + 1
+                fn_all[label] = fn_all.get(label, 0) + 1
+                fn_decided[label] = fn_decided.get(label, 0) + 1
             conf = float(result.get("confidence", 0.5))
             probs = result.get("probabilities")
             all_classes = set(known_labels) | {label, pred}
@@ -1459,14 +1888,20 @@ def _score(document, rows):
             bins[b_idx][1] += conf
             bins[b_idx][2] += hit
         else:
+            # Abstention is a miss against ground-truth recall so partial coverage
+            # cannot inflate macroF1 above all-sample accuracy or majority baselines.
+            fn_all[label] = fn_all.get(label, 0) + 1
             reason = result.get("abstained", "no-prediction")
             reasons[reason] = reasons.get(reason, 0) + 1
     eval_classes = sorted(set(targets.keys()))
-    f1s = []
+    f1s_all = []
+    f1s_decided = []
     for c in eval_classes:
-        c_tp, c_fp, c_fn = tp.get(c, 0), fp.get(c, 0), fn.get(c, 0)
-        denom = 2 * c_tp + c_fp + c_fn
-        f1s.append((2 * c_tp / denom) if denom > 0 else 0.0)
+        c_tp, c_fp = tp.get(c, 0), fp.get(c, 0)
+        denom_all = 2 * c_tp + c_fp + fn_all.get(c, 0)
+        f1s_all.append((2 * c_tp / denom_all) if denom_all > 0 else 0.0)
+        denom_dec = 2 * c_tp + c_fp + fn_decided.get(c, 0)
+        f1s_decided.append((2 * c_tp / denom_dec) if denom_dec > 0 else 0.0)
     ece = None
     brier = None
     if decided:
@@ -1481,7 +1916,8 @@ def _score(document, rows):
         "abstained": len(rows) - decided,
         "coverage": round(decided / len(rows), 4),
         "accuracyWhenDecided": round(correct / decided, 4) if decided else None,
-        "macroF1": round(sum(f1s) / len(f1s), 4) if (decided and f1s) else None,
+        "macroF1": round(sum(f1s_all) / len(f1s_all), 4) if (decided and f1s_all) else None,
+        "macroF1WhenDecided": round(sum(f1s_decided) / len(f1s_decided), 4) if (decided and f1s_decided) else None,
         "brierScore": brier,
         "ece": ece,
         "abstentionReasons": reasons,
@@ -1501,9 +1937,41 @@ def train_on_sample(db):
     if 0 <= count - last < batch:
         return {"state": "collecting", "newSamples": count - last, "batch": batch}
     result = train(db, automatic=True)
-    with db:
-        db.execute("insert or replace into meta values('scAutoFitSamples',?)", (str(count),))
+    db.execute("begin immediate")
+    try:
+        cur_row = db.execute("select value from meta where key='scAutoFitSamples'").fetchone()
+        cur_val = int(cur_row[0]) if cur_row else 0
+        db.execute("insert or replace into meta values('scAutoFitSamples',?)", (str(max(cur_val, count)),))
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
     return result
+
+
+def _promotion_decision(candidate_val, active_val):
+    """Return (improved, metric) for holdout model promotion without accuracy/coverage regression."""
+    c_acc = candidate_val.get("accuracy")
+    a_acc = active_val.get("accuracy")
+    if c_acc is None or a_acc is None:
+        return False, None
+    c_cov = candidate_val.get("coverage")
+    a_cov = active_val.get("coverage")
+    if c_cov is not None and a_cov is not None and c_cov + 1e-9 < a_cov:
+        return False, None
+    if c_acc > a_acc + 1e-9:
+        return True, "accuracy"
+    if c_acc + 1e-9 < a_acc:
+        return False, None
+    c_f1, a_f1 = candidate_val.get("macroF1"), active_val.get("macroF1")
+    c_brier, a_brier = candidate_val.get("brierScore"), active_val.get("brierScore")
+    brier_ok = c_brier is None or a_brier is None or c_brier <= a_brier + 1e-9
+    f1_ok = c_f1 is None or a_f1 is None or c_f1 + 1e-9 >= a_f1
+    if c_f1 is not None and a_f1 is not None and c_f1 >= a_f1 + 0.005 and brier_ok:
+        return True, "macroF1"
+    if c_brier is not None and a_brier is not None and c_brier <= a_brier - 0.005 and f1_ok:
+        return True, "brierScore"
+    return False, None
 
 
 def train(db, epochs=1, resume_from=None, *, max_duration_ms=None, max_rss_mib=None, automatic=False):
@@ -1515,8 +1983,13 @@ def train(db, epochs=1, resume_from=None, *, max_duration_ms=None, max_rss_mib=N
     timer = time.perf_counter()
     cpu_started = _cpu_seconds()
     run_id = _record_id("train")
-    with db:
+    db.execute("begin immediate")
+    try:
         db.execute("insert into sc_training_runs values(?,?,?,?,?,?,?,?,?)", (run_id, started, None, "running", None, resume_from, "{}", "{}", None))
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
     try:
         sample = _automatic_training_rows(db) if automatic else None
         if sample is None:
@@ -1544,19 +2017,36 @@ def train(db, epochs=1, resume_from=None, *, max_duration_ms=None, max_rss_mib=N
             db.execute("begin immediate")
             active = _active(db)
             comparison = None
+            promotion_metric = None
             reasons = []
             if active:
                 comparison = {"version": active["version"], "validation": _score(_loads(active["document"], {}), validation_rows)}
-                if version != active["version"] and metrics["validation"]["accuracy"] <= comparison["validation"]["accuracy"]:
-                    reasons.append("no-holdout-improvement")
+                if version != active["version"]:
+                    improved, promotion_metric = _promotion_decision(metrics["validation"], comparison["validation"])
+                    if not improved:
+                        reasons.append("no-holdout-improvement")
             else:
                 # The first candidate must at least match a constant decision
                 # chosen on training data, and get some held-out labels right.
                 majority = max(document["labelCounts"], key=lambda key: (document["labelCounts"][key], key))
-                baseline_score = round(metrics["validation"]["targets"].get(majority, 0) / len(validation_rows), 4)
+                maj_hits = metrics["validation"]["targets"].get(majority, 0)
+                baseline_score = round(maj_hits / len(validation_rows), 4)
                 comparison = {"version": None, "baseline": "training-majority", "validation": {"accuracy": baseline_score}}
-                if metrics["validation"]["accuracy"] <= 0 or metrics["validation"]["accuracy"] < baseline_score:
+                val_m = metrics["validation"]
+                if val_m["accuracy"] <= 0 or val_m["accuracy"] < baseline_score:
                     reasons.append("insufficient-cold-start-validation")
+                elif (
+                    val_m["accuracy"] <= baseline_score + 1e-9
+                    and len(val_m["targets"]) >= 2
+                    and val_m.get("macroF1") is not None
+                ):
+                    maj_f1 = (2.0 * maj_hits / (len(validation_rows) + maj_hits)) / len(val_m["targets"])
+                    if val_m["macroF1"] <= maj_f1 + 1e-9:
+                        reasons.append("degenerate-majority-only")
+                    else:
+                        promotion_metric = "cold-start"
+                else:
+                    promotion_metric = "cold-start"
             elapsed_ms = (time.perf_counter() - timer) * 1000
             cpu_ended = _cpu_seconds()
             resources = {"durationMs": round(elapsed_ms, 3), "cpuTimeSeconds": round(cpu_ended - cpu_started, 6),
@@ -1574,7 +2064,7 @@ def train(db, epochs=1, resume_from=None, *, max_duration_ms=None, max_rss_mib=N
                 db.execute("""insert into sc_models values(?,?,?,?,?,?,?) on conflict(version) do update set
                               state=excluded.state, checkpoint=coalesce(excluded.checkpoint,sc_models.checkpoint)""",
                            (version, document["algorithm"], _now(), data, _json(metrics), "active" if accepted else "rejected", saved_path))
-            run_metrics = {**metrics, "comparedWith": comparison, "reasons": reasons}
+            run_metrics = {**metrics, "comparedWith": comparison, "promotionMetric": promotion_metric if accepted else None, "reasons": reasons}
             db.execute("update sc_training_runs set ended_at=?,state=?,model_version=?,metrics=?,resources=? where id=?", (_now(), "completed" if accepted else "rejected", version, _json(run_metrics), _json(resources), run_id))
         return {"state": "completed" if accepted else "rejected", "runId": run_id, "version": version, "accepted": accepted, "metrics": run_metrics, "resources": resources}
     except Exception as error:
@@ -1609,7 +2099,59 @@ def _rss_mib():
         import psutil
         return round(psutil.Process(os.getpid()).memory_info().rss / 1048576, 2)
     except (ImportError, OSError):
-        return None
+        pass
+    if os.name == "nt":
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            class _PMC(ctypes.Structure):
+                _fields_ = [
+                    ("cb", wintypes.DWORD),
+                    ("PageFaultCount", wintypes.DWORD),
+                    ("PeakWorkingSetSize", ctypes.c_size_t),
+                    ("WorkingSetSize", ctypes.c_size_t),
+                    ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                    ("PagefileUsage", ctypes.c_size_t),
+                    ("PeakPagefileUsage", ctypes.c_size_t),
+                ]
+
+            counters = _PMC()
+            counters.cb = ctypes.sizeof(_PMC)
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            psapi = ctypes.WinDLL("psapi", use_last_error=True)
+            get_proc = kernel32.GetCurrentProcess
+            get_proc.restype = wintypes.HANDLE
+            get_mem = psapi.GetProcessMemoryInfo
+            get_mem.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PMC), wintypes.DWORD]
+            get_mem.restype = wintypes.BOOL
+            handle = get_proc()
+            if get_mem(handle, ctypes.byref(counters), counters.cb):
+                return round(counters.WorkingSetSize / 1048576, 2)
+        except (OSError, AttributeError, ValueError):
+            pass
+    try:
+        statm = Path("/proc/self/statm").read_text(encoding="ascii").split()
+        if len(statm) >= 2:
+            pages = int(statm[1])
+            page_size = os.sysconf("SC_PAGE_SIZE")
+            if pages > 0 and page_size > 0:
+                return round((pages * page_size) / 1048576, 2)
+    except (OSError, ValueError, AttributeError):
+        pass
+    try:
+        import resource
+        rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        if rss > 0:
+            # Linux reports KiB, macOS reports bytes.
+            divisor = 1048576.0 if os.uname().sysname == "Darwin" else 1024.0
+            return round(rss / divisor, 2)
+    except (ImportError, OSError, AttributeError, ValueError):
+        pass
+    return None
 
 
 def _cpu_seconds():
@@ -1621,7 +2163,7 @@ def evaluate(db, version=None):
     row = db.execute("select * from sc_models where version=?", (version,)).fetchone() if version else _active(db)
     if not row:
         return {"state": "unavailable", "reason": "No trained local model"}
-    split = _split_examples(db)
+    split = _split_examples(db, persist=False)
     document = _loads(row["document"], {})
     return {"state": row["state"], "version": row["version"], "train": _score(document, [r for r, p in split if p == "train"]), "validation": _score(document, [r for r, p in split if p == "validation"])}
 
@@ -1631,8 +2173,12 @@ def _model_version(document, metrics):
 
 
 def _save_checkpoint(db, version, document, metrics):
-    directory = _model_dir(db) / "checkpoints"
+    if not isinstance(version, str) or not re.fullmatch(r"[a-f0-9]{8,64}", version):
+        raise ValueError("Invalid checkpoint version identifier")
+    model_root = _model_dir(db)
+    directory = _ensure_safe_dir(model_root / "checkpoints", base_root=model_root)
     path = directory / f"{version}.json"
+    _assert_safe_replace_target(path, directory)
     content = {"schema": "aieyra.central.checkpoint/1", "version": version, "algorithm": document["algorithm"],
                "document": document, "metrics": metrics, "createdAt": _now()}
     with tempfile.NamedTemporaryFile(dir=directory, delete=False) as stream:
@@ -1642,6 +2188,7 @@ def _save_checkpoint(db, version, document, metrics):
             stream.write(_json(content).encode())
             stream.flush()
             os.fsync(stream.fileno())
+        _assert_safe_replace_target(path, directory)
         tmp.replace(path)
     finally:
         tmp.unlink(missing_ok=True)
@@ -1659,19 +2206,170 @@ def checkpoint(db, version=None):
     return {"state": "saved", "version": row["version"], "path": str(path)}
 
 
+MAX_CHECKPOINT_BYTES = 8 * 1024 * 1024
+
+
+def _reject_non_finite_json(token):
+    raise ValueError(f"Non-finite JSON constant in checkpoint: {token}")
+
+
+def _validate_eb_table(table):
+    if not isinstance(table, dict):
+        return False
+    labels = table.get("labels")
+    counts = table.get("labelCounts")
+    if not isinstance(labels, dict) or not isinstance(counts, dict):
+        return False
+    for v in counts.values():
+        if type(v) not in (int, float) or not math.isfinite(v) or v < 0:
+            return False
+    temp = table.get("temperature", 1.0)
+    if type(temp) not in (int, float) or not math.isfinite(temp) or temp <= 0:
+        return False
+    weights = table.get("featureWeights", {})
+    if not isinstance(weights, dict):
+        return False
+    for w in weights.values():
+        if type(w) not in (int, float) or not math.isfinite(w) or w < 0:
+            return False
+    for map_key in ("featureCounts", "featureTotals"):
+        m = table.get(map_key, {})
+        if not isinstance(m, dict):
+            return False
+        for inner in m.values():
+            if not isinstance(inner, dict):
+                return False
+            for c in inner.values():
+                if type(c) not in (int, float) or not math.isfinite(c) or c < 0:
+                    return False
+    vocab = table.get("featureVocabulary", {})
+    if not isinstance(vocab, dict) or any(type(v) is not int or v < 0 for v in vocab.values()):
+        return False
+    totals_map = table.get("featureTotals", {})
+    if not set(vocab.keys()).issubset(set(totals_map.keys())):
+        return False
+    cuts = table.get("numericCuts", {})
+    if not isinstance(cuts, dict):
+        return False
+    for v in cuts.values():
+        if not isinstance(v, list) or any(type(x) not in (int, float) or not math.isfinite(x) for x in v):
+            return False
+        if any(v[i] > v[i + 1] for i in range(len(v) - 1)):
+            return False
+    interactions = table.get("interactions", [])
+    if not isinstance(interactions, list):
+        return False
+    for item in interactions:
+        if not isinstance(item, dict):
+            return False
+        keys = item.get("keys")
+        if not isinstance(keys, list) or len(keys) != 2 or not all(isinstance(k, str) and k for k in keys):
+            return False
+        if "weight" in item:
+            w = item["weight"]
+            if type(w) not in (int, float) or not math.isfinite(w) or w < 0:
+                return False
+    return True
+
+
+def _validate_model_document(document):
+    if not isinstance(document, dict):
+        return False
+    algo = document.get("algorithm")
+    if algo not in {"structured-naive-bayes/1", "structured-naive-bayes/2", "structured-naive-bayes/3", "structured-hierarchical-eb/4"}:
+        return False
+    if algo != "structured-hierarchical-eb/4":
+        if not _validate_eb_table(document):
+            return False
+        if algo == "structured-naive-bayes/2":
+            for req_key in ("featureVocabulary", "numericCuts", "featureCounts", "featureTotals"):
+                if not isinstance(document.get(req_key), dict):
+                    return False
+        if algo == "structured-naive-bayes/3":
+            if "byBuild" in document:
+                by_build = document.get("byBuild")
+                if not isinstance(by_build, dict) or not all(_validate_eb_table(t) for t in by_build.values()):
+                    return False
+            unattr = document.get("unattributed")
+            if unattr is not None and not _validate_eb_table(unattr):
+                return False
+        return True
+    if algo == "structured-hierarchical-eb/4":
+        for top_map in ("labels", "labelCounts"):
+            if top_map in document:
+                m = document.get(top_map)
+                if not isinstance(m, dict) or any(type(v) not in (int, float) or not math.isfinite(v) or v < 0 for v in m.values()):
+                    return False
+        tau = document.get("shrinkageTau", 8.0)
+        if type(tau) not in (int, float) or not math.isfinite(tau) or tau < 0:
+            return False
+        if "trainedBuilds" in document and document["trainedBuilds"] is not None:
+            tb = document["trainedBuilds"]
+            if not isinstance(tb, list) or any(not isinstance(b, str) or not re.fullmatch(r"[a-f0-9]{8,64}", b) for b in tb):
+                return False
+        if not _validate_eb_table(document.get("global")):
+            return False
+        by_build = document.get("byBuild", {})
+        if not isinstance(by_build, dict) or not all(_validate_eb_table(t) for t in by_build.values()):
+            return False
+        by_domain = document.get("byDomain")
+        if by_domain is not None:
+            if not isinstance(by_domain, dict):
+                return False
+            for head in by_domain.values():
+                if not isinstance(head, dict) or not _validate_eb_table(head.get("global")):
+                    return False
+                h_labels = head.get("labels")
+                if h_labels is not None:
+                    if not isinstance(h_labels, dict) or any(type(v) not in (int, float) or not math.isfinite(v) or v < 0 for v in h_labels.values()):
+                        return False
+                d_builds = head.get("byBuild", {})
+                if not isinstance(d_builds, dict) or not all(_validate_eb_table(t) for t in d_builds.values()):
+                    return False
+    return True
+
+
 def resume(db, path):
     setup(db)
-    data = _loads(Path(path).read_text(encoding="utf-8"), {})
+    ckpt_path = Path(path)
+    ckpt_base = ckpt_path.parent if ckpt_path.parent else None
+    try:
+        raw = _read_bounded_unlinked(ckpt_path, MAX_CHECKPOINT_BYTES, base_root=ckpt_base)
+    except (OSError, ValueError) as err:
+        raise ValueError(f"Invalid or unreadable subconscious checkpoint: {err}") from err
+    if len(raw) <= 0 or len(raw) > MAX_CHECKPOINT_BYTES:
+        raise ValueError(f"Subconscious checkpoint size out of bounds ({len(raw)} bytes)")
+    try:
+        data = json.loads(raw.decode("utf-8"), parse_constant=_reject_non_finite_json)
+    except (OSError, ValueError, TypeError) as err:
+        raise ValueError(f"Corrupted subconscious checkpoint JSON: {err}") from err
     if not isinstance(data, dict) or data.get("schema") != "aieyra.central.checkpoint/1":
         raise ValueError("Unsupported subconscious checkpoint")
     document = data.get("document", {})
     version = data.get("version")
     metrics = data.get("metrics", {})
-    if not isinstance(document, dict) or document.get("algorithm") not in {"structured-naive-bayes/1", "structured-naive-bayes/2", "structured-naive-bayes/3", "structured-hierarchical-eb/4"} or version != _model_version(document, metrics):
+    split_valid = True
+    if isinstance(metrics, dict) and "split" in metrics and metrics["split"] is not None:
+        sp = metrics["split"]
+        if not isinstance(sp, dict):
+            split_valid = False
+        else:
+            for num_k in ("validateThrough", "trainThrough", "validateFrom"):
+                if num_k in sp and sp[num_k] is not None:
+                    v = sp[num_k]
+                    if type(v) not in (int, float) or not math.isfinite(v):
+                        split_valid = False
+                        break
+    if not isinstance(metrics, dict) or not split_valid or not _validate_model_document(document) or version != _model_version(document, metrics):
         raise ValueError("Invalid subconscious checkpoint content or version")
-    with db:
+    db.execute("begin immediate")
+    try:
         db.execute("insert or replace into sc_models values(?,?,?,?,?,?,?)", (version, document.get("algorithm", "structured-local-v1"), _now(), _json(document), _json(metrics), "active", str(path)))
         db.execute("update sc_models set state='superseded' where state='active' and version<>?", (version,))
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
     return {"state": "active", "version": version, "path": str(path), "resumed": True}
 
 
@@ -1701,37 +2399,28 @@ def risk_ranking(db, build_id=None, *, before_build=None, planned_checks=None, e
     if not target_build and root_path:
         receipt_file = root_path / "Aieyra OS.exe.build.json"
         if receipt_file.is_file():
-            try:
-                target_build = json.loads(receipt_file.read_text(encoding="utf-8")).get("build", {}).get("build_id")
-            except (OSError, ValueError, TypeError):
-                target_build = None
+            rec = _read_json_unlinked(receipt_file, {}, max_bytes=256 * 1024, base_root=root_path)
+            target_build = rec.get("build", {}).get("build_id") if isinstance(rec, dict) and isinstance(rec.get("build"), dict) else None
     known_scenes = set()
     if root_path:
         net_file = root_path / "中枢" / "AIDEBUG" / "network.json"
         if net_file.is_file():
-            try:
-                net = json.loads(net_file.read_text(encoding="utf-8"))
+            net = _read_json_unlinked(net_file, {}, max_bytes=16 * 1024 * 1024, base_root=root_path)
+            if isinstance(net, dict):
                 for edge in net.get("edges", []):
                     if isinstance(edge, dict):
-                        known_scenes.update(s for s in (edge.get("scenes") or []) if isinstance(s, str))
-                for node in net.get("nodes", []):
-                    if isinstance(node, dict):
-                        for cid in (node.get("checkIds") or []):
-                            if isinstance(cid, str) and "." in cid:
-                                known_scenes.add(cid.split(".")[0])
-            except (OSError, ValueError, TypeError):
-                pass
+                        known_scenes.update(s for s in (edge.get("scenes") or []) if isinstance(s, str) and s)
     # The ordinary ranking describes what already ran. A prospective estimate
     # uses only older builds and only features available before launching.
     query = "select id, at, revision, payload from sc_observations where kind='aidebug-replay'"
     params = ()
     if before_build is not None:
-        query += """ and at < ? and revision <> ? and source='aidebug' and quality=1
+        query += """ and at < ? and (? is null or revision <> ?) and source='aidebug' and quality=1
                      and id='replay-' || json_extract(provenance,'$.receiptSHA256')
                      and json_extract(provenance,'$.source')='isolated-replay'
                      and json_extract(payload,'$._build')=revision
                      and json_extract(payload,'$.status') in ('pass','fail')"""
-        params = (before_build, target_build)
+        params = (before_build, target_build, target_build)
     rows = db.execute(query + " order by at asc, id asc", params).fetchall()
     by_scene = {}
     for row in rows:
@@ -1744,15 +2433,35 @@ def risk_ranking(db, build_id=None, *, before_build=None, planned_checks=None, e
         known_scenes.add(sc)
         by_scene.setdefault(sc, []).append((float(row["at"]), row["revision"], payload))
     model_row = _active(db)
-    if before_build is not None and model_row and model_row["trained_at"] >= before_build:
-        model_row = None
+    if before_build is not None and model_row:
+        if model_row["trained_at"] >= before_build:
+            model_row = None
+        else:
+            m_metrics = _loads(model_row["metrics"], {})
+            m_split = m_metrics.get("split") if isinstance(m_metrics, dict) and isinstance(m_metrics.get("split"), dict) else {}
+            for split_key in ("validateThrough", "trainThrough"):
+                sv = m_split.get(split_key)
+                if type(sv) in (int, float) and math.isfinite(sv) and sv >= before_build:
+                    model_row = None
+                    break
     doc = _loads(model_row["document"], {}) if model_row else {}
-    if before_build is not None and target_build in doc.get("byBuild", {}):
+    trained_builds = doc.get("trainedBuilds")
+    if before_build is not None and target_build and (
+        target_build in doc.get("byBuild", {})
+        or (isinstance(trained_builds, list) and target_build in trained_builds)
+        or any(
+            isinstance(h, dict) and target_build in (h.get("byBuild") or {})
+            for h in (doc.get("byDomain") or {}).values()
+        )
+    ):
         model_row, doc = None, {}
     model_version = model_row["version"] if model_row else ""
     degraded_keys = set()
     if doc.get("algorithm") == "structured-hierarchical-eb/4":
-        for lbl_key in (doc.get("global", {}).get("labels") or {}):
+        by_dom = doc.get("byDomain")
+        replay_head = by_dom.get("aidebug-replay") if isinstance(by_dom, dict) and isinstance(by_dom.get("aidebug-replay"), dict) else doc
+        head_labels = (replay_head.get("global") or {}).get("labels") or (doc.get("global") or {}).get("labels") or {}
+        for lbl_key in head_labels:
             parsed_lbl = _loads(lbl_key, {})
             if isinstance(parsed_lbl, dict) and parsed_lbl.get("state") == "degraded":
                 degraded_keys.add(lbl_key)
@@ -1771,20 +2480,31 @@ def risk_ranking(db, build_id=None, *, before_build=None, planned_checks=None, e
                 "historicalFailRate": round(hist_rate, 4),
                 "runs": 0,
                 "failures": 0,
+                "sameBuildFlaky": False,
+                "flakyBuilds": 0,
                 "buildState": "unobserved",
                 "durationDrift": 1.0,
                 "latestVerdict": "unknown",
                 "topDrivers": [],
             })
             continue
+        verdicts_by_build = {}
+        for _, hb, hp in history:
+            st = hp.get("status")
+            if hb and st in ("pass", "fail"):
+                verdicts_by_build.setdefault(hb, set()).add(st)
+        flaky_builds = sum(1 for sts in verdicts_by_build.values() if {"pass", "fail"} <= sts)
         latest_at, latest_build, latest_payload = history[-1]
         latest_verdict = latest_payload.get("status", "unknown")
+        def _pos_duration(payload):
+            raw = payload.get("total_duration_ms") if isinstance(payload, dict) else None
+            return float(raw) if type(raw) in (int, float) and math.isfinite(raw) and raw > 0 else 0.0
+
         passing_durs = sorted(
-            float(p.get("total_duration_ms", 0.0))
-            for _, _, p in history
-            if p.get("status") == "pass" and float(p.get("total_duration_ms", 0.0)) > 0
+            d for _, _, p in history
+            if p.get("status") == "pass" and (d := _pos_duration(p)) > 0
         )
-        latest_dur = float(latest_payload.get("total_duration_ms", 0.0))
+        latest_dur = _pos_duration(latest_payload)
         median_dur = passing_durs[len(passing_durs) // 2] if passing_durs else max(1.0, latest_dur)
         dur_drift = round(max(0.5, min(3.0, latest_dur / max(1.0, median_dur))), 3) if latest_dur > 0 else 1.0
         build_state = "same-build" if (target_build and latest_build == target_build) else ("observed" if not target_build else "stale-build")
@@ -1803,7 +2523,66 @@ def risk_ranking(db, build_id=None, *, before_build=None, planned_checks=None, e
             if not pred.get("abstained"):
                 probs = pred.get("probabilities") or {}
                 model_prob = round(sum(float(probs.get(k, 0.0)) for k in degraded_keys), 4)
-                drivers = pred.get("topDrivers") or []
+                target_lbl = pred.get("driverTarget")
+                contrast_lbl = pred.get("driverContrast")
+                target_is_deg = isinstance(target_lbl, dict) and target_lbl.get("state") == "degraded"
+                contrast_is_deg = isinstance(contrast_lbl, dict) and contrast_lbl.get("state") == "degraded"
+                if target_is_deg != contrast_is_deg:
+                    sign = 1.0 if target_is_deg else -1.0
+                    drivers = [
+                        {**d, "logOdds": round(sign * float(d.get("logOdds", 0.0)), 4)}
+                        for d in (pred.get("topDrivers") or [])
+                    ]
+                else:
+                    # Multi-class case where top-2 contrast is between two non-degraded
+                    # (or two degraded) classes: compute degraded vs best non-degraded directly
+                    # using the exact same active domain head & build shrinkage as _predict().
+                    by_dom = doc.get("byDomain")
+                    head = by_dom.get("aidebug-replay") if isinstance(by_dom, dict) and isinstance(by_dom.get("aidebug-replay"), dict) else doc
+                    g_tbl = head.get("global") if isinstance(head.get("global"), dict) else {}
+                    by_build = head.get("byBuild") if isinstance(head.get("byBuild"), dict) else {}
+                    all_lbls = list((g_tbl.get("labels") or {}).keys())
+                    non_deg_keys = [k for k in all_lbls if k not in degraded_keys]
+                    if all_lbls and non_deg_keys:
+                        g_lc = g_tbl.get("labelCounts") or {}
+                        g_tot = max(1, sum(v for v in g_lc.values() if type(v) in (int, float) and math.isfinite(v) and v >= 0))
+                        g_priors = {lbl: g_lc.get(lbl, 0) / g_tot for lbl in all_lbls}
+                        _, g_drv, _ = _score_eb_table(g_tbl, feats, all_lbls, g_priors, collect_drivers=True)
+                        g_drv_map = {feat: (bkt, per_lbl) for feat, bkt, per_lbl in g_drv}
+                        b_tbl = by_build.get(target_build) if target_build else None
+                        b_lc = b_tbl.get("labelCounts") if isinstance(b_tbl, dict) else None
+                        lam = 0.0
+                        b_drv_map = {}
+                        b_bkt_map = {}
+                        if isinstance(b_lc, dict) and sum(b_lc.values()) > 0:
+                            n_b = sum(b_lc.values())
+                            tau = float(doc.get("shrinkageTau", 8.0))
+                            lam = n_b / (n_b + tau)
+                            _, b_drv, _ = _score_eb_table(
+                                b_tbl, feats, all_lbls, g_priors, collect_drivers=True, parent_table=g_tbl
+                            )
+                            b_drv_map = {feat: per_lbl for feat, _, per_lbl in b_drv}
+                            b_bkt_map = {feat: bkt for feat, bkt, _ in b_drv}
+                        best_deg = max(degraded_keys, key=lambda k: (float(probs.get(k, 0.0)), k))
+                        best_non = max(non_deg_keys, key=lambda k: (float(probs.get(k, 0.0)), k))
+                        all_feats = list(dict.fromkeys([feat for feat, _, _ in g_drv] + list(b_drv_map.keys())))
+                        direct = []
+                        for feat in all_feats:
+                            if feat in g_drv_map:
+                                bkt, g_per = g_drv_map[feat]
+                                g_diff = g_per.get(best_deg, 0.0) - g_per.get(best_non, 0.0)
+                            else:
+                                bkt = b_bkt_map.get(feat, feat)
+                                g_diff = 0.0
+                            if feat in b_drv_map:
+                                b_per = b_drv_map[feat]
+                                b_diff = b_per.get(best_deg, 0.0) - b_per.get(best_non, 0.0)
+                                diff = (1.0 - lam) * g_diff + lam * b_diff
+                            else:
+                                diff = (1.0 - lam) * g_diff if b_drv_map else g_diff
+                            direct.append({"feature": feat, "bucket": bkt, "logOdds": round(diff, 4)})
+                        direct.sort(key=lambda r: (-abs(r["logOdds"]), r["feature"]))
+                        drivers = direct[:4]
         p_model = model_prob if model_prob is not None else hist_rate
         stale_bonus = 0.14 if build_state == "stale-build" else 0.0
         fail_bonus = 0.32 if (latest_verdict == "fail" and build_state != "stale-build") else (0.18 if latest_verdict == "fail" else 0.0)
@@ -1816,6 +2595,8 @@ def risk_ranking(db, build_id=None, *, before_build=None, planned_checks=None, e
             "historicalFailRate": round(hist_rate, 4),
             "runs": runs,
             "failures": fails,
+            "sameBuildFlaky": flaky_builds > 0,
+            "flakyBuilds": flaky_builds,
             "buildState": build_state,
             "latestBuild": latest_build,
             "latestAt": latest_at,

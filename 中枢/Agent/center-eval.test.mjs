@@ -359,9 +359,13 @@ test('C17, C18, C19: MCP 2025/2026 server annotations, structuredContent, progre
     assert.ok(docCall.result.content[0].text.includes('aieyra.center.doctor/1'));
     assert.ok(notifications.some(n => n.method === 'notifications/progress' && n.params.progressToken === 'tok-1'));
 
-    // C19: resources/list & resources/read
+    // C19: resources/list & resources/read + read-only telemetry/evidence-plan/heal-plan/review-digest resources & map_query actions
+    const mapSpec = listRo.result.tools.find(t => t.name === 'center_map_query');
+    for (const act of ['telemetry', 'evidence_plan', 'heal_plan', 'review_digest', 'growth_status']) {
+      assert.ok(mapSpec?.inputSchema?.properties?.action?.enum?.includes(act), `MCP center_map_query must advertise read-only ${act} action`);
+    }
     const resList = await roServer.handleMessage({ jsonrpc: '2.0', id: 5, method: 'resources/list', params: {} });
-    assert.equal(resList.result.resources.length, 3);
+    assert.equal(resList.result.resources.length, 8);
     const manifestRes = await roServer.handleMessage({
       jsonrpc: '2.0', id: 6, method: 'resources/read',
       params: { uri: 'aieyra://center/manifest' },
@@ -373,6 +377,98 @@ test('C17, C18, C19: MCP 2025/2026 server annotations, structuredContent, progre
     });
     const subJson = JSON.parse(subRes.result.contents[0].text);
     assert.equal(subJson.schema, 'aieyra.center.subsystems/1');
+    const telRes = await roServer.handleMessage({
+      jsonrpc: '2.0', id: 70, method: 'resources/read',
+      params: { uri: 'aieyra://center/telemetry' },
+    });
+    const telJson = JSON.parse(telRes.result.contents[0].text);
+    assert.equal(telJson.schema, 'aieyra.hub.center-telemetry/1');
+    assert.equal(telJson.requests.freshness, 'empty');
+    assert.equal(telJson.host.freshness, 'empty');
+    const telTool = await roServer.handleMessage({
+      jsonrpc: '2.0', id: 71, method: 'tools/call',
+      params: { name: 'center_map_query', arguments: { action: 'telemetry', view: 'requests', window_hours: 24 } },
+    });
+    assert.equal(telTool.result.isError, false);
+    assert.equal(telTool.result.structuredContent.result.schema, 'aieyra.hub.core-request-telemetry/1');
+
+    // New read-only planning & review digest resources + center_map_query actions
+    const evRes = await roServer.handleMessage({
+      jsonrpc: '2.0', id: 72, method: 'resources/read',
+      params: { uri: 'aieyra://center/evidence-plan' },
+    });
+    const evJson = JSON.parse(evRes.result.contents[0].text);
+    assert.equal(evJson.schema, 'aieyra.hub.evidence-plan/1');
+    assert.equal(evJson.provenanceBoundary, 'planner_only_no_forged_evidence');
+
+    const revRes = await roServer.handleMessage({
+      jsonrpc: '2.0', id: 73, method: 'resources/read',
+      params: { uri: 'aieyra://center/review-digest' },
+    });
+    const revJson = JSON.parse(revRes.result.contents[0].text);
+    assert.equal(revJson.schema, 'aieyra.cultivation.review-digest/1');
+    assert.equal(revJson.summary.suppliersTotal, 0);
+
+    const healRes = await roServer.handleMessage({
+      jsonrpc: '2.0', id: 74, method: 'resources/read',
+      params: { uri: 'aieyra://center/heal-plan' },
+    });
+    const healJson = JSON.parse(healRes.result.contents[0].text);
+    assert.equal(healJson.schema, 'aieyra.hub.heal-plan/1');
+    assert.equal(healJson.safetyBoundary.proposeOnly, true);
+    assert.equal(healJson.safetyBoundary.autoMutate, false);
+    assert.equal(healJson.safetyBoundary.autoApprove, false);
+
+    const evTool = await roServer.handleMessage({
+      jsonrpc: '2.0', id: 75, method: 'tools/call',
+      params: { name: 'center_map_query', arguments: { action: 'evidence_plan', limit: 4 } },
+    });
+    assert.equal(evTool.result.isError, false);
+    assert.equal(evTool.result.structuredContent.result.schema, 'aieyra.hub.evidence-plan/1');
+    assert.ok(evTool.result.structuredContent.result.steps.length <= 4);
+
+    const revTool = await roServer.handleMessage({
+      jsonrpc: '2.0', id: 76, method: 'tools/call',
+      params: { name: 'center_map_query', arguments: { action: 'review_digest' } },
+    });
+    assert.equal(revTool.result.isError, false);
+    assert.equal(revTool.result.structuredContent.result.schema, 'aieyra.cultivation.review-digest/1');
+
+    const healTool = await roServer.handleMessage({
+      jsonrpc: '2.0', id: 77, method: 'tools/call',
+      params: { name: 'center_map_query', arguments: { action: 'heal_plan', limit: 5 } },
+    });
+    assert.equal(healTool.result.isError, false);
+    assert.equal(healTool.result.structuredContent.result.schema, 'aieyra.hub.heal-plan/1');
+    assert.equal(healTool.result.structuredContent.result.safetyBoundary.proposeOnly, true);
+    assert.equal(healTool.result.structuredContent.result.handoff.requiresConfirmation,true);
+    const brief = await roServer.handleMessage({
+      jsonrpc:'2.0', id:177, method:'tools/call',
+      params:{name:'center_map_query',arguments:{action:'heal_plan',view:'summary',limit:3}},
+    });
+    assert.equal(brief.result.isError,false);
+    const result=brief.result.structuredContent.result;
+    assert.equal(result.view,'summary');
+    assert.equal(result.handoff.workspace,'unchecked');
+    assert.equal(result.handoff.mode,'on_demand');
+    assert.ok(result.signalGaps.some(s=>s.includes('未扫描')));
+    assert.ok(!result.items.some(item=>['link','sense','local-pulse'].includes(item.origin)));
+
+    const growthRes = await roServer.handleMessage({
+      jsonrpc: '2.0', id: 78, method: 'resources/read',
+      params: { uri: 'aieyra://center/growth' },
+    });
+    const growthJson = JSON.parse(growthRes.result.contents[0].text);
+    assert.equal(growthJson.schema, 'aieyra.os.growth-status/1');
+    assert.equal(growthJson.cultivation.fleet.total, 0);
+    assert.equal(growthJson.safetyBoundary.autoApprove, false);
+
+    const growthTool = await roServer.handleMessage({
+      jsonrpc: '2.0', id: 79, method: 'tools/call',
+      params: { name: 'center_map_query', arguments: { action: 'growth_status' } },
+    });
+    assert.equal(growthTool.result.isError, false);
+    assert.equal(growthTool.result.structuredContent.result.schema, 'aieyra.os.growth-status/1');
     await roServer.close();
 
     // C17b: --enable-sandbox unlocks all 13 tools
@@ -455,7 +551,7 @@ test('Ch.11.3 deep coverage: failure dump attribution (SUMMARY_FAILED -> core.co
       coreCall: async (m, p) => m === 'workspace.conversation' && p.action === 'programs'
         ? [{ program: 'center_lab', program_session: { id: 'sess-vex', state: 'running' } }, { program: 'center', program_session: { id: 'sess-nova', state: 'running' } }]
         : {},
-      readActiveScopes: async () => [{ key: 'SCOPE-999', name: 'OtherSeat', paths: ['中枢/AIDEBUG'] }],
+      readActiveScopes: async () => [{ key: 'SCOPE-3', name: 'OtherSeat', paths: ['中枢/AIDEBUG'] }],
     });
     const deferred = await bridge.call('_center_lab', {
       tool: 'center_run_verify',
@@ -544,4 +640,118 @@ test('Nova find uses the registered index without blocking other searches', asyn
     assert.equal(miss.basis,undefined);
     assert.deepEqual(miss.data,[]);
   } finally {tmp.cleanup();}
+});
+
+test('MCP and center-bridge align center_link_report, center_observe_live(windows), center_diff_evidence sibling runs, and knowledge_propose guards', async () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'aieyra-mcp-contract-'));
+  const coreDataDir = path.join(base, 'CoreData');
+  const siblingRunsDir = path.join(base, 'AIDEBUG', 'runs', '2026-12-26T20-00-00.000Z-center-abc123');
+  fs.mkdirSync(coreDataDir, { recursive: true });
+  fs.mkdirSync(siblingRunsDir, { recursive: true });
+  fs.writeFileSync(path.join(coreDataDir, 'config.json'), JSON.stringify({ version: 1 }));
+  fs.writeFileSync(path.join(siblingRunsDir, 'identity.json'), JSON.stringify({ scene: 'center', frozen: true, build: { build_id: 'a'.repeat(32) } }));
+  fs.writeFileSync(path.join(siblingRunsDir, 'observation.json'), JSON.stringify({ passed: true, report: { replays: [{ checks: [{ id: 'center.map', status: 'pass' }] }] } }));
+  const srv = createCenterMcpServer({ enableSandbox: true, profileDir: coreDataDir });
+  try {
+    // 1. center_link_report(action="status") and draft_issue honor MCP parameter names (target_seat/title/evidence_summary/node_ids).
+    const linkStatus = await srv.handleMessage({
+      jsonrpc: '2.0', id: 10, method: 'tools/call',
+      params: { name: 'center_link_report', arguments: { action: 'status' } },
+    });
+    assert.equal(linkStatus.result.isError, false);
+    assert.equal(linkStatus.result.structuredContent.action, 'status');
+
+    const draft = await srv.handleMessage({
+      jsonrpc: '2.0', id: 11, method: 'tools/call',
+      params: {
+        name: 'center_link_report',
+        arguments: {
+          action: 'draft_issue',
+          target_seat: 'Aieyra OS · 项目领导',
+          title: 'MCP 联调核验',
+          evidence_summary: '测试证据摘要',
+          node_ids: ['hub.mcp-server'],
+        },
+      },
+    });
+    assert.equal(draft.result.isError, false);
+    assert.equal(draft.result.structuredContent.draft.to_seat, 'Aieyra OS · 项目领导');
+    assert.equal(draft.result.structuredContent.draft.brief, 'MCP 联调核验');
+    assert.equal(draft.result.structuredContent.draft.detail, '测试证据摘要');
+    assert.deepEqual(draft.result.structuredContent.draft.evidence_nodes, ['hub.mcp-server']);
+
+    // 2. center_link_report(action="relay") rejects flag injection ('--evil').
+    const badRelay = await srv.handleMessage({
+      jsonrpc: '2.0', id: 12, method: 'tools/call',
+      params: {
+        name: 'center_link_report',
+        arguments: { action: 'relay', target_seat: '--evil', title: 'hi', confirmed: true },
+      },
+    });
+    assert.equal(badRelay.result.isError, true);
+    assert.equal(badRelay.result.structuredContent.code, 'INVALID_RELAY_PARAMS');
+
+    // 3. center_observe_live(aspect="windows") works through MCP tool schema.
+    const winObs = await srv.handleMessage({
+      jsonrpc: '2.0', id: 13, method: 'tools/call',
+      params: { name: 'center_observe_live', arguments: { aspect: 'windows' } },
+    });
+    assert.equal(winObs.result.isError, false);
+    assert.equal(winObs.result.structuredContent.aspect, 'windows');
+
+    // 4. center_diff_evidence discovers sibling AIDEBUG/runs when profileDir is CoreData.
+    const diffRes = await srv.handleMessage({
+      jsonrpc: '2.0', id: 14, method: 'tools/call',
+      params: { name: 'center_diff_evidence', arguments: {} },
+    });
+    assert.equal(diffRes.result.isError, false);
+    assert.equal(diffRes.result.structuredContent.available, true);
+    assert.equal(diffRes.result.structuredContent.current.scene, 'center');
+
+    // 5. knowledge_propose rejects non-.md file paths.
+    const badDoc = await srv.handleMessage({
+      jsonrpc: '2.0', id: 15, method: 'tools/call',
+      params: {
+        name: 'knowledge_propose',
+        arguments: { doc_path: '中枢/AIDEBUG/知识库/evil.js', patch_summary: 'nope', content: 'alert(1)' },
+      },
+    });
+    assert.equal(badDoc.result.isError, true);
+    assert.equal(badDoc.result.structuredContent.code, 'INVALID_DOC_PATH');
+  } finally {
+    await srv.close();
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('Nova requests a read-only fast handoff through the normal query worker with an isolated desk',async()=>{
+ const tmp=makeTempProfile();
+ const query=createQuery({exe:path.join(REPO_ROOT,'Aieyra OS.exe'),profile:tmp.dir,isolated:true});
+ const bridge=createCenterBridge({
+  root:path.join(REPO_ROOT,'核心/OS'),edition:{can:()=>true},authorizeSession:async()=>true,
+  hubQuery:query,sendBoardHint:()=>false,
+ });
+ try{
+  const result=await bridge.call('_center',{tool:'center_map_query',args:{action:'heal_plan',view:'summary',limit:3}},'test');
+  assert.equal(result.ok,true);
+  assert.equal(result.data.result.view,'summary');
+  assert.equal(result.data.result.safetyBoundary.autoMutate,false);
+  assert.equal(result.data.result.handoff.requiresConfirmation,true);
+  assert.ok(result.data.result.signalGaps.some(s=>s.includes('offline')));
+ }finally{query.close();tmp.cleanup();}
+});
+
+test('reading a summary cannot steal the board camera even with a P0 finding',async()=>{
+ const hints=[];
+ const bridge=createCenterBridge({
+  root:path.join(REPO_ROOT,'核心/OS'),edition:{can:()=>true},authorizeSession:async()=>true,
+  sendBoardHint:hint=>hints.push(hint),hubQuery:async()=>({ok:true,data:{counts:{p0:1},items:[{priority:'P0',nodeId:'hub.map'}]}}),
+ });
+ const read=args=>bridge.call('_center',{tool:'center_map_query',args:{action:'heal_plan',...args}},'test');
+ const summary=await read({view:'summary'});
+ assert.equal(summary.data.result.counts.p0,1);
+ assert.equal(summary.data.board_hint,undefined);
+ assert.equal(hints.length,0);
+ await read({});
+ assert.equal(hints.length,1);
 });

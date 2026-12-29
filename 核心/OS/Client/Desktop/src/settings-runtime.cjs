@@ -9,6 +9,7 @@
 
 'use strict';
 const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto'),cfg=require('./config.cjs'),resources=require('./resources.cjs');
+const {replaceConfigFile}=require('../../../Core/platform/config-file.cjs');
 const fields={
  schema_version:{type:'integer',enum:[1],effect:'restart'},product_name:{type:'string',maxLength:80,effect:'restart'},
  release_stage:{type:'object',properties:Object.fromEntries(['team_collaboration','toolbox','link_situation','cli','os_first_ring','chat_only','shell_only','portable_toolbox'].map(k=>[k,{type:'boolean'}])),effect:'restart'},
@@ -30,6 +31,7 @@ function validateType(value,schema,label){
  if(schema.type==='object'&&schema.properties)for(const [k,v]of Object.entries(value)){if(!Object.hasOwn(schema.properties,k))throw Error('未知字段：'+label+'.'+k);validateType(v,schema.properties[k],label+'.'+k);}
 }
 function merge(base,patch){
+ validateType(base,{type:'object'},'base');
  validateType(patch,{type:'object'},'patch');const out=structuredClone(base);
  for(const [k,v]of Object.entries(patch)){
   if(!Object.hasOwn(fields,k))throw Error('未知运行参数：'+k);
@@ -42,16 +44,30 @@ function merge(base,patch){
   if(!Object.hasOwn(fields,key))throw Error('未知运行参数：'+key);
   validateType(value,fields[key],key);
  }
- if(!out.product_name.trim())throw Error('产品名称不能为空');
- if(new Set(out.toolbox_capabilities).size!==out.toolbox_capabilities.length)throw Error('工具目录不能重复');
+ if(typeof out.product_name!=='string'||!out.product_name.trim()||/[\x00-\x1f\x7f]/.test(out.product_name))throw Error('产品名称不能为空');
+ if(!Array.isArray(out.toolbox_capabilities)||new Set(out.toolbox_capabilities).size!==out.toolbox_capabilities.length)throw Error('工具目录不能重复');
  if(!Array.isArray(out.identity_palette)||out.identity_palette.length<1||out.identity_palette.length>24)throw Error('光圈配色需有 1–24 项');
- for(const row of out.identity_palette)if(!row||typeof row.name!=='string'||row.name.length>40||!/^#[\da-f]{6}$/i.test(row.color)||Object.keys(row).some(k=>!['name','color'].includes(k)))throw Error('光圈配色须包含 name 和 #RRGGBB color');
- const d=out.desktop_extensions;if(d.width<d.min_width||d.height<d.min_height)throw Error('扩展窗口初始尺寸不能小于最小尺寸');
+ for(const row of out.identity_palette)if(!row||typeof row!=='object'||Array.isArray(row)||typeof row.name!=='string'||!row.name.trim()||row.name.length>40||/[\x00-\x1f\x7f]/.test(row.name)||!/^#[\da-f]{6}$/i.test(row.color)||Object.keys(row).some(k=>!['name','color'].includes(k)))throw Error('光圈配色须包含 name 和 #RRGGBB color');
+ const d=out.desktop_extensions;if(d&&(d.width<d.min_width||d.height<d.min_height))throw Error('扩展窗口初始尺寸不能小于最小尺寸');
  return out;
 }
 function createRuntimeStore(root=resources.root()){
  const file=path.join(root,'Config','运行参数.json');
  const read=()=>({version:cfg.version(file),settings:structuredClone(resources.read('运行参数.json',root))});
- return {file,read,merge,fields,update(patch,expected){return cfg.withWriteLock(file,expected,()=>{const value=merge(read().settings,patch),tmp=file+'.'+crypto.randomUUID()+'.tmp';try{fs.writeFileSync(tmp,JSON.stringify(value,null,2)+'\n',{flag:'wx',mode:0o600});fs.renameSync(tmp,file);}finally{if(fs.existsSync(tmp))fs.unlinkSync(tmp);}return {ok:true,...read()};});}};
+ return {file,read,merge,fields,update(patch,expected){return cfg.withWriteLock(file,expected,()=>{
+  const liveVersion=cfg.version(file),value=merge(read().settings,patch),tmp=file+'.'+crypto.randomUUID()+'.tmp';
+  let fd=null;
+  try{
+   fd=fs.openSync(tmp,'wx',0o600);
+   fs.writeFileSync(fd,JSON.stringify(value,null,2)+'\n');
+   fs.fsyncSync(fd);
+   fs.closeSync(fd);fd=null;
+   replaceConfigFile(tmp,file,liveVersion);
+  }finally{
+   if(fd!==null)try{fs.closeSync(fd);}catch{}
+   try{fs.unlinkSync(tmp);}catch(err){if(err?.code!=='ENOENT')throw err;}
+  }
+  return {ok:true,...read()};
+ });}};
 }
 module.exports={createRuntimeStore,fields,validateType,merge};

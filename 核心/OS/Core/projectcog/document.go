@@ -181,6 +181,63 @@ func (d *Document) word(ctx context.Context, b []byte) error {
 	}
 	return nil
 }
+const maxPDFStreamBytes = 16 << 20
+const maxPDFStreamDepth = 16
+const maxPDFStreamNodes = 1024
+
+func checkPDFStreamValue(ctx context.Context, val pdf.Value, budget *int64, depth int, nodes *int) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if depth > maxPDFStreamDepth || *nodes <= 0 {
+		return ErrDocument
+	}
+	*nodes--
+	if val.IsNull() {
+		return nil
+	}
+	if val.Kind() == pdf.Array {
+		n := val.Len()
+		if n < 0 || n > 128 {
+			return ErrDocument
+		}
+		for i := 0; i < n; i++ {
+			if err := checkPDFStreamValue(ctx, val.Index(i), budget, depth+1, nodes); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if val.Kind() != pdf.Stream {
+		return nil
+	}
+	filter := val.Key("Filter")
+	if filter.Kind() == pdf.Array && filter.Len() > 2 {
+		return ErrDocument
+	}
+	rd := val.Reader()
+	defer rd.Close()
+	buf := make([]byte, 32<<10)
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		n, err := rd.Read(buf)
+		if n > 0 {
+			*budget -= int64(n)
+			if *budget < 0 {
+				return ErrDocument
+			}
+		}
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return ErrDocument
+		}
+	}
+}
+
 func (d *Document) pages(ctx context.Context, b []byte) (err error) {
 	// A malformed page must not abort the other candidate documents.
 	defer func() {
@@ -196,11 +253,16 @@ func (d *Document) pages(ctx context.Context, b []byte) (err error) {
 	if n < 1 || n > 320 {
 		return ErrDocument
 	}
+	budget := int64(maxPDFStreamBytes)
 	for i := 1; i <= n; i++ {
 		if e := ctx.Err(); e != nil {
 			return e
 		}
 		page := r.Page(i)
+		nodes := maxPDFStreamNodes
+		if e := checkPDFStreamValue(ctx, page.V.Key("Contents"), &budget, 0, &nodes); e != nil {
+			return e
+		}
 		s, e := page.GetPlainText(nil)
 		if e != nil || strings.TrimSpace(s) == "" {
 			d.Partial = true

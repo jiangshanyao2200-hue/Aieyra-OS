@@ -9,11 +9,28 @@
 
 'use strict';
 // A native shortcut remains reachable even if an author made controls invisible.
-function installThemeRecovery(app,store){
+function defaultTrustedContents(contents){
+ if(!contents||contents.isOffscreen?.()===true)return false;
+ if(typeof contents.getURL==='function'){
+  const url=String(contents.getURL()||'');
+  if(!/^file:\/\//i.test(url))return false;
+ }
+ return true;
+}
+function installThemeRecovery(app,store,allow=defaultTrustedContents){
  const created=(_event,contents)=>{
+  if(!contents||typeof contents.on!=='function')return;
   contents.on('before-input-event',(event,input)=>{
-   if(input.type!=='keyDown'||input.key!=='F12'||!input.control||!input.shift||input.alt||input.meta)return;
-   event.preventDefault();const current=store.read();if(current.ok)store.update({layout_theme:null,theme_css:''},current.version);
+   if(input?.type!=='keyDown'||input.key!=='F12'||!input.control||!input.shift||input.alt||input.meta)return;
+   if(typeof allow==='function'&&!allow(contents))return;
+   event.preventDefault();
+   try{
+    const current=store.read();
+    if(!current?.ok)return;
+    const settings=current.settings;
+    if(settings&&settings.layout_theme==null&&!settings.theme_css)return;
+    store.update({layout_theme:null,theme_css:''},current.version);
+   }catch{}
   });
  };
  app.on('web-contents-created',created);return ()=>app.removeListener('web-contents-created',created);

@@ -163,7 +163,22 @@ func scheduledCompaction(turn ToolTurn) *CompactionState {
 	if json.Unmarshal([]byte(turn.Messages[1].Content), &result) != nil || !result.OK {
 		return nil
 	}
-	if call.Function.Name == "toolbox" && args["name"] == "compact" && args["action"] == "call" {
+	if call.Function.Name == "toolbox" && args["action"] == "call" {
+		name := memString(args["name"])
+		isCompact := name == "compact"
+		isJournalPrepare := false
+		if !isCompact && portableID(name) == "journal" {
+			var inner map[string]any
+			if argMap, ok := args["arguments"].(map[string]any); ok {
+				inner = argMap
+			} else if rawArg, ok := args["arguments"].(string); ok {
+				_ = json.Unmarshal([]byte(rawArg), &inner)
+			}
+			isJournalPrepare = memString(inner["action"]) == "prepare"
+		}
+		if !isCompact && !isJournalPrepare {
+			return nil
+		}
 		if json.Unmarshal(result.Data, &result) != nil || !result.OK {
 			return nil
 		}

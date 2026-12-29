@@ -9,6 +9,9 @@
 
 import {Terminal} from './vendor/xterm.mjs';
 import {FitAddon} from './vendor/xterm-fit.mjs';
+import {Unicode11Addon} from './vendor/xterm-unicode11.mjs';
+import {SearchAddon} from './vendor/xterm-search.mjs';
+import {WebLinksAddon} from './vendor/xterm-web-links.mjs';
 import {openTerminal} from './terminal-host.mjs';
 import {activityData,activityBrief,activityLabel} from './activity.mjs';
 import {animateUI,motionAllowed} from './motion.mjs';
@@ -58,18 +61,134 @@ export function clampFloatingPtyGeometry(geom,{width:rawW,height:rawH,titlebarHe
   };
 }
 
+const UTF8_ENCODER=new TextEncoder();
+const MAX_INPUT_QUEUE_BYTES=256*1024;
+const INPUT_CHUNK_BYTES=3500;
+const SYNC_BEGIN='\x1b[?2026h';
+const SYNC_END='\x1b[?2026l';
+const SYNC_MAX_BUF=65536;
+
+// Slice a string at a UTF-8 code-point boundary so Core's 4 KiB per-request
+// input limit never rejects large bracketed pastes or splits CJK/emoji pairs.
+function sliceUtf8Bytes(text,maxBytes){
+  if(!text)return ['',''];
+  if(UTF8_ENCODER.encode(text).length<=maxBytes)return [text,''];
+  let bytes=0,idx=0;
+  while(idx<text.length){
+    const cp=text.codePointAt(idx);
+    const step=cp>0xffff?2:1;
+    const width=cp<0x80?1:cp<0x800?2:cp<0x10000?3:4;
+    if(bytes+width>maxBytes)break;
+    bytes+=width;idx+=step;
+  }
+  if(idx===0)idx=text.codePointAt(0)>0xffff?2:1;
+  return [text.slice(0,idx),text.slice(idx)];
+}
+
+// Convert dragged Windows file paths for WSL terminals and safely quote spaces.
+function formatDroppedPath(raw,wsl=false){
+  let p=String(raw||'').trim();
+  if(!p)return '';
+  if(p.startsWith('file://')){
+    try{
+      p=decodeURIComponent(new URL(p).pathname);
+      if(/^\/[A-Za-z]:/.test(p))p=p.slice(1);
+    }catch{}
+  }
+  if(wsl){
+    const m=p.match(/^([A-Za-z]):[\\/](.*)$/);
+    if(m)p='/mnt/'+m[1].toLowerCase()+'/'+m[2].replace(/\\/g,'/');
+  }
+  if(/[\s"'`$;&|<>()[\]{}*?!]/.test(p)){
+    return wsl?`'${p.replace(/'/g,`'"'"'`)}'`:`"${p.replace(/"/g,'\\"')}"`;
+  }
+  return p;
+}
+
+// Strip a familiar shell prompt prefix from a terminal buffer line so the
+// IDE autocomplete engine sees only the active command the user is editing.
+function stripPromptPrefix(line){
+  const m=line.match(/^(?:(?:╰─\s*)?(?:PS|CMD)(?:\s+[^>]*)?>\s*|◈\s+debian\s+[^\n$]*\$\s*|[^@>\s]+@[^:\s]+:[^$#\n]*[$#]\s*|[A-Za-z]:\\[^>]*>\s*|[❯➜$#>]\s+)/);
+  return m?line.slice(m[0].length):line;
+}
+
+// DEC Mode 2026 Synchronized Output filter (?2026h ... ?2026l):
+// buffers partial TUI redraw frames from Claude/Codex/Gemini/htop until ?2026l
+// arrives (or a 90ms safety deadline expires) so screen updates never flicker.
+function createSyncOutputFilter(onFlush,setTimer,clearTimer){
+  let inSync=false,buf='',carry='',deadline=0;
+  const clearDeadline=()=>{if(deadline){clearTimer(deadline);deadline=0;}};
+  const flushSync=()=>{
+    clearDeadline();
+    if(buf){const out=buf;buf='';onFlush(out);}
+    inSync=false;
+  };
+  return {
+    push(chunk){
+      if(!chunk)return '';
+      let data=carry+chunk;carry='';
+      // Hold any trailing prefix of "\x1b[?2026h"/"\x1b[?2026l" across chunk splits.
+      const escIdx=data.lastIndexOf('\x1b');
+      if(escIdx>=0&&data.length-escIdx<SYNC_BEGIN.length){
+        const tail=data.slice(escIdx);
+        if(SYNC_BEGIN.startsWith(tail)||SYNC_END.startsWith(tail)){
+          carry=tail;data=data.slice(0,escIdx);
+        }
+      }
+      if(!inSync&&!data.includes(SYNC_BEGIN)&&!data.includes(SYNC_END))return data;
+      let immediate='',pos=0;
+      while(pos<data.length){
+        if(!inSync){
+          const b=data.indexOf(SYNC_BEGIN,pos);
+          if(b<0){immediate+=data.slice(pos).replaceAll(SYNC_END,'');break;}
+          immediate+=data.slice(pos,b).replaceAll(SYNC_END,'');
+          inSync=true;pos=b+SYNC_BEGIN.length;
+          clearDeadline();deadline=setTimer(flushSync,90);
+        }else{
+          const e=data.indexOf(SYNC_END,pos);
+          if(e<0){
+            buf+=data.slice(pos).replaceAll(SYNC_BEGIN,'');
+            if(buf.length>=SYNC_MAX_BUF){immediate+=buf;buf='';inSync=false;clearDeadline();}
+            break;
+          }
+          buf+=data.slice(pos,e).replaceAll(SYNC_BEGIN,'');
+          immediate+=buf;buf='';inSync=false;clearDeadline();
+          pos=e+SYNC_END.length;
+        }
+      }
+      return immediate;
+    },
+    reset(){clearDeadline();inSync=false;buf='';carry='';},
+  };
+}
+
 // Interactive PTY controller backed by xterm.js + Core workspace.terminal_{read,input,resize}.
-export function createPtyController(api,host,{doc=document,onReceipt=()=>{},onError=()=>{}}={}){
+export function createPtyController(api,host,{
+  doc=document,onReceipt=()=>{},onError=()=>{},
+  onTitle=()=>{},onCwd=()=>{},onBlock=()=>{},onOpenLink=null,onKey=null,onEndedKey=null,onDataSent=()=>{},isWsl=()=>false,
+}={}){
   const win=doc.defaultView;
-  let term=null,fit=null,identity='',epoch=0,offset=0,busy=false,visible=false,closed=false;
+  const setTimer=(fn,ms)=>(win.setTimeout||setTimeout)(fn,ms);
+  const clearTimer=id=>(win.clearTimeout||clearTimeout)(id);
+  let term=null,fit=null,searchAddon=null,webglAddon=null,webglEnabled=false;
+  let identity='',epoch=0,offset=0,busy=false,visible=false,closed=false;
   let scope=null,row=null,ready=false,inputClient='',inputSequence=0,inputQueue='',inputSending=false,inputFailed=false,waiting='',nextSize='',sentSize='';
-  let timer=0,previewSeeded='';
+  let pollTimer=0,previewSeeded='';
+  let promptRow=-1,promptCol=0,execStartRow=-1,execStartAt=0,lastBlockStart=-1,lastBlockEnd=-1;
   const currentKey=()=>scope&&row?[scope.task_id,scope.agent_id,scope.generation,row.session_id,row.generation].join(':'):'';
   const targetOf=()=>({...scope,session_id:row.session_id,session_generation:row.generation});
   const drained=()=>ready&&row&&!isActiveSession(row)&&(row.exit_code!=null||isFailedSession(row))&&offset>=Number(row.logged_bytes||0);
   const interactive=()=>!!row?.tty&&row?.state==='running';
-  const stdinOff=()=>!visible||!ready||!interactive()||inputFailed;
+  const acceptsInput=()=>!!row?.tty&&(row?.state==='running'||row?.state==='starting');
+  const stdinOff=()=>!visible||!acceptsInput()||inputFailed;
   const live=(ticket,key)=>!closed&&ticket===epoch&&identity===key&&currentKey()===key;
+  const clearPoll=()=>{if(pollTimer){clearTimer(pollTimer);pollTimer=0;}};
+  const syncFilter=createSyncOutputFilter(flushed=>{if(term&&flushed)term.write(flushed);},setTimer,clearTimer);
+  const openUri=(uri,event)=>{
+    if(!uri||!/^(https?:|mailto:)/i.test(uri))return;
+    if(typeof onOpenLink==='function'){onOpenLink(uri,event);return;}
+    api?.openLink?.(uri);
+  };
   function check(response,target){
     if(response?.ok===false)throw Error(response.error?.message||response.error||'终端操作失败');
     if(response?.task_id!==target.task_id||response.agent_id!==target.agent_id||response.generation!==target.generation)throw Error('终端任务已变化');
@@ -78,12 +197,47 @@ export function createPtyController(api,host,{doc=document,onReceipt=()=>{},onEr
     if(r?.session_id!==target.session_id||r.generation!==target.session_generation)throw Error('终端会话已变化');
     return r;
   }
+  function disposeWebgl(){
+    if(!webglAddon)return;
+    try{webglAddon.dispose();}catch{}
+    webglAddon=null;
+  }
   function disposeTerm(){
     epoch++;
-    term?.dispose();term=null;fit=null;
+    clearPoll();syncFilter.reset();disposeWebgl();
+    term?.dispose();term=null;fit=null;searchAddon=null;
     host.replaceChildren();
     identity='';offset=0;busy=false;ready=false;previewSeeded='';
     inputQueue='';inputSending=false;inputFailed=false;waiting='';nextSize='';sentSize='';
+    promptRow=-1;promptCol=0;execStartRow=-1;execStartAt=0;lastBlockStart=-1;lastBlockEnd=-1;
+  }
+  function enqueueInput(data){
+    if(!data||!visible||inputFailed||!acceptsInput())return false;
+    if(UTF8_ENCODER.encode(inputQueue+data).length>MAX_INPUT_QUEUE_BYTES){
+      onError('单次粘贴内容超过 256 KiB 上限，超出部分未发送。');
+      return false;
+    }
+    inputQueue+=data;
+    onDataSent(data);
+    void flushInput();
+    return true;
+  }
+  async function applyWebgl(enable){
+    webglEnabled=!!enable;
+    if(!term)return webglEnabled;
+    if(!webglEnabled){disposeWebgl();return false;}
+    if(webglAddon)return true;
+    try{
+      const {WebglAddon}=await import('./vendor/xterm-webgl.mjs');
+      if(!term||!webglEnabled||closed)return false;
+      const addon=new WebglAddon();
+      addon.onContextLoss?.(()=>{disposeWebgl();webglEnabled=false;});
+      term.loadAddon(addon);
+      webglAddon=addon;
+      return true;
+    }catch{
+      webglEnabled=false;disposeWebgl();return false;
+    }
   }
   function ensure(){
     const key=currentKey();
@@ -92,31 +246,107 @@ export function createPtyController(api,host,{doc=document,onReceipt=()=>{},onEr
     if(!key)return;
     identity=key;inputClient=crypto.randomUUID();inputSequence=0;
     term=new Terminal({
-      cols:row.columns||120,rows:row.rows||30,allowTransparency:true,scrollback:8000,
-      fontSize:14,lineHeight:1.36,fontFamily:'"Cascadia Mono", "JetBrains Mono", Consolas, monospace',
+      cols:row.columns||120,rows:row.rows||30,allowTransparency:true,allowProposedApi:true,scrollback:10000,
+      fontSize:13.5,lineHeight:1.44,letterSpacing:0.15,
+      fontFamily:'"Cascadia Code", "JetBrains Mono", "Cascadia Mono", Consolas, monospace',
       cursorBlink:motionAllowed(doc),cursorStyle:'bar',cursorWidth:2,cursorInactiveStyle:'outline',
-      disableStdin:true,convertEol:!row.tty,
-      linkHandler:{activate(){}},
+      disableStdin:stdinOff(),convertEol:!row.tty,
+      linkHandler:{activate(event,uri){openUri(uri,event);}},
       // A transparent dark reference lets xterm contrast-check ANSI text while
       // the desktop supplies a single continuous backdrop behind the PTY.
       minimumContrastRatio:4.5,
       theme:{
-        background:'#10182700',foreground:'#f1f5ff',cursor:'#83f3cf',cursorAccent:'#101827',
-        selectionBackground:'#89bdff58',selectionInactiveBackground:'#89bdff35',
-        black:'#627189',red:'#ff919d',green:'#83e4b4',yellow:'#f7d594',
-        blue:'#91bcff',magenta:'#d5a8fb',cyan:'#79daed',white:'#e3eaf6',
-        brightBlack:'#98aac1',brightRed:'#ffb1b2',brightGreen:'#a8f6cc',brightYellow:'#ffe1a0',
-        brightBlue:'#b1ceff',brightMagenta:'#e8c5ff',brightCyan:'#a5f3f4',brightWhite:'#ffffff'
+        background:'#10182700',foreground:'#f1f5ff',cursor:'#7ef7d0',cursorAccent:'#0b111e',
+        selectionBackground:'#7eb6ff55',selectionInactiveBackground:'#7eb6ff30',
+        black:'#5a6882',red:'#ff8799',green:'#7cebb7',yellow:'#f8d78b',
+        blue:'#86b8ff',magenta:'#d8a6ff',cyan:'#72e0f5',white:'#e6eefb',
+        brightBlack:'#95a7c2',brightRed:'#ffabb6',brightGreen:'#a6f8d0',brightYellow:'#ffe5a3',
+        brightBlue:'#b0d1ff',brightMagenta:'#eac6ff',brightCyan:'#a2f4ff',brightWhite:'#ffffff'
       }
     });
-    for(const id of [0,1,2,8,52])term.parser.registerOscHandler(id,()=>true);
-    fit=new FitAddon();term.loadAddon(fit);openTerminal(term,host,doc);
-    term.attachCustomKeyEventHandler(event=>{if(event.key==='Escape')event.stopPropagation();return true;});
-    term.onData(data=>{
-      if(!ready||!visible||inputFailed||!interactive())return;
-      if(new TextEncoder().encode(inputQueue+data).length>4096){onError('单次输入最多 4 KiB，超出部分未发送。');return;}
-      inputQueue+=data;void flushInput();
+    // Parse standard terminal OSC sequences for live title, CWD, and command blocks.
+    // Leave OSC 8 unhandled here so xterm's built-in hyperlink linkHandler activates it.
+    term.parser.registerOscHandler(0,data=>{onTitle(String(data||''));return true;});
+    term.parser.registerOscHandler(2,data=>{onTitle(String(data||''));return true;});
+    term.parser.registerOscHandler(1,()=>true);
+    term.parser.registerOscHandler(52,()=>true);
+    term.parser.registerOscHandler(7,data=>{
+      const raw=String(data||'');
+      if(raw.startsWith('file://')){
+        try{
+          let p=decodeURIComponent(new URL(raw).pathname);
+          if(/^\/[A-Za-z]:/.test(p))p=p.slice(1);
+          if(p)onCwd(p);
+        }catch{}
+      }
+      return true;
     });
+    term.parser.registerOscHandler(9,data=>{
+      const raw=String(data||'');
+      if(raw.startsWith('9;')){const cwd=raw.slice(2).trim();if(cwd)onCwd(cwd);}
+      return true;
+    });
+    term.parser.registerOscHandler(133,data=>{
+      const parts=String(data||'').split(';');
+      const kind=parts[0];
+      const buf=term?.buffer?.active;
+      const absRow=buf?buf.baseY+buf.cursorY:-1;
+      if(kind==='A'){
+        promptRow=absRow;promptCol=0;
+        onBlock({type:'A',row:absRow});
+      }else if(kind==='B'){
+        promptRow=absRow;promptCol=buf?buf.cursorX:0;
+        onBlock({type:'B',row:absRow,col:promptCol});
+      }else if(kind==='C'){
+        execStartRow=absRow;execStartAt=Date.now();
+        onBlock({type:'C',row:absRow});
+      }else if(kind==='D'){
+        const exitCode=parts.length>1&&parts[1]!==''?Number(parts[1]):null;
+        const durationMs=execStartAt?Date.now()-execStartAt:null;
+        lastBlockStart=execStartRow>=0?execStartRow:promptRow;
+        lastBlockEnd=absRow;
+        execStartAt=0;
+        onBlock({type:'D',exitCode:Number.isFinite(exitCode)?exitCode:null,durationMs,startRow:lastBlockStart,endRow:lastBlockEnd});
+      }
+      return true;
+    });
+    fit=new FitAddon();term.loadAddon(fit);
+    try{const u11=new Unicode11Addon();term.loadAddon(u11);term.unicode.activeVersion='11';}catch{}
+    try{searchAddon=new SearchAddon();term.loadAddon(searchAddon);}catch{searchAddon=null;}
+    try{term.loadAddon(new WebLinksAddon((event,uri)=>openUri(uri,event)));}catch{}
+    openTerminal(term,host,doc);
+    if(webglEnabled)void applyWebgl(true);
+    term.attachCustomKeyEventHandler(event=>{
+      if(event.type==='keydown'&&!acceptsInput()&&typeof onEndedKey==='function'){
+        if(onEndedKey(event)===false)return false;
+      }
+      if(typeof onKey==='function'&&onKey(event)===false)return false;
+      if(event.key==='Escape')event.stopPropagation();
+      if(event.type==='keydown'){
+        // Shift+Enter inserts a multiline newline for Claude/Codex/Gemini CLIs instead of submitting.
+        if(event.key==='Enter'&&event.shiftKey&&!event.ctrlKey&&!event.altKey&&!event.metaKey&&acceptsInput()){
+          event.preventDefault();event.stopPropagation();
+          enqueueInput('\x1b\r');
+          return false;
+        }
+        // Ctrl+Shift+C copies selection; Ctrl+Shift+V pastes clipboard seamlessly.
+        if(event.ctrlKey&&event.shiftKey&&!event.altKey&&!event.metaKey){
+          const k=event.key.toLowerCase();
+          if(k==='c'&&term.hasSelection()){
+            event.preventDefault();
+            win.navigator?.clipboard?.writeText?.(term.getSelection()).catch(()=>{});
+            return false;
+          }
+          if(k==='v'&&acceptsInput()){
+            event.preventDefault();
+            win.navigator?.clipboard?.readText?.().then(txt=>{if(txt)enqueueInput(txt);}).catch(()=>{});
+            return false;
+          }
+        }
+      }
+      return true;
+    });
+    term.onData(data=>{enqueueInput(data);});
     term.onResize(({cols,rows})=>{nextSize=cols+':'+rows;});
     if(typeof row.preview_vt==='string'&&row.preview_vt&&previewSeeded!==key){
       previewSeeded=key;
@@ -124,14 +354,15 @@ export function createPtyController(api,host,{doc=document,onReceipt=()=>{},onEr
       term.options.disableStdin=stdinOff();
       term.write(row.preview_vt);
       win.requestAnimationFrame(()=>{try{fit?.fit();}catch{}});
-      win.setTimeout(()=>{if(term&&visible)try{fit?.fit();}catch{}},80);
+      setTimer(()=>{if(term&&visible)try{fit?.fit();}catch{}},80);
     }
   }
   async function flushInput(){
     if(!term||inputSending||waiting||!inputQueue||inputFailed||!visible||!interactive()||row?.input_state==='pending')return;
     if(typeof api.terminalInput!=='function')return;
-    const ticket=epoch,key=identity,target=targetOf(),chars=inputQueue;
-    inputQueue='';inputSending=true;
+    const ticket=epoch,key=identity,target=targetOf();
+    const [chars,rest]=sliceUtf8Bytes(inputQueue,INPUT_CHUNK_BYTES);
+    inputQueue=rest;inputSending=true;
     const request_id=crypto.randomUUID(),sequence=++inputSequence;
     try{
       const r=check(await api.terminalInput({...target,request_id,chars,input_client:inputClient,input_sequence:sequence}),target);
@@ -145,13 +376,18 @@ export function createPtyController(api,host,{doc=document,onReceipt=()=>{},onEr
       if(live(ticket,key)){inputSending=false;void flushInput();}
     }
   }
-  const poll=()=>{if(!doc.hidden)void pollNow();};
+  function schedulePoll(ms){
+    clearPoll();
+    if(closed||!visible||doc.hidden||!term||row?.preview_vt||drained())return;
+    pollTimer=setTimer(()=>{pollTimer=0;if(!doc.hidden)void pollNow();},ms);
+  }
   async function pollNow(){
     if(!term||!visible||busy||closed||!scope||!row||typeof api.terminalRead!=='function'||row.preview_vt)return;
     const ticket=epoch,key=identity,target=targetOf(),tty=!!row.tty;
     busy=true;
+    let hadChunk=false,hadError=false;
     try{
-      const r=check(await api.terminalRead({...target,offset,terminal:tty}),target);
+      const r=check(await api.terminalRead({...target,offset,terminal:tty,wait_ms:200}),target);
       if(!live(ticket,key))return;
       const {terminal_output,output,...meta}=r;
       Object.assign(row,meta);onReceipt(meta);
@@ -160,11 +396,13 @@ export function createPtyController(api,host,{doc=document,onReceipt=()=>{},onEr
         if(r.input_state!=='written'){inputFailed=true;inputQueue='';onError('按键写入未确认');}
       }
       if(!Number.isSafeInteger(r.next_offset)||r.next_offset<offset)throw Error('终端输出游标异常');
-      const chunk=tty?terminal_output:output;
+      const rawChunk=tty?terminal_output:output;
+      hadChunk=!!rawChunk;
+      const chunk=tty?syncFilter.push(rawChunk):rawChunk;
       if(chunk){const currentTerm=term;await new Promise(resolve=>currentTerm.write(chunk,resolve));}
       if(!live(ticket,key))return;
       offset=r.next_offset;
-      ready=offset>=r.logged_bytes||!chunk;
+      ready=offset>=r.logged_bytes||!rawChunk;
       term.options.disableStdin=stdinOff();
       if(ready&&visible&&fit){
         try{fit.fit();}catch{}
@@ -176,16 +414,50 @@ export function createPtyController(api,host,{doc=document,onReceipt=()=>{},onEr
           }
         }
       }
-    }catch(error){if(live(ticket,key))onError(error.message);}
-    finally{
+    }catch(error){
+      hadError=true;
+      if(live(ticket,key))onError(error.message);
+    }finally{
       if(live(ticket,key)){
         busy=false;
         // Completed logs stay readable without polling a closed PTY forever.
-        if(drained()){win.clearInterval(timer);timer=0;}
-        else void flushInput();
+        if(drained()){clearPoll();}
+        else{
+          void flushInput();
+          schedulePoll(hadError?600:hadChunk?0:16);
+        }
       }
     }
   }
+  const onVisibility=()=>{if(!closed&&visible&&!doc.hidden&&!drained())void pollNow();};
+  doc.addEventListener?.('visibilitychange',onVisibility);
+  const onDragOver=e=>{
+    if(!visible||!interactive())return;
+    if(e.dataTransfer?.types?.includes('Files')||e.dataTransfer?.types?.includes('text/uri-list')){
+      e.preventDefault();e.dataTransfer.dropEffect='copy';
+      host.dataset.dragover='true';
+    }
+  };
+  const onDragLeave=()=>{delete host.dataset.dragover;};
+  const onDrop=e=>{
+    delete host.dataset.dragover;
+    if(!visible||!interactive())return;
+    const files=[...(e.dataTransfer?.files||[])];
+    const wsl=!!isWsl();
+    let items=files.map(f=>formatDroppedPath(f.path||f.name,wsl)).filter(Boolean);
+    if(!items.length){
+      const uriList=e.dataTransfer?.getData?.('text/uri-list')||'';
+      items=uriList.split(/\r?\n/).filter(l=>l&&!l.startsWith('#')).map(l=>formatDroppedPath(l,wsl)).filter(Boolean);
+    }
+    if(items.length){
+      e.preventDefault();e.stopPropagation();
+      enqueueInput(items.join(' ')+' ');
+      term?.focus();
+    }
+  };
+  host.addEventListener?.('dragover',onDragOver);
+  host.addEventListener?.('dragleave',onDragLeave);
+  host.addEventListener?.('drop',onDrop);
   let fitFrame=0;
   const scheduleFit=()=>{
     if(fitFrame||closed)return;
@@ -194,12 +466,27 @@ export function createPtyController(api,host,{doc=document,onReceipt=()=>{},onEr
       if(!closed&&visible&&term&&fit&&ready)try{fit.fit();}catch{}
     });
   };
-  const cancelFit=()=>{if(fitFrame){win.cancelAnimationFrame(fitFrame);fitFrame=0;}};
+  const cancelFit=()=>{if(fitFrame){win.cancelAnimationFrame?.(fitFrame);fitFrame=0;}};
   // xterm fit() mutates viewport scroll geometry; defer out of the RO delivery turn.
   const resizeObserver=new win.ResizeObserver(scheduleFit);
   resizeObserver.observe(host);
+  function readBufferRange(startRow,endRow){
+    if(!term?.buffer?.active)return '';
+    const buf=term.buffer.active;
+    const from=Math.max(0,startRow),to=Math.min(buf.length-1,endRow);
+    const out=[];
+    for(let i=from;i<=to;i++){
+      const line=buf.getLine(i);
+      if(!line)continue;
+      const text=line.translateToString(true);
+      if(line.isWrapped&&out.length)out[out.length-1]+=text;
+      else out.push(text);
+    }
+    return out.join('\n').trim();
+  }
   return {
     bind(nextScope,nextRow,nextVisible){
+      if(closed)return;
       scope=nextScope;row=nextRow;
       const show=!!(nextVisible&&scope&&row);
       // Never let a late read or pending input latch the new session's
@@ -207,22 +494,99 @@ export function createPtyController(api,host,{doc=document,onReceipt=()=>{},onEr
       if(identity&&identity!==currentKey()||show&&!visible&&inputFailed)disposeTerm();
       visible=show;
       if(!visible){
-        cancelFit();
-        win.clearInterval(timer);timer=0;
+        cancelFit();clearPoll();
         if(term)term.options.disableStdin=true;
         return;
       }
       ensure();if(term)term.options.disableStdin=stdinOff();
       if(!row.preview_vt&&!drained()){
-        if(!timer)timer=win.setInterval(()=>void poll(),180);
-        void poll();
-      }else{win.clearInterval(timer);timer=0;}
+        void pollNow();
+      }else{clearPoll();}
     },
-    fit(){if(visible&&term&&fit)try{fit.fit();}catch{}},
-    focus(){if(visible)term?.focus();},
-    scrollToBottom(){term?.scrollToBottom();},
+    fit(){if(!closed&&visible&&term&&fit)try{fit.fit();}catch{}},
+    focus(){if(!closed&&visible)term?.focus();},
+    scrollToBottom(){if(!closed)term?.scrollToBottom();},
+    clear(){if(!closed)term?.clear();},
+    sendInput(text){return enqueueInput(text);},
+    isInteractive(){return !closed&&visible&&ready&&interactive()&&!inputFailed;},
+    search(query,opts={}){
+      if(!searchAddon||!query)return false;
+      return searchAddon.findNext(query,{incremental:!!opts.incremental,caseSensitive:!!opts.caseSensitive,regex:!!opts.regex});
+    },
+    findPrevious(query,opts={}){
+      if(!searchAddon||!query)return false;
+      return searchAddon.findPrevious(query,{caseSensitive:!!opts.caseSensitive,regex:!!opts.regex});
+    },
+    clearSearch(){try{searchAddon?.clearDecorations?.();}catch{}},
+    setWebgl(enable){return applyWebgl(enable);},
+    isWebgl(){return !!webglAddon;},
+    getCursorRect(){
+      if(!term||!host)return null;
+      const buf=term.buffer?.active;if(!buf)return null;
+      const screen=host.querySelector?.('.xterm-screen');
+      if(!screen)return null;
+      const hostRect=host.getBoundingClientRect();
+      const screenRect=screen.getBoundingClientRect();
+      const cellW=term._core?._renderService?.dimensions?.css?.cell?.width||(screenRect.width/Math.max(1,term.cols));
+      const cellH=term._core?._renderService?.dimensions?.css?.cell?.height||(screenRect.height/Math.max(1,term.rows));
+      return {
+        left:Math.max(0,(screenRect.left-hostRect.left)+buf.cursorX*cellW),
+        top:Math.max(0,(screenRect.top-hostRect.top)+buf.cursorY*cellH),
+        height:cellH||20,
+      };
+    },
+    getActiveLine(){
+      if(!term?.buffer?.active)return null;
+      const buf=term.buffer.active;
+      const absRow=buf.baseY+buf.cursorY;
+      // Gather any wrapped continuation lines belonging to this logical input line.
+      let startRow=absRow;
+      while(startRow>0&&buf.getLine(startRow)?.isWrapped)startRow--;
+      let raw='',cursorOffset=0;
+      for(let r=startRow;r<=absRow;r++){
+        const l=buf.getLine(r);if(!l)continue;
+        if(r<absRow){
+          const txt=l.translateToString(false);
+          raw+=txt;cursorOffset+=txt.length;
+        }else{
+          const txt=l.translateToString(true);
+          raw+=txt;cursorOffset+=Math.min(buf.cursorX,txt.length);
+        }
+      }
+      const beforeCursor=raw.slice(0,cursorOffset);
+      // If OSC 133;B recorded the exact prompt boundary on this line, slice cleanly;
+      // otherwise strip familiar PS/bash/cmd prompts.
+      let cmd='';
+      if(promptRow===startRow&&promptCol>0&&beforeCursor.length>=promptCol){
+        cmd=beforeCursor.slice(promptCol);
+      }else{
+        cmd=stripPromptPrefix(beforeCursor);
+      }
+      return {line:cmd,raw:beforeCursor,row:absRow,col:buf.cursorX};
+    },
+    getRecentOutput(maxLines=80){
+      if(!term?.buffer?.active)return '';
+      const buf=term.buffer.active;
+      return readBufferRange(Math.max(0,buf.length-maxLines),buf.length-1);
+    },
+    getLastBlockOutput(maxLines=100){
+      if(!term?.buffer?.active)return '';
+      const buf=term.buffer.active;
+      if(lastBlockStart>=0&&lastBlockEnd>=lastBlockStart){
+        const text=readBufferRange(Math.max(lastBlockStart,lastBlockEnd-maxLines),lastBlockEnd);
+        if(text)return text;
+      }
+      return readBufferRange(Math.max(0,buf.length-maxLines),buf.length-1);
+    },
     reset(){cancelFit();disposeTerm();},
-    close(){closed=true;cancelFit();win.clearInterval(timer);resizeObserver.disconnect();disposeTerm();},
+    close(){
+      closed=true;cancelFit();clearPoll();
+      doc.removeEventListener?.('visibilitychange',onVisibility);
+      host.removeEventListener?.('dragover',onDragOver);
+      host.removeEventListener?.('dragleave',onDragLeave);
+      host.removeEventListener?.('drop',onDrop);
+      resizeObserver.disconnect();disposeTerm();
+    },
   };
 }
 
@@ -396,7 +760,10 @@ export function setupShellWorkspace(root,api,{doc=document,readReceipt,readTermi
     if(dragState){cancelDrag();return;}
     if(ptyMode==='floating'&&visible&&!ptyMinimized){applyFloatGeom();ptyController.fit();}
   };
-  const onVisibility=()=>{if(doc.hidden)cancelDrag();};
+  const onVisibility=()=>{
+    if(doc.hidden){cancelDrag();syncTimer();}
+    else{syncTimer();if(visible)void pollSessions();}
+  };
   const onKeyDown=e=>{if(dragState&&e.key==='Escape'){e.preventDefault();e.stopPropagation();cancelDrag();}};
   win.addEventListener('pointermove',onPointerMove);
   win.addEventListener('pointerup',onPointerUp);
@@ -537,18 +904,25 @@ export function setupShellWorkspace(root,api,{doc=document,readReceipt,readTermi
   }
 
   async function terminateSession(row){
-    if(!row||!lastScope||stopBusy||typeof api.terminalInput!=='function')return;
+    if(closed||!row||!lastScope||stopBusy||typeof api.terminalInput!=='function')return;
+    const startScope=scopeKey;
     stopBusy=true;paintBgPane();paintPtyHeader();
     try{
-      await api.terminalInput({
+      const res=await api.terminalInput({
         ...lastScope,session_id:row.session_id,session_generation:row.generation,
         request_id:crypto.randomUUID(),terminate:true,
       });
+      if(closed||scopeKey!==startScope)return;
+      if(res?.ok===false)throw Error(res.error?.message||res.error||'停止失败');
+      if(res?.result?.ok===false)throw Error(res.result.error?.message||res.result.error||'停止失败');
+      ptyError.textContent='';ptyError.hidden=true;
       lastListAt=0;void pollSessions();
     }catch(error){
+      if(closed||scopeKey!==startScope)return;
       ptyError.textContent=error.message||'停止失败';ptyError.hidden=false;
     }finally{
-      stopBusy=false;paintBgPane();paintPtyHeader();
+      stopBusy=false;
+      if(!closed&&scopeKey===startScope){paintBgPane();paintPtyHeader();}
     }
   }
 
@@ -573,6 +947,7 @@ export function setupShellWorkspace(root,api,{doc=document,readReceipt,readTermi
     emitState();
     paintBgPane();
     paintPtyPane();
+    syncTimer();
   };
   ptyPill.onclick=()=>{
     ptyMinimized=false;
@@ -616,6 +991,7 @@ export function setupShellWorkspace(root,api,{doc=document,readReceipt,readTermi
     emitState();
     paintBgPane();
     paintPtyPane();
+    syncTimer();
   }
 
   function syncTimer(){
@@ -641,6 +1017,7 @@ export function setupShellWorkspace(root,api,{doc=document,readReceipt,readTermi
     if(nextScopeKey!==scopeKey){
       scopeKey=nextScopeKey;
       dismissedKey='';
+      lastListAt=0;
       sessions=[];bgSelected=0;ptySelected=0;ptyMode='none';ptyMinimized=false;ptyAutoOpened.clear();
       ptyError.textContent='';ptyError.hidden=true;
       win.clearTimeout(settleTimer);settleTimer=0;
@@ -648,7 +1025,7 @@ export function setupShellWorkspace(root,api,{doc=document,readReceipt,readTermi
     lastScope=nextScope;
 
     const shellOps=fgOperations(lastOperations);
-    const hasInteractivePty=activePty()||ptySessions().length>0||shellOps.some(op=>op?.preview?.tty||op?.tty);
+    const hasInteractivePty=activePty()||ptySessions().length>0||shellOps.some(op=>activityData(op)?.tty||op?.tty);
     const hasShellWork=hasInteractivePty||(previewActive&&((injectedSessions||[]).some(r=>r?.tty)||ptySessions().length>0));
     const shouldShow=!hidden&&!doc.hidden&&dismissedKey!==scopeKey&&(hasShellWork&&(active||!!settleTimer||activePty()||previewActive));
 

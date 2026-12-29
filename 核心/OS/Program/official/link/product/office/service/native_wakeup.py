@@ -57,7 +57,7 @@ class CodexConnection:
 
     # @chain-region CodexConnection.__init__ | calls: ('GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ' + key + '\r\nSec-WebSocket-Version: 13\r\n\r\n').encode, (key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode, Path, Path(executable).is_absolute, Path(executable).is_file, WakeError, base64.b64encode, base64.b64encode(hashlib.sha1((key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode()).digest()).decode …
     def __init__(self, executable, timeout=8, *, proxy_args=None, env=None):
-        if not Path(executable).is_file() or not Path(executable).is_absolute():
+        if not isinstance(executable, str) or not executable or not Path(executable).is_absolute() or Path(executable).is_symlink() or not Path(executable).is_file():
             raise WakeError("native_executable_unavailable")
         self.timeout = timeout
         self.buffer = bytearray()
@@ -89,7 +89,12 @@ class CodexConnection:
             header = b""
             while not header.endswith(b"\r\n\r\n") and len(header) < 8192:
                 header += self._read(1, deadline)
-            lines = header.decode("ascii").split("\r\n")
+            if not header.endswith(b"\r\n\r\n"):
+                raise WakeError("native_handshake_invalid")
+            try:
+                lines = header.decode("ascii").split("\r\n")
+            except UnicodeDecodeError:
+                raise WakeError("native_handshake_invalid") from None
             headers = {
                 line.split(":", 1)[0].lower(): line.split(":", 1)[1].strip()
                 for line in lines[1:]
@@ -128,7 +133,7 @@ class CodexConnection:
                         continue
                 if not chunk:
                     break
-        except OSError:
+        except (OSError, ValueError):
             self.closed.set()
 
     # @chain-region CodexConnection._read | calls: WakeError, bytes, len, max, self.buffer.extend, self.chunks.get, self.closed.is_set, time.monotonic
@@ -151,8 +156,12 @@ class CodexConnection:
 
     # @chain-region CodexConnection._write | calls: self.process.stdin.flush, self.process.stdin.write
     def _write(self, data):
-        self.process.stdin.write(data)
-        self.process.stdin.flush()
+        try:
+            self.process.stdin.write(data)
+            self.process.stdin.flush()
+        except (OSError, ValueError):
+            self.closed.set()
+            raise WakeError("native_connection_closed") from None
 
     # @chain-region CodexConnection._frame | calls: bytes, enumerate, len, os.urandom, self._write, struct.pack
     def _frame(self, payload, opcode=1):
@@ -177,7 +186,13 @@ class CodexConnection:
     def receive(self, deadline):
         body = bytearray()
         started = False
+        frames = 0
         while True:
+            if time.monotonic() >= deadline:
+                raise WakeError("native_timeout")
+            frames += 1
+            if frames > 64:
+                raise WakeError("native_frame_invalid")
             first, second = self._read(2, deadline)
             opcode, length = first & 15, second & 127
             if first & 112 or second & 128:
@@ -202,7 +217,10 @@ class CodexConnection:
             started = True
             body.extend(payload)
             if first & 128:
-                return json.loads(body)
+                try:
+                    return json.loads(body.decode("utf-8"))
+                except (UnicodeDecodeError, ValueError):
+                    raise WakeError("native_frame_invalid") from None
 
     # @chain-region CodexConnection.call | calls: WakeError, isinstance, range, self.receive, self.send, time.monotonic, value.get
     def call(self, method, params):
@@ -211,6 +229,8 @@ class CodexConnection:
         deadline = time.monotonic() + self.timeout
         for _ in range(200):
             value = self.receive(deadline)
+            if not isinstance(value, dict):
+                raise WakeError("native_frame_invalid")
             if value.get("id") == self.sequence and "method" not in value:
                 if "error" in value:
                     error = value["error"]
@@ -239,13 +259,26 @@ class CodexConnection:
     def close(self):
         self.closed.set()
         try:
-            self.process.stdin.close()
-            self.process.wait(timeout=1)
-        except (OSError, subprocess.TimeoutExpired):
-            if self.process.poll() is None:
-                self.process.terminate()  # Only our short-lived proxy, never the daemon.
-                self.process.wait(timeout=2)
-        self.process.stdout.close()
+            try:
+                self.process.stdin.close()
+                self.process.wait(timeout=1)
+            except (OSError, subprocess.TimeoutExpired):
+                if self.process.poll() is None:
+                    self.process.terminate()  # Only our short-lived proxy, never the daemon.
+                    try:
+                        self.process.wait(timeout=2)
+                    except (OSError, subprocess.TimeoutExpired):
+                        if self.process.poll() is None:
+                            try:
+                                self.process.kill()
+                                self.process.wait(timeout=2)
+                            except (OSError, subprocess.TimeoutExpired):
+                                pass
+        finally:
+            try:
+                self.process.stdout.close()
+            except OSError:
+                pass
 
 
 # @chain-region NativeWakeup | calls: WakeError, any, before_send, binding.get, bindings.get, client.call, client.close, hashlib.sha256 …
@@ -288,13 +321,14 @@ class NativeWakeup:
         client = self.connection(executable)
         try:
             tid = target["native_session_id"]
-            thread = client.call("thread/read", {"threadId": tid, "includeTurns": False})["thread"]
-            if thread.get("id") != tid:
+            thread_res = client.call("thread/read", {"threadId": tid, "includeTurns": False})
+            thread = thread_res.get("thread") if isinstance(thread_res, dict) else None
+            if not isinstance(thread, dict) or thread.get("id") != tid:
                 raise WakeError("native_identity_mismatch")
-            status = thread.get("status", {})
+            status = thread.get("status") if isinstance(thread.get("status"), dict) else {}
             if status.get("type") not in ("active", "idle", "notLoaded"):
                 raise WakeError("native_waiting_or_failed")
-            if "archived_sessions" in str(thread.get("path", "")).replace("\\", "/").split("/"):
+            if "archived_sessions" in str(thread.get("path", "")).replace("\\", "/").lower().split("/"):
                 raise WakeError("native_handoff_or_user_resume_required")
             if status.get("type") == "systemError" or status.get("activeFlags"):
                 raise WakeError("native_waiting_or_failed")
@@ -302,17 +336,18 @@ class NativeWakeup:
                 turns = client.call(
                     "thread/turns/list", {"threadId": tid, "limit": 1, "itemsView": "notLoaded"}
                 )
-                last = (turns.get("data") or [{}])[0]
+                data_rows = turns.get("data") if isinstance(turns, dict) and isinstance(turns.get("data"), list) else None
+                last = data_rows[0] if data_rows and isinstance(data_rows[0], dict) else {}
                 if last.get("status") != "completed":
                     raise WakeError("native_handoff_or_user_resume_required")
                 # Resume only the already bound thread; no model/policy/cwd overrides.
-                thread = client.call("thread/resume", {"threadId": tid, "excludeTurns": True})[
-                    "thread"
-                ]
+                resumed = client.call("thread/resume", {"threadId": tid, "excludeTurns": True})
+                thread = resumed.get("thread") if isinstance(resumed, dict) else None
                 if (
-                    thread.get("id") != tid
-                    or thread.get("status", {}).get("activeFlags")
-                    or thread.get("status", {}).get("type") not in ("idle", "active")
+                    not isinstance(thread, dict)
+                    or thread.get("id") != tid
+                    or (isinstance(thread.get("status"), dict) and thread.get("status", {}).get("activeFlags"))
+                    or (thread.get("status") if isinstance(thread.get("status"), dict) else {}).get("type") not in ("idle", "active")
                 ):
                     raise WakeError("native_identity_or_wait_state_changed")
             before_send()
@@ -352,12 +387,15 @@ class ResourceGate:
                 values = dict(
                     line.split(":", 1) for line in Path("/proc/meminfo").read_text().splitlines()
                 )
-                available = int(values["MemAvailable"].split()[0]) / int(
-                    values["MemTotal"].split()[0]
-                )
+                mem_total = int(values["MemTotal"].split()[0])
+                if mem_total <= 0:
+                    return False
+                available = int(values["MemAvailable"].split()[0]) / mem_total
                 ticks = list(map(int, Path("/proc/stat").read_text().splitlines()[0].split()[1:9]))
+                if len(ticks) < 5:
+                    return False
                 idle, total = ticks[3] + ticks[4], sum(ticks)
-            except (OSError, KeyError, ValueError):
+            except (OSError, KeyError, ValueError, IndexError, ZeroDivisionError):
                 return False
         else:
             import ctypes
@@ -384,6 +422,8 @@ class ResourceGate:
             if not ctypes.windll.kernel32.GlobalMemoryStatusEx(
                 ctypes.byref(memory)
             ) or not ctypes.windll.kernel32.GetSystemTimes(*(ctypes.byref(x) for x in times)):
+                return False
+            if memory.total == 0:
                 return False
             available = memory.available / memory.total
             idle, total = times[0].value, times[1].value + times[2].value

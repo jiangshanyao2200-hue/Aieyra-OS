@@ -10,7 +10,8 @@
 'use strict';
 // Native page zoom re-rasterizes text and vectors. Never scale a screenshot or
 // CSS transform the whole document. Preferences do not invalidate API proofs.
-const fs=require('node:fs'),path=require('node:path');
+const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto'),{Buffer}=require('node:buffer');
+const {replaceConfigFile}=require('../../../Core/platform/config-file.cjs');
 const MIN=.8,MAX=1.75,STEP=.05;
 const clamp=value=>Number.isFinite(value)?Math.round(Math.max(MIN,Math.min(MAX,value))*100)/100:1;
 function fit(value,width,height,minWidth=360,minHeight=320){
@@ -18,18 +19,56 @@ function fit(value,width,height,minWidth=360,minHeight=320){
  return Math.min(clamp(value),limit);
 }
 function preferenceFile(config){return path.join(path.dirname(path.resolve(config)),'interface-preferences.json');}
+function readBoundedPreferenceText(file){
+ if(typeof file!=='string'||!file||/[\x00-\x1f\x7f]/.test(file)||/^[\\/]{2}/.test(file))throw Error('Invalid interface preferences');
+ const st=fs.lstatSync(file,{bigint:true});
+ if(st.isSymbolicLink()||!st.isFile()||st.nlink>1n||st.size>65536n)throw Error('Invalid interface preferences');
+ const fd=fs.openSync(file,fs.constants.O_RDONLY|(fs.constants.O_NOFOLLOW||0)|(fs.constants.O_NONBLOCK||0));
+ try{
+  const fst=fs.fstatSync(fd,{bigint:true});
+  if(!fst.isFile()||fst.nlink>1n||fst.size>65536n||(st.ino&&fst.ino&&(fst.dev!==st.dev||fst.ino!==st.ino)))throw Error('Invalid interface preferences');
+  const buf=Buffer.allocUnsafe(65537);let total=0;
+  for(;;){const n=fs.readSync(fd,buf,total,buf.length-total,null);if(n<=0)break;total+=n;if(total>65536)throw Error('Invalid interface preferences');}
+  return buf.subarray(0,total).toString('utf8').replace(/^\uFEFF/,'');
+ }finally{fs.closeSync(fd);}
+}
 function readPreference(file){
- try{const data=JSON.parse(fs.readFileSync(file,'utf8').replace(/^\uFEFF/,''));return clamp(data.zoom);}
+ try{
+  const data=JSON.parse(readBoundedPreferenceText(file));
+  if(!data||typeof data!=='object'||Array.isArray(data))throw Error('Invalid interface preferences');
+  return clamp(data.zoom);
+ }
  catch(error){if(error.code==='ENOENT')return 1;throw error;}
 }
 function writePreference(file,value,expected){
  const cfg=require('./config.cjs');
  return cfg.withWriteLock(file,expected,()=>{
-  let data={};try{data=JSON.parse(fs.readFileSync(file,'utf8').replace(/^\uFEFF/,''));}catch(error){if(error.code!=='ENOENT')throw error;}
-  if(!data||typeof data!=='object'||Array.isArray(data))throw Error('Invalid interface preferences');
-  const temp=file+'.tmp.'+process.pid;
-  try{fs.writeFileSync(temp,JSON.stringify({...data,zoom:clamp(value)},null,2)+'\n',{mode:0o600});fs.renameSync(temp,file);}
-  finally{fs.rmSync(temp,{force:true});}
+  const liveVersion=cfg.version(file);
+  let data={};
+  let rawText=null;
+  try{
+   rawText=readBoundedPreferenceText(file);
+   const parsed=JSON.parse(rawText);
+   if(!parsed||typeof parsed!=='object'||Array.isArray(parsed)){
+    const err=Error('Corrupt interface preferences');err.corrupt=true;throw err;
+   }
+   data=parsed;
+  }catch(error){
+   if(error.code==='ENOENT'){
+    data={};
+   }else if((error instanceof SyntaxError||error.corrupt)&&typeof rawText==='string'){
+    const backup=`${file}.corrupt.${crypto.randomUUID()}.bak`;
+    try{const bfd=fs.openSync(backup,'wx',0o600);try{fs.writeFileSync(bfd,rawText,'utf8');fs.fsyncSync(bfd);}finally{fs.closeSync(bfd);}}catch{}
+    data={};
+   }else{throw error;}
+  }
+  const temp=`${file}.tmp.${process.pid}.${crypto.randomUUID()}`;
+  try{
+   const fd=fs.openSync(temp,'wx',0o600);
+   try{fs.writeFileSync(fd,JSON.stringify({...data,zoom:clamp(value)},null,2)+'\n');fs.fsyncSync(fd);}
+   finally{fs.closeSync(fd);}
+   replaceConfigFile(temp,file,liveVersion);
+  }finally{fs.rmSync(temp,{force:true});}
  });
 }
 const controllers=new Map(),owners=new WeakMap(),inputs=new Map(),sessions=new WeakSet();let handlers=false;
@@ -49,8 +88,9 @@ function forConfig(config){
   clearTimeout(saveTimer);if(!dirty)return;
   try{writePreference(file,preferred);dirty=false;}
   catch(error){
-   if(error.code==='config_busy'&&attempt<4&&!closed){saveTimer=setTimeout(()=>save(attempt+1),150);saveTimer.unref();return;}
-   for(const entry of entries.values())if(!entry.win.isDestroyed())entry.win.webContents.send('workspace:notice','界面比例已调整，但未能保存；请检查界面偏好文件。');
+   if(['config_busy','EBUSY','EPERM','EACCES'].includes(error?.code)&&attempt<4&&!closed){saveTimer=setTimeout(()=>save(attempt+1),150);saveTimer.unref();return;}
+   dirty=false;
+   for(const entry of entries.values())if(!entry.win.isDestroyed()&&!entry.win.webContents.isDestroyed())entry.win.webContents.send('workspace:notice','界面比例已调整，但未能保存；请检查界面偏好文件。');
    return;
   }
   if(!closed&&entries.size)try{
@@ -70,7 +110,7 @@ function forConfig(config){
   // Embedded content belongs to its container's scale. Fitting the smaller
   // content rectangle again makes Settings/conversations shrink behind a
   // normal-sized OS titlebar; a detached surface resumes its own size budget.
-  const parent=options.zoomParent?.(),inherited=parent&&!parent.isDestroyed();
+  const parent=options.zoomParent?.(),inherited=parent&&!parent.isDestroyed()&&!parent.webContents.isDestroyed();
   const z=inherited?parent.webContents.getZoomFactor():fit(preferred,...win.getContentSize(),...(options.minimum||[360,320]));
   entry.target=z;
   entry.source=inherited?'parent':Math.abs(z-preferred)>.001?'size_limit':'preference';
@@ -162,7 +202,19 @@ function forConfig(config){
   apply(entry);return api;
  }
  const api={attach,input,get value(){return preferred;},file};controllers.set(file,api);
- app.once('before-quit',()=>{closed=true;clearTimeout(reportTimer);save();if(poll)fs.unwatchFile(file,poll);});
+ const shutdown=()=>{
+  if(closed)return;
+  closed=true;clearTimeout(reportTimer);save();
+  if(poll){fs.unwatchFile(file,poll);poll=null;}
+  if(controllers.get(file)===api)controllers.delete(file);
+  app.removeListener?.('before-quit',onBeforeQuit);
+  app.removeListener?.('will-quit',shutdown);
+ };
+ // before-quit can be cancelled by later listeners; flush dirty zoom without
+ // permanently tearing down the controller until will-quit commits exit.
+ const onBeforeQuit=event=>{if(!event?.defaultPrevented&&!closed)save();};
+ app.on('before-quit',onBeforeQuit);
+ app.once('will-quit',shutdown);
  return api;
 }
 function inherit(win,parent,options){

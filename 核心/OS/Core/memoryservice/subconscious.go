@@ -2,7 +2,7 @@
 // Map: CODEMAP.md
 // Owner: Core/memoryservice/AGENTS.md | ring 0
 // Chains: module-local; query impact before editing
-// Regions: memIDs; memPlaceholders; fastOrganize; dreamWrite; dreamState; diaryView; diaryList; diaryRead; diaryMark; deepSnippet; deepScore; deepSearch; doubleArgs; transcriptRange
+// Regions: memIDs; memPlaceholders; fastOrganize; dreamWrite; dreamState; diaryView; diaryList; diaryRead; diaryMark; lowerByteOffsetToRuneIndex; deepSnippet; deepScore; deepSearch; doubleArgs; transcriptRange
 // Impact: python -B scripts/code-atlas.py show Core/memoryservice/subconscious.go
 // Rules: follow the linked map and nearest AGENTS; retain semantic/why comments.
 // </AI-CHAIN>
@@ -17,6 +17,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 )
 
 const (
@@ -54,10 +55,14 @@ func (s *Store) fastOrganize(ctx context.Context, db memorySQL, a memoryRow, sco
 	for i, id := range retire {
 		args[i] = id
 	}
+	if scope == "" {
+		scope = "global"
+	}
 	segments := []memoryRow{}
 	if len(retire) > 0 {
 		var err error
-		segments, err = memoryRows(ctx, db, "SELECT id,session,first_pos,last_pos,first_at,last_at FROM fast_memory WHERE kind='segment' AND status='active' AND id IN ("+memPlaceholders(len(retire))+") ORDER BY id", args...)
+		segArgs := append([]any{scope}, args...)
+		segments, err = memoryRows(ctx, db, "SELECT f.id,f.session,f.first_pos,f.last_pos,f.first_at,f.last_at FROM fast_memory f LEFT JOIN transcript_scopes o ON o.session=f.session WHERE f.kind='segment' AND f.status='active' AND (o.scope IN ('global',?) OR o.scope IS NULL) AND f.id IN ("+memPlaceholders(len(retire))+") ORDER BY f.id", segArgs...)
 		if err != nil {
 			return nil, err
 		}
@@ -217,6 +222,28 @@ func (s *Store) diaryMark(ctx context.Context, db memorySQL, a memoryRow) (any, 
 	return memoryRow{"ok": err == nil}, err
 }
 
+// 将 strings.ToLower(content) 中的字节偏移准确映射回 content 的 rune 下标；
+// 防止 Ⱥ(U+023A->ⱥ 2->3字节) 等大小写字节膨胀导致越界 panic，或 K(U+212A->k 3->1字节) 导致截断错位。
+func lowerByteOffsetToRuneIndex(content string, lowerByteOffset int) int {
+	if lowerByteOffset <= 0 {
+		return 0
+	}
+	lowerBytes := 0
+	runeIdx := 0
+	for _, r := range content {
+		if lowerBytes >= lowerByteOffset {
+			return runeIdx
+		}
+		if r < utf8.RuneSelf {
+			lowerBytes++
+		} else {
+			lowerBytes += len(strings.ToLower(string(r)))
+		}
+		runeIdx++
+	}
+	return runeIdx
+}
+
 func deepSnippet(content string, terms []string) string {
 	runes := []rune(content)
 	if len(runes) <= deepSnippetChars {
@@ -231,7 +258,8 @@ func deepSnippet(content string, terms []string) string {
 	}
 	start := 0
 	if at > 0 {
-		start = max(0, len([]rune(content[:at]))-deepSnippetChars/3)
+		matchRune := lowerByteOffsetToRuneIndex(content, at)
+		start = min(max(0, matchRune-deepSnippetChars/3), len(runes))
 	}
 	end := min(len(runes), start+deepSnippetChars)
 	out := string(runes[start:end])
@@ -255,7 +283,7 @@ func deepScore(content string, terms []string) int {
 }
 
 // 深层检索：日记、已退出表层的段、原文（只看用户和 Eyra 的话）。按命中的关键词个数排，再按新近。
-func (s *Store) deepSearch(ctx context.Context, db memorySQL, a memoryRow) (any, error) {
+func (s *Store) deepSearch(ctx context.Context, db memorySQL, a memoryRow, project string) (any, error) {
 	terms := []string{}
 	if list, _ := a["terms"].([]any); len(list) > 0 {
 		for _, v := range list {
@@ -267,11 +295,16 @@ func (s *Store) deepSearch(ctx context.Context, db memorySQL, a memoryRow) (any,
 	if len(terms) == 0 {
 		return memoryRow{"ok": true, "terms": terms, "diaries": []memoryRow{}, "segments": []memoryRow{}, "transcript": []memoryRow{}}, nil
 	}
+	scope := project
+	if scope == "" {
+		scope = "global"
+	}
 	like := make([]string, len(terms))
 	args := make([]any, len(terms))
+	likeEscaper := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 	for i, t := range terms {
-		like[i] = "content LIKE ?"
-		args[i] = "%" + strings.NewReplacer("%", "", "_", "").Replace(t) + "%"
+		like[i] = `content LIKE ? ESCAPE '\'`
+		args[i] = "%" + likeEscaper.Replace(t) + "%"
 	}
 	cond := "(" + strings.Join(like, " OR ") + ")"
 	pick := func(rows []memoryRow, limit int, view func(memoryRow) memoryRow) []memoryRow {
@@ -296,15 +329,20 @@ func (s *Store) deepSearch(ctx context.Context, db memorySQL, a memoryRow) (any,
 		}
 		return out
 	}
-	diaries, err := memoryRows(ctx, db, "SELECT id,created,title,content,first_at,last_at FROM diaries WHERE "+strings.ReplaceAll(cond, "content LIKE ?", "(content LIKE ? OR title LIKE ?)")+" ORDER BY created DESC LIMIT 60", doubleArgs(args)...)
+	diaryCond := strings.ReplaceAll(cond, `content LIKE ? ESCAPE '\'`, `(content LIKE ? ESCAPE '\' OR title LIKE ? ESCAPE '\')`)
+	diaries, err := memoryRows(ctx, db, "SELECT id,created,title,content,first_at,last_at FROM diaries WHERE "+diaryCond+" ORDER BY created DESC LIMIT 60", doubleArgs(args)...)
 	if err != nil {
 		return nil, err
 	}
-	segments, err := memoryRows(ctx, db, "SELECT id,content,first_at,last_at FROM fast_memory WHERE kind='segment' AND status<>'active' AND "+cond+" ORDER BY id DESC LIMIT 60", args...)
+	segCond := strings.ReplaceAll(cond, `content LIKE ?`, `f.content LIKE ?`)
+	segArgs := append([]any{scope}, args...)
+	segments, err := memoryRows(ctx, db, "SELECT f.id,f.content,f.first_at,f.last_at FROM fast_memory f LEFT JOIN transcript_scopes o ON o.session=f.session WHERE f.kind='segment' AND f.status<>'active' AND (o.scope IN ('global',?) OR o.scope IS NULL) AND "+segCond+" ORDER BY f.id DESC LIMIT 60", segArgs...)
 	if err != nil {
 		return nil, err
 	}
-	transcript, err := memoryRows(ctx, db, "SELECT session,pos,at,role,content FROM transcript WHERE role IN ('user','assistant') AND "+cond+" ORDER BY at DESC LIMIT ?", append(args, deepSearchRows)...)
+	txCond := strings.ReplaceAll(cond, `content LIKE ?`, `t.content LIKE ?`)
+	txArgs := append(append([]any{scope}, args...), deepSearchRows)
+	transcript, err := memoryRows(ctx, db, "SELECT t.session,t.pos,t.at,t.role,t.content FROM transcript t LEFT JOIN transcript_scopes o ON o.session=t.session WHERE t.role IN ('user','assistant') AND (o.scope IN ('global',?) OR o.scope IS NULL) AND "+txCond+" ORDER BY t.at DESC LIMIT ?", txArgs...)
 	if err != nil {
 		return nil, err
 	}
@@ -331,13 +369,25 @@ func doubleArgs(args []any) []any {
 }
 
 // 一段原文（按位置），给潜意识压缩用；带上时间，记忆段里的“什么时候说的”才准。
-func (s *Store) transcriptRange(ctx context.Context, db memorySQL, a memoryRow) (any, error) {
+func (s *Store) transcriptRange(ctx context.Context, db memorySQL, a memoryRow, project string) (any, error) {
 	key, err := memClean(a["key"], 200, "会话键", true)
 	if err != nil {
 		return nil, err
 	}
-	first, last := memInt(a["first_pos"]), memInt(a["last_pos"])
-	if first < 0 || last < first {
+	scope := project
+	if scope == "" {
+		scope = "global"
+	}
+	owner, err := memoryOne(ctx, db, "SELECT scope FROM transcript_scopes WHERE session=?", key)
+	if err != nil {
+		return nil, err
+	}
+	if owner != nil && owner["scope"] != "global" && owner["scope"] != scope {
+		return nil, fmt.Errorf("原文不属于当前项目")
+	}
+	first, okFirst := memStrictInt(a["first_pos"])
+	last, okLast := memStrictInt(a["last_pos"])
+	if !okFirst || !okLast || first < 0 || last < first {
 		return nil, fmt.Errorf("原文范围无效")
 	}
 	rows, err := memoryRows(ctx, db, "SELECT pos,at,role,name,content,truncated FROM transcript WHERE session=? AND pos BETWEEN ? AND ? ORDER BY pos LIMIT 4000", key, first, last)

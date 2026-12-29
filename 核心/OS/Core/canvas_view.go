@@ -8,13 +8,24 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/aieyra/aieyra-os/contracts/storage"
+)
+
+// Only identify failures the host can establish for this exact revision.
+// Keep invalid references, denied access and unverifiable paths generic.
+var (
+	errCanvasOriginalMissing = errors.New("未找到指定版本的原图。请等待原图恢复后重试，不要改用其他版本。")
+	errCanvasOriginalChanged = errors.New("原图内容已变化，校验失败。请等待原版本恢复或让用户指定新版本，不要推测图像内容。")
 )
 
 type canvasReadArtifact struct {
 	ArtifactID, AdoptedVersionID string
+	Serial                       int64
 	Versions                     []struct{ VersionID, File, SHA256 string }
 }
 
@@ -43,18 +54,31 @@ func readCanvasPixels(root *os.Root, project string, item canvasReadArtifact, co
 			return nil, bad
 		}
 		name := filepath.Join("assets", v.File)
-		real, err := filepath.EvalSymlinks(filepath.Join(root.Name(), name))
-		if err != nil || !strings.EqualFold(real, filepath.Join(root.Name(), name)) {
+		assetsInfo, err := root.Lstat("assets")
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, errCanvasOriginalMissing
+		}
+		if err != nil || !assetsInfo.IsDir() || assetsInfo.Mode()&os.ModeSymlink != 0 || storage.IsRedirectedEntry(filepath.Join(root.Name(), "assets"), assetsInfo) {
+			return nil, bad
+		}
+		linfo, err := root.Lstat(name)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, errCanvasOriginalMissing
+		}
+		if err != nil || !linfo.Mode().IsRegular() || storage.IsRedirectedEntry(filepath.Join(root.Name(), name), linfo) {
 			return nil, bad
 		}
 		file, err := root.Open(name)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, errCanvasOriginalMissing
+		}
 		if err != nil {
 			return nil, bad
 		}
 		defer file.Close()
 		const max = 64 << 20
 		info, err := file.Stat()
-		if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > max {
+		if err != nil || !os.SameFile(linfo, info) || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > max {
 			return nil, bad
 		}
 		body, err := io.ReadAll(io.LimitReader(file, max+1))
@@ -63,7 +87,7 @@ func readCanvasPixels(root *os.Root, project string, item canvasReadArtifact, co
 		}
 		sha := sha256.Sum256(body)
 		if hex.EncodeToString(sha[:]) != v.SHA256 {
-			return nil, bad
+			return nil, errCanvasOriginalChanged
 		}
 		return &canvasViewTicket{facts: map[string]string{"project_id": project, "artifact_id": a.Artifact, "placement_id": a.Placement, "version_id": v.VersionID, "readFromCoord": coord, "sha256": v.SHA256}, bytes: body, ext: filepath.Ext(v.File)}, nil
 	}
@@ -93,11 +117,20 @@ func (ticket *canvasViewTicket) attach(ctx context.Context, shell *ShellManager,
 	if closeErr := file.Close(); e != nil || closeErr != nil {
 		return fail("无法保存图像快照")
 	}
-	image := ImageRequest{Path: file.Name(), Description: "查看用户引用的画布作品 " + ticket.facts["readFromCoord"] + " " + a.Version}
+	address := ticket.facts["address"]
+	if address == "" {
+		address = ticket.facts["readFromCoord"]
+	}
+	image := ImageRequest{Path: file.Name(), Description: "查看用户引用的画布作品 " + address + " " + a.Version}
 	viewed, attachments := shell.viewImage(ctx, ToolCall{ID: call.ID + "-canvas-view", Type: "function", Function: FunctionCall{Name: "view_image", Arguments: string(rawJSON(image))}})
 	if !viewed.OK || len(attachments) == 0 && viewed.Observation == "" {
 		return fail("未取得图片内容，请核对当前模型的看图能力、权限或本机识别设置。请勿据此推断画面。")
 	}
+	// The project reader uses toolbox rather than a direct view_image
+	// call. Carry the actual mode alongside the verified project facts.
+	facts := maps.Clone(ticket.facts)
+	facts["image_mode"] = viewed.Mode
+	result.Data = rawJSON(facts)
 	result.Output = "已附上指定版本的画布图像"
 	if viewed.Observation != "" {
 		result.Output = viewed.Observation

@@ -282,3 +282,50 @@ test('dissolve respects neighboring artwork, original scaling and deliberate ove
  assert.deepEqual([p.x,p.y,other.x,other.y],at);
  assert.deepEqual(cardSize(s,p),pictureSize(media,1.4));
 });
+test('frame lanes preserve original pins, reverse branches and owner changes without mutating saved links',async()=>{
+ const {connectCards,moveInto,shelve,restoreCard}=await import('../Program/workspace/scene.mjs');
+ const {projectWires,sameWires,wireKey}=await import('../Program/workspace/wire-projection.mjs');
+ const s=createScene('wire-fold');
+ const [a,b,c,x]=['A1','B1','C1','D1'].map(key=>addImage(s,media,gridPoint(key)).placementId);
+ for(const [from,to] of [[a,b],[a,x],[b,x],[x,c]])assert(connectCards(s,from,to,'right','left'));
+ const links=s.links,original=structuredClone(links),f=makeFolder(s,[a,b,c]),id=f.containerId;
+ const view=projectWires(s),out=view.lanes.get(wireKey(id,x));
+ assert.equal(view.lanes.size,2);
+ assert.deepEqual(out.members,[links[1],links[2]]);
+ assert.equal(out.fromSide,undefined);assert.equal(out.toSide,'left');
+ assert.deepEqual(view.lanes.get(wireKey(x,id)).members,[links[3]]);
+ assert(sameWires(view,s,out.members));
+ // A change in membership alone invalidates an open menu.
+ makeFolder(s,[b]);
+ assert.equal(s.links,links);assert(!sameWires(view,s,out.members));
+ assert.equal(projectWires(s).lanes.size,4);
+ moveInto(s,f,[b]);assert(sameWires(view,s,out.members));
+ shelve(s,[a]);assert.equal(projectWires(s).lanes.get(wireKey(id,x)).members.length,1);
+ assert(!sameWires(view,s,out.members));
+ restoreCard(s,a);
+ if(getCard(s,a).containerId!==id)moveInto(s,f,[a]);
+ assert.deepEqual(s.links,original);
+ assert(connectCards(s,id,x,'left','right'));
+ const explicit=projectWires(s).lanes.get(wireKey(id,x));
+ assert.deepEqual([explicit.members.length,explicit.fromSide,explicit.toSide],[3,'left','right']);
+ dissolve(s,f);
+ assert.deepEqual(s.links,original);assert.equal(projectWires(s).lanes.size,4);
+});
+test('reconnect replaces exactly one end, undo restores the old record, invalid drops leave history intact',async()=>{
+ const {connectCards,reconnectCard}=await import('../Program/workspace/scene.mjs');
+ const s=createScene('wire-replace');
+ const [a,b,c,d]=['A1','B1','C1','D1'].map(key=>addImage(s,media,gridPoint(key)).placementId);
+ assert(connectCards(s,a,b,'left','right'));assert(connectCards(s,c,a));
+ const before=s.links,first=before[0],h=sceneHistory(s);
+ for(const id of [a,b,c,'missing']){
+  assert.equal(h.edit(()=>reconnectCard(s,first,'to',id)),false);assert.equal(s.links,before);
+ }
+ assert(h.edit(()=>reconnectCard(s,first,'to',d,'left')));
+ assert.deepEqual(s.links,[{from:a,to:d,fromSide:'left',toSide:'left'},before[1]]);
+ assert.equal(reconnectCard(s,first,'to',b),false);
+ assert(h.undo());assert.deepEqual(s.links,before);assert(!h.undo());assert(h.redo());
+ assert(h.edit(()=>reconnectCard(s,s.links[0],'from',b)));
+ assert.deepEqual(s.links,[{from:b,to:d,toSide:'left'},before[1]]);
+ makeFolder(s,[d,a]);const old=s.links;
+ assert.equal(reconnectCard(s,s.links[0],'from',a),false);assert.equal(s.links,old);
+});

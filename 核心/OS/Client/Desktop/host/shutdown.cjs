@@ -20,7 +20,7 @@ async function releaseServices(services) {
   return {failures};
 }
 
-function createShutdown({request, release, exit, report = () => {}, pause = ms => new Promise(resolve => setTimeout(resolve, ms))}) {
+function createShutdown({request, release, exit, report = () => {}, pause = ms => new Promise(resolve => setTimeout(resolve, ms)), initializerTimeoutMs = 5000, shutdownTimeoutMs = 20000, maxPolls = 200}) {
   let pending, finished = false, exitCode = 0;
   // Settings prewarm can resume after package admission, and its renderer
   // starts a second read after bootstrap. Stop both at the shutdown boundary.
@@ -42,12 +42,28 @@ function createShutdown({request, release, exit, report = () => {}, pause = ms =
     pending = (async () => {
       let receipt;
       try {
-        // Finish any admitted local reads before Core closes SettingsService.
-        if (initializers.size) await Promise.allSettled(initializers);
+        // Finish any admitted local reads before Core closes SettingsService, bounded to prevent hang.
+        if (initializers.size) {
+          let initTimer;
+          try {
+            await Promise.race([
+              Promise.allSettled(initializers),
+              new Promise(resolve => { initTimer = setTimeout(resolve, initializerTimeoutMs); }),
+            ]);
+          } finally {
+            clearTimeout(initTimer);
+          }
+        }
+        const deadline = Date.now() + shutdownTimeoutMs;
+        let polls = 0;
         do {
+          if (polls++ >= maxPolls || Date.now() > deadline) throw Error('core_shutdown_timeout');
           receipt = await request('workspace.shutdown', {});
           if (!['stopping', 'stopped'].includes(receipt?.phase)) throw Error('shutdown_receipt_invalid');
-          if (receipt.phase !== 'stopped') await pause(100);
+          if (receipt.phase !== 'stopped') {
+            if (Date.now() >= deadline) throw Error('core_shutdown_timeout');
+            await pause(100);
+          }
         } while (receipt.phase !== 'stopped');
       } catch {
         receipt = {phase:'unconfirmed', failures:{host:'core_shutdown_unconfirmed'}};

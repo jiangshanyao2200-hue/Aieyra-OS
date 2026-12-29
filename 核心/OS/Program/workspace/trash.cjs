@@ -52,10 +52,12 @@ module.exports=function createTrash({dataRoot,trashItem,project,catalog,snapshot
     const saved=await snapshots.load(dir,projectId);
     if(!saved||saved.revision!==revision)throw changed();
     const scene=saved.scene;
-    const card=scene.placements.find(p=>p.placementId===placementId);
+    const card=Array.isArray(scene?.placements)?scene.placements.find(p=>p.placementId===placementId):null;
     if(!card||card.artifactId!==artifactId||card.activeVersionId!==versionId)throw changed();
-    const version=scene.artifacts[artifactId].versions.find(v=>v.versionId===versionId);
+    const version=scene.artifacts?.[artifactId]?.versions?.find(v=>v.versionId===versionId);
+    if(!version||typeof version.file!=='string'||!version.file||typeof version.sha256!=='string')throw changed();
     const {file,sha256}=version;
+    if(file==='.'||file==='..'||file.includes('/')||file.includes('\\')||path.basename(file)!==file)throw changed();
     const target=path.join(dir,'assets',file);
     async function stamp(){
       if(!path.isAbsolute(dataRoot)||(await catalog()).current!==projectId||await project(projectId,true)!==dir)throw changed();
@@ -82,6 +84,19 @@ module.exports=function createTrash({dataRoot,trashItem,project,catalog,snapshot
       catch{throw Error('未能确认移入回收站，请检查系统回收站');}
     };
     const result=await snapshots.remove(dir,{projectId,scene,revision,parent:saved.scene_sha256},shared?null:{file,move});
+    if(!shared){
+      // Best-effort removal of 512px preview thumbnail after committed unshared delete so deleted image pixels do not linger.
+      try{
+        const previewPath=target+'.preview';
+        await plainDirectory(dataRoot,true);
+        await plainDirectory(path.dirname(target),true);
+        const expectedPreview=path.join(await fs.realpath(dataRoot),'projects',projectId,'assets',file+'.preview');
+        if(!path.relative(expectedPreview,await fs.realpath(previewPath))){
+          const pst=await fs.lstat(previewPath,{bigint:true});
+          if(pst.isFile()&&!pst.isSymbolicLink()&&pst.nlink===1n)await fs.unlink(previewPath);
+        }
+      }catch{}
+    }
     return {scene,revision:result.revision,shared};
   };
 };

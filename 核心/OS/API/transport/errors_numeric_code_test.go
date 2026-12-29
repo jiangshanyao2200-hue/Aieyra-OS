@@ -83,3 +83,46 @@ func TestParseAPIErrorNumericCodeQuotaGuardHintsAndUTF8(t *testing.T) {
 		t.Fatalf("APIError.Raw split multibyte UTF-8 sequence at truncation boundary")
 	}
 }
+
+func TestParseAPIErrorGeminiArrayWrappedEnvelope(t *testing.T) {
+	// 1. Array-wrapped permanent quota 429 must parse fields and block retries.
+	arrQuota := `[{"error":{"code":429,"message":"Quota exceeded for quota metric","status":"RESOURCE_EXHAUSTED"}}]`
+	var quotaErr *APIError
+	if !errors.As(ParseAPIError(&http.Response{
+		StatusCode: 429,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(arrQuota)),
+	}), &quotaErr) {
+		t.Fatal("expected *APIError")
+	}
+	if quotaErr.Code != "429" || quotaErr.Type != "RESOURCE_EXHAUSTED" || !strings.Contains(quotaErr.Message, "Quota exceeded") {
+		t.Fatalf("failed to parse array-wrapped Gemini error: %+v", quotaErr)
+	}
+	if reason := TransientRequestError(quotaErr); reason != "" {
+		t.Fatalf("array-wrapped quota 429 bypassed non-retry guard: %q", reason)
+	}
+
+	// 2. Array-wrapped 403 preserves region Hint().
+	arrGeo := `[{"error":{"code":403,"message":"User location is not supported for this region","status":"PERMISSION_DENIED"}}]`
+	var geoErr *APIError
+	_ = errors.As(ParseAPIError(&http.Response{
+		StatusCode: 403,
+		Header:     http.Header{},
+		Body:       io.NopCloser(strings.NewReader(arrGeo)),
+	}), &geoErr)
+	if !strings.Contains(geoErr.Hint(), "地区") {
+		t.Fatalf("expected region hint for array-wrapped 403, got %q", geoErr.Hint())
+	}
+
+	// 3. Counterexample: array-wrapped transient 429 rate-limit remains retryable.
+	arrRate := `[{"error":{"code":429,"message":"Too many requests, try again shortly","status":"RESOURCE_EXHAUSTED"}}]`
+	var rateErr *APIError
+	_ = errors.As(ParseAPIError(&http.Response{
+		StatusCode: 429,
+		Header:     http.Header{},
+		Body:       io.NopCloser(strings.NewReader(arrRate)),
+	}), &rateErr)
+	if reason := TransientRequestError(rateErr); reason != "http_429" {
+		t.Fatalf("array-wrapped transient 429 should stay retryable, got %q", reason)
+	}
+}

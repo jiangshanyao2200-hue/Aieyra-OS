@@ -2,6 +2,7 @@
 import {alongRoute,fibrePath,cornerRatio,signalTiming} from './neural-space.mjs';
 import {moveWindow,windowBounds} from '../UI/os-window-shell.mjs';
 import {hubGlyphs} from './insights.mjs';
+import {boardTopics} from './knowledge-context.mjs';
 
 // A manually placed detail stays at screen scale. The next selection uses
 // automatic framing again. No document handlers survive a missed release.
@@ -21,18 +22,18 @@ export function bindInspectionDrag(card,area,paint,settled){
   delete card.dataset.moving;
   if(saved?.changed)settled?.();
  }
- head.addEventListener('click',e=>{
+ const onClick=e=>{
   if(suppress&&e.detail){suppress=false;e.stopImmediatePropagation();e.preventDefault();}
- },true);
- head.addEventListener('pointerdown',e=>{
+ };
+ const onDown=e=>{
   suppress=false;
   if(e.button!==0||!e.isPrimary||drag||e.target.closest('button,input,a,.hub-stat,[contenteditable]')||card.inert||!area())return;
   e.preventDefault();e.stopPropagation();
   const r=card.getBoundingClientRect(),a=card.parentElement.getBoundingClientRect();
   drag={before:position?{...position}:null,handle:e.target,id:e.pointerId,x:e.clientX,y:e.clientY,edge:'',start:{left:r.left-a.left,top:r.top-a.top,width:r.width,height:r.height}};
   drag.handle.setPointerCapture(e.pointerId);
- });
- head.addEventListener('pointermove',e=>{
+ };
+ const onMove=e=>{
   if(!drag||drag.id!==e.pointerId)return;
   if(!(e.buttons&1)){end();return;}
   const dx=e.clientX-drag.x,dy=e.clientY-drag.y;
@@ -40,19 +41,35 @@ export function bindInspectionDrag(card,area,paint,settled){
   drag.changed=true;
   position=moveWindow(drag,dx,dy,area(),minimum);
   card.dataset.placed='true';card.dataset.moving='true';paint();
+ };
+ const endHandlers=[['pointerup',false],['pointercancel',true],['lostpointercapture',true]].map(([name,cancelled])=>{
+  const fn=e=>{if(e.pointerId===drag?.id)end(cancelled);};
+  head.addEventListener(name,fn);
+  return [name,fn];
  });
- for(const name of ['pointerup','pointercancel','lostpointercapture'])head.addEventListener(name,e=>{
-  if(e.pointerId===drag?.id)end(name!=='pointerup');
- });
- win.addEventListener('blur',()=>end(true));
- win.addEventListener('keydown',e=>{
+ const onBlur=()=>end(true);
+ const onKeyDown=e=>{
   if(drag&&e.key==='Escape'){e.preventDefault();e.stopImmediatePropagation();end(true);}
- },true);
+ };
+ head.addEventListener('click',onClick,true);
+ head.addEventListener('pointerdown',onDown);
+ head.addEventListener('pointermove',onMove);
+ win.addEventListener('blur',onBlur);
+ win.addEventListener('keydown',onKeyDown,true);
  return {end,get busy(){return !!drag;},
   reset(){end();position=null;delete card.dataset.placed;},
   constrain(topLeft,width,height){
    if(position)position=windowBounds({...position,width,height},area(),false,minimum);
    return position||windowBounds({...topLeft,width,height},area(),false,minimum);
+  },
+  destroy(){
+   end(true);
+   head.removeEventListener('click',onClick,true);
+   head.removeEventListener('pointerdown',onDown);
+   head.removeEventListener('pointermove',onMove);
+   for(const [name,fn] of endHandlers)head.removeEventListener(name,fn);
+   win.removeEventListener('blur',onBlur);
+   win.removeEventListener('keydown',onKeyDown,true);
   },
  };
 }
@@ -99,26 +116,49 @@ export function bindBoardHover(stage,{locate,show,hide}){
   if(frame)win.cancelAnimationFrame(frame);
   pointer=null;frame=0;lastX=lastY=NaN;lastCandidate=undefined;gate.cancel();
  }
- stage.addEventListener('pointermove',e=>{
+ const onMove=e=>{
   if(e.buttons||e.pointerType==='touch'||!e.isPrimary){cancel();return;}
   if(pointer&&e.clientX===pointer.x&&e.clientY===pointer.y)return;
   pointer={x:e.clientX,y:e.clientY};
   if(!frame)frame=win.requestAnimationFrame(()=>{frame=0;gate.move(read());});
- },true);
- for(const name of ['pointerleave','pointerdown','pointercancel','wheel','keydown','scroll']){
+ };
+ const cancelNames=['pointerleave','pointerdown','pointercancel','wheel','keydown','scroll'];
+ const onVis=()=>{if(doc.hidden)cancel();};
+ stage.addEventListener('pointermove',onMove,true);
+ for(const name of cancelNames){
   stage.addEventListener(name,cancel,{capture:name!=='pointerleave',passive:true});
  }
- doc.addEventListener('visibilitychange',()=>{if(doc.hidden)cancel();});
+ doc.addEventListener('visibilitychange',onVis);
  win.addEventListener('blur',cancel);
- return {cancel};
+ return {cancel,destroy(){
+  cancel();
+  stage.removeEventListener('pointermove',onMove,true);
+  for(const name of cancelNames){
+   stage.removeEventListener(name,cancel,{capture:name!=='pointerleave',passive:true});
+  }
+  doc.removeEventListener('visibilitychange',onVis);
+  win.removeEventListener('blur',cancel);
+ }};
 }
 
 // Verification belongs to the current build. A registered component or
 // a missing sample says nothing about the health of the running process.
 const checkLabels={
- pass:'已通过',observed:'已实测',fail:'未通过',broken:'断链',blocked:'受阻',
+ pass:'检查通过',observed:'关联检查通过',fail:'未通过',broken:'断链',blocked:'受阻',
  expired:'待复验',declared:'已登记',na:'不适用',unknown:'待验证',partial:'部分通过',notice:'有提醒',
 };
+// The snapshot counts assertions. A foreground action may cover a different
+// operation on the same node and never belongs in these totals.
+export function checkSources(item){
+ const e=item?.evidence;
+ if(!e||!item.total)return [];
+ const rows=[];
+ if(Number.isSafeInteger(e.windows)&&e.windows>=0)rows.push(['隔离回放通过',e.windows]);
+ if(Number.isSafeInteger(e.static)&&e.static>=0)rows.push(['静态检查通过',e.static]);
+ const other=item.passed-rows.reduce((sum,[,n])=>sum+n,0);
+ if(Number.isSafeInteger(other)&&other>0)rows.push(['来源待核',other]);
+ return rows;
+}
 export function verificationDisplay(item={}){
  if(item.review&&!item.issues&&!['fail','blocked','broken','pass'].includes(item.state||item.health)){
   const {kind:state,label,detail}=item.review;
@@ -137,7 +177,7 @@ export function verificationDisplay(item={}){
   state==='broken'?'当前引用未找到对应目标':
   state==='declared'?'已纳入工程索引，暂无独立检查':
   state==='unknown'?'当前构建还没有完整的验证结果':
-  total?passed+' / '+total+' 项检查通过':'';
+  total?passed+' / '+total+' 项登记检查通过':'';
  return {state,label:checkLabels[state],detail};
 }
 
@@ -186,6 +226,8 @@ function indexCity(city){
   blockEdges:indexByBlock(city.edges),
   blockReuse:indexByBlock(city.reuse),
   blockBridges:indexByBlock(city.bridges),
+  materials:indexEdges(city.materialLinks||[]),
+  blockMaterials:indexByBlock(city.materialLinks),
  };
  cityLookupCache.set(city,entry);
  return entry;
@@ -240,6 +282,7 @@ export function examineBoard(target,{regions,points,city,nodes,edges,meta}){
  if(type==='bank'||file)scan(city?.edges,cityIdx.edges,cityIdx.blockEdges);
  if(type==='bank'||component||file||type==='zone'&&id==='dev.library')scan(city?.reuse,cityIdx.reuse,cityIdx.blockReuse);
  if(!component)scan(city?.bridges,cityIdx.bridges,cityIdx.blockBridges);
+ if(city?.materialLinks?.length)scan(city.materialLinks,cityIdx.materials,cityIdx.blockMaterials);
  let name,kind,accent,detail,readout,verification;
  if(type==='zone'){
   const m=meta[id],root=district.root;
@@ -263,6 +306,9 @@ export function examineBoard(target,{regions,points,city,nodes,edges,meta}){
   verification=verificationDisplay(node);
   readout=[['上游',incoming],['下游',outgoing],['检查',verification.label]];
  }
+ // Read-only decisions are not imports, operational traffic or test results.
+ const related=!district&&boardTopics(nodes,id);
+ if(related?.length)detail=[detail,'共识 · '+related.map(t=>t.title).join('、')].filter(Boolean).join(' · ');
  // Districts show one actual connection per direction and neighbour.
  // The counts above keep all pairs. No synthetic centre-to-centre lines.
  const chosen=new Map();
@@ -306,7 +352,7 @@ function showCheck(state,checks,verification){
  const verified=['pass','observed','partial'].includes(verification?.state);
  const measured=verified&&total>0&&passed>0&&passed<=total;
  state.hidden=!verified&&!['fail','broken','blocked','notice'].includes(verification?.state);
- state.textContent=measured?'通过 '+passed+'/'+total:verification?.label||'';
+ state.textContent=measured?'检查 '+passed+'/'+total:verification?.label||'';
  state.toggleAttribute('data-measured',measured);
  if(measured)state.style.setProperty('--checked',100*passed/total+'%');
  else state.style.removeProperty('--checked');
@@ -356,20 +402,45 @@ export function createBoardReadout(stage){
  const [icon,title,state]=head.children,count=head.querySelector('.hub-readout-count'),fallback=icon.querySelector('path');
  const chart=plot.querySelector('svg'),incoming=plot.querySelector('.hub-flow-in b'),outgoing=plot.querySelector('.hub-flow-out b');
  const arc=chart.querySelector('circle.hub-in'),value=chart.querySelector('text');
+ const direct=doc.createElement('div');
+ direct.className='hub-readout-direct';direct.hidden=true;
+ panel.append(direct);
  stage.append(panel);
  let dispose,ticket=0,lastMoments='';
  function clear(){
-  ticket++;dispose?.();dispose=null;demo.replaceChildren();moments.replaceChildren();lastMoments='';
-  demo.hidden=true;panel.hidden=true;delete panel.dataset.target;delete panel.dataset.state;delete panel.dataset.view;
+  ticket++;dispose?.();dispose=null;demo.replaceChildren();moments.replaceChildren();direct.replaceChildren();lastMoments='';
+  demo.hidden=true;direct.hidden=true;panel.hidden=true;delete panel.dataset.target;delete panel.dataset.state;delete panel.dataset.view;
+  delete direct.dataset.status;delete direct.dataset.tone;delete direct.dataset.scope;
   panel.style.removeProperty('--zone-ink');
+ }
+ function showDirect(dr){
+  if(!dr){direct.replaceChildren();direct.hidden=true;delete direct.dataset.status;delete direct.dataset.tone;delete direct.dataset.scope;return;}
+  direct.dataset.status=dr.status;direct.dataset.tone=dr.tone;direct.dataset.scope=dr.scope||'node';
+  direct.replaceChildren();
+  const row=doc.createElement('div');row.className='hub-rd-head';
+  const scopeEl=doc.createElement('span');scopeEl.className='hub-rd-scope';
+  scopeEl.textContent=dr.scope==='center'?'中心汇总':dr.scope==='macro'?'全局汇总':(dr.systemName||'节点直读');
+  const badgeEl=doc.createElement('strong');badgeEl.className='hub-rd-badge';
+  badgeEl.textContent=(dr.shape||'○')+' '+(dr.statusLabel||dr.status);
+  row.append(scopeEl,badgeEl);
+  const sumEl=doc.createElement('span');sumEl.className='hub-rd-summary';sumEl.textContent=dr.summary||'';
+  const metaEl=doc.createElement('small');metaEl.className='hub-rd-meta';
+  metaEl.textContent='来源：'+(dr.source||'—')+' · 时效：'+(dr.freshness||'—');
+  direct.append(row,sumEl,metaEl);
+  if(dr.dailyLabel){
+   const line=doc.createElement('small');line.className='hub-rd-meta';
+   line.textContent=dr.dailyLabel;direct.append(line);
+  }
+  direct.hidden=false;
  }
  function show(facts){
   const highlights=facts.moments?.slice(0,3)||[];
   const view=highlights.length?'moments':facts.component?'preview':'flow';
   // Activity can arrive while the pointer rests on the chip. Keep its
   // panel mounted so refreshes never replay the entrance animation.
+  const dr=facts.directReadout||null;
   const refresh=view==='moments'&&panel.dataset.view===view&&panel.dataset.target===facts.id;
-  const signature=highlights.length?JSON.stringify([facts.name,facts.accent,highlights]):'';
+  const signature=highlights.length?JSON.stringify([facts.name,facts.accent,highlights,dr?.status,dr?.summary,dr?.source,dr?.freshness,dr?.dailyLabel]):'';
   if(refresh&&signature===lastMoments)return;
   if(!refresh)clear();
   lastMoments=signature;
@@ -385,6 +456,16 @@ export function createBoardReadout(stage){
   panel.dataset.view=view;
   moments.hidden=view!=='moments';plot.hidden=view==='moments';
   if(!moments.hidden)showMoments(doc,moments,highlights);
+  showDirect(dr);
+  if(facts.material){
+   direct.hidden=false;
+   for(const [i,text] of facts.material.entries()){
+    const el=doc.createElement(i?'small':'span');
+    el.className=i?'hub-rd-meta':'hub-rd-summary';
+    el.textContent=text;direct.append(el);
+   }
+   if(!facts.sample?.size)plot.hidden=true;
+  }
   const verification=facts.verification,summary=flowSummary(facts.incoming,facts.outgoing);
   panel.dataset.state=verification?.state||'';
   showCheck(state,facts.checks,view==='flow'?verification:null);
@@ -398,8 +479,8 @@ export function createBoardReadout(stage){
   const directions='流入 '+summary.incoming+'，流出 '+summary.outgoing;
   chart.setAttribute('aria-label',directions);
   const details=highlights.length?highlights.map(item=>item.label+' '+item.value):
-   [facts.kind,facts.detail,count.textContent,verification?.label,verification?.detail,directions];
-  panel.setAttribute('aria-label',[facts.name,...details].filter(Boolean).join('，'));
+   [facts.kind,facts.detail,count.textContent,verification?.label,verification?.detail,dr?.statusLabel,dr?.summary,dr?.source,dr?.freshness,directions];
+  panel.setAttribute('aria-label',[...new Set([facts.name,...(facts.material||[]),...details,dr?.dailyLabel].filter(Boolean))].join('，'));
   panel.hidden=false;
   if(view!=='preview')return;
   import('./library-preview.mjs').then(({mountLibraryPreview})=>{

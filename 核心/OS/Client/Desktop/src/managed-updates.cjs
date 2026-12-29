@@ -9,6 +9,7 @@
 
 'use strict';
 const path=require('node:path'),crypto=require('node:crypto'),{spawn}=require('node:child_process');
+const {StringDecoder}=require('node:string_decoder');
 const f=require('./managed-update-files.cjs');
 const fs=f.diskFS;
 const OFFICIAL=require('../../../Contracts/official-services.json'),ORIGIN=OFFICIAL.updates;
@@ -24,8 +25,8 @@ function selectPackages(release,platform,arch,baseSequence){
 }
 function createManagedUpdates({root,fetchImpl=fetch,origin=ORIGIN,publicKey,notify=async()=>{},now=Date.now,signedIn=()=>false,subscribe=()=>()=>{},platform=process.platform,arch=process.arch,storePath}){
  root=path.resolve(root);const store=storePath||path.join(root,'.aieyra-updates'),stateFile=path.join(store,'state.json');
- const key=publicKey||fs.readFileSync(path.join(root,'Config/release.pub.pem'),'utf8');
- let state;try{state=JSON.parse(f.read(stateFile).toString());}catch{state={schema:1,phase:'idle',sequence:0};}
+ const key=publicKey||f.read(f.plainPath(root,'Config/release.pub.pem'),65536).toString('utf8');
+ let state;try{const parsed=JSON.parse(f.read(stateFile).toString());state=parsed&&typeof parsed==='object'&&!Array.isArray(parsed)?parsed:{schema:1,phase:'idle',sequence:0};}catch{state={schema:1,phase:'idle',sequence:0};}
  let operation=null,busy=false,closed=false,started=false,pendingCheck=false,eventController,operationController,pollTimer,eventTimer,lifecycle=0;
  let backgroundCheck=null,manualChecks=0;
  const inventoryCache=new Map();
@@ -122,13 +123,13 @@ function createManagedUpdates({root,fetchImpl=fetch,origin=ORIGIN,publicKey,noti
   return f.verifySigned(envelope,key,'baseline');
  }
  function notifyPending(){if(!closed&&signedIn()&&state.release&&state.phase==='available'&&state.notified!==state.release.id){const release=state.release,epoch=lifecycle;return Promise.resolve().then(()=>{if(!closed&&signedIn()&&epoch===lifecycle)return notify(release);}).then(ok=>{if(ok&&!closed&&signedIn()&&epoch===lifecycle&&state.release===release&&state.phase==='available'){state.notified=release.id;persist();}}).catch(()=>{});}return Promise.resolve();}
- async function json(url){const r=await fetchImpl(url,{redirect:'error',credentials:'omit',signal:requestSignal(20000)});if(!r.ok)throw Error('云服务暂时不可用（'+r.status+'）');const bytes=await bounded(r,6*1024*1024);requireLogin();return JSON.parse(bytes);}
+ async function json(url){const r=await fetchImpl(url,{redirect:'error',credentials:'omit',signal:requestSignal(20000)});if(!r.ok){await r.body?.cancel?.().catch?.(()=>{});throw Error('云服务暂时不可用（'+r.status+'）');}const bytes=await bounded(r,6*1024*1024);requireLogin();return JSON.parse(bytes);}
  async function check(){
   requireLogin();refreshReceipt();
   const envelope=await json(origin+'/api/v1/releases/stable'),release=f.verifySigned(envelope,key,'release');
   let installed=0,baseSequence=null;
   try{baseSequence=installed=baseline().sequence;}
-  catch{try{installed=JSON.parse(fs.readFileSync(path.join(root,'Config/release.json'),'utf8')).sequence||0;}catch{}}
+  catch{try{installed=JSON.parse(f.read(f.plainPath(root,'Config/release.json'),65536).toString('utf8')).sequence||0;}catch{}}
   requireLogin();refreshReceipt();
   if(release.sequence<Math.max(installed,state.sequence||0))throw Error('拒绝旧序列版本');
   for(const saved of [state,state.nextRelease]){
@@ -158,11 +159,28 @@ function createManagedUpdates({root,fetchImpl=fetch,origin=ORIGIN,publicKey,noti
   // Hash existing bytes in bounded chunks so a large archive does not hold
   // the host event loop or prevent a sign-out from interrupting review.
   async function matches(file){
-   const hash=crypto.createHash('sha256');
-   for await(const chunk of fs.createReadStream(file,{highWaterMark:1024*1024})){
-    requireLogin();hash.update(chunk);
+   const pre=fs.lstatSync(file,{bigint:true});
+   if(!pre.isFile()||pre.isSymbolicLink()||pre.nlink!==1n||pre.size!==BigInt(artifact.size))return false;
+   const flags=fs.constants.O_RDONLY|(fs.constants.O_NOFOLLOW||0)|(fs.constants.O_NONBLOCK||0);
+   const fd=fs.openSync(file,flags);
+   let stream=null;
+   try{
+    const fst=fs.fstatSync(fd,{bigint:true});
+    if(!fst.isFile()||fst.nlink!==1n||fst.size!==BigInt(artifact.size)||f.fileIdentity(pre)!==f.fileIdentity(fst))return false;
+    stream=fs.createReadStream(file,{fd,autoClose:true,highWaterMark:1024*1024});
+    const hash=crypto.createHash('sha256');
+    let total=0;
+    for await(const chunk of stream){
+     requireLogin();
+     total+=chunk.length;
+     if(total>artifact.size)return false;
+     hash.update(chunk);
+    }
+    requireLogin();
+    return total===artifact.size&&hash.digest('hex')===artifact.sha256;
+   }finally{
+    if(!stream){try{fs.closeSync(fd);}catch{}}
    }
-   requireLogin();return hash.digest('hex')===artifact.sha256;
   }
   // A running download can lose ownership of either path. Check both at
   // publication, including a target that was absent or reclaimed earlier.
@@ -265,9 +283,12 @@ function createManagedUpdates({root,fetchImpl=fetch,origin=ORIGIN,publicKey,noti
   if(operation)Object.assign(operation,{received:size,total:artifact.size});
   const digest=append?null:crypto.createHash('sha256');
   try{
-   // Open without truncation. Check the actual handle before writing, even
-   // for a server falling back to 200 or a new download starting from zero.
-   const fd=fs.openSync(temp,partial?'r+':'wx');
+   // Open without truncation or symlink following. Check the actual handle before writing,
+   // even for a server falling back to 200 or a new download starting from zero.
+   const openFlags=partial
+    ?(fs.constants.O_RDWR|(fs.constants.O_NOFOLLOW||0))
+    :(fs.constants.O_WRONLY|fs.constants.O_CREAT|fs.constants.O_EXCL|(fs.constants.O_NOFOLLOW||0));
+   const fd=fs.openSync(temp,openFlags,0o600);
    try{
     const opened=fs.fstatSync(fd,{bigint:true});
     if(!partial)owner=opened;
@@ -482,7 +503,10 @@ function createManagedUpdates({root,fetchImpl=fetch,origin=ORIGIN,publicKey,noti
  }
  async function prepare(){
   ensureReview(true);const {next}=await verifyLocal();ensureReview(true);if(status().conflicts)throw Error('仍有未解决冲突');const {candidate,incoming}=paths();
-  let preparedBytes=fs.statSync(path.join(incoming,'Config/official-baseline.json')).size;
+  const incomingBaseline=f.plainPath(incoming,'Config/official-baseline.json');
+  const baselineStat=fs.lstatSync(incomingBaseline,{bigint:true});
+  if(!baselineStat.isFile()||baselineStat.isSymbolicLink()||baselineStat.nlink!==1n)throw Error('候选官方基线无效');
+  let preparedBytes=Number(baselineStat.size);
   for(const row of state.rows){const resolved=state.resolutions[row.name],choice=resolved?.choice||row.choice;preparedBytes+=choice==='delete'?0:choice==='merged'?Buffer.byteLength(resolved.text):(choice==='local'?row.local:row.incoming)?.size||0;}
   f.requireSpace(path.dirname(candidate),preparedBytes);
   if(fs.existsSync(candidate)){if(fs.lstatSync(candidate).isSymbolicLink())throw Error('候选目录不能是链接');await fs.promises.rm(candidate,{recursive:true});}
@@ -502,7 +526,10 @@ function createManagedUpdates({root,fetchImpl=fetch,origin=ORIGIN,publicKey,noti
    }
   }
   await fs.promises.mkdir(path.join(candidate,'Config'),{recursive:true});
-  await fs.promises.copyFile(path.join(incoming,'Config/official-baseline.json'),path.join(candidate,'Config/official-baseline.json'),fs.constants.COPYFILE_EXCL);
+  const baselineBytes=f.read(incomingBaseline,8*1024*1024);
+  const candidateBaseline=f.plainPath(candidate,'Config/official-baseline.json',true);
+  const bHandle=await fs.promises.open(candidateBaseline,'wx',0o600);
+  try{await bHandle.writeFile(baselineBytes);await bHandle.sync();}finally{await bHandle.close();}
   await verifyLocal();
   const files=await candidateInventory({fresh:true});
   if(Object.keys(expected).length!==Object.keys(files).length||Object.keys(expected).some(n=>!f.same(expected[n],files[n])))throw Error('准备期间候选文件已变化');
@@ -528,7 +555,7 @@ function createManagedUpdates({root,fetchImpl=fetch,origin=ORIGIN,publicKey,noti
   finishPrepare(files,checks,next);
   return {...status(),candidatePath:candidate};
  }
- function candidateInventory(options){const {candidate,incoming}=paths();if(f.fileHash(path.join(candidate,'Config/official-baseline.json'))!==f.fileHash(path.join(incoming,'Config/official-baseline.json')))throw Error('候选官方基线发生变化');return inventory(candidate,[...state.rows.map(r=>r.name),...f.sourceNames(candidate)],options);}
+ function candidateInventory(options){const {candidate,incoming}=paths();if(f.fileHash(f.plainPath(candidate,'Config/official-baseline.json'))!==f.fileHash(f.plainPath(incoming,'Config/official-baseline.json')))throw Error('候选官方基线发生变化');return inventory(candidate,[...state.rows.map(r=>r.name),...f.sourceNames(candidate)],options);}
  function finishPrepare(files,checks,next){ensureReview(true);f.validateFiles(files);state.candidateFiles=files;state.candidateDigest=approvalDigest(files);state.phase='prepared';state.evidence={syntax:checks,baseline:next.sequence,at:new Date(now()).toISOString()};state.reason='候选已准备，需要实际验证';persist();}
  async function verifyCandidate(){
   ensureReview(true);const {next}=await verifyLocal(),{candidate}=paths();if(!fs.existsSync(candidate))throw Error('候选不存在');
@@ -588,16 +615,41 @@ function createManagedUpdates({root,fetchImpl=fetch,origin=ORIGIN,publicKey,noti
  async function publishHandoff(p){
   requireSettledUpdate();const {current}=await verifyLocal(),{dir,candidate}=paths();
   const files=await approvedInventory();
-  const baselineFile='Config/official-baseline.json';files[baselineFile]={sha256:f.fileHash(path.join(candidate,baselineFile)),size:fs.statSync(path.join(candidate,baselineFile)).size};current[baselineFile]={sha256:f.fileHash(path.join(root,baselineFile)),size:fs.statSync(path.join(root,baselineFile)).size};
+  const baselineFile='Config/official-baseline.json';files[baselineFile]=f.fileMeta(path.join(candidate,baselineFile));current[baselineFile]=f.fileMeta(path.join(root,baselineFile));
   let backupBytes=0,largestChange=0;
   for(const name of new Set([...Object.keys(current),...Object.keys(files)]))if(!f.same(current[name],files[name])){backupBytes+=current[name]?.size||0;largestChange=Math.max(largestChange,files[name]?.size||0);}
-  f.requireSpace(root,backupBytes+largestChange+fs.statSync(path.join(root,'Aieyra OS.exe')).size);
+  const exePath=f.plainPath(root,'Aieyra OS.exe');
+  const exeStat=fs.lstatSync(exePath,{bigint:true});
+  if(!exeStat.isFile()||exeStat.isSymbolicLink()||exeStat.nlink>1n)throw Error('当前程序文件状态异常，无法交接更新');
+  f.requireSpace(root,backupBytes+largestChange+Number(exeStat.size));
   const plan={schema:1,root,candidate,release:state.release.id,version:state.release.version,sequence:state.release.sequence,files,previous:current,candidateDigest:state.candidateDigest,config:p.config,session:p.session_id,workdir:p.workdir,phase:'ready'};
   refreshReceipt();
   if(state.phase!=='waiting_idle')throw Error('更新状态已变化，已取消交接');
   requireSettledUpdate();
   if(baseline().sequence>=state.release.sequence)throw Error('此版本或更新版本已安装，请重新核对');
-  const planFile=path.join(dir,'apply.json');f.atomicJSON(planFile,plan);const helper=path.join(dir,'update-helper.exe');fs.copyFileSync(path.join(root,'Aieyra OS.exe'),helper);state.phase='handoff';persist();return {ok:true,plan:planFile,helper};
+  const planFile=path.join(dir,'apply.json');f.atomicJSON(planFile,plan);
+  const helper=path.join(dir,'update-helper.exe');
+  try{const hst=fs.lstatSync(helper);if(hst.isSymbolicLink()||!hst.isFile())throw Error('更新助手目标路径无效');}catch(e){if(e.code!=='ENOENT')throw e;}
+  const helperTmp=helper+'.'+crypto.randomUUID()+'.tmp';
+  const flags=(fs.constants?.O_RDONLY??0)|(fs.constants?.O_NOFOLLOW||0);
+  let srcFd,dstFd;
+  try{
+   srcFd=fs.openSync(exePath,flags);
+   const srcSt=fs.fstatSync(srcFd,{bigint:true});
+   if(!srcSt.isFile()||srcSt.nlink>1n||(exeStat.ino!==0n&&(srcSt.dev!==exeStat.dev||srcSt.ino!==exeStat.ino)))throw Error('当前程序文件在交接期间已变化');
+   dstFd=fs.openSync(helperTmp,'wx',0o600);
+   const buf=Buffer.allocUnsafe(1024*1024);
+   for(let n;(n=fs.readSync(srcFd,buf,0,buf.length,null))>0;)fs.writeSync(dstFd,buf,0,n);
+   fs.fsyncSync(dstFd);
+   fs.closeSync(dstFd);dstFd=undefined;
+   fs.closeSync(srcFd);srcFd=undefined;
+   fs.renameSync(helperTmp,helper);
+  }finally{
+   if(srcFd!==undefined){try{fs.closeSync(srcFd);}catch{}}
+   if(dstFd!==undefined){try{fs.closeSync(dstFd);}catch{}}
+   try{fs.unlinkSync(helperTmp);}catch{}
+  }
+  state.phase='handoff';persist();return {ok:true,plan:planFile,helper};
  }
  async function call(p={}){if(p.action==='status')return status();if(p.action==='start'){start();return status();}requireLogin();if(platform!=='win32'&&!['check','notice_ack'].includes(p.action))return {...status(),reason:'请在官网下载本机版本并替换应用；配置与历史保存在用户目录。'};if(busy)throw Error('已有更新操作进行中');busy=true;operation={action:p.action};operationController=new AbortController();try{switch(p.action){case 'check':return await check();case 'review':return await review(p.release_id);case 'read_file':return await readFile(p);case 'resolve_file':return await resolve(p);case 'prepare':return await prepare();case 'verify':return await verifyCandidate();case 'decide':return await decide(p);case 'handoff':return await handoff(p);case 'handoff_failed':if(state.phase==='handoff'){state.phase='validated';state.reason='交接没有完成，请重新确认更新';persist();}return status();case 'notice_ack':if(state.release?.id===p.id){state.notified=p.id;persist();}return status();default:throw Error('未知更新操作');}}finally{busy=false;operation=null;operationController=null;flushPendingCheck();}}
  function flushPendingCheck(){
@@ -609,7 +661,7 @@ function createManagedUpdates({root,fetchImpl=fetch,origin=ORIGIN,publicKey,noti
   if(busy||manualChecks||backgroundCheck){pendingCheck=true;return;}
   backgroundCheck=call({action:'check'}).catch(()=>{}).finally(()=>{backgroundCheck=null;flushPendingCheck();});
  }
- async function watch(){if(closed||!signedIn())return;const controller=new AbortController();eventController=controller;const current=()=>eventController===controller&&!controller.signal.aborted&&!closed&&signedIn();try{const r=await fetchImpl(origin+'/api/v1/releases/events',{redirect:'error',credentials:'omit',signal:controller.signal});if(!r.ok)throw Error();let buffer='';for await(const chunk of r.body){if(!current())break;buffer+=Buffer.from(chunk).toString();if(buffer.length>16384)throw Error('事件过大');let separator;while((separator=/\r?\n\r?\n/.exec(buffer))){const event=buffer.slice(0,separator.index);buffer=buffer.slice(separator.index+separator[0].length);if(/^event:[ \t]*release[ \t\r]*$/m.test(event))requestCheck();}}}catch{}finally{if(current()){eventTimer=setTimeout(()=>{eventTimer=null;if(current())void watch();},15000+Math.random()*15000);eventTimer.unref();}}}
+ async function watch(){if(closed||!signedIn())return;const controller=new AbortController();eventController=controller;const current=()=>eventController===controller&&!controller.signal.aborted&&!closed&&signedIn();let r;try{r=await fetchImpl(origin+'/api/v1/releases/events',{redirect:'error',credentials:'omit',signal:controller.signal});if(!r.ok||!r.body){await r?.body?.cancel?.().catch?.(()=>{});throw Error();}const decoder=new StringDecoder('utf8');let buffer='';for await(const chunk of r.body){if(!current()){await r.body.cancel?.().catch?.(()=>{});break;}buffer+=decoder.write(Buffer.isBuffer(chunk)?chunk:Buffer.from(chunk));if(buffer.length>16384){await r.body.cancel?.().catch?.(()=>{});throw Error('事件过大');}let separator;while((separator=/\r?\n\r?\n/.exec(buffer))){const event=buffer.slice(0,separator.index);buffer=buffer.slice(separator.index+separator[0].length);if(/^event:[ \t]*release[ \t\r]*$/m.test(event))requestCheck();}}}catch{}finally{if(current()){eventTimer=setTimeout(()=>{eventTimer=null;if(current())void watch();},15000+Math.random()*15000);eventTimer.unref();}}}
  function pause(){lifecycle++;pendingCheck=false;operationController?.abort();eventController?.abort();eventController=null;clearInterval(pollTimer);clearTimeout(eventTimer);pollTimer=null;eventTimer=null;
   refreshReceipt();
   // Terminal clean reviews also expose a retry button. A different login
@@ -617,7 +669,8 @@ function createManagedUpdates({root,fetchImpl=fetch,origin=ORIGIN,publicKey,noti
   if(!closed&&!activeReview()&&(state.phase==='available'||visibleReview())){
    renewReview();persist();
   }
-  if(state.reviewDigest&&activeReview()&&(!closed||!editable())){
+  const preserveHandoff=closed&&state.phase==='handoff';
+  if(!preserveHandoff&&state.reviewDigest&&activeReview()&&(!closed||!editable())){
    renewReview();
    // The local candidate remains verified. Reissue its approval reference so
    // a previous login cannot authorize it, even after reopening the host.
@@ -626,7 +679,11 @@ function createManagedUpdates({root,fetchImpl=fetch,origin=ORIGIN,publicKey,noti
     persist();
    }
   }
-  if(['waiting_idle','handoff'].includes(state.phase)){state.phase='prepared';state.candidateDigest='';state.reason='登录状态改变，请重新验证并确认更新';persist();}}
+  if(!preserveHandoff&&['waiting_idle','handoff'].includes(state.phase)){
+   state.phase='prepared';state.candidateDigest='';state.evidence=null;
+   state.reason=closed?'上次替换未完成，需重新核对临时文件后继续更新':'登录状态改变，请重新验证并确认更新';
+   persist();
+  }}
  function reconcile(){if(closed)return;if(!signedIn()){pause();return;}if(!started||pollTimer)return;void watch();requestCheck();pollTimer=setInterval(()=>{if(!signedIn()){pause();return;}requestCheck();},300000);pollTimer.unref();}
  async function withManualChecks(run){
   const queuedAt=lifecycle;
@@ -644,6 +701,6 @@ function createManagedUpdates({root,fetchImpl=fetch,origin=ORIGIN,publicKey,noti
  function start(){if(closed)return;started=true;reconcile();}
  return {call,status,start,notifyPending,withManualChecks,close(){if(closed)return;closed=true;unsubscribe();pause();}};
 }
-async function bounded(response,limit){let bytes=0;const chunks=[];for await(const chunk of response.body){bytes+=chunk.length;if(bytes>limit)throw Error('响应过大');chunks.push(chunk);}return Buffer.concat(chunks).toString('utf8');}
-async function run(executable,args,env,signal){return new Promise((resolve,reject)=>{let output='',failure;const child=spawn(executable,args,{signal,windowsHide:true,env:Object.fromEntries(Object.entries({...process.env,...env}).filter(([k])=>!k.startsWith('NODE_TEST_')&&k!=='NODE_OPTIONS')),stdio:['ignore','pipe','pipe']});const timer=setTimeout(()=>{failure=Error('验证超时');child.kill();},60000);for(const stream of [child.stdout,child.stderr])stream.on('data',b=>{if(output.length<32000)output+=b.toString();});child.once('error',e=>{clearTimeout(timer);failure=e;});child.once('close',code=>{clearTimeout(timer);if(failure)reject(failure);else resolve({code,output});});});}
+async function bounded(response,limit){if(!response?.body)return '';let bytes=0;const chunks=[];for await(const chunk of response.body){const buf=Buffer.isBuffer(chunk)?chunk:Buffer.from(chunk);bytes+=buf.length;if(bytes>limit){await response.body.cancel?.().catch?.(()=>{});throw Error('响应过大');}chunks.push(buf);}return Buffer.concat(chunks).toString('utf8');}
+async function run(executable,args,env,signal){return new Promise((resolve,reject)=>{let output='',failure,settled=false;const finish=(err,res)=>{if(settled)return;settled=true;clearTimeout(timer);if(err)reject(err);else resolve(res);};const child=spawn(executable,args,{signal,windowsHide:true,env:Object.fromEntries(Object.entries({...process.env,...env}).filter(([k])=>!k.startsWith('NODE_TEST_')&&k!=='NODE_OPTIONS')),stdio:['ignore','pipe','pipe']});const timer=setTimeout(()=>{failure=Error('验证超时');child.kill();},60000);for(const stream of [child.stdout,child.stderr])stream.on('data',b=>{if(output.length<32000)output+=b.toString();});child.once('error',e=>{failure=e;finish(e);});child.once('close',code=>{if(failure)finish(failure);else finish(null,{code,output});});});}
 module.exports={createManagedUpdates};

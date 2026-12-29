@@ -127,12 +127,15 @@ func (p *portableRun) stampLocked(s *toolControl, name string) portableGrant {
 
 // Closing and then re-enabling the switch cannot revive an old open().
 func (p *portableRun) isOpen(name string) bool {
-	if !p.open[name] {
+	if p == nil || p.host == nil {
 		return false
 	}
 	s := &p.host.toolControl
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if !p.open[name] {
+		return false
+	}
 	return p.currentManualLocked(s, name)
 }
 
@@ -141,10 +144,22 @@ func (p *portableRun) currentManualLocked(s *toolControl, name string) bool {
 	return ok && ticket == p.stampLocked(s, name) && s.enabledLocked(name) && s.enabledLocked("toolbox")
 }
 
-func (p *portableRun) closeManual(name string) {
+func (p *portableRun) closeManualLocked(name string) {
 	delete(p.open, name)
 	delete(p.issued, name)
 	delete(p.awaiting, name)
+}
+
+func (p *portableRun) closeManual(name string) {
+	if p == nil {
+		return
+	}
+	if p.host != nil {
+		s := &p.host.toolControl
+		s.mu.Lock()
+		defer s.mu.Unlock()
+	}
+	p.closeManualLocked(name)
 }
 
 func (p *portableRun) resetManuals() {
@@ -156,6 +171,14 @@ func (p *portableRun) resetManuals() {
 // Toolbox operations are serialized. Never renew on dispatch, on a replay, or
 // before tool_progress is durable. Native window input stays single-use.
 func (p *portableRun) consumeManual(name, callID string) {
+	if p == nil {
+		return
+	}
+	if p.host != nil {
+		s := &p.host.toolControl
+		s.mu.Lock()
+		defer s.mu.Unlock()
+	}
 	delete(p.open, name)
 	if name == "computer" || callID == "" {
 		return
@@ -174,7 +197,7 @@ func (p *portableRun) resumeManualLocked(s *toolControl, name, callID, status st
 	}
 	delete(p.awaiting, name)
 	if (status != "已回执" && status != "未成功") || !s.direct[p.slot]["toolbox"] || !p.currentManualLocked(s, name) {
-		p.closeManual(name)
+		p.closeManualLocked(name)
 		return
 	}
 	p.open[name] = true

@@ -1,5 +1,5 @@
 // AI-CHAIN: hub.sensing -> hub.map | One icon and two event captions, only active during a visible visit. | center | center.module-evidence
-import {situation,describeMoment,momentDeck} from './situation.mjs';
+import {situation,describeMoment,momentDeck,chipNames,outcomeText} from './situation.mjs';
 import {createHealthMonitor} from '../../核心/OS/Client/Desktop/ui/health-model.mjs';
 const accent={alert:'#ff9079',watch:'#ffcb7f',rising:'#ffcb7f',paused:'#a1b0c1',invalid:'#ff9079',stale:'#a1b0c1'};
 const toneOf=key=>accent[key]||'#72ffe4';
@@ -83,8 +83,18 @@ export function createChip({win,active,reduced,observe,moments}){
   observe?.(state);
   const {group,screen,reading,pulse,trace}=surface;
   const focus=moments?.(state);
+  const outcomeAlert=!focus?.length?state.outcomes.find(r=>r.status==='alert'):null;
+  const issueCard=outcomeAlert?{
+   id:'outcome',
+   node:outcomeAlert.node,
+   kind:outcomeAlert.kind,
+   at:outcomeAlert.at,
+   tone:'bad',
+   left:(chipNames[outcomeAlert.node]||'界面操作')+'异常',
+   right:outcomeText(outcomeAlert),
+  }:null;
   // Keep the chip still between real events. The detail card owns the full set.
-  const deck=focus?.length?[focus[0]]:momentDeck(state.signals,last);
+  const deck=focus?.length?[focus[0]]:issueCard?[issueCard]:momentDeck(state.signals,last);
   const show=i=>{
    turn=0;
    if(!active()||screen!==surface?.screen)return;
@@ -124,14 +134,17 @@ export function createChip({win,active,reduced,observe,moments}){
   }
  }
  function changed(reason){
-  // Mode, storage and reset are explicit commands. Only coalesce samples.
-  if(reason!=='sample')return refresh();
-  if(!held&&!update&&active())update=win.setTimeout(refresh,Math.max(50,900-(Date.now()-last)));
+  // Mode, storage and reset are explicit commands. Reset clears ECG watermark.
+  if(reason==='reset')swept=-1;
+  if(reason==='mode'||reason==='reset'||reason==='storage')return refresh();
+  if(held)return;
+  if(reason==='outcome')return refresh();
+  if(!update&&active())update=win.setTimeout(refresh,Math.max(50,900-(Date.now()-last)));
  }
  function stop(){
   clear();unsubscribe?.();unsubscribe=null;
   if(owned)monitor?.close();
-  monitor=null;owned=false;
+  monitor=null;owned=false;swept=-1;
   cancelEffects();
  }
  // A gesture owns the frame budget. Samples still train the shared

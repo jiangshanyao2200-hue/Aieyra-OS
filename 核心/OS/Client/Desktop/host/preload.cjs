@@ -55,7 +55,7 @@ contextBridge.exposeInMainWorld(
         'messages',
         'history',
         'receipt',
-        'computer','serverDesk','codeProject','codeMap','workspaceCanvas','canvasPrepared','operationsSnapshot',
+        'computer','serverDesk','codeProject','codeMap','workspaceCanvas','canvasPrepared',
         'terminals',
         'terminalRead',
         'terminalInput',

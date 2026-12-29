@@ -36,11 +36,56 @@ function describe(row){
  mediaDigest(item,'preview');mediaDigest(item,'image');return item;
 }
 async function bytesOf(response,max,assertCurrent=()=>{}){
- if(!response.ok){await response.body?.cancel();throw Error(response.status===401?'请先登录 Aieyra 账号':'主题图片暂时不可用');}
- const length=Number(response.headers?.get('content-length')||0);if(length>max){await response.body?.cancel();throw Error('主题图片过大');}
+ if(!response?.ok){await response?.body?.cancel?.().catch?.(()=>{});throw Error(response?.status===401?'请先登录 Aieyra 账号':'主题图片暂时不可用');}
+ if(!response.body)throw Error('主题图片为空');
+ const length=Number(response.headers?.get('content-length')||0);if(length>max){await response.body.cancel?.().catch?.(()=>{});throw Error('主题图片过大');}
  let size=0;const chunks=[];
- for await(const chunk of response.body){assertCurrent();size+=chunk.length;if(size>max)throw Error('主题图片过大');chunks.push(Buffer.from(chunk));}
- assertCurrent();if(!size)throw Error('主题图片为空');return Buffer.concat(chunks);
+ try{
+  for await(const chunk of response.body){
+   assertCurrent();
+   const buf=Buffer.isBuffer(chunk)?chunk:Buffer.from(chunk);
+   size+=buf.length;
+   if(size>max)throw Error('主题图片过大');
+   chunks.push(buf);
+  }
+  assertCurrent();
+ }catch(error){
+  await response.body.cancel?.().catch?.(()=>{});
+  throw error;
+ }
+ if(!size)throw Error('主题图片为空');return Buffer.concat(chunks,size);
+}
+function readRegularBounded(file,maxBytes,requireSingleLink=true){
+ const st=fs.lstatSync(file,{bigint:true});
+ if(!st.isFile()||st.isSymbolicLink()||(requireSingleLink&&st.nlink!==1n)||st.size>BigInt(maxBytes))throw Error('invalid file');
+ const fd=fs.openSync(file,fs.constants.O_RDONLY|(fs.constants.O_NOFOLLOW||0)|(fs.constants.O_NONBLOCK||0));
+ try{
+  const fst=fs.fstatSync(fd,{bigint:true});
+  if(!fst.isFile()||fst.dev!==st.dev||fst.ino!==st.ino||(requireSingleLink&&fst.nlink!==1n)||fst.size>BigInt(maxBytes))throw Error('invalid file');
+  const chunks=[];let total=0;const buf=Buffer.allocUnsafe(Math.min(65536,maxBytes+1));
+  for(;;){
+   const n=fs.readSync(fd,buf,0,Math.min(buf.length,maxBytes+1-total),null);
+   if(n<=0)break;
+   total+=n;
+   if(total>maxBytes)throw Error('invalid file');
+   chunks.push(Buffer.from(buf.subarray(0,n)));
+  }
+  return Buffer.concat(chunks,total);
+ }finally{fs.closeSync(fd);}
+}
+function assertSafeExistingDir(dir,message='主题缓存目录不能经过链接'){
+ if(!dir)return;
+ for(let part=path.resolve(dir);;part=path.dirname(part)){
+  try{
+   const s=fs.lstatSync(part,{bigint:true});
+   if(s.isSymbolicLink()||!s.isDirectory())throw Error(message);
+  }catch(error){if(error.code!=='ENOENT')throw error;}
+  if(path.dirname(part)===part)break;
+ }
+}
+function writeFileDurable(temp,data){
+ const fd=fs.openSync(temp,'wx',0o600);
+ try{fs.writeFileSync(fd,data);fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
 }
 // Decode and re-encode every displayed image. No SVG, scripts or remote URLs
 // reach profile fields; persisted source assets are verified original PNGs.
@@ -52,9 +97,74 @@ function backgroundJPEG(image,quality=89){
  if(data.length>2000000)throw Error('背景图片过于复杂');
  return 'data:image/jpeg;base64,'+data.toString('base64');
 }
+const PNG_SIG=Buffer.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]);
+function preDecodeImageDimensions(bytes){
+ const data=Buffer.isBuffer(bytes)?bytes:Buffer.from(bytes||[]);
+ if(data.length<10)return {width:0,height:0};
+ if(data.length>=24&&data.subarray(0,8).equals(PNG_SIG)&&data.toString('ascii',12,16)==='IHDR'){
+  return {width:data.readUInt32BE(16),height:data.readUInt32BE(20)};
+ }
+ if(data.length>=30&&data.toString('ascii',0,4)==='RIFF'&&data.toString('ascii',8,12)==='WEBP'){
+  const chunk=data.toString('ascii',12,16);
+  if(chunk==='VP8X'&&data.length>=30){
+   return {width:1+(data[24]|(data[25]<<8)|(data[26]<<16)),height:1+(data[27]|(data[28]<<8)|(data[29]<<16))};
+  }
+  if(chunk==='VP8 '&&data.length>=30&&data[23]===0x9d&&data[24]===0x01&&data[25]===0x2a){
+   return {width:data.readUInt16LE(26)&0x3fff,height:data.readUInt16LE(28)&0x3fff};
+  }
+  if(chunk==='VP8L'&&data.length>=25&&data[20]===0x2f){
+   const bits=data.readUInt32LE(21);
+   return {width:(bits&0x3fff)+1,height:((bits>>14)&0x3fff)+1};
+  }
+ }
+ if(data[0]===0xff&&data[1]===0xd8){
+  let off=2;
+  while(off+4<=data.length){
+   while(off<data.length&&data[off]!==0xff)off++;
+   while(off<data.length&&data[off]===0xff)off++;
+   if(off>=data.length)break;
+   const marker=data[off++];
+   if(marker===0xd9||marker===0xda)break;
+   if((marker>=0xd0&&marker<=0xd7)||marker===0x01)continue;
+   if(off+2>data.length)break;
+   const segLen=data.readUInt16BE(off);
+   if(segLen<2||off+segLen>data.length)break;
+   const isSOF=marker>=0xc0&&marker<=0xcf&&marker!==0xc4&&marker!==0xc8&&marker!==0xcc;
+   if(isSOF&&segLen>=7){
+    return {height:data.readUInt16BE(off+3),width:data.readUInt16BE(off+5)};
+   }
+   off+=segLen;
+  }
+ }
+ if(data.length>=26&&data[0]===0x42&&data[1]===0x4d){
+  const dibSize=data.readUInt32LE(14);
+  if(dibSize>=40){
+   const w=data.readInt32LE(18),h=Math.abs(data.readInt32LE(22));
+   if(w>0&&h>0)return {width:w,height:h};
+  }
+ }
+ if((data.toString('ascii',0,6)==='GIF87a'||data.toString('ascii',0,6)==='GIF89a')&&data.length>=10){
+  return {width:data.readUInt16LE(6),height:data.readUInt16LE(8)};
+ }
+ return {width:0,height:0};
+}
+function isSupportedNetworkRaster(bytes){
+ const data=Buffer.isBuffer(bytes)?bytes:Buffer.from(bytes||[]);
+ const isPng=data.length>=24&&data.subarray(0,8).equals(PNG_SIG);
+ const isJpeg=data.length>=10&&data[0]===0xff&&data[1]===0xd8;
+ const isWebp=data.length>=25&&data.toString('ascii',0,4)==='RIFF'&&data.toString('ascii',8,12)==='WEBP';
+ if(!isPng&&!isJpeg&&!isWebp)return false;
+ const pre=preDecodeImageDimensions(data);
+ return pre.width>=1&&pre.height>=1&&pre.width<=16384&&pre.height<=16384&&pre.width*pre.height<=32000000;
+}
 function imageDecoder(nativeImage){return (bytes,{category:kind,preview=false,variant='file',width:expectedWidth,height:expectedHeight}={})=>{
+ // Validate container header dimensions BEFORE Skia/libpng allocates pixel memory
+ // to prevent multi-GB main-process OOM decompression bombs.
+ const pre=preDecodeImageDimensions(bytes);
+ if(pre.width>16384||pre.height>16384||pre.width*pre.height>32000000)throw Error('主题图片尺寸过大');
+ if(variant==='file'&&pre.width>0&&pre.height>0&&(pre.width!==expectedWidth||pre.height!==expectedHeight))throw Error('主题图片实际尺寸与目录不一致');
  const source=nativeImage.createFromBuffer(bytes);if(source.isEmpty())throw Error('无法读取主题图片');
- const {width,height}=source.getSize();if(width<1||height<1||width*height>32000000)throw Error('主题图片尺寸过大');
+ const {width,height}=source.getSize();if(width<1||height<1||width>16384||height>16384||width*height>32000000)throw Error('主题图片尺寸过大');
  if(variant==='file'&&(width!==expectedWidth||height!==expectedHeight))throw Error('主题图片实际尺寸与目录不一致');
  if(kind==='avatar'){
   const size=Math.min(width,height),square=source.crop({x:Math.floor((width-size)/2),y:Math.floor((height-size)/2),width:size,height:size});
@@ -66,6 +176,22 @@ function imageDecoder(nativeImage){return (bytes,{category:kind,preview=false,va
  return backgroundJPEG(image,preview?82:89);
 };}
 
+function ensureSafeDirSync(dir,message='主题缓存目录不能经过链接'){
+ const resolved=path.resolve(dir);
+ for(let part=resolved;;part=path.dirname(part)){
+  try{
+   const s=fs.lstatSync(part);
+   if(s.isSymbolicLink()||!s.isDirectory())throw Error(message);
+  }catch(error){if(error.code!=='ENOENT')throw error;}
+  if(path.dirname(part)===part)break;
+ }
+ fs.mkdirSync(resolved,{recursive:true,mode:0o700});
+ for(let part=resolved;;part=path.dirname(part)){
+  const s=fs.lstatSync(part);
+  if(s.isSymbolicLink()||!s.isDirectory())throw Error(message);
+  if(path.dirname(part)===part)break;
+ }
+}
 // Only public, already validated metadata and decoded display images enter this
 // optional cache. The source comes from the native transport, never the renderer.
 function publicCache(directory,source,now){
@@ -74,7 +200,7 @@ function publicCache(directory,source,now){
  function safe(dir){for(let part=path.resolve(dir);;part=path.dirname(part)){const s=fs.lstatSync(part);if(!s.isDirectory()||s.isSymbolicLink())throw Error('主题缓存目录不能经过链接');if(path.dirname(part)===part)break;}}
  function read(name,max){
   if(!root)return null;
-  try{safe(root);const file=path.join(root,name),s=fs.lstatSync(file);if(!s.isFile()||s.isSymbolicLink()||s.nlink!==1||s.size>max)return null;const value=JSON.parse(fs.readFileSync(file,'utf8'));if(value.version!==1||value.source!==origin||!Number.isSafeInteger(value.savedAt)||value.savedAt>now()+MINUTE)return null;return value;}catch{return null;}
+  try{safe(root);const file=path.join(root,name);const value=JSON.parse(readRegularBounded(file,max,true).toString('utf8'));if(!value||typeof value!=='object'||Array.isArray(value)||value.version!==1||value.source!==origin||!Number.isSafeInteger(value.savedAt)||value.savedAt>now()+MINUTE)return null;return value;}catch{return null;}
  }
  function trim(){
   if(!directory)return;
@@ -94,7 +220,7 @@ function publicCache(directory,source,now){
  }
  function write(name,value){
   if(!root)return;let temp;
-  try{fs.mkdirSync(root,{recursive:true,mode:0o700});safe(root);const file=path.join(root,name);temp=file+'.'+crypto.randomUUID()+'.tmp';fs.writeFileSync(temp,JSON.stringify({version:1,source:origin,savedAt:now(),...value}),{flag:'wx',mode:0o600});fs.renameSync(temp,file);trim();}catch{}
+  try{ensureSafeDirSync(root);const file=path.join(root,name);temp=file+'.'+crypto.randomUUID()+'.tmp';writeFileDurable(temp,JSON.stringify({version:1,source:origin,savedAt:now(),...value}));fs.renameSync(temp,file);trim();}catch{}
   finally{if(temp)try{fs.unlinkSync(temp);}catch{}}
  }
  const catalogueName=(scope,group,cursor)=>'catalogue-'+scope.slice(0,16)+'-'+group.slice(0,16)+'-'+hash(cursor).slice(0,32)+'.json';
@@ -131,8 +257,8 @@ function createOfficialLibrary({client,profile,contactMedia=null,directory,decod
  function loadRounds(){
   if(roundsLoaded)return;roundsLoaded=true;if(!roundsFile)return;
   try{
-   const stat=fs.lstatSync(roundsFile);if(!stat.isFile()||stat.isSymbolicLink()||stat.nlink!==1||stat.size>4*1024*1024)throw Error('invalid rounds');
-   const value=JSON.parse(fs.readFileSync(roundsFile,'utf8'));if(value.version!==1||!value.rounds||typeof value.rounds!=='object'||Array.isArray(value.rounds))throw Error('invalid rounds');
+   assertSafeExistingDir(directory,'invalid cache directory');
+   const value=JSON.parse(readRegularBounded(roundsFile,4*1024*1024,true).toString('utf8'));if(!value||typeof value!=='object'||Array.isArray(value)||value.version!==1||!value.rounds||typeof value.rounds!=='object'||Array.isArray(value.rounds))throw Error('invalid rounds');
    const loaded=[];
    for(const kind of ['avatar','background'])if(value.rounds[kind]){
     const row=value.rounds[kind];if(!Array.isArray(row.remaining)||!Array.isArray(row.used)||row.remaining.length+row.used.length>MAX_CATALOGUE_PAGES*24||typeof row.last!=='string'||row.last&&!ID.test(row.last))throw Error('invalid rounds');
@@ -148,11 +274,10 @@ function createOfficialLibrary({client,profile,contactMedia=null,directory,decod
   if(!roundsFile||!roundStorage)return;
   let temp;
   try{
-   fs.mkdirSync(directory,{recursive:true,mode:0o700});
-   for(let part=path.resolve(directory);;part=path.dirname(part)){if(fs.lstatSync(part).isSymbolicLink())throw Error('invalid cache directory');if(path.dirname(part)===part)break;}
+   ensureSafeDirSync(directory,'invalid cache directory');
    temp=roundsFile+'.'+crypto.randomUUID()+'.tmp';
    const value={version:1,rounds:Object.fromEntries([...rounds].map(([kind,row])=>[kind,{remaining:row.remaining,used:[...row.used],last:row.last,recent:row.recent}]))};
-   fs.writeFileSync(temp,JSON.stringify(value),{flag:'wx',mode:0o600});fs.renameSync(temp,roundsFile);
+   writeFileDurable(temp,JSON.stringify(value));fs.renameSync(temp,roundsFile);
   }catch{/* Randomness remains available if its optional cache cannot be written. */}
   finally{if(temp)try{fs.unlinkSync(temp);}catch{}}
  }
@@ -195,6 +320,7 @@ function createOfficialLibrary({client,profile,contactMedia=null,directory,decod
  }
  function draw(kind,prior,busy){
   const row=rounds.get(kind),all=[...row.byId.keys()],current=row.aliases.get(prior);
+  if(!all.length)throw Error('暂时没有可用主题');
   const occupiedIds=new Set([...(busy||[])].map(id=>row.aliases.get(id)));
   // Exhaust unused, unoccupied pictures first. Only relax occupancy for a
   // catalogue too small to serve the visible roles. Never repeat by choice.
@@ -223,23 +349,23 @@ function createOfficialLibrary({client,profile,contactMedia=null,directory,decod
   row.recent=[...row.recent.filter(other=>other!==id),id].slice(-12);
   return row.byId.get(id);
  }
- function builtinVotes(){
+ function builtinVotes(strict=false){
   if(!votesFile)return [];
   try{
-   const stat=fs.lstatSync(votesFile);if(!stat.isFile()||stat.isSymbolicLink()||stat.nlink!==1||stat.size>65536)throw Error('invalid votes');
-   const value=JSON.parse(fs.readFileSync(votesFile,'utf8'));
-   if(value.version!==1||!Array.isArray(value.liked)||value.liked.length>512||value.liked.some(id=>typeof id!=='string'||!ID.test(id)))throw Error('invalid votes');
+   assertSafeExistingDir(directory,'invalid cache directory');
+   const value=JSON.parse(readRegularBounded(votesFile,65536,true).toString('utf8'));
+   if(!value||typeof value!=='object'||Array.isArray(value)||value.version!==1||!Array.isArray(value.liked)||value.liked.length>512||value.liked.some(id=>typeof id!=='string'||!ID.test(id)))throw Error('invalid votes');
    return value.liked;
-  }catch(error){if(error.code==='ENOENT')return [];throw Error('本机点赞记录暂不可用，原记录已保留');}
+  }catch(error){if(error.code==='ENOENT'||!strict)return [];throw Error('本机点赞记录暂不可用，原记录已保留');}
  }
- function builtinItem(id,expected){
+ function builtinItem(id,expected,strictVotes=false){
   const item=builtinRecords.get(id);if(!item)return null;
   if(expected&&expected!==item.digest)throw Error('预览已更新，请重新载入');
-  const liked=builtinVotes().includes(id);return {...item,liked,likes:liked?1:0};
+  const liked=builtinVotes(strictVotes).includes(id);return {...item,liked,likes:liked?1:0};
  }
  function builtinList(p){
   if(!['recommended','hot','latest','pending'].includes(p.sort||'recommended')||typeof (p.q||'')!=='string'||(p.q||'').length>120||p.cursor)throw Error('主题筛选无效');
-  const query=(p.q||'').trim().toLowerCase(),votes=new Set(builtinVotes());
+  const query=(p.q||'').trim().toLowerCase(),votes=new Set(builtinVotes(false));
   let items=[...builtinRecords.values()].filter(item=>item.category===p.category&&(item.title+' '+item.author.name).toLowerCase().includes(query)).map(item=>({...item,liked:votes.has(item.id),likes:votes.has(item.id)?1:0}));
   if(p.sort==='pending')items=[];
   else if(p.sort==='hot'||p.sort==='recommended')items.sort((a,b)=>b.likes-a.likes);
@@ -247,26 +373,24 @@ function createOfficialLibrary({client,profile,contactMedia=null,directory,decod
   return {ok:true,items,nextCursor:null};
  }
  function likeBuiltin(p){
-  const item=builtinItem(p.id,p.digest);if(!item)return null;
+  const item=builtinItem(p.id,p.digest,true);if(!item)return null;
   if(!DIGEST.test(p.digest||'')||typeof p.liked!=='boolean')throw Error('点赞参数无效');
   if(!votesFile)throw Error('本机点赞暂不可保存');
-  const votes=new Set(builtinVotes());if(p.liked)votes.add(p.id);else votes.delete(p.id);
-  fs.mkdirSync(directory,{recursive:true,mode:0o700});
-  for(let part=path.resolve(directory);;part=path.dirname(part)){if(fs.lstatSync(part).isSymbolicLink())throw Error('主题缓存目录不能经过链接');if(path.dirname(part)===part)break;}
+  const votes=new Set(builtinVotes(true));if(p.liked)votes.add(p.id);else votes.delete(p.id);
+  ensureSafeDirSync(directory);
   const temp=votesFile+'.'+crypto.randomUUID()+'.tmp';
-  try{fs.writeFileSync(temp,JSON.stringify({version:1,liked:[...votes]}),{flag:'wx',mode:0o600});fs.renameSync(temp,votesFile);}finally{try{fs.unlinkSync(temp);}catch{}}
+  try{writeFileDurable(temp,JSON.stringify({version:1,liked:[...votes]}));fs.renameSync(temp,votesFile);}finally{try{fs.unlinkSync(temp);}catch{}}
   return {ok:true,item:{...item,liked:p.liked,likes:p.liked?1:0}};
  }
  function fileFor(digest){if(!DIGEST.test(digest))throw Error('图片摘要无效');return path.join(directory,digest+'.png');}
  function cached(digest){
   if(!directory)return null;const file=fileFor(digest);
-  try{const st=fs.lstatSync(file);if(!st.isFile()||st.isSymbolicLink()||st.nlink!==1||st.size>MAX_IMAGE)return null;const bytes=fs.readFileSync(file);if(hash(bytes)!==digest)return null;return bytes;}catch{return null;}
+  try{assertSafeExistingDir(directory,'invalid cache directory');const bytes=readRegularBounded(file,MAX_IMAGE,true);if(hash(bytes)!==digest)return null;return bytes;}catch{return null;}
  }
  function persist(digest,bytes){
-  if(!directory)return;fs.mkdirSync(directory,{recursive:true,mode:0o700});
-  for(let part=path.resolve(directory);;part=path.dirname(part)){if(fs.lstatSync(part).isSymbolicLink())throw Error('主题缓存目录不能经过链接');if(path.dirname(part)===part)break;}
+  if(!directory)return;ensureSafeDirSync(directory);
   const file=fileFor(digest),temp=file+'.'+crypto.randomUUID()+'.tmp';
-  try{fs.writeFileSync(temp,bytes,{flag:'wx',mode:0o600});fs.renameSync(temp,file);}finally{try{fs.unlinkSync(temp);}catch{}}
+  try{writeFileDurable(temp,bytes);fs.renameSync(temp,file);}finally{try{fs.unlinkSync(temp);}catch{}}
   disk.trim();
  }
  async function list(p){
@@ -314,7 +438,7 @@ function createOfficialLibrary({client,profile,contactMedia=null,directory,decod
    if(!bytes){
     const {response,assertCurrent}=await client.themeMedia({id:item.id,variant,digest,signal:controller.signal});
     bytes=await bytesOf(response,MAX_IMAGE,()=>{alive(stamp);assertCurrent();});alive(stamp);
-    if(hash(bytes)!==digest||original&&(bytes.length!==item.artifact.size||bytes.subarray(0,8).toString('hex')!=='89504e470d0a1a0a'))throw Error('主题图片校验失败');
+    if(hash(bytes)!==digest||original&&(bytes.length!==item.artifact.size||bytes.subarray(0,8).toString('hex')!=='89504e470d0a1a0a')||!original&&!isSupportedNetworkRaster(bytes))throw Error('主题图片校验失败');
    }
    const value=await decode(bytes,{category:item.category,preview:variant==='preview',variant,width:item.width,height:item.height});alive(stamp);
    if(typeof value!=='string'||!/^data:image\/(png|jpeg);base64,/.test(value)||value.length>2800000)throw Error('主题图片转换无效');
@@ -323,11 +447,12 @@ function createOfficialLibrary({client,profile,contactMedia=null,directory,decod
   });
  }
  async function bundledImage(item,variant){
-  const entry=bundledFiles.get(item.id),key=['bundled',item.id,variant].join(':');if(!entry)throw Error('内置图片不存在');
+  const entry=bundledFiles.get(item.id),key=['bundled',item.id,variant].join(':'),stamp=epoch;if(!entry)throw Error('内置图片不存在');
+  alive(stamp);
   if(pictures.has(key))return pictures.get(key);
-  const bytes=fs.readFileSync(path.join(MEDIA_ROOT,...entry.file.split('/')));
+  const bytes=readRegularBounded(path.join(MEDIA_ROOT,...entry.file.split('/')),MAX_IMAGE,false);
   if(bytes.length!==entry.size||hash(bytes)!==entry.sha256)throw Error('内置图片校验失败');
-  const value=await decode(bytes,{category:item.category,preview:variant==='preview',variant,width:item.width,height:item.height});
+  const value=await decode(bytes,{category:item.category,preview:variant==='preview',variant,width:item.width,height:item.height});alive(stamp);
   if(typeof value!=='string'||!/^data:image\/(png|jpeg);base64,/.test(value)||value.length>2800000)throw Error('主题图片转换无效');
   pictures.set(key,value);trim(pictures,96);return value;
  }
@@ -487,4 +612,4 @@ function createOfficialLibrary({client,profile,contactMedia=null,directory,decod
  }
  return {call,tick,initialize,start(){if(!clockStarted){clockStarted=true;schedule();}},close(){if(closed)return;closed=true;epoch++;controller.abort();decode.close?.();if(timer!==null)clearTimer(timer);timer=null;stopAccount?.();lists.clear();records.clear();pictures.clear();pools.clear();rounds.clear();programSelections.clear();failures.clear();}};
 }
-module.exports={createOfficialLibrary,imageDecoder,backgroundJPEG,describe,bytesOf};
+module.exports={createOfficialLibrary,imageDecoder,backgroundJPEG,describe,bytesOf,preDecodeImageDimensions};

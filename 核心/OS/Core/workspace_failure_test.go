@@ -10,6 +10,8 @@
 package CORE
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -74,5 +76,56 @@ func TestFailureSummaryDistinguishesMissingFinishAndAutomaticLimit(t *testing.T)
 	text := w.failureReport(r)
 	if !strings.Contains(text, "输出上限：自动") || !strings.Contains(text, "结束原因：未收到") || strings.Contains(text, "0 tokens") {
 		t.Fatal(text)
+	}
+}
+
+func TestFailureReportShowsCaptureEvidenceValidityState(t *testing.T) {
+	w := baseReportWorkspace(t, HostOS, false)
+	currentFile := filepath.Join(w.state.Workdir, "current.txt")
+	staleFile := filepath.Join(w.state.Workdir, "stale.txt")
+	unverifiedFile := filepath.Join(w.state.Workdir, "unverified.txt")
+	if err := os.WriteFile(currentFile, []byte("ok-bytes"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(staleFile, []byte("mutated-bytes"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(unverifiedFile, []byte("draft"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	curHash := sha256.Sum256([]byte("ok-bytes"))
+	oldHash := sha256.Sum256([]byte("original-bytes"))
+	wf := WorkflowState{
+		Version:  1,
+		Resolved: map[string]string{},
+		Captures: []WorkflowCapture{
+			{ID: "cap-cur", Files: []WorkflowFile{{Path: "current.txt", SHA256: hex.EncodeToString(curHash[:]), Bytes: int64(len("ok-bytes"))}}},
+			{ID: "cap-stale", Files: []WorkflowFile{{Path: "stale.txt", SHA256: hex.EncodeToString(oldHash[:]), Bytes: int64(len("original-bytes"))}}},
+			{ID: "cap-none", Files: []WorkflowFile{{Path: "unverified.txt", SHA256: hex.EncodeToString(oldHash[:]), Bytes: int64(len("draft"))}}},
+		},
+		Evidence: []WorkflowEvidence{
+			{ID: "ev-1", CaptureID: "cap-cur"},
+			{ID: "ev-2", CaptureID: "cap-stale"},
+		},
+	}
+	w.mu.Lock()
+	if err := w.saveWorkflowLocked(&wf); err != nil {
+		w.mu.Unlock()
+		t.Fatal(err)
+	}
+	w.mu.Unlock()
+
+	text := w.failureReport(AgentRecord{ID: "cap-validity", Generation: 1, State: "failed", Error: "stopped"})
+	for _, want := range []string{
+		"已登记成果：current.txt；当前证据状态：current。",
+		"已登记成果：stale.txt；当前证据状态：stale。",
+		"已登记成果：unverified.txt；当前证据状态：未核验。",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("missing %q in failure report:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "当前证据状态：。") {
+		t.Fatalf("empty evidence validity printed:\n%s", text)
 	}
 }

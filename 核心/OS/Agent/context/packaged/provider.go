@@ -39,10 +39,56 @@ type Definition struct {
 	SummaryGuidance string `json:"summary_guidance"`
 }
 
+var allowedDefinitionKeys = map[string]bool{
+	"schema":           true,
+	"id":               true,
+	"version":          true,
+	"name":             true,
+	"state_schema":     true,
+	"engine":           true,
+	"keep_turns":       true,
+	"summary_guidance": true,
+}
+
+func validateStrictDefinitionJSON(data []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	tok, err := dec.Token()
+	if err != nil || tok != json.Delim('{') {
+		return fmt.Errorf("context policy must be a JSON object")
+	}
+	seen := map[string]bool{}
+	for dec.More() {
+		kTok, kErr := dec.Token()
+		if kErr != nil {
+			return kErr
+		}
+		key, ok := kTok.(string)
+		if !ok || !allowedDefinitionKeys[key] || seen[key] {
+			return fmt.Errorf("unknown, invalid or duplicate context policy key: %v", kTok)
+		}
+		seen[key] = true
+		var skip json.RawMessage
+		if err := dec.Decode(&skip); err != nil {
+			return err
+		}
+	}
+	end, err := dec.Token()
+	if err != nil || end != json.Delim('}') {
+		return fmt.Errorf("unterminated context policy JSON object")
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return fmt.Errorf("context policy must contain one JSON value")
+	}
+	return nil
+}
+
 func Decode(data []byte) (Definition, error) {
 	var d Definition
-	if len(data) > 32<<10 || !utf8.Valid(data) {
+	if len(data) == 0 || len(data) > 32<<10 || !utf8.Valid(data) {
 		return d, fmt.Errorf("context policy must be at most 32 KiB of UTF-8")
+	}
+	if err := validateStrictDefinitionJSON(data); err != nil {
+		return d, err
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
@@ -84,9 +130,20 @@ func New(d Definition, digest string) (Provider, error) {
 }
 
 func (p Provider) Cut(messages []protocol.Message, keep int, emergency bool, recall string) int {
-	// A package may keep more complete turns; emergency boundaries still belong
-	// to the common history implementation and never split a tool/result pair.
-	return history.CompactWorkCut(messages, max(keep, p.definition.KeepTurns), emergency, recall)
+	// A package may keep more complete turns; never let a higher KeepTurns
+	// fall through to single-turn compaction below the caller's base retention.
+	target := max(keep, p.definition.KeepTurns)
+	if !emergency {
+		if cut := history.CompactCut(messages, target, recall); cut > 0 {
+			return cut
+		}
+		if keep > 0 && target > keep {
+			if cut := history.CompactCut(messages, keep, recall); cut > 0 {
+				return cut
+			}
+		}
+	}
+	return history.CompactWorkCut(messages, target, emergency, recall)
 }
 
 func (p Provider) Compact(ctx context.Context, in contract.Input, complete summary.CompletionFunc) (contract.Candidate, error) {

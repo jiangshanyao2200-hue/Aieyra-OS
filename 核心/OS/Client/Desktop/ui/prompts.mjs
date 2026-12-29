@@ -7,18 +7,37 @@
 // Rules: follow the linked map and nearest AGENTS; retain semantic/why comments.
 // </AI-CHAIN>
 
+import {openPromptLibrary} from './prompt-library.mjs';
 import {reportSystemError} from './feedback.mjs';
 import { trimScrollFragments } from './scroll-edges.mjs';
 import { tabKeyboard } from './interaction.mjs';
 export function setupPromptSettings(api, check, {doc=document}={}) {
   const $ = id => doc.getElementById(id);
   const normalize=text=>String(text||'').replace(/\r\n?/g,'\n');
-  let closed=false, activeMode='fixed';
+  let closed=false, activeMode='fixed', closeLibrary;
 
-  function createPromptPane({id, fieldId, statusId, saveId, conflictId, latestId, rebaseId, resetId, reason}) {
-    const field = $(fieldId), status = $(statusId), save = $(saveId), resetBtn = resetId ? $(resetId) : null;
+  function createPromptPane({id, fieldId, statusId, saveId, conflictId, latestId, rebaseId, title, reason}) {
+    const field = $(fieldId), status = $(statusId), save = $(saveId);
     let base=null, busy=false, conflict=false, inspected=null,directory='';
-    const undo=$('undo-'+saveId.slice(5));
+    const history=$('history-'+saveId.slice(5)), templates=$('templates-'+saveId.slice(5));
+    let scope;
+    function openLibrary(kind){
+      if(busy||!base||conflict||closed)return;
+      const row=base;
+      closeLibrary?.();
+      closeLibrary=openPromptLibrary({doc,api,kind,title,
+        target:{builtin:'eyra',section:id,prompt_directory:directory,library_scope:scope},
+        saved:base.text,initial:field.value,defaultText:base.default_text,
+        isCurrent:()=>!closed&&row===base&&!busy&&!conflict,
+        apply(text){
+          field.value=normalize(text);
+          field.scrollTop=0;
+          field.focus({preventScroll:true});
+          if(status)status.textContent=dirty()?'已载入草稿，保存后生效':'与已保存的内容相同';
+          controls();
+        }
+      });
+    }
     const showLegacy=()=>{
       const el=$('prompt-legacy');if(id!=='self'||!el)return;
       el.hidden=base?.original===undefined;
@@ -27,20 +46,20 @@ export function setupPromptSettings(api, check, {doc=document}={}) {
     const dirty=()=>!!(base && field && field.value!==normalize(base.text));
     const controls=()=>{
       if(save)save.disabled=busy||conflict||!base||!dirty()&&!base.migration;
-      if(undo){undo.hidden=base?.previous===undefined;undo.disabled=busy||conflict;}
-      if(resetBtn)resetBtn.disabled=busy||conflict||!base||base.default_text===undefined||field.value===normalize(base.default_text);
+      for(const button of [history,templates])if(button)button.disabled=busy||conflict||!base;
     };
     async function read() {
       const result=check(await api.builtinRole({action:'read',builtin:'eyra'}));
       const row=result.prompts.find(p=>p.id===id);
       if(!row)throw Error('无法读取 '+id);
-      return {row,dir:result.prompt_directory};
+      return {row,dir:result.prompt_directory,owner:result.library_scope};
     }
     async function load() {
       if(busy||!field)return;
       busy=true;field.disabled=true;controls();
       try {
-        const {row,dir}=await read();if(closed)return;
+        const {row,dir,owner}=await read();if(closed)return;
+        scope=owner;
         base=row;directory=dir;conflict=false;if($(conflictId))$(conflictId).hidden=true;
         field.value=normalize(row.text);
         showLegacy();
@@ -53,6 +72,7 @@ export function setupPromptSettings(api, check, {doc=document}={}) {
       inspected=null;
       try {
         const latest=await read();
+        if(scope&&scope!==latest.owner)throw Error('账号已切换，请重新打开提示词');
         if(latest.dir!==directory)throw Error('请先返回原提示词目录');
         inspected=latest.row;if($(latestId))$(latestId).textContent=inspected.text;
         if($(rebaseId))$(rebaseId).textContent='以此版本继续编辑草稿';
@@ -66,11 +86,11 @@ export function setupPromptSettings(api, check, {doc=document}={}) {
       busy=true;controls();
       try{
         const change={id,text:submitted,version:base.version,reason};
-        const result=check(await api.builtinRole({action:'save',builtin:'eyra',prompt_directory:directory,prompts:[change]}));
+        const result=check(await api.builtinRole({action:'save',builtin:'eyra',prompt_directory:directory,...(scope?{library_scope:scope}:{}),prompts:[change]}));
         if(closed)return;
         base=result.prompts.find(p=>p.id===id);showLegacy();
         if(field.value===previous)field.value=normalize(base.text);
-        if(status)status.textContent=dirty()?'已保存，仍有尚未保存的修改':'已保存';
+        if(status)status.textContent=result.library_warning||(dirty()?'已保存，仍有尚未保存的修改':'已保存');
       }catch(e){
         if(/变化|冲突|conflict/i.test(e.message)){
           conflict=true;if($(conflictId))$(conflictId).hidden=false;
@@ -85,17 +105,8 @@ export function setupPromptSettings(api, check, {doc=document}={}) {
       base=inspected;inspected=null;conflict=false;if($(conflictId))$(conflictId).hidden=true;
       if(status)status.textContent='草稿已保留，保存时核对所选版本';controls();
     };
-    if(undo)undo.onclick=()=>{
-      if(busy||conflict||base?.previous===undefined)return;
-      field.value=normalize(base.previous);
-      if(status)status.textContent='上一版已载入，保存后生效';controls();
-    };
-    if(resetBtn)resetBtn.onclick=()=>{
-      if(busy||base?.default_text===undefined||!field)return;
-      field.value=normalize(base.default_text);
-      if(status)status.textContent=dirty()?'已载入默认内容，尚未保存':'';
-      controls();
-    };
+    if(history)history.onclick=()=>openLibrary('history');
+    if(templates)templates.onclick=()=>openLibrary('templates');
     if(field)field.oninput=()=>{if(status)status.textContent=dirty()?'尚未保存':'';controls();};
     if(save)save.onclick=()=>commit();
     controls();
@@ -108,7 +119,7 @@ export function setupPromptSettings(api, check, {doc=document}={}) {
   const panes=new Map(modes.map(([key,p,id,title])=>[key,createPromptPane({
     id,fieldId:p+'prompt-editor',statusId:p+'prompt-status',saveId:'save-'+p+'prompt',
     conflictId:p+'prompt-conflict',latestId:p+'prompt-latest',rebaseId:p+'prompt-rebase',
-    resetId:'reset-'+p+'prompt',reason:'设置中编辑'+title
+    title,reason:'设置中编辑'+title
   })]));
   function loadWhenShown(){
     if(!$('prompt-settings').hidden)panes.get(activeMode).loadIfClean();
@@ -126,5 +137,5 @@ export function setupPromptSettings(api, check, {doc=document}={}) {
   };
   tabKeyboard($('prompt-modes'));
   loadWhenShown();
-  return {close(){closed=true;observer?.disconnect?.();}};
+  return {close(){closed=true;closeLibrary?.();observer?.disconnect?.();}};
 }

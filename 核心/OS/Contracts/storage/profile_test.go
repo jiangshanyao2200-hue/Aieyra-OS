@@ -155,3 +155,24 @@ func TestRedirectedRootRejectedEvenWhenMetadataAbsent(t *testing.T) {
 		t.Fatalf("CheckAvailable accepted nested path under redirected ancestor")
 	}
 }
+
+func TestResolveConfigRejectsEmptyAndReadMigrationValidatesHexSHA(t *testing.T) {
+	for _, blank := range []string{"", "   ", "\t\n"} {
+		if got, err := ResolveConfig(blank); err == nil {
+			t.Fatalf("ResolveConfig(%q) succeeded with %q, want error", blank, got)
+		}
+	}
+	root := t.TempDir()
+	dest := t.TempDir()
+	bad := `{"schema":1,"id":"0123456789abcdef0123456789abcdef","state":"complete","source_config":"` +
+		filepath.ToSlash(filepath.Join(root, "Config", "config.json")) + `","source_root":"` +
+		filepath.ToSlash(root) + `","destination":"` + filepath.ToSlash(dest) +
+		`","profile_id":"0123456789abcdef0123456789abcdef","inventory_sha":"` +
+		"ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ" + `"}`
+	if err := os.WriteFile(filepath.Join(root, MigrationBarrier), []byte(bad), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadMigration(root, MigrationBarrier); err == nil {
+		t.Fatal("ReadMigration accepted non-hex inventory_sha")
+	}
+}

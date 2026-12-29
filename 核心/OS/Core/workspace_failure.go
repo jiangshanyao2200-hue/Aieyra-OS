@@ -106,9 +106,19 @@ func (w *Workspace) failureReport(record AgentRecord) string {
 				}
 			}
 		}
+		captureState := map[string]string{}
+		for _, ev := range workflow.Evidence {
+			if st := validity[ev.ID]; st != "" {
+				captureState[ev.CaptureID] = st
+			}
+		}
 		for _, capture := range workflow.Captures {
+			status := captureState[capture.ID]
+			if status == "" {
+				status = "未核验"
+			}
 			for _, file := range capture.Files {
-				fmt.Fprintf(&b, "\n已登记成果：%s；当前证据状态：%s。\n", file.Path, validity[capture.ID])
+				fmt.Fprintf(&b, "\n已登记成果：%s；当前证据状态：%s。\n", file.Path, status)
 			}
 		}
 	} else {

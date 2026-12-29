@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const {computeHandoffPlan, writeHandoff, consumeHandoff} = require('../host/runtime-handoff.cjs');
+const {computeHandoffPlan, writeHandoff, consumeHandoff, mainWindowPlacement, mainPresenter} = require('../host/runtime-handoff.cjs');
 const registry = require('../host/modules/registry.cjs');
 const {DockableView} = require('../host/dockable-view.cjs');
 
@@ -176,4 +176,109 @@ test('Link can stay running without serializing an unsent message or losing it t
   await assert.rejects(checkOfficeDraft(read), /无法确认/);
   page = original;
   await checkOfficeDraft(read);
+});
+
+const primary = {x: 0, y: 30, width: 1600, height: 870};
+const left = {x: -1920, y: -150, width: 1920, height: 1040};
+const normal = {x: -1660, y: -60, width: 1200, height: 760};
+const displays = (...areas) => ({
+  getPrimaryDisplay: () => ({workArea: areas[0]}),
+  getAllDisplays: () => areas.map(workArea => ({workArea})),
+});
+const windowPlan = (bounds = normal, minimized = false, maximized = false) => ({
+  ...computeHandoffPlan({activePage: 'hub', detached: ['link'], force: true}),
+  main_window: {bounds, minimized, maximized},
+});
+
+test('主窗口布局与聊天标识只进一次性交接文件，最小化时使用正常矩形', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aieyra-window-'));
+  t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
+  const config = path.join(dir, 'config.json');
+  const plan = computeHandoffPlan({activePage: 'hub', detached: ['link'], force: true});
+  const mainWindow = {
+    isDestroyed: () => false, isMinimized: () => true, isMaximized: () => false,
+    getNormalBounds: () => ({...normal, display: 'PRIVATE'}), getBounds: () => { throw Error('minimized'); },
+  };
+  const snapshot = JSON.stringify(plan);
+  const chats = ['public:eyra-growth'];
+  const file = writeHandoff(config, plan, {mainWindow, chats});
+  assert.equal(JSON.stringify(plan), snapshot);
+  assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /PRIVATE/);
+  assert.deepEqual(consumeHandoff(config), {...plan, main_window: {bounds: normal, minimized: true, maximized: false}, chat_windows: chats});
+  assert.equal(consumeHandoff(config), null);
+  for (const win of [null, {...mainWindow, isDestroyed: () => true}, {...mainWindow, getNormalBounds: () => {throw Error('gone');}}]) {
+    writeHandoff(config, plan, {mainWindow: win});
+    assert.deepEqual(consumeHandoff(config), plan);
+  }
+  const hidden = computeHandoffPlan({wasMainOpen: false, detached: ['link'], force: true});
+  writeHandoff(config, hidden, {mainWindow});
+  assert.deepEqual(consumeHandoff(config), hidden);
+  assert.equal(mainWindowPlacement(hidden, displays(primary)), null);
+});
+
+test('旧版交接兼容，异常几何、伪造标志或隐藏主窗不影响原有页面及独立窗口', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aieyra-window-'));
+  t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
+  const config = path.join(dir, 'config.json');
+  const {main_window: saved, ...base} = windowPlan();
+  for (const bad of [undefined, null, {}, {...saved, maximized: 1}, {...saved, minimized: 'false'},
+    ...[{x: -32000, y: -32000}, {width: 0}, {height: -1}, {x: 0.125}, {y: 2 ** 32}, {width: '800'}]
+      .map(patch => ({...saved, bounds: {...normal, ...patch}}))]) {
+    writeHandoff(config, {...base, main_window: bad});
+    assert.deepEqual(consumeHandoff(config), base);
+  }
+  writeHandoff(config, {...base, main_open: false, main_window: saved});
+  assert.deepEqual(consumeHandoff(config), {...base, main_open: false, active_page: 'home'});
+  writeHandoff(config, {...base, main_window: {...saved, private: 'PRIVATE', bounds: {...normal, extra: true}}});
+  assert.deepEqual(consumeHandoff(config), {...base, main_window: saved});
+  writeHandoff(config, {...base, main_window: saved});
+  assert.equal(consumeHandoff(config, {now: base.created_at + 90001}), null);
+});
+
+test('多屏交接保留负坐标，按最大交叠工作区修正越界，拔屏后回到主屏', () => {
+  const both = displays(primary, left);
+  assert.deepEqual(mainWindowPlacement(windowPlan(normal, true), both),
+    {bounds: normal, minWidth: 960, minHeight: 600, minimized: true, maximized: false});
+  const crossing = {x: -1000, y: -200, width: 1250, height: 800};
+  assert.deepEqual(mainWindowPlacement(windowPlan(crossing), both).bounds, {...crossing, x: -1250, y: -150});
+  assert.deepEqual(mainWindowPlacement(windowPlan(), displays(primary)).bounds,
+    {x: 200, y: 85, width: 1200, height: 760});
+  const small = {x: 1600, y: 60, width: 800, height: 500};
+  const shrunk = mainWindowPlacement(windowPlan({...normal, x: 1700}, false, true), displays(primary, small));
+  assert.deepEqual(shrunk, {bounds: small, minWidth: 800, minHeight: 500, minimized: false, maximized: true});
+  const tiny = {x: 1599, y: 899, width: 100, height: 100};
+  assert.deepEqual(mainWindowPlacement(windowPlan(tiny), both).bounds, {x: 640, y: 300, width: 960, height: 600});
+  assert.equal(mainWindowPlacement(windowPlan(), displays()), null);
+  assert.equal(mainWindowPlacement(windowPlan(), {getPrimaryDisplay() {throw Error('display changed');}}), null);
+  assert.equal(mainWindowPlacement(null, both), null);
+});
+
+test('最小化交接不被三处被动显示回调抢焦，用户主动唤起仍可恢复', () => {
+  const events = [];
+  let minimized = false, restored;
+  const win = {
+    isDestroyed: () => false, isMinimized: () => minimized,
+    once: (name, fn) => { assert.equal(name, 'restore'); restored = fn; },
+    minimize: () => {minimized = true; events.push('minimize');},
+    restore: () => {minimized = false; events.push('restore'); const fn = restored; restored = null; fn?.();},
+    maximize: () => events.push('maximize'), show: () => events.push('show'), focus: () => events.push('focus'),
+  };
+  for (const maximized of [false, true]) {
+    events.length = 0;
+    const present = mainPresenter({minimized: true, maximized});
+    present(win); present(win); present(win);
+    assert.deepEqual(events, ['minimize']);
+    present(win, true);
+    assert.deepEqual(events, ['minimize', 'restore', ...(maximized ? ['maximize'] : []), 'show', 'focus']);
+  }
+  events.length = 0;
+  mainPresenter({minimized: true})(win, true);
+  assert.deepEqual(events, ['show', 'focus']);
+  events.length = 0;
+  const normalShow = mainPresenter({maximized: true});
+  normalShow(win); win.minimize(); normalShow(win);
+  assert.deepEqual(events, ['maximize', 'show', 'focus', 'minimize']);
+  events.length = 0;
+  mainPresenter(null)(win);
+  assert.deepEqual(events, ['restore', 'show', 'focus']);
 });

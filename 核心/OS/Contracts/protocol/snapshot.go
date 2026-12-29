@@ -21,6 +21,7 @@ func CloneMessages(messages []Message) []Message {
 	for i := range out {
 		m := &out[i]
 		m.Images = slices.Clone(m.Images)
+		m.ExtraContent = slices.Clone(m.ExtraContent)
 		m.ReasoningDetails = slices.Clone(m.ReasoningDetails)
 		m.NativeContent = slices.Clone(m.NativeContent)
 		m.ToolCalls = cloneCalls(m.ToolCalls)

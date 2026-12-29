@@ -145,8 +145,12 @@ func BuildResponses(s Profile, messages []Message, stream bool, tools []ToolDefi
 		}
 		if m.Role == RoleTool {
 			var output any = m.Content
-			if len(m.Images) > 0 && resolveImages != nil {
-				output = responseImageContent(m, resolveImages, s.ImageDetail)
+			if len(m.Images) > 0 {
+				if s.SupportsImages && !s.TextOnly && resolveImages != nil {
+					output = responseImageContent(m, resolveImages, s.ImageDetail)
+				} else if !s.SupportsImages || s.TextOnly {
+					output = appendUnsupportedImageText(m.Content, s)
+				}
 			}
 			kind := "function_call_output"
 			if customIDs[m.ToolCallID] {
@@ -161,8 +165,12 @@ func BuildResponses(s Profile, messages []Message, stream bool, tools []ToolDefi
 		}
 		if m.Content != "" || m.Role != RoleAssistant {
 			var content any = m.Content
-			if m.Role == RoleUser && len(m.Images) > 0 && resolveImages != nil {
-				content = responseImageContent(m, resolveImages, s.ImageDetail)
+			if m.Role == RoleUser && len(m.Images) > 0 {
+				if s.SupportsImages && !s.TextOnly && resolveImages != nil {
+					content = responseImageContent(m, resolveImages, s.ImageDetail)
+				} else if !s.SupportsImages || s.TextOnly {
+					content = appendUnsupportedImageText(m.Content, s)
+				}
 			}
 			r.Input = append(r.Input, rawJSON(map[string]any{"type": "message", "role": m.Role, "content": content}))
 		}
@@ -175,6 +183,14 @@ func BuildResponses(s Profile, messages []Message, stream bool, tools []ToolDefi
 		}
 	}
 	return r
+}
+
+func appendUnsupportedImageText(content string, s Profile) string {
+	notice := s.UnsupportedImageText
+	if notice == "" {
+		notice = "\nStored image unavailable on this channel."
+	}
+	return content + notice
 }
 
 // SetPromptCacheKey only fills a missing key and never overwrites an explicit option.

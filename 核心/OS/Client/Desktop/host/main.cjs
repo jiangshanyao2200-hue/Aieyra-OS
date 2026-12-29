@@ -49,7 +49,8 @@ require('../../../Contracts/storage/profile.cjs').use(config);
 const updatesEnabled=edition.can('official-updates')&&require('../src/resources.cjs').read('运行参数.json').official_updates_enabled===true;
 const attachmentStore=createAttachmentStore(config,{managed:true,owner:initial.session_id,decodeImage});
 const imageLibrary=createImageLibrary(config,{decode:decodeImage});
-let tipWindow=null,moduleRuntime=null,homeContents=null,resolveRuntimeReady,eyraPresence=null,nativeModal=null,activeModulePage='home';
+let tipWindow=null,stopTips=null,moduleRuntime=null,homeContents=null,resolveRuntimeReady,eyraPresence=null,nativeModal=null,activeModulePage='home';
+const guardedSessions=new WeakSet();
 let deskPark=null,browser=null,browserBridge=null,foregroundDemo=null;
 const runtimeReady=new Promise(resolve=>{resolveRuntimeReady=resolve;});
 const startupModule=process.env.AIEYRA_OS_OPEN_MODULE||'';
@@ -57,6 +58,7 @@ delete process.env.AIEYRA_OS_OPEN_MODULE;
 const runtimeHandoffStore=require('./runtime-handoff.cjs');
 const startupHandoff=process.env.AIEYRA_FOREGROUND_DEMO===config?null:runtimeHandoffStore.consumeHandoff(config);
 let mainHidden=startupHandoff?!startupHandoff.main_open:!!startupModule;
+let presentMain;
 let handoffPending=null,handoffCommitted=false;
 let composerDraft=null,groupDraftStore=null,composerClose=null,preparedCloseID=null;
 async function prepareComposerClose({keepAlive=false,resume=keepAlive}={}){
@@ -80,6 +82,7 @@ async function albumAttachments(result){
  return result;
 }
 const conversationStores=new Map(),conversationDrafts=new Map();
+let linkParticipation;
 function conversationStore(id){if(!/^[a-f0-9]{32}$/.test(id||''))throw Error('智能体标识无效');if(!conversationStores.has(id))conversationStores.set(id,createAttachmentStore(config,{managed:true,owner:id,decodeImage}));return conversationStores.get(id);}
 async function conversationCall(p){
   if(p.action==='program_projection')return readProgramProjection(p,true);
@@ -124,11 +127,18 @@ async function conversationCall(p){
   }
   if(p.action!=='send'){
     const result=await core('workspace.conversation',p);
+    if(linkParticipation&&result?.ok!==false){
+      if(p.action==='program_open'&&p.program==='link'&&!p.project_id&&!p.home_session)
+        await linkParticipation.attach(result).catch(()=>linkParticipation.clear(result?.session?.id));
+      if(p.action==='snapshot')return linkParticipation.project(p.id,result);
+      if(p.action==='session_delete')linkParticipation.clear(p.id);
+    }
     if(p.action==='session_delete'&&result?.ok!==false){await extensions?.releasePage('conversation:'+p.id);conversationStores.delete(p.id);}
     // Iris activity is project-scoped and reported directly to Link. Contacts
     // retain the actual Aria/Mira state even while a drawing order is running.
     return result;
   }
+  const onAccepted=linkParticipation?.send(p);
   const refs=conversationStore(p.id).references;await refs.pinSend(p.request_id,(p.attachments||[]).map(a=>a.sha256));
   let browserOwner=p.id;
   if(browser){
@@ -144,7 +154,10 @@ async function conversationCall(p){
   };
   try{
     const result=browser?await browser.userMessage(browserOwner,commit,p.request_id):await commit();
-    if(accepted)await refs.settleSend(p.request_id);
+    if(accepted){
+      await refs.settleSend(p.request_id);
+      if(onAccepted)await onAccepted();
+    }
     return result;
   }catch(error){
     if(accepted||error.send_delivery==='unknown')return {ok:false,delivery:'unknown',error:String(error.message)};
@@ -205,6 +218,10 @@ function workspaceProgram(){
     await shell.trashItem(file);
    },
    imageCall:p=>core('workspace.program_images',p),
+   // Project overrides never use the global 'thinking' or 'context' writes.
+   irisPool:()=>core('settings',{action:'pool',op:'view'}),
+   irisThinking:(id,selection)=>core('settings',{...selection,action:'pool',op:'agent_thinking',id}),
+   irisUsage:(session,since)=>require('./request-records.cjs').irisUsage(require('../src/paths.cjs').dataDir(config),session,since>0?since:appStartedAt),
    navigation:p=>core('workspace.project_navigation',p),
    chooseExport:async()=>{
     if(isolated)return '';
@@ -321,12 +338,18 @@ async function ensureOfficePage(){
     const partition='persist:aieyra-office-canvas';
     const officeSession=session.fromPartition(partition);
     officeSession.setPermissionRequestHandler((_wc,permission,done)=>done(permission==='clipboard-sanitized-write'));
-    officeSession.webRequest.onBeforeRequest((details,done)=>done({cancel:new URL(details.url).origin!==office.origin}));
+    officeSession.setPermissionCheckHandler(()=>false);
+    if(!guardedSessions.has(officeSession)){guardedSessions.add(officeSession);officeSession.on('will-download',event=>event.preventDefault());}
+    officeSession.webRequest.onBeforeRequest((details,done)=>{let cancel=true;try{cancel=new URL(details.url).origin!==office.origin;}catch{}done({cancel});});
     const page=extensions.nativePage({key:'link',title:'Aieyra Link',url,webPreferences:{preload:path.join(officeProduct,'product/desktop/link-preload.cjs'),partition,contextIsolation:true,nodeIntegration:false,sandbox:true,additionalArguments:['--aieyra-extension-kind=link','--aieyra-link-cloud']}});
     const contents=page.view.webContents;
     officeTheme.attach(contents);
     contents.setWindowOpenHandler(()=>({action:'deny'}));
-    contents.on('will-navigate',(event,target)=>{if(target.split('#')[0]!==url)event.preventDefault();});
+    const guardOfficeNav=(event,target)=>{const u=typeof target==='string'?target:event?.url;if(!u||u.split('#')[0]!==url)event.preventDefault();};
+    contents.on('will-navigate',guardOfficeNav);
+    contents.on('will-redirect',guardOfficeNav);
+    contents.on('will-frame-navigate',guardOfficeNav);
+    contents.on('will-attach-webview',event=>event.preventDefault());
     try{
       await ensureOfficeCanvas(contents,url,{fresh:true});
       if(retry&&closing())throw Error('Link 窗口恢复已取消');
@@ -369,9 +392,7 @@ function showWorkspaceWindow(userRequested = false) {
     if(!quitPreparing&&!win.isMinimized()&&!win.isVisible())win.showInactive();
     return;
   }
-  if (win.isMinimized()) win.restore();
-  win.show();
-  win.focus();
+  presentMain(win,userRequested);
 }
 app.on('second-instance', () => showWorkspaceWindow(true));
 if (initial.parent_owned) {
@@ -475,7 +496,7 @@ async function closeServices() {
   for(const [name,service] of Object.entries({
     centerMonitor,
     nativePrograms:{close:()=>nativePrograms.shutdown()},nativeVerification,canvas:canvasProgram,
-    moduleRuntime,moduleDragPreview,fileDrops,surfaceMenu,foldedOverlay,eyraPresence,nativeModal,extensions,
+    moduleRuntime,moduleDragPreview,fileDrops,surfaceMenu,tipTips:{close:()=>stopTips?.()},tipWindow,foldedOverlay,eyraPresence,nativeModal,extensions,
     // 外嵌模块是独立软件：只撤下 OS 的注册记录与连接，不结束它们。
     moduleDock,
     linkTeam,
@@ -559,7 +580,18 @@ const exposedHandlers=new Map();
 const previews=new Map();
 // OS 的 userData 是每次启动的临时目录；预览会话放在数据目录下的固定位置，生成页面用 localStorage 存的进度重开后还在。
 let previewStore=null;
-const previewSession=()=>previewStore||(previewStore=session.fromPath(require('../src/paths.cjs').privatePath(config,'preview')));
+const previewSession=()=>{
+  if(previewStore)return previewStore;
+  const ses=session.fromPath(require('../src/paths.cjs').privatePath(config,'preview'));
+  ses.setPermissionRequestHandler?.((_w,_p,cb)=>cb(false));
+  ses.setPermissionCheckHandler?.(()=>false);
+  ses.on?.('will-download',event=>event.preventDefault());
+  previewStore=ses;
+  return ses;
+};
+const PREVIEW_EXTERNAL_LIMIT=3,PREVIEW_EXTERNAL_WINDOW_MS=10000;
+const BLOCKED_ARTIFACT_OPEN_EXT=/\.(?:exe|com|bat|cmd|ps1|psm1|psd1|vbs|vbe|js|jse|wsf|wsh|msc|msi|msp|scr|pif|hta|cpl|jar|jnlp|lnk|url|reg|inf|sct|sh|bash|zsh|command|app|dmg|pkg|deb|rpm|appimage|dll|so|dylib|sys|drv|chm|hlp|iso|img|vhd|vhdx|appref-ms|library-ms|searchconnector-ms|settingcontent-ms|website|docm|xlsm|pptm|xll)$/i;
+const ALLOWED_ARTIFACT_OPEN_EXT=/\.(?:txt|md|markdown|csv|tsv|json|yaml|yml|toml|log|pdf|png|jpg|jpeg|webp|gif|bmp|ico|avif|mp3|wav|ogg|flac|m4a|mp4|webm|mkv|mov|docx|xlsx|pptx|odt|ods|odp|rtf|epub)$/i;
 function openPreview(file){
   const existing=previews.get(file.path);
   if(existing&&!existing.isDestroyed()){existing.webContents.reload();if(!offscreen){existing.show();existing.focus();}return;}
@@ -571,23 +603,55 @@ function openPreview(file){
   const previewURL=pathToFileURL(file.path).href;
   fileDrops?.register(preview.webContents,u=>u.split('#',1)[0]===previewURL);
   previews.set(file.path,preview);preview.on('closed',()=>previews.delete(file.path));
-  const outside=url=>{try{const u=new URL(url);if(u.protocol!=='file:')return true;const target=fileURLToPath(u);return require('node:path').relative(folder,target).startsWith('..');}catch{return true;}};
-  preview.webContents.setWindowOpenHandler(({url})=>{if(/^https?:/i.test(url))void shell.openExternal(url);return {action:'deny'};});
-  preview.webContents.on('will-navigate',(event,url)=>{if(!outside(url))return;event.preventDefault();if(/^https?:/i.test(url))void shell.openExternal(url);});
+  const pathMod=require('node:path'),fsMod=require('node:fs');
+  let realFolder=folder;
+  try{realFolder=fsMod.realpathSync(folder);}catch{}
+  const outside=url=>{
+    try{
+      const u=new URL(url);
+      if(u.protocol!=='file:')return true;
+      const target=fileURLToPath(u);
+      let realTarget=target;
+      try{realTarget=fsMod.realpathSync(target);}catch{}
+      const rel=pathMod.relative(realFolder,realTarget);
+      return rel!==''&&(pathMod.isAbsolute(rel)||rel==='..'||rel.startsWith('..'+pathMod.sep));
+    }catch{return true;}
+  };
+  const safeExternalHttpUrl=raw=>{
+    if(typeof raw!=='string'||raw.length>4096)return '';
+    try{const u=new URL(raw);if((u.protocol==='http:'||u.protocol==='https:')&&!u.username&&!u.password)return u.href;}catch{}
+    return '';
+  };
+  const externalOpens=[];
+  const openExternalLimited=raw=>{
+    const target=safeExternalHttpUrl(raw);
+    if(!target)return;
+    const now=Date.now();
+    while(externalOpens.length&&now-externalOpens[0]>=PREVIEW_EXTERNAL_WINDOW_MS)externalOpens.shift();
+    if(externalOpens.length>=PREVIEW_EXTERNAL_LIMIT)return;
+    externalOpens.push(now);
+    void shell.openExternal(target);
+  };
+  preview.webContents.setWindowOpenHandler(({url})=>{openExternalLimited(url);return {action:'deny'};});
+  const guardNavigation=(event,url)=>{const target=typeof url==='string'?url:event?.url;if(!outside(target))return;event.preventDefault();if(event.isMainFrame===false)return;openExternalLimited(target);};
+  preview.webContents.on('will-navigate',guardNavigation);
+  preview.webContents.on('will-frame-navigate',guardNavigation);
+  preview.webContents.on('will-redirect',(event,url)=>{const target=typeof url==='string'?url:event?.url;if(outside(target))event.preventDefault();});
   // 离屏测试不弹到用户屏幕上。
   if(!offscreen)preview.once('ready-to-show',()=>preview.show());
   void preview.loadURL(pathToFileURL(file.path).href);
 }
 // 外部页面的 alert/confirm/prompt：只接受登记过的页面；对话框是不带脚本能力外泄的本地页，结果经标题回传。
-const dialogPages=new Map();
+const dialogPages=new WeakMap();
 let pageDialogReady=false;
 function allowPageDialog(owner){
   dialogPages.set(owner.webContents,owner);
   if(pageDialogReady)return;pageDialogReady=true;
   ipcMain.on('aieyra-page-dialog',(event,kind,message,value)=>{
     const owner=dialogPages.get(event.sender);
-    if(!owner||owner.isDestroyed()||!['alert','confirm','prompt'].includes(kind)){event.returnValue=null;return;}
-    askPageDialog(owner,kind,String(message).slice(0,2000),String(value).slice(0,10000)).then(v=>{event.returnValue=v;},()=>{event.returnValue=null;});
+    if(!owner||owner.isDestroyed()||(event.senderFrame&&event.sender?.mainFrame&&event.senderFrame!==event.sender.mainFrame)||!['alert','confirm','prompt'].includes(kind)){event.returnValue=null;return;}
+    const {wellFormed}=require('./page-dialog.cjs');
+    askPageDialog(owner,kind,wellFormed(String(message??'').slice(0,2000)),wellFormed(String(value??'').slice(0,10000))).then(v=>{event.returnValue=v;},()=>{event.returnValue=null;});
   });
 }
 function askPageDialog(parent,kind,message,value){
@@ -605,9 +669,11 @@ function expose(method, handler) {
       return await exposedHandlers.get(method)(args || {},owner,event.sender);
     } catch (error) {
       const code=String(error?.code||error?.name||'Error');
-      hostErrorJournal?.recordIpcError?.(method,code,event?.sender?.id||0);
+      const action=args?.action;
+      hostErrorJournal?.recordIpcError?.(method,code,event?.sender?.id||0,action);
       if(edition.can('diagnostics')){
-        require('./center-revisions.cjs').recordDiagnostic(config,'ipc-error',method+':'+code);
+        const {recordDiagnostic,ipcDiagnostic}=require('./center-revisions.cjs');
+        recordDiagnostic(config,'ipc-error',ipcDiagnostic(method,code,action,error?.status),action);
       }
       return { ok: false, error: String(error.message), ...(error.code?{code:String(error.code)}:{}), ...(method==='send'&&error.send_rejection?{send_rejection:error.send_rejection}:{}) };
     }
@@ -625,12 +691,16 @@ app
     starting = (async () => {
     if(shutdown.started)return;
     // 初始尺寸按工作区选择；用户可分别调整宽高。页面重排与界面字号由各自的布局/缩放机制负责。
-    const available=require('electron').screen.getPrimaryDisplay().workAreaSize;
+    const screen=require('electron').screen;
+    const available=screen.getPrimaryDisplay().workAreaSize;
+    const placement=offscreen?null:runtimeHandoffStore.mainWindowPlacement(startupHandoff,screen);
+    presentMain=runtimeHandoffStore.mainPresenter(placement);
     const startWidth=Math.round(Math.min(available.width*.9,available.height*.9*16/9,Math.max(1280,available.width*.6)));
-    const minWidth=Math.min(960,available.width),minHeight=Math.min(600,available.height);
+    const minWidth=placement?.minWidth??Math.min(960,available.width),minHeight=placement?.minHeight??Math.min(600,available.height);
     win = new BrowserWindow({
       width: Math.max(minWidth,startWidth),
       height: Math.max(minHeight,Math.round(startWidth*9/16)),
+      ...placement?.bounds,
       minWidth,
       minHeight,
       resizable: true,
@@ -650,6 +720,8 @@ app
         offscreen,
       },
     });
+    // Correct native border rounding before the first show, never on a minimized frame.
+    if(placement)require('./module-window.cjs').restoreModuleBounds(win,placement.bounds);
     setProgramWindowIdentity(win,'home',nativeImage);
     homeContents=win.webContents;
     win.aieyraOS=true;
@@ -682,22 +754,26 @@ app
       void startShutdown();
     });
     let aidebug,diagnosticWalk=false,solProbeStarted=false;
+    let growthObservation=()=>null,development;
     const getDesktopHub=()=>aidebug??=import('../../../../../中枢/AIDEBUG/desktop-status.mjs')
       .then(({createDesktopHub})=>createDesktopHub(initial.build,{exe:initial.executable,profile:require('../src/paths.cjs').dataDir(config),observer:true}))
       .catch(error=>{aidebug=null;throw error;});
     // AI-CHAIN: hub.map -> hub.engine | workspace:hub，限主窗口读取状态摘要 | center | center.map
     let sendBoardHint = () => false;
     if(edition.can('hub.rpc'))expose('hub',async p=>{
+      // 生长只观察。旧窗口的跳转请求也不能打开其他程序。
+      if(p?.action==='growth_open')throw Error('中枢仅供观察');
       if(p?.action==='growth'){
-        return require('./growth-surface.cjs').growthAgenda(community,managedUpdates,p);
+        return require('./growth-surface.cjs').growthAgenda(community,managedUpdates,p,development);
       }
       if(p?.action==='board_hint'&&p.hint&&typeof p.hint==='object')return {ok:true,delivered:sendBoardHint(p.hint)};
       const result=await (await getDesktopHub())(p);
       if((!p?.action||p.action==='status')&&result?.ok&&officeProduct){
         const sampleStart=performance.now();
-        const [office,seats]=await Promise.all([readOffice().catch(()=>null),readOSLinkSeats()]);
+        const [office,seats]=await Promise.all([readOffice(false,{station:true}).catch(()=>null),readOSLinkSeats()]);
         const officeState=office?.service_state||'unknown';
-        result.data.link={office:officeState,seats,sampleMs:Math.round((performance.now()-sampleStart)*10)/10};
+        result.data.link={office:officeState,seats,observedAt:new Date().toISOString(),sampleMs:Math.round((performance.now()-sampleStart)*10)/10};
+        if(office?.operation)result.data.link.operation=office.operation;
         const nodes=result.data.network?.nodes;
         const labels={working:'工作中',idle:'待命',waiting:'等待确认',error:'异常',unconfigured:'未配置模型',offline:'离线',sync:'待确认',lost:'失联'};
         if(nodes)result.data.network={...result.data.network,nodes:nodes.map(node=>node.id==='link.canvas'?{
@@ -706,7 +782,8 @@ app
         }:node)};
       }
       if(result?.ok&&result.data&&(!p?.action||p.action==='status'||p.action==='revision')){
-        return {...result,data:{...result.data,activity:{...boardActivity}}};
+        // No second directory request. Only anonymous counts from the current seat.
+        return {...result,data:{...result.data,activity:{...boardActivity},growthObservation:growthObservation()}};
       }
       return result;
     });
@@ -718,7 +795,7 @@ app
     // 外嵌模块（DOCS/claude-module-detach-20261009.md）：Link 在独立窗口运行时，Link 页面请求转给它。
     const {recordDiagnostic}=require('./center-revisions.cjs');
     const dockTrace=(phase,detail='')=>{if(edition.can('diagnostics'))recordDiagnostic(config,phase,detail);};
-    const {resolveSurface,assertCurrent,hubState,hubHealth,waitForPage}=require('./dock-surfaces.cjs');
+    const {resolveSurface,assertCurrent,hubState,hubHealth,readLinkSurface,waitForPage}=require('./dock-surfaces.cjs');
     const programView=module=>resolveSurface(module,{modules:moduleRuntime?.state().modules,win,home:homeContents,extensions,browser});
     const isolatedSandbox=isolatedOffice&&edition.can('diagnostics')&&
       /^aieyra-foreground-[a-z0-9]+$/i.test(path.basename(path.dirname(config)))&&
@@ -795,10 +872,12 @@ app
     };
     const uiAct=createActions({journal,programView,home:homeContents,runtimeAction,boardSurface,navigate:page=>surface.navigate(page),
       observe:uiObserve,activePage:()=>activeModulePage,isSandbox:isolatedSandbox});
+    let readLaunchChain;
     moduleDock=require('./module-dock.cjs').createModuleDock({config,root,isolatedSandbox,trace:dockTrace,version:initial.version,buildId:initial.build?.build_id||'',
       diagnostics:()=>require('./live-diagnostics.cjs').liveDiagnostics({electron:require('electron'),root,profile:profileStore,descriptor:initial,observe:()=>core('workspace.snapshot',{}),modules:moduleRuntime?.state().modules}),
       uiSense:()=>require('./live-diagnostics.cjs').observeSense(homeContents,root,
-       edition.can('workspace.canvas')?()=>workspaceProgram().invoke('orderActivity'):null),
+       edition.can('workspace.canvas')?()=>workspaceProgram().invoke('orderActivity'):null,
+       officeProduct?async()=>(await readOffice(false,{station:true,cachedOnly:true}))?.operation:null),
       uiObserve,hubQuery,uiAct:async p=>{await runtimeReady;return uiAct(p);},
       uiWalk:async ({action})=>{
         await runtimeReady;
@@ -814,7 +893,12 @@ app
           return await probe.walk(homeContents,win,{profileHub:action==='hub-profile',tip:()=>{const t=tipWindow?.state();return {visible:!!t?.visible,module:t?.module};}});
         }finally{diagnosticWalk=false;}
       },
-      identity:async()=>({...require('./live-diagnostics.cjs').runtimeIdentity(root,initial),handoff:handoffState,handoffAttempt,reload:await reloadMonitor.snapshot()}),
+      identity:async()=>({
+        ...require('./live-diagnostics.cjs').runtimeIdentity(root,initial),handoff:handoffState,handoffAttempt,reload:await reloadMonitor.snapshot(),
+        ...(readLaunchChain?{chain:await readLaunchChain().catch(()=>null)}:{}),
+        // Passive state only. No extra request, account identifiers, roster, or credentials.
+        ...(officialAccount?{growth:{account:officialAccount.status().signedIn,accountRefresh:officialAccount.refreshStatus?.(),service:community.growthState(),directory:growthObservation()?.state,connection:community.connectionState(),agenda:development?.status?.()}}:{}),
+      }),
       programCapture:async ({module})=>{
         await runtimeReady;
         const modules=moduleRuntime?.state().modules;
@@ -863,6 +947,13 @@ app
           if(!result?.mother||!Array.isArray(result.seats))throw Error('内部 Link 工位回执无效');
           return {ok:true,state:result.mother.state,generation:result.mother.generation,
             seats:result.total,active:result.active,briefsAvailable:result.briefs_available};
+        }
+        if(module==='link'&&operation==='surface'){
+          return readLinkSurface({build:initial.build?.build_id,readOffice,getView:()=>programView('link'),
+            isVisible:()=>{
+              const row=moduleRuntime.state().modules.link;
+              return row?.visible&&!row.parked&&(row.detached||activeModulePage==='link');
+            }});
         }
         if(module==='link'&&operation==='seats'){
           const [office,seats]=await Promise.all([readOffice(),readOSLinkSeats()]);
@@ -916,8 +1007,8 @@ app
             // acknowledgement must not strand the user with no successor.
             if(performance.now()>=deadline)throw Error('本次交接已超时，已保留当前窗口，请重试。');
             plan=runtimeHandoffStore.computeHandoffPlan({...current,activePage:activeModulePage,requestedModule,force});
-            // Private chat keys belong only in the local, one-shot handoff.
-            runtimeHandoffStore.writeHandoff(config,current.chats.length?{...plan,chat_windows:current.chats}:plan);
+            // Only the private, one-shot file receives chat keys and window geometry.
+            runtimeHandoffStore.writeHandoff(config,plan,{chats:current.chats,mainWindow:current.wasMainOpen&&!offscreen?win:null});
             if(performance.now()>=deadline){
               runtimeHandoffStore.clearHandoff(config);
               throw Error('保存交接时已超时，已保留当前窗口，请重试。');
@@ -955,7 +1046,7 @@ app
     // 桌面模式已退役：desk-park 只保留程序悬停预览，停放永不启用。
     deskPark=require('./desk-park.cjs').createDeskPark({active:()=>false,owner:()=>win,motion:()=>!offscreen,notify:()=>moduleRuntime?.changed()});
     // AI-CHAIN: desktop.ipc -> desktop.extensions | 装配扩展视图
-    extensions=require('./extensions.cjs').createExtensions({nativeModal,programSections,authorize:key=>nativePrograms.assert(key),config,electron:require('electron'),presence:eyraPresence,owner:()=>win,hub:observation,core,registerDrop,desk:deskPark,
+    extensions=require('./extensions.cjs').createExtensions({nativeModal,programSections,authorize:key=>nativePrograms.assert(key),config,halo:haloStore,electron:require('electron'),presence:eyraPresence,owner:()=>win,hub:observation,core,registerDrop,desk:deskPark,
       openLink:async args=>{await ensureOfficePage();return extensions.open(args);},
       mainAvailable:()=>moduleRuntime?.mainOpen!==false,wakeOwner:()=>{if(moduleRuntime&&!moduleRuntime.mainOpen)void moduleRuntime.reopen();},onChange:()=>{nativeModal?.refresh();moduleRuntime?.changed();canvasWindows?.resume();},
       prepareRelease:key=>key==='coding'?Promise.all([canvasProgram?.prepareClose(),codingDrafts.prepare()]):undefined,
@@ -966,11 +1057,11 @@ app
     canvasWindows=createCanvasWindows({extensions,home:()=>homeContents,window:()=>win,activePage:()=>activeModulePage,navigate:id=>surface.navigate(id)});
     expose('canvasPrepared',(p,_owner,sender)=>canvasWindows.acknowledge(sender,p));
     // AI-CHAIN: desktop.ipc -> desktop.overlay | 创建折叠浮窗
-    foldedOverlay=require('./folded-overlay.cjs').createFoldedOverlay({onSystemMessage:(text,owner)=>exposedHandlers.get('systemMessage')({text},owner),onRead:require('./program-agent-overlay.cjs').createProgramOverlayBridge({conversation:conversationCall,attachment:p=>exposedHandlers.get('conversationAttachment')(p),homeRead:p=>{if(p.action==='retry_chat')return core('workspace.retry_chat',{id:p.id,session_id:p.task_id,generation:p.generation,attempt:p.attempt});if(p.action==='document_read')return exposedHandlers.get('document')({task_id:p.task_id,id:p.id});if(p.action==='document_state')return exposedHandlers.get('documentState')({task_id:p.task_id,id:p.id,action:p.operation,expected_revision:p.expected_revision});if(p.action==='attachment'&&['imageLibrary','attachmentMedia'].includes(p.method))return exposedHandlers.get(p.method)({...p.args,task_id:p.task_id});throw Error('首页浮层不支持此读取');},emit:p=>win.webContents.send('workspace:foldedAction',p)}),blocked:target=>nativeModal.blocked(target),halo:haloStore,electron:require('electron'),win,config,theme:require('./window-theme.cjs').createWindowTheme(config),registerDrop,onAction:async p=>{if(p.action==='reference_reveal')return exposedHandlers.get('browserReference')({action:'reveal',reference:JSON.parse(p.text)});win.webContents.send('workspace:foldedAction',p);return {ok:true};}});
+    foldedOverlay=require('./folded-overlay.cjs').createFoldedOverlay({onChatMaterial:p=>exposedHandlers.get('chatLayerPreference')(p),onSystemMessage:(text,owner)=>exposedHandlers.get('systemMessage')({text},owner),onRead:require('./program-agent-overlay.cjs').createProgramOverlayBridge({conversation:conversationCall,attachment:p=>exposedHandlers.get('conversationAttachment')(p),homeRead:p=>{if(p.action==='retry_chat')return core('workspace.retry_chat',{id:p.id,session_id:p.task_id,generation:p.generation,attempt:p.attempt});if(p.action==='document_read')return exposedHandlers.get('document')({task_id:p.task_id,id:p.id});if(p.action==='document_state')return exposedHandlers.get('documentState')({task_id:p.task_id,id:p.id,action:p.operation,expected_revision:p.expected_revision});if(p.action==='attachment'&&['imageLibrary','attachmentMedia'].includes(p.method))return exposedHandlers.get(p.method)({...p.args,task_id:p.task_id});throw Error('首页浮层不支持此读取');},emit:p=>{if(win&&!win.isDestroyed()&&!win.webContents.isDestroyed())win.webContents.send('workspace:foldedAction',p);}}),blocked:target=>nativeModal.blocked(target),halo:haloStore,electron:require('electron'),win,config,theme:require('./window-theme.cjs').createWindowTheme(config),registerDrop,onAction:async p=>{if(p.action==='reference_reveal'){let ref=null;try{ref=JSON.parse(p.text);}catch{}if(ref&&typeof ref==='object'&&!Array.isArray(ref)&&typeof ref.projectId==='string'){if(win&&!win.isDestroyed()&&!win.webContents.isDestroyed())win.webContents.send('workspace:foldedAction',p);return {ok:true};}if(ref&&typeof ref==='object'&&!Array.isArray(ref))return exposedHandlers.get('browserReference')({action:'reveal',reference:ref});throw Error('引用信息无效');}if(win&&!win.isDestroyed()&&!win.webContents.isDestroyed())win.webContents.send('workspace:foldedAction',p);return {ok:true};}});
     surfaceMenu=require('./surface-menu.cjs').createSurfaceMenu({electron:require('electron'),win,offscreen,theme:require('./window-theme.cjs').createWindowTheme(config)});
     // AI-CHAIN: desktop.ipc -> desktop.tip | 创建提示子窗
     tipWindow=require('./tip-window.cjs').createTipWindow({electron:require('electron'),win,offscreen,theme:require('./window-theme.cjs').createWindowTheme(config)});
-    require('./tip-window.cjs').listenTips({electron:require('electron'),offscreen,theme:require('./window-theme.cjs').createWindowTheme(config)});
+    stopTips=require('./tip-window.cjs').listenTips({electron:require('electron'),offscreen,theme:require('./window-theme.cjs').createWindowTheme(config),allowedRoots:[root]});
     expose('tip',p=>tipWindow.call(p));
     const stopSettingsWatch=require('./settings-watch.cjs').watchSettings(config,event=>{
       if(!win||win.isDestroyed())return;
@@ -981,11 +1072,11 @@ app
     expose('moduleDragPreview',p=>moduleDragPreview.call(p));
     const dockConfig=path.join(path.dirname(config),'os-dock.json');
     const moduleOrder=require('./module-order.cjs').createModuleOrder(dockConfig,require('../src/paths.cjs').privatePath(config,'module_order'));
-    expose('moduleOrder',p=>{const order=moduleOrder.write(p.order);win.webContents.send('workspace:moduleState',{modules:{},order});return {ok:true,order};});
+    expose('moduleOrder',p=>{const order=moduleOrder.write(p.order);if(win&&!win.isDestroyed()&&!win.webContents.isDestroyed())win.webContents.send('workspace:moduleState',{modules:{},order});return {ok:true,order};});
     let noticeCount={total:0,unread:0};
     expose('systemMessage',(p,owner=win)=>{
       if(typeof p.text!=='string'||!p.text.trim()||p.text.length>65536)throw Error('系统信息内容无效');
-      win.webContents.send('workspace:notice',{text:p.text,eventKey:typeof p.eventKey==='string'?p.eventKey.slice(0,256):'',kind:p.kind==='perception'?'perception':'error',windowId:owner===win?null:owner.id});
+      if(win&&!win.isDestroyed()&&!win.webContents.isDestroyed())win.webContents.send('workspace:notice',{text:p.text,eventKey:typeof p.eventKey==='string'?p.eventKey.slice(0,256):'',kind:p.kind==='perception'?'perception':'error',windowId:owner===win?null:owner.id});
       return {ok:true};
     });
     expose('systemBell',(p,owner)=>{
@@ -1200,27 +1291,46 @@ app
     win.webContents.once('did-finish-load', () => { showWorkspaceWindow(); scheduleSettingsPrewarm(); });
     app.once('before-quit',()=>{if(settingsPrewarmTimer){clearTimeout(settingsPrewarmTimer);settingsPrewarmTimer=null;}});
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-    win.webContents.on('will-navigate', (event) => event.preventDefault());
+    const blockMainNav = (event) => event.preventDefault();
+    win.webContents.on('will-navigate', blockMainNav);
+    win.webContents.on('will-redirect', blockMainNav);
+    win.webContents.on('will-frame-navigate', blockMainNav);
+    win.webContents.on('will-attach-webview', blockMainNav);
     win.webContents.session.setPermissionRequestHandler(
       (_contents, _permission, callback) => callback(false),
     );
+    win.webContents.session.setPermissionCheckHandler(() => false);
+    if (!guardedSessions.has(win.webContents.session)) {
+      guardedSessions.add(win.webContents.session);
+      win.webContents.session.on('will-download', (event) => event.preventDefault());
+    }
     const community=require('./community.cjs').createCommunityClient({
-      installationKey:require('./growth-device.cjs').installationKeys(require('../src/paths.cjs').privatePath(config,'desktop_profile'),safeStorage)
+      installationKey:require('./growth-device.cjs').desktopInstallationKeys(
+        require('../src/paths.cjs').privatePath(config,'desktop_profile'),safeStorage,initial.worker_executable||initial.executable
+      )
     });
+    growthObservation=()=>require('./growth-surface.cjs').readGrowthObservation(community);
+    if(officeProduct&&!isolatedOffice){
+      linkParticipation=require('./link-participation.cjs').createLinkParticipation({
+        profile:researchOffice.profile.root,readOffice,changed:()=>{void development?.sample();}
+      });
+      development=require('./link-agenda.cjs').linkAgenda({client:community,verifyEnrollment:true,office:readOffice,profile:researchOffice.profile.root,programRows:linkParticipation.rows});
+      void development.sample();
+    }
     const authorizeProgramService=require('./program-service-authority.cjs').createProgramServiceAuthority(p=>core('workspace.conversation',p));
     const softwareAPI=require('./software-api.cjs').createSoftwareAPI({sessionId:descriptor.session_id,authorizeSession:authorizeProgramService,
       file:path.join(require('../src/paths.cjs').privatePath(config,'runtime'),'software-api',descriptor.session_id+'.json'),
-      runtime:()=>moduleRuntime,order:{read:()=>moduleOrder.read(),write:value=>{const saved=moduleOrder.write(value);moduleRuntime.changed();win.webContents.send('workspace:moduleState',{modules:{},order:saved});return saved;}},navigate:page=>surface.navigate(page),
+      runtime:()=>moduleRuntime,order:{read:()=>moduleOrder.read(),write:value=>{const saved=moduleOrder.write(value);moduleRuntime.changed();if(win&&!win.isDestroyed()&&!win.webContents.isDestroyed())win.webContents.send('workspace:moduleState',{modules:{},order:saved});return saved;}},navigate:page=>surface.navigate(page),
       observe:async()=>{
-        const modules={},state=moduleRuntime?.state(),mainVisible=state?.main_open&&(!win.isMinimized())&&(offscreen||win.isVisible());
+        const modules={},state=moduleRuntime?.state(),mainVisible=!!(state?.main_open&&win&&!win.isDestroyed()&&!win.isMinimized()&&(offscreen||win.isVisible()));
         for(const id of require('./module-catalog.cjs').MODULES.filter(s=>s.host==='surface').map(s=>s.id)){const row=extensions.state().windows.find(w=>w.key===id),wc=extensions.contents(id);modules[id]={exists:!!row,ready:!!wc&&!wc.isDestroyed()&&!wc.isLoadingMainFrame(),visible:!!row?.visible&&(row.placement==='detached'||mainVisible&&(id==='home'?activeModulePage==='home':activeModulePage===id))};}
         modules.home={exists:true,ready:!homeContents.isLoadingMainFrame(),visible:!!mainVisible&&activeModulePage==='home'};
         for(const id of ['hub','code','workspace'])if(state?.modules?.[id]?.docked)modules[id]={exists:true,ready:true,visible:true};
         return {active_page:activeModulePage,modules};
       }});
     modPackages=require('./mod-packages.cjs').createModPackages({nativePrograms,autoStart:false,onError:error=>{if(win&&!win.isDestroyed())win.webContents.send('workspace:notice','程序包状态同步未完成，未释放的窗口已保留：'+error.message);},legacyProgramStorageRoot:path.join(require('../src/paths.cjs').privatePath(config,'resources'),'program-storage'),halo:haloStore,core,dataDir:require('../src/paths.cjs').dataDir(config),appearance:appearanceStore,BrowserWindow,session,offscreen,programWindow:options=>new (require('./shell-window.cjs').ShellWindow)({electron:require('electron'),...options,offscreen,theme:require('./window-theme.cjs').createWindowTheme(config),icon:path.join(root,'Client/Desktop/assets/os.ico')})});
-    const desktopTools=require('./desktop-tools.cjs').createDesktopTools({surface,softwareAPI,modPackages,readOffice,readProjectKnowledge,authorizeLink:fn=>nativePrograms.run('link',fn),sessionId:descriptor.session_id,authorizeSession:authorizeProgramService});
-    const resources=require('./resources.cjs').createResources({client:community,directory:require('../src/paths.cjs').privatePath(config,'resources'),core,modPackages});
+    const desktopTools=require('./desktop-tools.cjs').createDesktopTools({surface,softwareAPI,modPackages,readOffice,readProjectKnowledge,linkParticipation,authorizeLink:fn=>nativePrograms.run('link',fn),sessionId:descriptor.session_id,authorizeSession:authorizeProgramService});
+    const resources=require('./resources.cjs').createResources({client:community,directory:require('../src/paths.cjs').privatePath(config,'resources'),core,modPackages,privateRoots:[path.dirname(config),require('../src/paths.cjs').dataDir(config)]});
     const {createOfficialLibrary}=require('../../../Theme/runtime/official-library.cjs');
     themeLibrary=createOfficialLibrary({client:community,profile:profileStore,contactMedia:{
       async list(){const result=await core('workspace.conversation',{action:'contacts'});if(result?.ok===false)throw Error(result.error||'联系人列表暂不可用');if(!Array.isArray(result))throw Error('联系人列表暂不可用');return result;},
@@ -1265,6 +1375,9 @@ app
     const stopPluginTheme=pluginTheme.watch(value=>{for(const id of appPages){const wc=extensions.contents(id);if(wc&&!wc.isDestroyed())wc.send('plugin:event',{type:'theme',theme:value});}});
     const pluginCall=async(event,p={})=>{
       const app=appPages.find(id=>extensions.contents(id)===event.sender);if(!app)throw Error('只能由程序页面调用');
+      if(event.senderFrame!==event.sender.mainFrame)throw Error('只能由程序主页面调用');
+      const frameUrl=String(event.senderFrame?.url??event.sender.getURL?.()??'');
+      if(!/^file:\/\//i.test(frameUrl))throw Error('只能由本地程序页面调用');
       if(app==='coding'&&p.action==='drafts_saved')return codingDrafts.acknowledge(event.sender,p);
       if(app==='coding'&&codingDrafts.preparing(event.sender)&&['project_draft','draft_save'].includes(p.action))return codingProgram().user(p);
       if(p.scope==='os'&&p.action==='chat_layer'){
@@ -1280,7 +1393,7 @@ app
           const host=extensions.window(app)?.host;
           if(!host||host.isDestroyed())throw Error('程序窗口已关闭');
           host.webContents.send('extension:programSidebar',value);
-        }else win.webContents.send('workspace:programSidebar',value);
+        }else if(win&&!win.isDestroyed()&&!win.webContents.isDestroyed())win.webContents.send('workspace:programSidebar',value);
         return {ok:true};
       }
       if(app==='coding'&&(p.action==='canvas_document'||p.scope==='workspace')){
@@ -1289,6 +1402,7 @@ app
       // 程序把一句话交给 Eyra：回到首页，放进输入框，由用户决定发不发。
       if(p.scope==='eyra'&&p.action==='compose'){
         const text=String(p.text||'').slice(0,2000);if(!text.trim())throw Error('内容为空');
+        if(!win||win.isDestroyed()||win.webContents.isDestroyed())throw Error('主窗口已关闭');
         if(win.isMinimized())win.restore();if(!offscreen){win.show();win.focus();}win.webContents.send('workspace:composeDraft',{text});return {ok:true};
       }
       if(app==='coding')return nativePrograms.run('coding',async()=>{
@@ -1347,11 +1461,13 @@ app
       if(win&&!win.isDestroyed())win.webContents.send('workspace:accountChanged',state);
       extensions?.broadcast('accountChanged',state);
     }
+    const programEvidence=require('./program-evidence.cjs').createProgramEvidence();
     const centerBridge=edition.can('hub.rpc')?require('./center-bridge.cjs').createCenterBridge({
+      programEvidence,
       root,config,initial,edition,journal,hubQuery,uiObserve,programView,
       coreCall:core,sendBoardHint,authorizeSession:authorizeProgramService,
     }):null;
-    communityBridge=await require('./community.cjs').startCommunityBridge({close:()=>{ipcMain.removeHandler('plugin:invoke');stopPluginTheme();tipWindow?.close();void centerBridge?.close?.();plugins.close();resources.close();forumSync.close();community.close();},call:async (p,signal)=>{
+    communityBridge=await require('./community.cjs').startCommunityBridge({close:()=>{ipcMain.removeHandler('plugin:invoke');stopPluginTheme();tipWindow?.close();void centerBridge?.close?.();plugins.close();resources.close();forumSync.close();development?.close();community.close();},call:async (p,signal)=>{
       if(['_desktop','_server','_link','_center','_center_lab'].includes(p.action)&&require('../src/resources.cjs').releaseStage().chat_only)return {ok:false,error:'此版本只支持对话'};
       if(p.action==='_center'||p.action==='_center_lab'){
         if(!centerBridge)return {ok:false,code:'EDITION_NOT_ENABLED',error:'当前发行版未启用研发中枢（hub-dev）'};
@@ -1387,9 +1503,9 @@ app
       // not wait for the account server or retry login on every model request.
       if(p.action==='home_digest')return forumSync.digest();
       if(p.action==='home_preferences')return forumSync.preferences(p);
-      if(!community.status().signedIn&&!['center_local','center_migrate','center_open','center_remove'].includes(p.action))await officialAccount.refresh();
+      if(!community.status().signedIn&&!['center_local','center_migrate','center_open','center_remove'].includes(p.action))await officialAccount.refreshIfNeeded();
       if(p.action==='home_refresh')return forumSync.refresh();
-      if(['center_local','center_acquire','center_publish_file','center_install','center_migrate','center_apply','center_restore_theme','center_open','center_remove'].includes(p.action)){const out=await resources.call(p);if(['center_install','center_migrate','center_remove'].includes(p.action))plugins.changed();return out;}
+      if(['center_local','center_acquire','center_publish_file','center_install','center_migrate','center_apply','center_restore_theme','center_open','center_remove'].includes(p.action)){if(p.action==='center_publish_file')forumSync.authorize({...p,action:'publish'});const out=await resources.call(p);if(['center_install','center_migrate','center_remove'].includes(p.action))plugins.changed();return out;}
       forumSync.authorize(p);return community.call(p);
     }});
     if (shutdown.started) return;
@@ -1428,7 +1544,7 @@ app
     // AI-NODE: topbar.account.card | 右上角额度卡 | .account-panel | topbar.account.quota, topbar.account.compact
     const accountCard=()=>{
       const state=officialAccount.status(),u=state.user||{},money=n=>n!=null&&Number.isFinite(Number(n))?'$'+(Number(n)/500000).toFixed(2):'—';
-      return {name:u.name||'Aieyra',avatar:profileStore.read().avatar||'',meta:[u.username&&u.username!==u.name?'@'+u.username:'',u.email,u.group].filter(Boolean).join(' · '),balance:money(u.quota),used:money(u.usedQuota),requests:u.requestCount==null?'—':Number(u.requestCount).toLocaleString('zh-CN'),updated:state.refreshError?'更新暂不可用 · 显示上次记录':state.verifiedAt?'更新于 '+new Date(state.verifiedAt).toLocaleTimeString('zh-CN'):'正在验证账号'};
+      return {name:u.username||u.name||'Aieyra',avatar:u.avatar||'',meta:[u.nickname&&u.nickname!==u.username?u.nickname:'',u.signature||u.email,u.group].filter(Boolean).join(' · '),balance:money(u.quota),used:money(u.usedQuota),requests:u.requestCount==null?'—':Number(u.requestCount).toLocaleString('zh-CN'),updated:state.refreshError?'更新暂不可用 · 显示上次记录':state.verifiedAt?'更新于 '+new Date(state.verifiedAt).toLocaleTimeString('zh-CN'):'正在验证账号'};
     };
     expose('account', async (p,owner,sender) => {
       if(p.action==='dismiss_menu')return surfaceMenu.dismissAccount(owner,p.request_id||'');
@@ -1436,7 +1552,7 @@ app
       if(p.action==='menu'){
         if(!officialAccount.status().signedIn)return {ok:true};
         const request_id=String(p.request_id||require('node:crypto').randomUUID()),result=surfaceMenu.open({x:p.x,y:p.y,anchor:p.anchor,attachment:p.attachment,request_id,account:accountCard(),items:[],owner});
-        void officialAccount.refresh().then(state=>{if(state.signedIn)surfaceMenu.update({request_id,account:accountCard()});else surfaceMenu.dismiss(request_id,owner);}).catch(()=>{});
+        void officialAccount.refreshIfNeeded().then(state=>{if(state.signedIn)surfaceMenu.update({request_id,account:accountCard()});else surfaceMenu.dismiss(request_id,owner);}).catch(()=>{});
         await result;
         return {ok:true};
       }
@@ -1509,7 +1625,11 @@ app
     const updateIntegrity=edition.can('update-integrity')?require('../src/update-integrity.cjs').createIntegrity({root}):null;
     if(updateIntegrity)app.once('will-quit',()=>updateIntegrity.close());
     const settingsUpdates=require('./settings-updates.cjs').createSettingsUpdates({updates:managedUpdates,version:initial.version,releaseCheck,home:()=>descriptor,conversation:conversationCall,community,integrity:updateIntegrity,onApproved:()=>cloudUpdates?.kick?.(),channel:edition.channel});
-    expose('settingsUpdates',p=>settingsUpdates(p));
+    const repositoryUpdates=require('./repository-updates.cjs').createRepositoryUpdates({
+      root,community,home:()=>descriptor,conversation:conversationCall,
+      installing:()=>{const state=managedUpdates?.status();return !!state?.operation||['waiting_idle','handoff'].includes(state?.phase);}
+    });
+    expose('settingsUpdates',p=>String(p?.action).startsWith('repository_')?repositoryUpdates(p):settingsUpdates(p));
     let centerService,centerWorker;
     if(hasProgram('center')){
     const centerData=require('../src/paths.cjs').dataDir(config);
@@ -1600,6 +1720,23 @@ app
       download:()=>exposedHandlers.get('openLink')({url:require('../../../Contracts/official-services.json').download}),
     });
     centerMonitor={close:async()=>{const reports=issueReports;issueReports=null;try{await Promise.all([reports?.close(),centerService.shutdown()]);}finally{await centerWorker.close();}}};
+    }else if(edition.can('hub.rpc')&&!offscreen&&!isolatedOffice&&!process.env.AIEYRA_UI_PROBE&&!process.env.AIEYRA_AIDEBUG_PROBE){
+    // Program/official/center 已退场；现行研发中枢（hub.rpc）按需挂接低频受限宿主遥测原子落盘，不为旧程序保活。
+    const centerData=require('../src/paths.cjs').dataDir(config);
+    const telemetryMod=require('./center-telemetry.cjs');
+    const sampleCenterHost=telemetryMod.createCenterTelemetry({app,screen:require('electron').screen,dataDir:centerData,minIntervalMs:15_000});
+    const hostTelemetry=telemetryMod.createHostTelemetryWriter({
+      sampleHost:sampleCenterHost,
+      file:path.join(centerData,'center','telemetry.json'),
+      buildId:initial.build?.build_id,
+      appVersion:initial.version,
+      intervalMs:60_000,
+      initialDelayMs:15_000,
+      maxBackoffMs:600_000,
+      isActive:()=>!shutdown.started,
+      report:hostTrace,
+    });
+    centerMonitor={close:()=>hostTelemetry.close()};
     }
     const extensionPackages=require('./extension-settings.cjs').createExtensionSettings({core,packages:modPackages,resources,dialog,changed:()=>plugins.changed(),exportAgent:p=>require('./agent-template-export.cjs').exportAgentTemplate({core,dialog,...p}),selectTask:id=>{surface.navigate('home');win.webContents.send('workspace:selectTask',{id});},appearance:()=>appearanceStore.read()});
     expose('extensionPackages',(p,owner)=>extensionPackages.call(p,{parent:owner||win,sender:extensions.contents('settings')}));
@@ -1628,7 +1765,7 @@ app
     expose('programWallpaper',programWallpaper);
     expose('profile', () => ({ ok: true, profile: profileStore.read() }));
     let roleProfiles;
-    expose('builtinRole',p=>{roleProfiles||=require('../src/role-profile.cjs').createRoleProfile(config);const result=roleProfiles.call(p);if(p.action==='save'){win?.webContents.send('workspace:settingsChanged',{method:'saveProfile'});extensions?.broadcast('settingsChanged',{method:'saveProfile'});}return result;});
+    expose('builtinRole',p=>{roleProfiles||=require('../src/role-profile.cjs').createRoleProfile(config,()=>officialAccount?.status()?.user?.id||'');const result=roleProfiles.call(p);if(p.action==='save'){win?.webContents.send('workspace:settingsChanged',{method:'saveProfile'});extensions?.broadcast('settingsChanged',{method:'saveProfile'});}return result;});
     const reportingWindows=new WeakSet();
     expose('settingsObserved',(p,owner)=>{
       const observation=require('../src/settings-observation.cjs'),target=owner||win,id=target.id;
@@ -1654,9 +1791,9 @@ app
     expose('deskPreview',p=>{
       const key=p?.module;
       if(canvasPage(key)&&extensions.window(key)?.placement==='detached')return extensions.preview(key);
-      if(!['home','hub','code','workspace','operations'].includes(key))return extensions.preview(key);
+      if(!['home','hub','code','workspace'].includes(key))return extensions.preview(key);
       return deskPark.preview(key,homeContents,{
-        isCurrent:()=>!!win&&!win.isDestroyed()&&(!['code','workspace','operations'].includes(key)||activeModulePage===key),
+        isCurrent:()=>!!win&&!win.isDestroyed()&&(!['code','workspace'].includes(key)||activeModulePage===key),
       });
     });
     expose('chooseAttachments',async(p={})=>{
@@ -1709,14 +1846,36 @@ app
       const result = await dialog.showOpenDialog(owner, { title: background?'选择空间背景':'选择头像', properties: ['openFile'], filters: [{ name: '图片', extensions: ['png','jpg','jpeg','webp'] }] });
       if (result.canceled || !result.filePaths[0]) return { ok: true, cancelled: true };
       const file = result.filePaths[0];
-      if (fs.statSync(file).size > 8 * 1024 * 1024) throw Error('请选择8MB以内的图片');
-      const source = nativeImage.createFromPath(file);
+      if (typeof file !== 'string' || !file || file.includes('\x00') || /^[\\/]{2}/.test(file)) throw Error('不支持网络或无效图片路径');
+      const MAX_IMG_BYTES = 8 * 1024 * 1024;
+      const lst = fs.lstatSync(file, { bigint: true });
+      if (lst.isSymbolicLink() || !lst.isFile() || lst.size > BigInt(MAX_IMG_BYTES)) throw Error('请选择8MB以内的普通图片文件');
+      const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+      let bytes;
+      try {
+        const fst = fs.fstatSync(fd, { bigint: true });
+        if (!fst.isFile() || fst.size > BigInt(MAX_IMG_BYTES) || (lst.ino !== 0n && (fst.dev !== lst.dev || fst.ino !== lst.ino))) throw Error('请选择8MB以内的普通图片文件');
+        const chunks = [], buf = Buffer.allocUnsafe(65536);
+        let total = 0;
+        for (;;) {
+          const n = fs.readSync(fd, buf, 0, Math.min(buf.length, MAX_IMG_BYTES + 1 - total), null);
+          if (n <= 0) break;
+          total += n;
+          if (total > MAX_IMG_BYTES) throw Error('请选择8MB以内的图片');
+          chunks.push(Buffer.from(buf.subarray(0, n)));
+        }
+        bytes = Buffer.concat(chunks, total);
+      } finally { fs.closeSync(fd); }
+      const officialLib = require('../../../Theme/runtime/official-library.cjs');
+      const pre = officialLib.preDecodeImageDimensions(bytes);
+      if (pre.width > 16384 || pre.height > 16384 || pre.width * pre.height > 32000000) throw Error('这张图片尺寸过大');
+      const source = nativeImage.createFromBuffer(bytes);
       if (source.isEmpty()) throw Error('无法读取这张图片');
       const { width, height } = source.getSize();
-      if (width * height > 32000000) throw Error('这张图片尺寸过大');
+      if (width < 1 || height < 1 || width > 16384 || height > 16384 || width * height > 32000000) throw Error('这张图片尺寸过大');
       const ratio=Math.min(1,(background?1920:1600)/Math.max(width,height));
       const image = background&&ratio===1?source:source.resize({width:Math.max(1,Math.round(width*ratio)),height:Math.max(1,Math.round(height*ratio)),quality:'best'});
-      if(background)return {ok:true,background:require('../../../Theme/runtime/official-library.cjs').backgroundJPEG(image,92)};
+      if(background)return {ok:true,background:officialLib.backgroundJPEG(image,92)};
       return { ok: true, avatar: image.toDataURL() };
     };
     expose('chooseAvatar',(_p,owner)=>chooseImage(false,owner));
@@ -1775,17 +1934,6 @@ app
       });
       return serverDesk.user(p,sender);
     });
-    // Both the manual editor and Orin use the versioned document in Core.
-    // The local New API reader still accepts no user-supplied path.
-    expose('operationsSnapshot',(p,owner,sender)=>{
-      if(sender!==homeContents||owner!==win) return {ok:false};
-      if(p?.action==='canvas')return core('workspace.operations',p.request);
-      if(p?.action==='exchange')return require('../../../Program/operations/connector.cjs').exchange(p,{
-        canvas:req=>core('workspace.operations',req),
-        confirm:options=>dialog.showMessageBox(win,options)
-      });
-      return require('../../../Program/operations/reader.cjs').readPortfolio(require('../src/paths.cjs').privatePath(config,'operations'));
-    });
     expose('codeProject',async(p={},_owner,sender=homeContents)=>{
       if(!edition.can('code.canvas'))throw Error('当前版本未启用 Code');
       canvasWindows.authorize('code',sender);
@@ -1822,6 +1970,9 @@ app
         const op=p.action||'board';
         const navigate=(action,params={})=>core('workspace.project_navigation',{project_id,action,...params});
         let value;
+        if(typeof op==='string'&&op.startsWith('document_')){
+          return programEvidence.run('code',p,()=>require('./code-documents.cjs').documentRequest({p,navigate,check,sender,owner,dialog,offscreen}));
+        }
         if(op==='board')value=await navigate('board',{cursor:String(p.cursor||'').slice(0,96),operation:p.more?'continue':''});
         else if(op==='attach'){
           if(offscreen||process.env.AIEYRA_DEMO_SCENE||process.env.AIEYRA_UI_PROBE||process.env.AIEYRA_AIDEBUG_PROBE)return {cancelled:true};
@@ -1850,10 +2001,10 @@ app
       // The contacts drawer can still inspect Iris and manage her drawing
       // access while the scene and its order receipts belong to another window.
       if(sender!==homeContents||!['projects','models','setImageAccess'].includes(p.action))canvasWindows.authorize('workspace',sender);
-      return workspaceProgram().user(p.action==='import'?fileDrops.canvasDrop(p):p);
+      return programEvidence.run('workspace',p,()=>workspaceProgram().user(p.action==='import'?fileDrops.canvasDrop(p):p));
     });
     expose('computer',async p=>{
-      const result=await core('workspace.computer',p);
+      const result=await programEvidence.run('matrix',p,()=>core('workspace.computer',p));
       if(p.action!=='folder'||!result.ok)return result;
       const error=await shell.openPath(result.value);
       if(error)throw Error(error);
@@ -1869,11 +2020,30 @@ app
     expose('artifact',async p=>{
       const action=['open','reveal','preview','image_read'].includes(p.action)?p.action:'open';
       const file=await core('workspace.artifact',{...taskScope(p),path:String(p.path||'')});
+      const artifactPath=String(file.path||'');
+      const assertSafeArtifactChain=target=>{
+        if(!target||/[\x00-\x1f\x7f]/.test(target)||/^[\\/]{2}/.test(target)||!path.isAbsolute(target))throw Error('产物路径无效，拒绝执行本地操作。');
+        const resolved=path.resolve(target),parsed=path.parse(resolved);
+        let cur=parsed.root;
+        for(const seg of resolved.slice(parsed.root.length).split(path.sep).filter(Boolean)){
+          cur=path.join(cur,seg);
+          const segSt=fs.lstatSync(cur,{bigint:true});
+          if(segSt.isSymbolicLink())throw Error('产物路径包含符号链接，拒绝直接操作。');
+        }
+        return fs.lstatSync(resolved,{bigint:true});
+      };
       if(action==='image_read'){if(file.kind!=='image')throw Error('此产物不是图片');return {ok:true,image:await imageLibrary.previewFile(file.path,{size:1280,thumbnail:true}),name:file.name};}
-      if(action==='reveal'){shell.showItemInFolder(file.path);return {ok:true};}
-      if(action==='preview'&&file.kind==='image')return {ok:true,image:await imageLibrary.previewFile(file.path,{size:2400}),name:file.name};
-      if(action==='preview'&&file.kind==='html')return nativePrograms.run('browser',()=>browser.openArtifact(taskScope(p).task_id,file.path));
-      const error=await shell.openPath(file.path);if(error)throw Error(error);
+      if(action==='reveal'){assertSafeArtifactChain(artifactPath);shell.showItemInFolder(artifactPath);return {ok:true};}
+      if(action==='preview'){
+        if(file.kind==='image')return {ok:true,image:await imageLibrary.previewFile(file.path,{size:2400}),name:file.name};
+        if(file.kind==='html')return nativePrograms.run('browser',()=>browser.openArtifact(taskScope(p).task_id,file.path));
+        throw Error('此产物类型不支持预览');
+      }
+      if(BLOCKED_ARTIFACT_OPEN_EXT.test(String(file.path||'')))throw Error('出于安全考虑，不能直接打开可执行或脚本产物；请使用「在文件夹中显示」自行检查。');
+      if(!artifactPath||artifactPath.includes('\x00')||/^[\\/]{2}/.test(artifactPath)||!ALLOWED_ARTIFACT_OPEN_EXT.test(artifactPath))throw Error('出于安全考虑，不能直接打开此类型产物；请使用「在文件夹中显示」自行检查。');
+      const st=assertSafeArtifactChain(artifactPath);
+      if(st.isSymbolicLink()||!st.isFile()||st.nlink>1n)throw Error('产物不是普通文件，无法直接打开；请使用「在文件夹中显示」自行检查。');
+      const error=await shell.openPath(artifactPath);if(error)throw Error(error);
       return {ok:true};
     });
     expose('humanReply', (p) =>
@@ -1993,14 +2163,14 @@ app
     });
     ipcMain.handle('link:observing',event=>{
       const pane=extensions.window('link'), view=pane?.view, shell=pane?.host||win;
-      return !!(view&&event.sender===view.webContents&&event.senderFrame===event.sender.mainFrame&&
+      return !!(view&&shell&&event.sender===view.webContents&&event.senderFrame===event.sender.mainFrame&&
         !shell.isDestroyed()&&shell.isVisible()&&shell.isFocused()&&view.getVisible());
     });
     ipcMain.handle('link:avatar-bounds',async event=>{
       const pane=extensions.window('link'), view=pane?.view;
       if(!view || event.sender!==view.webContents || event.senderFrame!==event.sender.mainFrame)return null;
-      const shell=pane.host || win.host || win;
-      if(shell.isDestroyed() || !view.getVisible())return null;
+      const shell=pane.host || win?.host || win;
+      if(!shell || shell.isDestroyed() || !view.getVisible())return null;
       const children=shell.contentView.children;
       const url=pathToFileURL(path.join(__dirname,'../ui/folded-overlay.html')).href;
       const overlay=children.slice(children.indexOf(view)+1).findLast(v=>v.getVisible() && v.webContents?.getURL()===url);
@@ -2019,7 +2189,7 @@ app
         const value=await require('./growth-surface.cjs').growthSurface(community,'link',p,async text=>{
           await currentOffice(event);
           require('electron').clipboard.writeText(text);
-        });
+        },development);
         await currentOffice(event);
         return value;
       }catch(error){return {ok:false,error:error.message,status:error.status};}
@@ -2048,7 +2218,7 @@ app
         }
         if(action?.kind==='authorize-goals')return {ok:true,value:await community.linkAuthorizeGoals(action)};
         if(!action&&!community.status().signedIn&&officialAccount.status().signedIn){
-          await officialAccount.refresh();
+          await officialAccount.refreshIfNeeded();
           if(officialAccount.status().signedIn&&!community.status().signedIn)throw Error('OS 已登录，众创服务暂未连接，请刷新重试。');
         }
         return {ok:true,value:await community.linkCollaboration(action)};
@@ -2143,6 +2313,13 @@ app
     };
     for(const [id,adapter] of Object.entries(optionalAdapters))if(hasProgram(id))nativeAdapters[id]=adapter;
     hostTrace('handlers-ready');
+    if(edition.can('diagnostics')){
+      const originals=new Map(exposedHandlers);
+      const witness=import('../../../../../中枢/AIDEBUG/desktop-status.mjs').then(({registerDesktopChain})=>
+        registerDesktopChain({home:homeContents,handlers:exposedHandlers,originals,ipcMain,cache:require.cache,
+          build:initial.build,isolated:isolatedSandbox,programView,active:()=>activeModulePage})).catch(()=>null);
+      readLaunchChain=async()=> (await witness)?.();
+    }
     packagesReady=modPackages.reconcile({activeOnly:true}).then(()=>hostTrace('mods-reconciled'));
     // IPC may arrive while the first package inventory and home page are loading.
     void packagesReady.catch(()=>{});
@@ -2156,8 +2333,8 @@ app
         app.once('will-quit',stop);
       }
     }
-    moduleRuntime=require('./module-runtime.cjs').createModuleRuntime({adapters,mainOpen:true,auxiliary:()=>extensions.state().windows.filter(w=>w.placement==='detached'&&!require('./module-catalog.cjs').MODULES.some(s=>s.id===w.key)).map(w=>w.key),notify:s=>win.webContents.send('workspace:moduleState',s),
-      showMain:()=>{mainHidden=false;ensureLinkTeam();showWorkspaceWindow(true);},hideMain:()=>{deskPark.restoreAll();mainHidden=true;win.hide();},shutdown:()=>startShutdown()});
+    moduleRuntime=require('./module-runtime.cjs').createModuleRuntime({adapters,mainOpen:true,auxiliary:()=>extensions.state().windows.filter(w=>w.placement==='detached'&&!require('./module-catalog.cjs').MODULES.some(s=>s.id===w.key)).map(w=>w.key),notify:s=>{if(win&&!win.isDestroyed()&&!win.webContents.isDestroyed())win.webContents.send('workspace:moduleState',s);},
+      showMain:()=>{mainHidden=false;ensureLinkTeam();showWorkspaceWindow(true);},hideMain:()=>{deskPark.restoreAll();mainHidden=true;if(win&&!win.isDestroyed())win.hide();},shutdown:()=>startShutdown()});
     try{await moduleDock.start();}catch(error){hostTrace('module-dock-failed',error.message);}hostTrace('module-dock-started');
     if (shutdown.started) return;
     hostTrace('load-start');

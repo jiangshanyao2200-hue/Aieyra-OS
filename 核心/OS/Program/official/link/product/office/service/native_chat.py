@@ -14,6 +14,7 @@ from service_common import Problem
 
 CHUNK = 4 << 20
 MAX_LINE = 64 << 10
+MAX_USER_LINE = 2 << 20
 
 
 def confirmed_send(line, source, bindings):
@@ -114,6 +115,46 @@ def is_office_delivery(body, received_at, native, actor, office):
             and created <= received_at <= deadline)
 
 
+def confirmed_rotation(db, office, native, ref, body, received_at):
+    """Match one original queue notice. A quoted copy is still a user input."""
+    if not office or not body.startswith("[Link local rotation "):
+        return False
+    header, _, text = body.partition("\n")
+    if not text.strip() or not re.fullmatch(r"\[Link local rotation [0-9a-f]{32}\]", header):
+        return False
+    target = hashlib.sha256(native.encode()).hexdigest()
+    digest = hashlib.sha256(body.encode()).hexdigest()
+    # Keep a compact reference for re-indexing after the rolling receipt changes.
+    db.execute("""CREATE TABLE IF NOT EXISTS link_rotation_seen(
+        target TEXT NOT NULL, digest TEXT NOT NULL, message_ref TEXT NOT NULL, PRIMARY KEY(target,digest))""")
+    known = db.execute("SELECT message_ref FROM link_rotation_seen WHERE target=? AND digest=?",
+                       (target, digest)).fetchone()
+    if known:
+        return known[0] == ref
+    try:
+        receipt = office.read(f"rotations/{target}.json", None)
+    except (Problem, OSError, ValueError):
+        return False
+    if (not isinstance(receipt, dict) or type(receipt.get("version")) is not int
+            or receipt["version"] != 1 or receipt.get("target") != target):
+        return False
+    entries = receipt.get("entries")
+    if not isinstance(entries, list) or not 1 <= len(entries) <= 8:
+        return False
+    for item in entries:
+        if not isinstance(item, dict) or item.get("sha256") != digest:
+            continue
+        created = item.get("created")
+        ttl = 86400 if item.get("deferred") is True else 600
+        if type(created) in (int, float) and created <= received_at <= created + ttl:
+            break
+    else:
+        return False
+    db.execute("INSERT OR IGNORE INTO link_rotation_seen VALUES(?,?,?)", (target, digest, ref))
+    return db.execute("SELECT message_ref FROM link_rotation_seen WHERE target=? AND digest=?",
+                      (target, digest)).fetchone()[0] == ref
+
+
 def collect_user_inputs(db, path, native, station, office):
     """Index original user texts separately from chat, preserving their immutable message IDs."""
     from shared_office import store_quote, track_quote
@@ -129,29 +170,51 @@ def collect_user_inputs(db, path, native, station, office):
             start=stream.tell()
             line=stream.readline(MAX_LINE)
             user=b'"response_item"' in line[:160] and b'"role":"user"' in line[:420]
+            oversized=False
             tail=line
             while tail and not tail.endswith(b"\n") and stream.tell()<stat.st_size:
                 tail=stream.readline(1<<20)
-                if user:
-                    line+=tail
+                if user and not oversized:
+                    if len(line)+len(tail)<=MAX_USER_LINE:
+                        line+=tail
+                    else:
+                        oversized=True
             if not tail.endswith(b"\n"):
                 stream.seek(start)
                 break
-            if not user:
+            if not user or oversized:
                 continue
-            record=json.loads(line); p=record.get("payload",{})
-            kinds=(p.get("internal_chat_message_metadata_passthrough") or {}).get("content_item_kinds") or []
-            if p.get("role")!="user" or "user.text" not in kinds:
+            try:
+                record=json.loads(line)
+                if not isinstance(record,dict):
+                    continue
+                p=record.get("payload")
+                if not isinstance(p,dict):
+                    continue
+                meta=p.get("internal_chat_message_metadata_passthrough")
+                kinds=meta.get("content_item_kinds") if isinstance(meta,dict) else None
+                if not isinstance(kinds,list) or p.get("role")!="user" or "user.text" not in kinds:
+                    continue
+                ts=record.get("timestamp")
+                if not isinstance(ts,str):
+                    continue
+                received_at = datetime.fromisoformat(ts).timestamp()
+                content=p.get("content")
+                if not isinstance(content,list):
+                    continue
+                chunks=[x["text"] for x in content if isinstance(x,dict) and x.get("type")=="input_text" and isinstance(x.get("text"),str)]
+            except (ValueError,TypeError,KeyError,AttributeError,OverflowError,RecursionError):
                 continue
-            received_at = datetime.fromisoformat(record["timestamp"]).timestamp()
             if received_at < station["updated"]:
                 continue
-            chunks=[x["text"] for x in p.get("content",[]) if x.get("type")=="input_text" and isinstance(x.get("text"),str)]
             # An image attachment also carries synthetic opening/closing tags. The original stays in its session.
             if "user.image" in kinds:
                 chunks=[s for s in chunks if not s.startswith("<image name=") and s!="</image>"]
             body="\n".join(chunks); ref=p.get("id")
-            if not body.strip() or not ref or body.startswith(("<codex_delegation>","<environment_context>","Another language model started to solve this problem and produced a summary")):
+            if not isinstance(ref,str) or not body.strip() or not ref or body.startswith(("<codex_delegation>","<environment_context>","Another language model started to solve this problem and produced a summary")):
+                continue
+            if (station["project"] == "os" and kinds == ["user.text"] and len(content) == 1
+                    and confirmed_rotation(db, office, native, ref, body, received_at)):
                 continue
             if is_office_delivery(body, received_at, native, station["actor_id"], office):
                 continue
@@ -192,7 +255,8 @@ def collect(switch):
             with switch.db() as db:
                 collect_user_inputs(db,path,native,bindings[native],switch.office)
             position, messages = read_chunk(path, native, bindings, positions.get(native))
-        except OSError:
+        except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, Problem) as error:
+            logging.getLogger(__name__).warning("Station chat collect failed for %s (%s)", native, type(error).__name__)
             continue
         if position == positions.get(native):
             continue
@@ -208,6 +272,6 @@ def monitor(switch):
     while not stop.is_set():
         try:
             collect(switch)
-        except (OSError, sqlite3.Error) as error:
+        except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, Problem) as error:
             logging.getLogger(__name__).warning("Station chat index unavailable (%s)", type(error).__name__)
         stop.wait(2)

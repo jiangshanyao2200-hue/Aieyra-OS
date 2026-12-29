@@ -38,3 +38,49 @@ func TestMessagesImageToolBatchAndFallback(t *testing.T) {
 		}
 	}
 }
+
+func TestResponsesRespectsSupportsImagesAndTextOnly(t *testing.T) {
+	img := []protocol.ImageAttachment{{Name: "a.png"}}
+	h := []Message{
+		{Role: RoleTool, ToolCallID: "call_1", Content: "tool text", Images: img},
+		{Role: RoleUser, Content: "user text", Images: img},
+	}
+	for _, tt := range []struct{ vision, textOnly bool }{{true, false}, {true, true}, {false, false}} {
+		calls := 0
+		req := BuildResponses(Profile{
+			Protocol:             ProtocolResponses,
+			Provider:             "openai",
+			SupportsImages:       tt.vision,
+			TextOnly:             tt.textOnly,
+			UnsupportedImageText: " [image omitted]",
+		}, h, true, nil, func(Message) []Image {
+			calls++
+			return []Image{{DataURL: "data:image/png;base64,YWJj", Detail: "high"}}
+		})
+		b, err := json.Marshal(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tt.vision && !tt.textOnly {
+			if calls != 2 || strings.Count(string(b), `"input_image"`) != 2 {
+				t.Fatalf("expected 2 resolved input_image parts, calls=%d wire=%s", calls, string(b))
+			}
+			continue
+		}
+		if calls != 0 || strings.Contains(string(b), `"input_image"`) {
+			t.Fatalf("disabled vision/text-only must not resolve or emit input_image: calls=%d wire=%s", calls, string(b))
+		}
+		// Both function_call_output.output and message.content must remain plain strings containing UnsupportedImageText.
+		var decoded struct {
+			Input []map[string]any `json:"input"`
+		}
+		if err := json.Unmarshal(b, &decoded); err != nil || len(decoded.Input) != 2 {
+			t.Fatalf("unexpected decoded responses input: err=%v input=%+v", err, decoded.Input)
+		}
+		outStr, okOut := decoded.Input[0]["output"].(string)
+		msgStr, okMsg := decoded.Input[1]["content"].(string)
+		if !okOut || !strings.Contains(outStr, "[image omitted]") || !okMsg || !strings.Contains(msgStr, "[image omitted]") {
+			t.Fatalf("non-vision responses payload must stay plain strings with UnsupportedImageText: %+v", decoded.Input)
+		}
+	}
+}

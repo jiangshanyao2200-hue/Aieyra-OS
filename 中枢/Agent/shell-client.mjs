@@ -4,6 +4,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
@@ -88,11 +89,9 @@ const READONLY_SUBACTIONS = {
     'connections',
     'catalog',
     'matrix',
-    'model_diagnostics',
     'appearance_read',
     'os_appearance_read',
     'onboarding_status',
-    'onboarding_catalog',
     'schema',
     'inspect',
     'diagnostics',
@@ -106,11 +105,30 @@ const READONLY_SUBACTIONS = {
 };
 
 export function isReadOnlyRpc(action, args = {}) {
-  if (READONLY_CORE_ACTIONS.has(action)) return true;
-  if (action === 'settings' && args?.action === 'pool' && (args?.op === 'view' || !args?.op)) {
-    return true;
+  if (args !== undefined && args !== null && (typeof args !== 'object' || Array.isArray(args))) {
+    return false;
   }
-  const allowedSub = READONLY_SUBACTIONS[action];
+  if (args && typeof args === 'object') {
+    // Reject case-colliding control keys (e.g. {"Action":"reset"}) that Go's
+    // case-insensitive encoding/json would bind while JS checks args.action.
+    for (const k of Object.keys(args)) {
+      const lk = k.toLowerCase();
+      if ((lk === 'action' && k !== 'action') || (lk === 'op' && k !== 'op') || (lk === 'refresh' && k !== 'refresh')) {
+        return false;
+      }
+    }
+    if (Object.hasOwn(args, 'action') && typeof args.action !== 'string') {
+      return false;
+    }
+  }
+  if (READONLY_CORE_ACTIONS.has(action)) return true;
+  if (action === 'settings' && args?.action === 'pool') {
+    return args?.op === undefined || args?.op === '' || args?.op === 'view';
+  }
+  if (action === 'settings' && args?.action === 'catalog' && args?.refresh === true) {
+    return false;
+  }
+  const allowedSub = Object.hasOwn(READONLY_SUBACTIONS, action) ? READONLY_SUBACTIONS[action] : null;
   if (allowedSub) {
     const sub = typeof args?.action === 'string' ? args.action : '';
     return allowedSub.has(sub);
@@ -136,19 +154,140 @@ export function resolveResearchProfileDir() {
   throw new Error('无法解析 Aieyra OS 资料目录（请在 Windows Node 下运行或显式传入 --profile-dir）');
 }
 
-export function isLiveResearchProfile(targetPath) {
+function stripWinExtendedPrefix(p) {
+  if (typeof p !== 'string') return '';
+  if (/^[\\/]{2}\?[\\/]unc[\\/]/i.test(p)) return '\\\\' + p.slice(8);
+  if (/^[\\/]{2}[?.][\\/]/.test(p)) return p.slice(4);
+  if (/^[\\/]\?\?[\\/]/.test(p)) return p.slice(4);
+  return p;
+}
+
+function isSafeLocalDir(dir) {
+  if (typeof dir !== 'string' || !dir || /[\x00-\x1f\x7f]/.test(dir)) return false;
   try {
-    const liveDir = path.resolve(resolveResearchProfileDir()).toLowerCase();
-    const resolved = path.resolve(targetPath).toLowerCase();
-    return resolved === liveDir || resolved.startsWith(liveDir + path.sep);
+    const st = fs.lstatSync(dir, { bigint: true });
+    return !st.isSymbolicLink() && st.isDirectory();
   } catch {
     return false;
   }
 }
 
+function assertSafeLocalFilePath(filePath, label = '配置文件路径') {
+  if (typeof filePath !== 'string' || !filePath || /[\x00-\x1f\x7f]/.test(filePath) || /^[\\/]{2}/.test(filePath) || /^[\\/]\?\?[\\/]/.test(filePath)) {
+    throw new Error(`${label}无效`);
+  }
+  const resolved = path.resolve(filePath);
+  const { root } = path.parse(resolved);
+  let cur = root;
+  const parts = resolved.slice(root.length).split(/[\\/]+/).filter(Boolean);
+  for (let i = 0; i < parts.length; i++) {
+    cur = path.join(cur, parts[i]);
+    const isLeaf = i === parts.length - 1;
+    try {
+      const st = fs.lstatSync(cur, { bigint: true });
+      if (st.isSymbolicLink()) throw new Error(`${label}不可包含符号链接`);
+      if (isLeaf && (!st.isFile() || st.nlink > 1n)) throw new Error(`${label}不可为非常规文件或硬链接`);
+      if (!isLeaf && !st.isDirectory()) throw new Error(`${label}父目录无效`);
+    } catch (err) {
+      if (err?.code === 'ENOENT') break;
+      throw err;
+    }
+  }
+}
+
+function canonicalPathForGuard(targetPath) {
+  let cur = path.resolve(String(targetPath || ''));
+  for (let hops = 0; hops < 8; hops++) {
+    const trailing = [];
+    let probe = cur;
+    let redirected = false;
+    while (true) {
+      try {
+        const real = fs.realpathSync(probe);
+        return path.join(stripWinExtendedPrefix(real), ...trailing.reverse());
+      } catch {
+        try {
+          const st = fs.lstatSync(probe);
+          if (st.isSymbolicLink()) {
+            const rawTarget = stripWinExtendedPrefix(fs.readlinkSync(probe));
+            const resolvedTarget = path.resolve(path.dirname(probe), rawTarget);
+            cur = path.join(resolvedTarget, ...trailing.reverse());
+            redirected = true;
+            break;
+          }
+        } catch {}
+        const parent = path.dirname(probe);
+        if (parent === probe) {
+          return path.join(stripWinExtendedPrefix(probe), ...trailing.reverse());
+        }
+        trailing.push(path.basename(probe));
+        probe = parent;
+      }
+    }
+    if (!redirected) break;
+  }
+  return stripWinExtendedPrefix(cur);
+}
+
+function resolveInstallationName() {
+  const profileJson = path.join(REPO_ROOT, '中枢', 'Core', 'profile.json');
+  if (fs.existsSync(profileJson)) {
+    try {
+      const meta = JSON.parse(fs.readFileSync(profileJson, 'utf8'));
+      const installation = meta?.installation || meta?.profile?.installation;
+      if (typeof installation === 'string' && installation.trim()) {
+        return installation.trim();
+      }
+    } catch {}
+  }
+  return 'AieyraOS-PublicSource';
+}
+
+export function isLiveResearchProfile(targetPath) {
+  if (!targetPath || typeof targetPath !== 'string') return false;
+  const normalize = p => canonicalPathForGuard(p).replace(/[\\/]+$/, '').toLowerCase();
+  const resolved = normalize(targetPath);
+  try {
+    const liveDir = normalize(resolveResearchProfileDir());
+    if (resolved === liveDir || resolved.startsWith(liveDir + path.sep)) return true;
+  } catch {
+    // When LOCALAPPDATA is unset (e.g. WSL Linux Node or sanitized subprocesses),
+    // never fail open: match the canonical installation CoreData path segment.
+  }
+  const slashPath = resolved.replaceAll('\\', '/');
+  const installation = resolveInstallationName().toLowerCase().replaceAll('\\', '/');
+  const marker = `/${installation}/coredata`;
+  const idx = slashPath.indexOf(marker);
+  if (idx >= 0) {
+    const after = slashPath[idx + marker.length];
+    if (after === undefined || after === '/') return true;
+  }
+  return false;
+}
+
+function assertLoopbackCoreUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
+    throw new Error('Core RPC 地址缺失');
+  }
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error('Core RPC 地址格式无效');
+  }
+  if (parsed.protocol !== 'http:' || parsed.username || parsed.password) {
+    throw new Error('Core RPC 地址必须为无凭据的本地 http:// 回环地址');
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (host !== '127.0.0.1' && host !== 'localhost' && host !== '::1' && host !== '[::1]') {
+    throw new Error(`安全护栏：已拦截非本机回环 Core RPC 地址 (${host})`);
+  }
+  return parsed.href;
+}
+
 export class CoreClient {
   constructor({ url, token, sessionId, pid, mode, discoveryFile, isLive = false, allowLiveWrite = false }) {
-    this.url = url;
+    this.url = assertLoopbackCoreUrl(url);
     this.token = token;
     this.sessionId = sessionId;
     this.pid = pid;
@@ -182,9 +321,38 @@ export class CoreClient {
         Authorization: `Bearer ${this.token}`,
       },
       body: JSON.stringify({ action, arguments: args ?? {} }),
+      redirect: 'error',
       signal: AbortSignal.timeout(timeoutMs),
     });
-    const text = await res.text();
+    const MAX_RPC_RESPONSE_BYTES = 16 * 1024 * 1024;
+    let text = '';
+    if (res.body && typeof res.body.getReader === 'function') {
+      const reader = res.body.getReader();
+      const chunks = [];
+      let total = 0;
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          const buf = Buffer.isBuffer(value) ? value : Buffer.from(value);
+          total += buf.length;
+          if (total > MAX_RPC_RESPONSE_BYTES) {
+            await reader.cancel?.().catch?.(() => {});
+            throw new Error(`core_rpc_response_too_large_${res.status}`);
+          }
+          chunks.push(buf);
+        }
+      } catch (err) {
+        await reader.cancel?.().catch?.(() => {});
+        throw err;
+      }
+      text = Buffer.concat(chunks, total).toString('utf8');
+    } else {
+      text = await res.text();
+      if (Buffer.byteLength(text, 'utf8') > MAX_RPC_RESPONSE_BYTES) {
+        throw new Error(`core_rpc_response_too_large_${res.status}`);
+      }
+    }
     let payload;
     try {
       payload = JSON.parse(text);
@@ -234,20 +402,33 @@ export async function discoverCore(profileDir = resolveResearchProfileDir(), { a
   } catch {}
   candidates.push(path.join(profileDir, 'Runtime', 'matrix-api'));
   candidates.push(path.join(profileDir, 'matrix-api'));
-  const apiDirs = [...new Set(candidates)].filter(dir => fs.existsSync(dir));
+  const apiDirs = [...new Set(candidates)].filter(isSafeLocalDir);
   if (apiDirs.length === 0) {
     return { online: false, reason: 'matrix_api_dir_missing', apiDirs: candidates, client: null };
   }
   const files = apiDirs
-    .flatMap(dir =>
-      fs
-        .readdirSync(dir)
-        .filter(f => f.endsWith('.json'))
-        .map(f => {
-          const full = path.join(dir, f);
-          return { file: full, mtimeMs: fs.statSync(full).mtimeMs };
-        })
-    )
+    .flatMap(dir => {
+      let entries;
+      try {
+        entries = fs.readdirSync(dir);
+      } catch {
+        return [];
+      }
+      const out = [];
+      for (const f of entries) {
+        if (!f.endsWith('.json')) continue;
+        const full = path.join(dir, f);
+        try {
+          const st = fs.lstatSync(full, { bigint: true });
+          if (!st.isSymbolicLink() && st.isFile() && st.nlink <= 1n && st.size <= 64n * 1024n) {
+            out.push({ file: full, mtimeMs: Number(st.mtimeMs) });
+          }
+        } catch {
+          // Core may concurrently prune a stale discovery file between readdir and lstat.
+        }
+      }
+      return out;
+    })
     .sort((a, b) => b.mtimeMs - a.mtimeMs);
 
   const isLive = isLiveResearchProfile(profileDir);
@@ -256,7 +437,7 @@ export async function discoverCore(profileDir = resolveResearchProfileDir(), { a
   for (const item of files) {
     let rec;
     try {
-      rec = JSON.parse(fs.readFileSync(item.file, 'utf8'));
+      rec = readBoundedLocalJson(item.file, 64 * 1024);
     } catch {
       staleCount++;
       continue;
@@ -265,16 +446,22 @@ export async function discoverCore(profileDir = resolveResearchProfileDir(), { a
       staleCount++;
       continue;
     }
-    const client = new CoreClient({
-      url: rec.url,
-      token: rec.token,
-      sessionId: rec.session_id || '',
-      pid: rec.pid || null,
-      mode: rec.mode || '',
-      discoveryFile: item.file,
-      isLive,
-      allowLiveWrite,
-    });
+    let client;
+    try {
+      client = new CoreClient({
+        url: rec.url,
+        token: rec.token,
+        sessionId: rec.session_id || '',
+        pid: rec.pid || null,
+        mode: rec.mode || '',
+        discoveryFile: item.file,
+        isLive,
+        allowLiveWrite,
+      });
+    } catch {
+      staleCount++;
+      continue;
+    }
     try {
       let desc;
       try {
@@ -449,8 +636,10 @@ export function resolveConfigPath(profileDir) {
     const marker = storage.readMarker(profileDir);
     if (marker?.config) return path.join(profileDir, marker.config);
   } catch {}
-  const direct = path.join(profileDir, 'Config', 'settings.json');
-  if (fs.existsSync(direct)) return direct;
+  for (const rel of [['Config', 'config.json'], ['config.json'], ['Config', 'settings.json']]) {
+    const candidate = path.join(profileDir, ...rel);
+    if (fs.existsSync(candidate)) return candidate;
+  }
   return path.join(profileDir, 'settings.json');
 }
 
@@ -465,6 +654,7 @@ export function bindExternalBrain({
   allowLiveWrite = false,
 }) {
   if (!configPath) throw new Error('configPath_required');
+  assertSafeLocalFilePath(configPath, '配置文件路径');
   if (!allowLiveWrite && isLiveResearchProfile(configPath)) {
     throw new Error('安全护栏：修改在线日常配置需要显式传 --allow-live-write');
   }
@@ -474,23 +664,16 @@ export function bindExternalBrain({
   }
 
   const backupPath = configPath + '.external-brain-backup.json';
+  assertSafeLocalFilePath(backupPath, '备份文件路径');
   const loaded = cfg.load(configPath);
   const settings = pool.migrate(loaded.settings);
 
-  if (!fs.existsSync(backupPath)) {
-    fs.writeFileSync(
-      backupPath,
-      JSON.stringify(
-        {
-          savedAt: new Date().toISOString(),
-          active_profile: settings.active_profile || '',
-          matrix_profile: settings.matrix_profile || '',
-        },
-        null,
-        2
-      ) + '\n',
-      'utf8'
-    );
+  if (!backupExists(backupPath)) {
+    writePrivateJsonExclusive(backupPath, {
+      savedAt: new Date().toISOString(),
+      active_profile: settings.active_profile || '',
+      matrix_profile: settings.matrix_profile || '',
+    });
   }
 
   const connection = {
@@ -572,11 +755,13 @@ export function bindExternalBrain({
 
 export function unbindExternalBrain({ configPath, allowLiveWrite = false }) {
   if (!configPath) throw new Error('configPath_required');
+  assertSafeLocalFilePath(configPath, '配置文件路径');
   if (!allowLiveWrite && isLiveResearchProfile(configPath)) {
     throw new Error('安全护栏：修改在线日常配置需要显式传 --allow-live-write');
   }
   const backupPath = configPath + '.external-brain-backup.json';
-  const backup = fs.existsSync(backupPath) ? JSON.parse(fs.readFileSync(backupPath, 'utf8')) : null;
+  assertSafeLocalFilePath(backupPath, '备份文件路径');
+  const backup = backupExists(backupPath) ? readBoundedLocalJson(backupPath, 256 * 1024) : null;
   const loaded = cfg.load(configPath);
   const settings = pool.migrate(loaded.settings);
 
@@ -592,10 +777,96 @@ export function unbindExternalBrain({ configPath, allowLiveWrite = false }) {
     settings.matrix_profile = backup.matrix_profile || '';
   }
   cfg.save(configPath, pool.synchronize(settings), loaded.version);
-  if (fs.existsSync(backupPath)) fs.unlinkSync(backupPath);
+  if (backupExists(backupPath)) {
+    const st = fs.lstatSync(backupPath, { bigint: true });
+    if (!st.isSymbolicLink() && st.isFile() && st.nlink <= 1n) fs.unlinkSync(backupPath);
+  }
   return {
     ok: true,
     configPath,
     restoredActiveProfile: settings.active_profile || null,
   };
+}
+
+function backupExists(filePath) {
+  try {
+    const st = fs.lstatSync(filePath, { bigint: true });
+    if (st.isSymbolicLink() || !st.isFile() || st.nlink > 1n) {
+      throw new Error('备份文件路径不可为符号链接或硬链接');
+    }
+    return true;
+  } catch (err) {
+    if (err?.code === 'ENOENT') return false;
+    throw err;
+  }
+}
+
+function readBoundedLocalJson(filePath, maxBytes = 64 * 1024) {
+  const lst = fs.lstatSync(filePath, { bigint: true });
+  if (lst.isSymbolicLink() || !lst.isFile() || lst.nlink > 1n || lst.size > BigInt(maxBytes)) {
+    throw new Error('本地 JSON 文件无效或超限');
+  }
+  const fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0));
+  try {
+    const fst = fs.fstatSync(fd, { bigint: true });
+    if (!fst.isFile() || fst.nlink > 1n || fst.dev !== lst.dev || fst.ino !== lst.ino || fst.size > BigInt(maxBytes)) {
+      throw new Error('本地 JSON 文件身份变化');
+    }
+    const chunks = [];
+    const buf = Buffer.allocUnsafe(Math.min(65536, Number(fst.size) + 1));
+    let total = 0;
+    for (;;) {
+      const n = fs.readSync(fd, buf, 0, Math.min(buf.length, maxBytes + 1 - total), null);
+      if (n <= 0) break;
+      total += n;
+      if (total > maxBytes) throw new Error('本地 JSON 文件超过大小限制');
+      chunks.push(Buffer.from(buf.subarray(0, n)));
+    }
+    return JSON.parse(Buffer.concat(chunks, total).toString('utf8'));
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function writePrivateJsonExclusive(filePath, value) {
+  let fd = null;
+  let created = false;
+  let wrote = false;
+  try {
+    fd = fs.openSync(filePath, 'wx', 0o600);
+    created = true;
+    fs.writeFileSync(fd, JSON.stringify(value, null, 2) + '\n', 'utf8');
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    fd = null;
+    wrote = true;
+  } catch (err) {
+    if (err?.code === 'EEXIST') {
+      // Another writer already created the backup; verify it is an ordinary file.
+      backupExists(filePath);
+      return;
+    }
+    throw err;
+  } finally {
+    if (fd !== null) { try { fs.closeSync(fd); } catch {} }
+    if (created && !wrote) { try { fs.unlinkSync(filePath); } catch {} }
+  }
+}
+
+function writePrivateJsonAtomic(filePath, value) {
+  const tmp = `${filePath}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
+  let fd = null;
+  let renamed = false;
+  try {
+    fd = fs.openSync(tmp, 'wx', 0o600);
+    fs.writeFileSync(fd, JSON.stringify(value, null, 2) + '\n', 'utf8');
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    fd = null;
+    fs.renameSync(tmp, filePath);
+    renamed = true;
+  } finally {
+    if (fd !== null) { try { fs.closeSync(fd); } catch {} }
+    if (!renamed) { try { fs.unlinkSync(tmp); } catch {} }
+  }
 }

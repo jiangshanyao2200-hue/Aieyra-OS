@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aieyra/aieyra-os/CORE/sessionservice"
 	"github.com/aieyra/aieyra-os/contracts/storage"
@@ -405,5 +406,116 @@ func TestMigrationKeepsActualComposerDraftScopeAcrossMoves(t *testing.T) {
 	}
 	if call(next.Config, "read") != identity {
 		t.Fatal("second move lost identity")
+	}
+}
+
+func TestMigrationRoundTripMoveBackAndAncestorMove(t *testing.T) {
+	// 1) A -> B -> A -> C must not fail ValidateOrigins with duplicate origins.
+	config, destB, files := migrationFixture(t)
+	dirA := filepath.Dir(filepath.Dir(config))
+	pB, err := migrate(context.Background(), config, destB, offlineHooks())
+	if err != nil {
+		t.Fatal("A->B:", err)
+	}
+	if err := os.Rename(dirA, dirA+"-archived"); err != nil {
+		t.Fatal(err)
+	}
+	pA2, err := migrate(context.Background(), pB.Config, dirA, offlineHooks())
+	if err != nil {
+		t.Fatal("B->A:", err)
+	}
+	destC := filepath.Join(filepath.Dir(destB), "UserDataC")
+	pC, err := migrate(context.Background(), pA2.Config, destC, offlineHooks())
+	if err != nil {
+		t.Fatal("A->C after round-trip failed:", err)
+	}
+	if pC.ID != pB.ID {
+		t.Fatalf("profile ID drifted: got %s want %s", pC.ID, pB.ID)
+	}
+	for old, want := range files {
+		relocated := pC.Relocate(old)
+		got, readErr := os.ReadFile(relocated)
+		if readErr != nil || string(got) != string(want) {
+			t.Fatalf("round-trip file lost %s -> %s: %v", old, relocated, readErr)
+		}
+	}
+
+	// 2) Ancestor move: A/sub -> B -> A -> C with new file at A/sub/fresh.txt must land at C/sub/fresh.txt.
+	base2 := t.TempDir()
+	subA := filepath.Join(base2, "A", "sub")
+	cfgSub := filepath.Join(subA, "Config", "config.json")
+	if err := os.MkdirAll(filepath.Dir(cfgSub), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(subA, "Data"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgSub, []byte(`{"name":"sub"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	b2 := filepath.Join(base2, "B")
+	pb2, err := migrate(context.Background(), cfgSub, b2, offlineHooks())
+	if err != nil {
+		t.Fatal("sub->B:", err)
+	}
+	if err := os.RemoveAll(filepath.Join(base2, "A")); err != nil {
+		t.Fatal(err)
+	}
+	a2 := filepath.Join(base2, "A")
+	pa2, err := migrate(context.Background(), pb2.Config, a2, offlineHooks())
+	if err != nil {
+		t.Fatal("B->A:", err)
+	}
+	fresh := filepath.Join(a2, "sub", "fresh.txt")
+	if err := os.MkdirAll(filepath.Dir(fresh), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fresh, []byte("keep-at-sub"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c2 := filepath.Join(base2, "C")
+	if _, err := migrate(context.Background(), pa2.Config, c2, offlineHooks()); err != nil {
+		t.Fatal("A->C ancestor move failed:", err)
+	}
+	got, err := os.ReadFile(filepath.Join(c2, "sub", "fresh.txt"))
+	if err != nil || string(got) != "keep-at-sub" {
+		t.Fatalf("ancestor move misrouted A/sub/fresh.txt: err=%v got=%q", err, string(got))
+	}
+}
+
+func TestMigrationPublishesWhenHardLinksUnsupportedAndNeverClobbersExisting(t *testing.T) {
+	origLink := linkMigrationFile
+	linkMigrationFile = func(oldname, newname string) error {
+		return errors.New("hard links unsupported on exFAT")
+	}
+	t.Cleanup(func() { linkMigrationFile = origLink })
+
+	config, dest, files := migrationFixture(t)
+	migrated, err := migrate(context.Background(), config, dest, offlineHooks())
+	if err != nil {
+		t.Fatalf("migrate failed when hard links unsupported: %v", err)
+	}
+	for old, want := range files {
+		got, readErr := os.ReadFile(migrated.Relocate(old))
+		if readErr != nil || string(got) != string(want) {
+			t.Fatalf("migrated file mismatch %s: %v", old, readErr)
+		}
+	}
+
+	// Counterexample: publishMigrationFile fallback must never clobber an existing file.
+	dir := t.TempDir()
+	src := filepath.Join(dir, "src.tmp")
+	existing := filepath.Join(dir, "existing.txt")
+	if err := os.WriteFile(src, []byte("new-data"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(existing, []byte("original-data"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := publishMigrationFile(src, existing, 0600, time.Now()); err == nil {
+		t.Fatal("publishMigrationFile clobbered an existing file")
+	}
+	if got, _ := os.ReadFile(existing); string(got) != "original-data" {
+		t.Fatalf("existing file content altered: %q", string(got))
 	}
 }

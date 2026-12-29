@@ -19,7 +19,7 @@ function sample(f){
  if(f.type==='boolean')return true;
  if(f.type==='strings')return ['AIEYRA_STOP_71'];
  if(f.type==='enum')return f.values.includes('low')?'low':f.values.includes('auto')?'auto':f.values.includes('json_object')?'json_object':f.values[0];
- if(f.key==='reasoning_budget')return Math.max(f.min,1024);
+ if(f.key==='reasoning_budget')return Math.min(f.max,Math.max(f.min,1024));
  return Math.min(f.max,Math.max(f.min,1));
 }
 async function probe(settings,p,requested,send=api.sample,descriptors){

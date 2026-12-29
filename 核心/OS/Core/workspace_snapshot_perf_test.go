@@ -739,7 +739,7 @@ func BenchmarkActivityIncrementalPoll(b *testing.B) {
 	cfg := filepath.Join(dir, "config.json")
 	s := Defaults()
 	s.SetPath(cfg)
-	s.APIKey = strings.Repeat("x", 26) // Synthetic non-empty setting for the benchmark.
+	s.APIKey = "sk-bench-secret-1234567890"
 	_ = s.Save()
 	m, err := NewAgentManager(cfg, testMatrixOwner, nil)
 	if err != nil {

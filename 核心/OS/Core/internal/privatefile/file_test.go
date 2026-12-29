@@ -49,3 +49,33 @@ func TestCredentialReplacementAndFailedWriteKeepOriginal(t *testing.T) {
 		t.Fatal("private temporary file was left behind")
 	}
 }
+
+func TestOpenSnapshotReadsRegularFileAndRejectsDirectoryOrSymlink(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "state.json")
+	if err := WriteSnapshot(file, []byte(`{"ok":true}`)); err != nil {
+		t.Fatal(err)
+	}
+	f, err := OpenSnapshot(file)
+	if err != nil {
+		t.Fatalf("OpenSnapshot on regular file failed: %v", err)
+	}
+	_ = f.Close()
+
+	subDir := filepath.Join(dir, "subdir")
+	if err := os.Mkdir(subDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if sf, err := OpenSnapshot(subDir); err == nil {
+		_ = sf.Close()
+		t.Fatal("OpenSnapshot accepted a directory")
+	}
+
+	sym := filepath.Join(dir, "sym.json")
+	if err := os.Symlink(file, sym); err == nil {
+		if sf, err := OpenSnapshot(sym); err == nil {
+			_ = sf.Close()
+			t.Fatal("OpenSnapshot followed a symlink")
+		}
+	}
+}

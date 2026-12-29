@@ -326,3 +326,86 @@ func TestNativeRuntimeManualStaysAtRequestTail(t *testing.T) {
 		}
 	}
 }
+
+func TestStreamNativeEmitsUsageOnRejectedGoogleAndAnthropicResponses(t *testing.T) {
+	t.Run("google_malformed_function_call_preserves_usage", func(t *testing.T) {
+		for _, stream := range []bool{false, true} {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				payload := `{"candidates":[{"content":{"role":"model","parts":[]},"finishReason":"MALFORMED_FUNCTION_CALL"}],"usageMetadata":{"promptTokenCount":120,"candidatesTokenCount":15,"totalTokenCount":135}}`
+				if stream {
+					w.Header().Set("Content-Type", "text/event-stream")
+					_, _ = w.Write([]byte("data: " + payload + "\n\n"))
+				} else {
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(payload))
+				}
+			}))
+			defer srv.Close()
+
+			s := nativeTestSettings(ProtocolGoogle)
+			s.BaseURL = srv.URL + "/v1beta"
+			s.APIKey = "fixture-key"
+			s.Model = "gemini-2.5-pro"
+			s.Stream = &stream
+			c := New(s)
+
+			var gotUsage *Usage
+			var gotErr error
+			var gotFinish string
+			for ev := range c.StreamNative(context.Background(), s, []Message{{Role: RoleUser, Content: "hi"}}, nil) {
+				switch ev.Kind {
+				case EventUsage:
+					if ev.Usage != nil {
+						gotUsage = ev.Usage
+					}
+				case EventFinish:
+					gotFinish = ev.Finish
+				case EventError:
+					gotErr = ev.Err
+				}
+			}
+			if gotErr == nil {
+				t.Fatalf("stream=%v: expected error for MALFORMED_FUNCTION_CALL", stream)
+			}
+			if gotUsage == nil || gotUsage.PromptTokens != 120 || gotUsage.CompletionTokens != 15 {
+				t.Fatalf("stream=%v: dropped billed usage on rejected Google response: %+v", stream, gotUsage)
+			}
+			if gotFinish != "MALFORMED_FUNCTION_CALL" {
+				t.Fatalf("stream=%v: expected finish MALFORMED_FUNCTION_CALL, got %q", stream, gotFinish)
+			}
+		}
+	})
+
+	t.Run("anthropic_rejected_tool_use_preserves_usage", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"tool_use","id":"tu_1","name":"run","input":"not-an-object"}],"stop_reason":"tool_use","usage":{"input_tokens":90,"output_tokens":12}}`))
+		}))
+		defer srv.Close()
+
+		stream := false
+		s := nativeTestSettings(ProtocolMessages)
+		s.BaseURL = srv.URL + "/v1"
+		s.APIKey = "fixture-key"
+		s.Model = "claude-sonnet-4-5"
+		s.Stream = &stream
+		c := New(s)
+
+		var gotUsage *Usage
+		var gotErr error
+		for ev := range c.StreamNative(context.Background(), s, []Message{{Role: RoleUser, Content: "hi"}}, nil) {
+			if ev.Kind == EventUsage && ev.Usage != nil {
+				gotUsage = ev.Usage
+			}
+			if ev.Kind == EventError {
+				gotErr = ev.Err
+			}
+		}
+		if gotErr == nil {
+			t.Fatal("expected invalid tool_use input rejection")
+		}
+		if gotUsage == nil || gotUsage.PromptTokens != 90 || gotUsage.CompletionTokens != 12 {
+			t.Fatalf("dropped billed usage on rejected Anthropic response: %+v", gotUsage)
+		}
+	})
+}

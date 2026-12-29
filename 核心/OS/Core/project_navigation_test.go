@@ -5,9 +5,157 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 )
+
+func TestProjectMapBriefVerify(t *testing.T) {
+	def := pairedNavigationDefinition("executor", false)
+	props := def.Parameters.(map[string]any)["properties"].(map[string]any)
+	if !slices.Contains(props["operation"].(map[string]any)["enum"].([]string), "brief") || !strings.Contains(def.Description, "operation=brief") {
+		t.Fatal("brief verification missing from the structure-only tool")
+	}
+	const name = "entry.mjs"
+	s := researchFixture(t, map[string]string{name: "import './dep.mjs'\nexport const version=1", "dep.mjs": "export const value=1"})
+	verify := func(a navigationRequest) map[string]any {
+		t.Helper()
+		result, err := s.act(context.Background(), a, "executor")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result.(map[string]any)
+	}
+	sha := s.Files[name].SHA
+	a := navigationRequest{Action: "verify", Path: name, SHA: sha}
+	full := verify(a)
+	if full["root"] != s.Root || len(full["source"].(surveyFile).Imports) == 0 {
+		t.Fatal("default result changed", full)
+	}
+	a.Operation = "brief"
+	for _, withReference := range []bool{false, true} {
+		if withReference {
+			a.SHA, a.Reference = "", full["reference"].(string)
+		}
+		brief := verify(a)
+		if len(brief) != 8 || brief["verified"] != true || brief["root"] != nil ||
+			string(rawJSON(brief["source"])) != string(rawJSON(map[string]string{"sha256": sha})) {
+			t.Fatal("unexpected verification fields", brief)
+		}
+		for _, k := range []string{"scope", "project", "path", "reference", "revision"} {
+			if brief[k] != full[k] || brief[k] == nil {
+				t.Fatal(k, brief)
+			}
+		}
+		if _, err := time.Parse(time.RFC3339Nano, brief["checked_at"].(string)); err != nil {
+			t.Fatal(err)
+		}
+		grant := navigationGrant{Project: s.Project, Root: s.Root, Token: s.Token}
+		rows := mapReceipt(grant, "executor", executionCall("project_map", a), ToolReceipt{Key: "verify", Output: string(rawJSON(brief))})
+		if len(rows) != 1 || rows[0].Action != "verify" || rows[0].Path != name {
+			t.Fatal("brief receipt was lost on the board", rows)
+		}
+	}
+	a.SHA = "wrong"
+	if got := verify(a); got["stale"] != true || got["verified"] != nil || got["reference"] != nil {
+		t.Fatal("conflicting hash was accepted", got)
+	}
+	a.SHA = ""
+	if err := os.WriteFile(filepath.Join(s.Root, name), []byte("changed"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := verify(a); got["stale"] != true || got["verified"] != nil || got["source"] != nil || !s.Invalid[name] {
+		t.Fatal("brief verification skipped disk changes", got)
+	}
+}
+
+func TestProjectMapVerifyEditReceipt(t *testing.T) {
+	useTestStage(t, ReleaseStage{OSFirstRing: true, ShellOnly: true})
+	_, m := receiptConversationFixture(t)
+	settings := Defaults()
+	settings.SetPath(m.config)
+	settings.ModelPoolVersion, settings.ActiveProfile = 1, "fixture"
+	settings.APIProfiles = []APIProfile{{ID: "fixture", Model: "fixture", Adapter: "openai", ToolCalls: true}}
+	if err := settings.Save(); err != nil {
+		t.Fatal(err)
+	}
+	c := conversationContact{ID: programContactID("executor"), Program: "executor"}
+	if err := m.writeContact(c); err != nil {
+		t.Fatal(err)
+	}
+	const name, request = "check.md", "mira:lead:review"
+	s := researchFixture(t, map[string]string{name: "pending", "other.md": "done"})
+	g := navigationGrant{Project: s.Project, Root: s.Root, Token: s.Token}
+	dir := navigationDir(m.config, g.Project)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "navigation.json"), rawJSON(g), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := navigationSave(dir, s); err != nil {
+		t.Fatal(err)
+	}
+	r := AgentRecord{ID: strings.Repeat("b", 32), Parent: m.owner, Generation: 1, State: "running", ConversationModel: "fixture",
+		Spec:            AgentSpec{Kind: "conversation", ModelID: "fixture", ProfileID: c.ID, RequestID: "program/executor/pair/" + g.Project},
+		TurnGenerations: map[string]int{request: 1},
+		TurnOrigins:     map[string]conversationLinkOrigin{request: {Kind: "message", Scope: "lead", From: "lead", Hops: 1, Generation: 2}}}
+	m.jobs[r.ID] = &agentJob{record: r}
+	ctx := navigationContext(m.withProgramAgent(context.Background(), r), m.config, r)
+	edit := func(id, old, newText string) string {
+		t.Helper()
+		call := executionCall("edit_file", map[string]string{"path": name, "old_string": old, "new_string": newText})
+		turn, err := ExecuteToolTurn(ctx, &PlanEngine{}, &ShellManager{root: s.Root}, Message{Role: RoleAssistant, ToolCalls: []ToolCall{call}}, id, func(string, any) error { return nil })
+		var output struct {
+			Map map[string]string `json:"project_map"`
+		}
+		if err != nil || json.Unmarshal([]byte(turn.Receipts[0].Output), &output) != nil || len(output.Map["receipt"]) != 16 {
+			t.Fatal(turn, err)
+		}
+		return output.Map["receipt"]
+	}
+	verify := func(path, receipt, sha, ref string, want bool) {
+		t.Helper()
+		args := map[string]string{"action": "verify", "operation": "brief", "path": path, "receipt": receipt, "sha256": sha, "reference": ref}
+		got := navigateProject(ctx, executionCall("project_map", args)).(map[string]any)
+		if (got["verified"] == true) != want || !want && got["error"] == nil && got["stale"] != true ||
+			want && got["source"].(surveyFile).SHA != workspaceHash([]byte("done")) {
+			t.Fatal(args, got)
+		}
+	}
+	id := edit("first", "pending", "done")
+	sha := workspaceHash([]byte("done"))
+	verify(name, id, "", "", true)
+	verify(name, id, sha, s.sourceReference(name, sha), true)
+	verify("other.md", id, sha, "", false)
+	verify(name, id, "wrong", "", false)
+	verify(name, id, "", "wrong", false)
+	verify(name, id[:15], sha, "", false)
+	verify(name, strings.Repeat("z", 16), sha, "", false)
+	check := navigationRequest{Action: "verify", Path: name, Receipt: id}
+	revoked := g
+	revoked.Epoch = "changed"
+	other := r
+	other.ID = "different"
+	if check.resolveEditReceipt(dir, revoked, r) || check.resolveEditReceipt(dir, g, other) {
+		t.Fatal("receipt escaped the grant or assignment")
+	}
+	edit("second", "done", "reopened")
+	latest := edit("third", "reopened", "done")
+	verify(name, id, sha, "", false)
+	verify(name, latest, "", "", true)
+	if err := os.WriteFile(filepath.Join(g.Root, name), []byte("external change"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	verify(name, latest, "", "", false)
+	if err := os.Remove(filepath.Join(dir, "map-events.json")); err != nil {
+		t.Fatal(err)
+	}
+	if check.resolveEditReceipt(dir, g, r) {
+		t.Fatal("missing journal resolved an edit")
+	}
+}
 
 func TestProjectMapPairReference(t *testing.T) {
 	ctx := context.Background()
@@ -62,6 +210,95 @@ func TestProjectMapPairReference(t *testing.T) {
 		t.Fatal("accepted reference as a note")
 	}
 	verify(s, a, true)
+}
+
+func TestProjectMapNoteReceipt(t *testing.T) {
+	ctx := context.Background()
+	s := researchFixture(t, map[string]string{
+		"check.md": "# Review", "index.html": "<main></main>", "base.css": "main {}",
+		"main.mjs": "import './view.mjs'", "view.mjs": "export function draw(){}", "data.json": "{}",
+	})
+	g := navigationGrant{Project: s.Project, Root: s.Root, Token: s.Token}
+	note := navigationRequest{Action: "note", Path: "check.md", SHA: s.Files["check.md"].SHA, Conclusion: "已核对文件摘要，未运行"}
+	before := s.Revision
+	write := func(duplicate bool) {
+		t.Helper()
+		v, err := s.act(ctx, note, "workspace")
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := v.(map[string]any)
+		items, _ := r["evidence"].([]surveyEvidence)
+		if r["ok"] != true || r["duplicate"] != duplicate || r["revision"] != s.Revision || r["project"] != s.Project ||
+			len(items) != 1 || len(s.Evidence) == 0 || items[0] != s.Evidence[0] || items[0].SHA != note.SHA || items[0].Basis == "" ||
+			items[0].Conclusion != note.Conclusion || items[0].When == "" || r["files"] != nil {
+			t.Fatalf("unexpected note receipt %#v", r)
+		}
+		full, compact := len(rawJSON(s.review(""))), len(rawJSON(r))
+		t.Logf("duplicate=%t, same index in bytes: review=%d, note=%d", duplicate, full, compact)
+		if compact*2 >= full {
+			t.Fatal("note receipt should omit unrelated index data")
+		}
+	}
+	write(false)
+	if s.Revision != before+1 || len(s.Evidence) != 1 {
+		t.Fatal("expected one new note")
+	}
+	other := note
+	other.Conclusion = "另一条记录"
+	if _, err := s.act(ctx, other, "executor"); err != nil {
+		t.Fatal(err)
+	}
+	cache := t.TempDir()
+	if err := navigationSave(cache, s); err != nil {
+		t.Fatal(err)
+	}
+	s, err := navigationIndex(cache, g)
+	if err != nil || len(s.Evidence) != 2 {
+		t.Fatal("reload", err)
+	}
+	write(true)
+	if s.Revision != before+2 || len(s.Evidence) != 2 {
+		t.Fatal("duplicate changed the map")
+	}
+	v, err := s.act(ctx, navigationRequest{Action: "find"}, "workspace")
+	if err != nil {
+		t.Fatal(err)
+	}
+	full := v.(map[string]any)
+	if len(full["files"].(map[string]surveyFile)) != 6 || len(full["evidence"].([]surveyEvidence)) != 2 || len(full["needs_check"].(map[string]string)) != 1 {
+		t.Fatal("explicit lookup lost files, notes or conflict", full)
+	}
+}
+
+func TestProjectMapNoteReceiptFailure(t *testing.T) {
+	ctx := context.Background()
+	s := researchFixture(t, map[string]string{"check.md": "old"})
+	g := navigationGrant{Project: s.Project, Root: s.Root, Token: s.Token}
+	note := navigationRequest{Action: "note", Path: "check.md", SHA: s.Files["check.md"].SHA}
+	if v, err := s.act(ctx, note, "workspace"); err == nil || v != nil {
+		t.Fatal("empty note acknowledged", v, err)
+	}
+	before := s.Revision
+	note.Conclusion = "核对入口"
+	if err := os.WriteFile(filepath.Join(s.Root, note.Path), []byte("changed"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	v, err := s.act(ctx, note, "workspace")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := v.(map[string]any)
+	if r["stale"] != true || r["ok"] == true || r["evidence"] != nil || r["revision"] != before+1 || len(s.Evidence) != 0 {
+		t.Fatal("changed file acknowledged as a note", r)
+	}
+	var call ToolCall
+	call.Function.Name = "project_map"
+	call.Function.Arguments = string(rawJSON(note))
+	rows := mapReceipt(g, "workspace", call, ToolReceipt{Key: "note", Output: string(rawJSON(v))})
+	if len(rows) != 1 || rows[0].Action != "stale" || rows[0].Path != note.Path {
+		t.Fatal("unexpected stale projection", rows)
+	}
 }
 
 func TestProjectSurveyResumeRenameConflict(t *testing.T) {

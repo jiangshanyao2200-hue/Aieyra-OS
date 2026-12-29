@@ -7,6 +7,20 @@
 
 import {reconcilePresentation} from '../../核心/OS/Tool/presentation/retained-dom.mjs';
 import {activityData} from '../../核心/OS/Tool/presentation/receipt.mjs';
+import {createRoleRing,paintRoleRing,applyContactEffects} from './role-identity.mjs';
+
+const ceilingOwners = new WeakMap();
+function updateCeilingOwnership(body, token, locked) {
+  if (!body?.dataset) return;
+  let owners = ceilingOwners.get(body);
+  if (!owners) {
+    owners = new Set();
+    ceilingOwners.set(body, owners);
+  }
+  if (locked) owners.add(token);
+  else owners.delete(token);
+  body.dataset.aieyraCeiling = owners.size > 0 ? 'locked' : 'free';
+}
 
 export const TOOL_ICON_GLYPHS = Object.freeze({
   operations: '<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M7.5 15.5v-3m4.5 3v-7m4.5 7v-5"/>',
@@ -35,7 +49,19 @@ const DONE_STATES = new Set(['completed', 'exited', 'done']);
 const FAIL_STATES = new Set(['failed', 'timed_out', 'interrupted', 'interrupted_unknown', 'error', 'rejected', 'nonzero_exit', 'cancelled', 'persistence_failed', 'blocked']);
 const setText=(node,value)=>{if(node.textContent!==value)node.textContent=value;};
 const ownerOf=op=>JSON.stringify([op.member||op.member_id||op.agent||op.actor_id||'',op.generation||0]);
-const timeMs=value=>Number(value)>1e14?Number(value)/1000:Number(value)||0;
+const timeMs = value => {
+  if (value == null || value === '') return 0;
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value) || value <= 0) return 0;
+    return value > 1e14 ? value / 1000 : value;
+  }
+  const s = String(value).trim();
+  if (!s) return 0;
+  const n = Number(s);
+  if (Number.isFinite(n) && n > 0) return n > 1e14 ? n / 1000 : n;
+  const parsed = Date.parse(s);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+};
 function displayOperation(op){
   if(!op.preview)return op;
   const data=activityData(op);
@@ -62,13 +88,13 @@ export function classifyToolKind(op = {}) {
   if (tool === 'center_board_view') return 'camera';
   if (tool === 'sandbox_lifecycle' || tool === 'sandbox_interact' || tool === 'center_run_verify' || tool === 'center_diff_evidence') return 'sandbox';
   if (tool === 'wire_gateway_audit') return 'wire';
-  if (tool === 'center_link_report' || tool === 'center_delegate') return 'link';
+  if (tool === 'center_link_report' || tool === 'center_delegate' || tool === 'link' || tool === 'core_link' || tool === 'delegate_task' || tool === 'agents' || tool === 'team' || tool === 'link_query' || tool === 'link_replay') return 'link';
   if (tool === 'update_plan') return 'plan';
   if (tool === 'dynamic_prompt' || tool === 'edit_dynamic_prompt') return 'prompt';
   if (tool === 'apply_patch' || tool === 'edit_file') return 'patch';
   if (tool === 'read_file') return 'read';
   if (tool === 'grep_search' || tool === 'glob_files') return 'search';
-  if (tool === 'view_image' || tool === 'image') return 'image';
+  if (tool === 'view_image' || tool === 'image' || (tool === 'canvas' && action === 'view')) return 'image';
   if (tool === 'web_search' || tool === 'browser') return 'web';
   if (tool === 'ask_user' || tool === 'human') return 'ask';
   if (tool === 'project') {
@@ -107,6 +133,17 @@ function shortFileName(p) {
   return parts.length >= 2 ? `${parts[parts.length - 2]}/${parts[parts.length - 1]}` : (parts[0] || raw);
 }
 
+function imageTarget(op) {
+  const data = op.preview?.result || op.preview || op.data || {};
+  const paths = Array.isArray(data.paths) && data.paths.length ? data.paths : op.targets;
+  if (Array.isArray(paths) && paths.length > 1) return String(paths.length) + ' 张';
+  const raw = (Array.isArray(paths) && paths[0]) || data.path || data.file || op.path || op.file || op.safe_target;
+  if (typeof raw !== 'string' || /^data:/i.test(raw.trim())) return '';
+  const name = raw.split(/[\\/]/).pop().replace(/[\r\n\t]+/g,' ').trim();
+  if (/^[a-f\d]{64}(?:\.[a-z0-9]+)?$/i.test(name)) return '';
+  return truncateInline(name, 28);
+}
+
 const operationLabels=new Map(Object.entries({
  tool_guide:'查阅工具说明',read:'读取运营画布',add_project:'创建运营项目',update_project:'调整运营项目',add_widget:'添加画布区块',
  update_widget:'编辑画布区块',move_widget:'移动画布区块',remove_widget:'移除画布区块',
@@ -118,6 +155,163 @@ function operatorBrief(item){
  if(item.state==='completed'&&item.preview?.pending==='sample')return '只读采样';
  return operationLabels.get(item.action)||'操作运营画布';
 }
+const PRIVACY_LOCKED_TOOLS = new Set(['settings', 'browser', 'operations_canvas']);
+const INTERNAL_ACTIVITY_ID_RE = /^(?:[a-z][a-z0-9]*[-_])?[0-9a-f]{12,}$/i;
+const RAW_TOOL_OR_NOISE_RE = /^(exec_command|apply_patch|edit_file|read_file|grep_search|glob_files|web_search|view_image|update_plan|project|project_map|terminal|use_terminal|write_stdin|read_shell_output|link|core_link|agents|delegate_task|team|toolbox|settings|browser|operations_canvas|ask_user|human|center_doctor|center_observe_live|center_map_query|center_board_view|center_knowledge|center_plan_verify|center_link_report|center_delegate|sandbox_lifecycle|sandbox_interact|center_run_verify|wire_gateway_audit|center_diff_evidence|knowledge_propose|dispatch|task_result|task_cancel|projects|inbox|status|wait|call|查看工位|正在操作|处理|运行|查看)$/i;
+
+const linkLabels = new Map(Object.entries({
+  dispatch: '委派执行者',
+  task_result: '等待执行结果',
+  task_cancel: '取消委派任务',
+  projects: '核对项目与执行状态',
+  inbox: '查看协作消息',
+  send: '发送协作消息',
+  plan: '核对共享计划',
+  status: '查看工位状态',
+  registry: '查看工位花名册',
+  knowledge: '查阅项目共识与地图',
+  post: '发布协作消息',
+  join: '加入协作工位',
+  begin: '申领工位范围',
+  finish: '释放工位范围',
+  list: '查看工位列表',
+}));
+const delegationLabels = new Map(Object.entries({
+  program_send: '派工给程序专员',
+  program_result: '等待程序专员结果',
+  program_cancel: '停止程序委派',
+  link_directory: '查看协作成员',
+  link_invite: '邀请协作成员',
+  link_send: '委派协作成员',
+  link_read: '阅读协作消息',
+  link_result: '等待成员结果',
+  link_stop: '停止成员任务',
+  link_release: '结束成员协作',
+  create: '创建专项任务',
+  status: '核对任务状态',
+  result: '等待任务交付',
+  wait: '等待任务进展',
+  send: '补充任务指令',
+  cancel: '取消任务',
+  review: '验收任务成果',
+  activity: '查看执行过程',
+  events: '查看执行记录',
+  list: '查看任务列表',
+}));
+const POLLING_ACTIONS = Object.freeze({
+  link: new Set(['task_result', 'status', 'inbox', 'projects', 'registry', 'list', 'plan']),
+  core_link: new Set(['program_result', 'link_result', 'link_read', 'status', 'result', 'wait']),
+  agents: new Set(['program_result', 'status', 'result', 'wait', 'activity', 'events', 'list']),
+  delegate_task: new Set(['program_result', 'status', 'result', 'wait']),
+  team: new Set(['status', 'wait', 'list']),
+  browser: new Set(['wait', 'wait_for', 'tabs', 'network_status']),
+  image_gen: new Set(['status', 'list']),
+  video_gen: new Set(['status', 'list']),
+  server: new Set(['status', 'list']),
+  center_observe_live: new Set(['overview', 'errors', 'logs', 'health', 'telemetry']),
+});
+const POLLING_TOOLS = new Set(['read_shell_output', 'wait']);
+
+function cleanBriefCandidate(raw, action = '') {
+  const text = String(raw || '').replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!text) return '';
+  if (INTERNAL_ACTIVITY_ID_RE.test(text) || RAW_TOOL_OR_NOISE_RE.test(text)) return '';
+  if (action && text.toLowerCase() === String(action).toLowerCase()) return '';
+  return text.slice(0, 72);
+}
+
+function extractCustomBrief(item) {
+  if (!item || typeof item !== 'object') return '';
+  const tool = String(item.tool || '').toLowerCase();
+  if (PRIVACY_LOCKED_TOOLS.has(tool)) return '';
+  const action = String(item.action || '').trim();
+  for (const field of [item.brief, item.title, item.summary, item.description]) {
+    const cleaned = cleanBriefCandidate(field, action);
+    if (cleaned) return cleaned;
+  }
+  return '';
+}
+
+function extractSafeStep(step) {
+  if (!step || typeof step !== 'object') return null;
+  const tool = String(step.tool || '').trim().slice(0, 48);
+  if (!tool) return null;
+  const out = {tool, state: String(step.state || '').trim().slice(0, 24)};
+  const action = String(step.action || '').trim().slice(0, 48);
+  if (action) out.action = action;
+  if (!PRIVACY_LOCKED_TOOLS.has(tool.toLowerCase())) {
+    const title = cleanBriefCandidate(step.title || step.brief || '', action);
+    if (title) out.title = title;
+  }
+  return out;
+}
+
+function extractSafeProgress(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const worker = String(raw.worker || '').replace(/\s+/g, ' ').trim().slice(0, 48);
+  const phase = String(raw.phase || '').replace(/\s+/g, ' ').trim().slice(0, 32);
+  const state = String(raw.state || '').replace(/\s+/g, ' ').trim().slice(0, 32);
+  const wait_hint = String(raw.wait_hint || '').replace(/\s+/g, ' ').trim().slice(0, 160);
+  const tool_count = Number.isFinite(Number(raw.tool_count)) ? Math.max(0, Math.floor(Number(raw.tool_count))) : 0;
+  const requests = Number.isFinite(Number(raw.requests)) ? Math.max(0, Math.floor(Number(raw.requests))) : 0;
+  const elapsed_s = Number.isFinite(Number(raw.elapsed_s)) ? Math.max(0, Math.floor(Number(raw.elapsed_s))) : 0;
+  const current_step = extractSafeStep(raw.current_step);
+  const last_step = extractSafeStep(raw.last_step);
+  if (!worker && !phase && !wait_hint && !current_step && !last_step && !tool_count && !elapsed_s) return null;
+  const out = {worker, state, phase, tool_count, requests, elapsed_s};
+  if (wait_hint) out.wait_hint = wait_hint;
+  if (current_step) out.current_step = current_step;
+  if (last_step) out.last_step = last_step;
+  return out;
+}
+
+function formatDurationShort(sec) {
+  const s = Math.max(0, Math.floor(Number(sec) || 0));
+  if (s <= 0) return '';
+  if (s < 60) return `${s} 秒`;
+  const m = Math.floor(s / 60), rem = s % 60;
+  return rem ? `${m} 分 ${rem} 秒` : `${m} 分钟`;
+}
+
+function phaseDisplayText(phase, state = '') {
+  const p = String(phase || state || '').toLowerCase();
+  return ({
+    thinking: '思考构思中',
+    reasoning: '思考构思中',
+    body: '整理交付中',
+    tool: '正在执行工具',
+    waiting: '准备开工',
+    queued: '准备开工',
+    running: '正在处理',
+    waiting_user: '等待你的确认',
+    cancelling: '正在停止',
+    completed: '已完成交付',
+    done: '已完成交付',
+    cancelled: '已停止',
+    failed: '执行异常',
+    timed_out: '执行超时',
+  })[p] || (p ? '正在处理' : '');
+}
+
+function delegateHaloState(phase, normState, rawState, hasRunningStep) {
+  if (!normState || normState === 'done') return 'idle';
+  if (normState === 'failed') return 'error';
+  if (rawState === 'waiting_user' || phase === 'waiting_user') return 'waiting_user';
+  if (hasRunningStep || phase === 'tool') return 'tool';
+  if (phase === 'body') return 'body';
+  if (phase === 'thinking' || phase === 'reasoning') return 'thinking';
+  return 'waiting';
+}
+
+export function isPollingOperation(op = {}) {
+  const tool = String(op.tool || '').toLowerCase();
+  const action = String(op.action || '').toLowerCase();
+  if (POLLING_TOOLS.has(tool)) return true;
+  const set = POLLING_ACTIONS[tool];
+  if (set && (action ? set.has(action) : tool === 'center_observe_live')) return true;
+  return false;
+}
+
 function summarizeBrief(op, kind) {
   if(kind==='operations'){
     // Only the projected target crosses the overlay boundary. Ignore raw brief and preview text.
@@ -125,14 +319,27 @@ function summarizeBrief(op, kind) {
     return target&&!label.includes(target)?label+' · '+target:label;
   }
   const data = op.preview || op.data || {};
-  const explicit = String(op.brief || op.summary || op.title || '').trim();
+  const tool = String(op.tool || '').toLowerCase();
+  const action = String(op.action || '').toLowerCase();
   const rawTarget = (Array.isArray(op.targets) && op.targets[0]) || data.path || data.file || op.path || op.file || '';
-  const target = shortFileName(rawTarget);
-  if (explicit && !/^(exec_command|apply_patch|edit_file|read_file|grep_search|glob_files|web_search|view_image|update_plan|project|terminal|use_terminal|center_doctor|center_observe_live|center_map_query|center_board_view|center_knowledge|center_plan_verify|center_link_report|center_delegate|sandbox_lifecycle|sandbox_interact|center_run_verify|wire_gateway_audit|center_diff_evidence|knowledge_propose)$/i.test(explicit)) {
-    return explicit.split(/\r?\n/)[0].slice(0, 72);
+  const target = kind === 'image' ? imageTarget(op) : shortFileName(rawTarget);
+  if (PRIVACY_LOCKED_TOOLS.has(tool)) {
+    const vetted = String(op.brief || '').trim();
+    if (vetted && !RAW_TOOL_OR_NOISE_RE.test(vetted)) return vetted.split(/\r?\n/)[0].slice(0, 72);
+    if (tool === 'settings') return settingsLabels.get(action) || '处理设置';
+    if (tool === 'browser') return browserLabels.get(action) || '操作网页';
+    return operatorBrief(op);
+  }
+  const progress = op.progress || extractSafeProgress(data.progress || data.data?.progress);
+  if (kind === 'link' && isPollingOperation(op) && progress?.worker) {
+    const stepText = progress.current_step?.title || (progress.current_step ? (developmentLabels.get(progress.current_step.tool) || progress.current_step.tool) : '') || phaseDisplayText(progress.phase, progress.state);
+    return stepText ? `等待 ${progress.worker} · ${stepText}` : `等待 ${progress.worker} 执行`;
+  }
+  const explicit = extractCustomBrief(op);
+  if (explicit) {
+    return explicit;
   }
   if (kind === 'doctor') {
-    const tool = String(op.tool || '').toLowerCase();
     if (tool === 'center_observe_live') return `实时观测 · ${String(data.aspect || op.action || 'overview')}`;
     const c = data.counts;
     if (c && typeof c === 'object') {
@@ -141,7 +348,6 @@ function summarizeBrief(op, kind) {
     return '运行态全维体检';
   }
   if (kind === 'topology') {
-    const tool = String(op.tool || '').toLowerCase();
     if (tool === 'center_knowledge') return '查阅中枢共识与素材库';
     if (tool === 'center_plan_verify') return '规划最小验证集';
     if (tool === 'knowledge_propose') return target ? `修订知识文档 ${target}` : '起草知识库修订';
@@ -154,7 +360,6 @@ function summarizeBrief(op, kind) {
     return firstNode ? `画板控镜 · ${act} ${firstNode}` : `画板控镜 · ${act}`;
   }
   if (kind === 'sandbox') {
-    const tool = String(op.tool || '').toLowerCase();
     if (tool === 'center_run_verify') return `隔离验证 · ${String(data.stage || op.action || 'unit')}`;
     if (tool === 'center_diff_evidence') return '生成变更证据报告';
     const sb = data.sandbox_id ? ` ${data.sandbox_id}` : '';
@@ -164,9 +369,15 @@ function summarizeBrief(op, kind) {
     return `协议线审 · ${String(data.action || op.action || 'audit')}`;
   }
   if (kind === 'link') {
-    const tool = String(op.tool || '').toLowerCase();
     if (tool === 'center_delegate') return `委派 Vex 沙箱复现 · ${String(op.action || 'send')}`;
-    return data.status === 'relayed' ? '已汇报 Link 协作工位' : '起草 Link 问题报告';
+    if (tool === 'center_link_report') return data.status === 'relayed' ? '已汇报 Link 协作工位' : '起草 Link 问题报告';
+    if (tool === 'link') return linkLabels.get(action) || '协作工位联动';
+    if (tool === 'core_link' || tool === 'agents' || tool === 'delegate_task' || tool === 'team') {
+      return delegationLabels.get(action) || '协作任务调度';
+    }
+    if (tool === 'link_query') return '查询协作信息';
+    if (tool === 'link_replay') return '回放协作过程';
+    return '协作工位联动';
   }
   if (kind === 'read') {
     const span = data.start_line && data.end_line ? `:${data.start_line}-${data.end_line}` : (data.total_lines ? ` (${data.total_lines}行)` : '');
@@ -187,10 +398,7 @@ function summarizeBrief(op, kind) {
     const action = String(data.action || op.action || '').trim();
     return action === 'list' ? '检查流云提示词' : '调整流云提示词';
   }
-  if (kind === 'image') {
-    const modeTag = data.mode === 'ocr_fallback' ? ' · OCR文字识别' : data.mode === 'native_vision' ? ' · 原图视觉' : '';
-    return target ? `查看图片 ${target}${modeTag}` : `查看图片${modeTag}`;
-  }
+  if (kind === 'image') return target ? `查看图片 ${target}` : '查看图片';
   const map = {
     shell: '执行终端命令',
     web: '联网检索信息',
@@ -230,6 +438,10 @@ export function sameBatch(previous,batch) {
   });
 }
 
+function canvasReadBatch(ops) {
+  return ops.length>1 && ops.every(op=>op.tool==='canvas' && op.action==='view');
+}
+
 export function projectBatch(ops) {
   let running=0,failed=0;
   const rows=ops.map(op=>{
@@ -239,8 +451,16 @@ export function projectBatch(ops) {
     if(state==='failed')failed++;
     return {key:op.call_id||op.id,kind,state,label:summarizeBrief(op,kind),meta:stateMetaText(op,state,kind)};
   });
+  // A version digit can equal the batch size. The first image identifies
+  // only its own detail row, never the outcome of the whole group.
+  if(canvasReadBatch(ops)){
+    const total=rows.length;
+    return {rows,brief:'查看画布图片 · '+total+' 项',state:running?'running':failed?'failed':'done',
+      reaction:'',meta:running?'已完成 '+(total-running)+'/'+total:'已读取 '+(total-failed)+'/'+total};
+  }
   const explicit = ops.map(o => String(o.brief || '').trim()).find(b => b && !/^(exec_command|apply_patch|edit_file|read_file|grep_search|glob_files|web_search|view_image|update_plan)$/i.test(b));
   const files = [...new Set(ops.flatMap(o => {
+    if (classifyToolKind(o) === 'image') return imageTarget(o);
     const d = o.preview || o.data || {};
     const list = Array.isArray(o.targets) && o.targets.length ? o.targets : [d.path || d.file || o.path || ''];
     return list.map(shortFileName).filter(Boolean);
@@ -288,7 +508,8 @@ const programNames=new Map(Object.entries({
 }));
 const otherLabels=new Map(Object.entries({
  ask_user:'等待回复',human:'等待回复',web_search:'搜索网页',image:'处理图片',project:'检查项目',
- use_terminal:'执行命令',link:'查看工位',link_query:'查询协作信息',link_replay:'回放协作过程',
+ use_terminal:'执行命令',link:'协作工位联动',core_link:'协作任务调度',agents:'专项协作',delegate_task:'委派专项任务',team:'团队协作',
+ link_query:'查询协作信息',link_replay:'回放协作过程',
  operations:'检查运营数据',workspace:'检查工作区',dynamic_prompt:'查看角色提示',edit_dynamic_prompt:'更新角色提示'
 }));
 
@@ -353,18 +574,35 @@ export function summarizeToolTicker(ops=[]){
  // Prefer active running call, then the most recent operation so completed
  // subsequent calls never strobe back to an old failure between tool rounds;
  // any earlier failure remains visible through the alert count suffix.
- const newest=rows=>rows.reduce((a,b)=>a&&a.ts&&b.ts&&a.ts>b.ts?a:b,null);
+ const newest=rows=>rows.reduce((a,b)=>!a?b:(a.ts||0)>(b.ts||0)?a:b,null);
  const lead=newest(running)||newest(list);
  if(!lead)return null;
+ // Annotate if the lead is part of a consecutive polling/repeat streak.
+ const grouped=groupOperations(visible);
+ let repeatCount=1,batch;
+ const leadOp=visible[list.indexOf(lead)];
+ for(const g of grouped){
+  if(g.type==='batch'&&g.ops.includes(leadOp)&&canvasReadBatch(g.ops)){
+   batch=projectBatch(g.ops);
+   break;
+  }
+  if(g.type==='poll'&&g.ops.some(o=>String(o.call_id||o.id)===lead.id)){
+   repeatCount=g.ops.length;
+   break;
+  }
+ }
  const prefix=lead.memberName?lead.memberName+' · ':'';
- const alertTag=failed.length&&(lead.state!=='failed'||failed.length>1)?` · ${failed.length} 项异常`:'';
- const stateTag=lead.state==='failed'?`（${lead.meta}）`:lead.state==='done'?` · ${lead.meta}`:'';
- const fullText=`${prefix}${lead.brief}${stateTag}${alertTag}`;
+ const repeatTag=repeatCount>=2?` · 第 ${repeatCount} 次`:'';
+ const state=batch?.state??lead.state;
+ const otherFailures=failed.length-(batch?.rows.filter(r=>r.state==='failed').length??0);
+ const alertTag=otherFailures&&(batch||state!=='failed'||otherFailures>1)?` · ${otherFailures} 项异常`:'';
+ const stateTag=batch?' · '+batch.meta:lead.state==='failed'?`（${lead.meta}）`:lead.state==='done'?` · ${lead.meta}`:'';
+ const fullText=`${prefix}${batch?.brief??lead.brief}${repeatTag}${stateTag}${alertTag}`;
  const shortText=truncateInline(fullText,44);
  return {
   id:lead.id,
-  key:JSON.stringify([lead.key,lead.state,fullText]),
-  state:lead.state,
+  key:JSON.stringify([lead.key,state,fullText]),
+  state,
   kind:lead.kind,
   member:lead.member,
   alerts:failed.length,
@@ -372,6 +610,24 @@ export function summarizeToolTicker(ops=[]){
   fullText
  };
 }
+
+// The program overlay receives only the recognized mode, never the raw
+// observation, provider identity, OCR output or image payload.
+const imageModeLabels = new Map([
+  ['native_vision', '原图'],
+  ['auxiliary_vision', '辅助识图'],
+  ['ocr_fallback', '仅文字 OCR'],
+]);
+
+const canvasViewErrors = new Map([
+  ['canvas_original_missing','未找到原图'],
+  ['canvas_original_changed','原图已变化'],
+]);
+const projectCanvasLabels = new Map([
+  ['list', '列出画布作品'],
+  ['view', '查看画布图片'],
+  ['status', '查询绘图进度'],
+]);
 
 // Use the same event shape as Eyra. Never feed raw browser inputs, prompts,
 // command output or connection values to a program's execution rows.
@@ -388,15 +644,17 @@ export function programOperations({receipts,program,generation}){
   const timing={};
   if(item.started_at!=null)timing.started_at=item.started_at;
   if(item.ts!=null)timing.ts=item.ts;
-  for(const k of ['updated_at','finished_at','receipt_version']){
-   if(typeof item[k]==='number'&&Number.isFinite(item[k]))timing[k]=item[k];
+  for(const k of ['updated_at','finished_at']){
+   const v=item[k];
+   if((typeof v==='number'&&Number.isFinite(v))||(typeof v==='string'&&v.trim()&&Number.isFinite(Date.parse(v))))timing[k]=v;
   }
+  if(typeof item.receipt_version==='number'&&Number.isFinite(item.receipt_version))timing.receipt_version=item.receipt_version;
   if(member_name)timing.member_name=member_name;
   if(program==='center'&&/^(center_|sandbox_|wire_|knowledge_propose$)/.test(tool)){
    result.set(key,{...item,member,...timing}); // Keep the existing structured diagnostics and board links.
    continue;
   }
-  const safeTarget=safeOperationTarget(item);
+  const safeTarget=tool==='view_image'||tool==='image'?imageTarget(item):safeOperationTarget(item);
   if(tool==='operations_canvas'&&program==='operations'){
    const row={id,call_id,tool,state,tool_round_id,generation,member,...timing,action:operationLabels.has(action)?action:''};
    if(['attach','sample'].includes(item.preview?.pending))row.preview={pending:item.preview.pending};
@@ -408,18 +666,49 @@ export function programOperations({receipts,program,generation}){
    if(data.ok===false||data.tool_ok===false||item.command_ok===false)row.command_ok=false;
    result.set(key,row);continue;
   }
-  const baseBrief=tool==='project_map'?(mapLabels.get(action)||'核对项目地图'):
-   tool==='settings'?(settingsLabels.get(action)||'处理设置'):
-   tool==='browser'?(browserLabels.get(action)||'操作网页'):
+  const customBrief=extractCustomBrief(item);
+  const actKey=String(action||'').toLowerCase();
+  const fallbackBrief=tool==='project_map'?(mapLabels.get(actKey)||'核对项目地图'):
+   tool==='settings'?(settingsLabels.get(actKey)||'处理设置'):
+   tool==='browser'?(browserLabels.get(actKey)||'操作网页'):
+   tool==='link'?(linkLabels.get(actKey)||'协作工位联动'):
+   (tool==='core_link'||tool==='agents'||tool==='delegate_task'||tool==='team')?(delegationLabels.get(actKey)||otherLabels.get(tool)||'协作任务调度'):
    developmentLabels.get(tool)||otherLabels.get(tool)||'执行'+(programNames.get(program)||'程序')+'工具';
-  const brief=safeTarget&&!['settings','browser'].includes(tool)&&!baseBrief.includes(safeTarget)?`${baseBrief} · ${safeTarget}`:baseBrief;
+  const baseBrief=customBrief||fallbackBrief;
+  const brief=!customBrief&&safeTarget&&!PRIVACY_LOCKED_TOOLS.has(tool)&&!baseBrief.includes(safeTarget)?`${baseBrief} · ${safeTarget}`:baseBrief;
   const data=item.preview?.result||item.preview||item.data||{};
-  const row={id,call_id,tool,state,tool_round_id,generation,brief,member,...timing};
+  const progress=!PRIVACY_LOCKED_TOOLS.has(tool)?extractSafeProgress(data.progress||item.preview?.data?.progress||item.progress):null;
+  const row={id,call_id,tool,action:action||'',state,tool_round_id,generation,brief,member,...timing};
+  if(safeTarget&&!PRIVACY_LOCKED_TOOLS.has(tool))row.safe_target=safeTarget;
+  if((tool==='view_image'||tool==='image')&&imageModeLabels.has(data.mode))row.image_mode=data.mode;
+  if(progress)row.progress=progress;
   if(FAIL_STATES.has(data.status)&&!FAIL_STATES.has(state))row.state=data.status;
   const code=item.exit_code??data.exit_code,ok=item.command_ok??data.command_ok;
   if(typeof ok==='boolean')row.command_ok=ok;
   if(data.ok===false||data.tool_ok===false)row.command_ok=false;
   if(Number.isInteger(code))row.exit_code=code;
+  if(tool==='canvas'&&(program==='workspace'||program==='executor')&&projectCanvasLabels.has(actKey)){
+   // A completed transport can contain a failed canvas call. Do not
+   // attribute the requested version to a view that failed to read it.
+   const facts=data.data??data;
+   if([item.preview,data,facts].some(r=>r&&normalizeState(r.state,{preview:r})==='failed'))row.command_ok=false;
+   delete row.safe_target;
+   row.brief=projectCanvasLabels.get(actKey);
+   const outcome=normalizeState(row.state,row);
+   if(actKey==='view'&&outcome==='failed'&&canvasViewErrors.has(data.error?.code)){
+    row.canvas_view_error=data.error.code;
+   }
+   if(actKey==='view'&&outcome==='done'){
+    const {address,readFromCoord:coord,version_id:version}=facts;
+    const locator=typeof address==='string'&&/^A-(?!0+$)[0-9]{3,12}$/.test(address)?address:
+     typeof coord==='string'&&/^-?[A-Z]{1,7}-?[1-9][0-9]{0,7}$/.test(coord)?coord:'';
+    if(locator){
+     row.brief+=' · '+locator;
+     if(typeof version==='string'&&/^v[1-9][0-9]{0,7}$/.test(version))row.brief+='·'+version;
+    }
+    if(imageModeLabels.has(facts.image_mode))row.image_mode=facts.image_mode;
+   }
+  }
   if(tool==='settings'){
    // Core keeps Sera's receipt under ToolboxResult.data. Publish only fixed
    // labels and a status tag, never settings, connection details or errors.
@@ -439,8 +728,81 @@ export function programOperations({receipts,program,generation}){
  return [...result.values()];
 }
 
+function repeatCollapseKey(op, kind) {
+  // Equal basenames and contact-sheet counts do not identify the same image.
+  if (kind === 'plan' || kind === 'ask' || kind === 'patch' || kind === 'image') return null;
+  const owner = ownerOf(op);
+  const tool = String(op.tool || '').toLowerCase();
+  const action = String(op.action || '').toLowerCase();
+  if (isPollingOperation(op)) {
+    const sess = String(op.session_id ?? op.session ?? '');
+    return {polling: true, key: JSON.stringify(['poll', owner, tool, action, sess])};
+  }
+  const brief = summarizeBrief(op, kind);
+  const cmd = String(op.command || op.input?.cmd || op.input?.command || '').trim();
+  const target = safeOperationTarget(op);
+  const query = String(op.query || op.preview?.query || op.data?.query || '').trim();
+  return {polling: false, key: JSON.stringify(['repeat', owner, tool, action, brief, cmd, target, query])};
+}
+
+export function samePoll(previous, poll) {
+  if (!previous || previous.state !== poll.state || previous.brief !== poll.brief ||
+      previous.reaction !== poll.reaction || previous.meta !== poll.meta ||
+      previous.count !== poll.count || previous.waitHint !== poll.waitHint ||
+      previous.stepLine !== poll.stepLine || previous.history.length !== poll.history.length) return false;
+  return poll.history.every((item, i) => {
+    const prev = previous.history[i];
+    return prev.key === item.key && prev.state === item.state && prev.label === item.label && prev.meta === item.meta;
+  });
+}
+
+export function projectPoll(ops, {polling = true} = {}) {
+  const first = ops[0] || {}, last = ops[ops.length - 1] || first;
+  const kind = classifyToolKind(last);
+  const state = normalizeState(last.state, last);
+  const count = ops.length;
+  const lastData = last.preview || last.data || {};
+  const progress = last.progress || extractSafeProgress(lastData.progress || lastData.data?.progress);
+  const startMs = timeMs(first.started_at || first.ts);
+  const endMs = timeMs(last.updated_at || last.finished_at || last.started_at || last.ts);
+  const elapsedS = progress?.elapsed_s || (startMs && endMs && endMs >= startMs ? Math.floor((endMs - startMs) / 1000) : 0);
+  const elapsedText = formatDurationShort(elapsedS);
+  const brief = summarizeBrief(progress && !last.progress ? {...last, progress} : last, kind);
+  const failedCount = ops.filter(o => normalizeState(o.state, o) === 'failed').length;
+  const reaction = polling
+    ? `已查询 ${count} 次${elapsedText ? ' · ' + elapsedText : ''}${failedCount && state !== 'failed' ? ` · ${failedCount} 次异常` : ''}`
+    : `重复 ${count} 次${failedCount && state !== 'failed' ? ` · ${failedCount} 次异常` : ''}`;
+  const meta = state === 'running'
+    ? (polling ? '轮询中' : '进行中')
+    : (state === 'done' && polling && elapsedText ? elapsedText : stateMetaText(last, state, kind));
+  let stepLine = '';
+  if (progress?.current_step) {
+    const s = progress.current_step;
+    stepLine = `当前步骤：${s.title || developmentLabels.get(s.tool) || s.tool}`;
+  } else if (progress?.last_step) {
+    const s = progress.last_step;
+    stepLine = `最近步骤：${s.title || developmentLabels.get(s.tool) || s.tool}${progress.tool_count ? `（累计 ${progress.tool_count} 步）` : ''}`;
+  } else if (progress?.worker) {
+    stepLine = `${progress.worker} · ${phaseDisplayText(progress.phase, progress.state)}${progress.tool_count ? ` · 已执行 ${progress.tool_count} 步` : ''}`;
+  }
+  const waitHint = progress?.wait_hint || '';
+  const history = ops.slice(-6).map((op, idx) => {
+    const st = normalizeState(op.state, op);
+    const num = ops.length - Math.min(6, ops.length) + idx + 1;
+    const opProgress = op.progress || extractSafeProgress((op.preview || op.data || {}).progress);
+    const label = opProgress?.current_step?.title || opProgress?.last_step?.title || summarizeBrief(op, kind);
+    return {
+      key: String(op.call_id || op.id || num),
+      state: st,
+      label: `#${num} ${label}`,
+      meta: stateMetaText(op, st, kind),
+    };
+  });
+  return {kind, state, count, brief, reaction, meta, stepLine, waitHint, polling, history};
+}
+
 export function groupOperations(ops) {
-  const out = [];
+  const pass1 = [];
   let i = 0;
   while (i < ops.length) {
     const op = ops[i];
@@ -448,7 +810,7 @@ export function groupOperations(ops) {
     const roundId = String(op.tool_round_id ?? '').trim();
     // Never merge update_plan or ask_user into a generic batch; they stay prominent standalone cards.
     if (kind === 'plan' || kind === 'ask') {
-      out.push({type: 'single', op, kind});
+      pass1.push({type: 'single', op, kind});
       i++;
       continue;
     }
@@ -463,13 +825,54 @@ export function groupOperations(ops) {
         } else break;
       }
       if (group.length >= 2) {
-        out.push({type: 'batch', id: JSON.stringify(['batch',ownerOf(op),roundId,op.id||op.call_id||i]), ops: group});
+        pass1.push({type: 'batch', id: JSON.stringify(['batch',ownerOf(op),roundId,op.id||op.call_id||i]), ops: group});
         i = j;
         continue;
       }
     }
-    out.push({type: 'single', op, kind});
+    pass1.push({type: 'single', op, kind});
     i++;
+  }
+
+  // Second pass: collapse consecutive identical polling/checking calls across
+  // separate LLM turns so AI polling loops render as one live row instead of spam.
+  const out = [];
+  let k = 0;
+  while (k < pass1.length) {
+    const cur = pass1[k];
+    if (cur.type !== 'single') {
+      out.push(cur);
+      k++;
+      continue;
+    }
+    const sig = repeatCollapseKey(cur.op, cur.kind);
+    if (!sig) {
+      out.push(cur);
+      k++;
+      continue;
+    }
+    const streak = [cur.op];
+    let m = k + 1;
+    while (m < pass1.length && pass1[m].type === 'single') {
+      const nextSig = repeatCollapseKey(pass1[m].op, pass1[m].kind);
+      if (nextSig && nextSig.key === sig.key) {
+        streak.push(pass1[m].op);
+        m++;
+      } else break;
+    }
+    if (streak.length >= 2) {
+      out.push({
+        type: 'poll',
+        id: JSON.stringify(['poll', sig.key, streak[0].id || streak[0].call_id || k]),
+        kind: cur.kind,
+        polling: sig.polling,
+        ops: streak,
+      });
+      k = m;
+    } else {
+      out.push(cur);
+      k++;
+    }
   }
   return out;
 }
@@ -582,7 +985,10 @@ function stateMetaText(op, normState, kind) {
   if (rawState === 'interrupted') return '已中断';
   if (rawState === 'blocked') return '受阻';
   if (rawState === 'rejected') return '已拒绝';
-  if (exitCode !== undefined && exitCode !== null && Number(exitCode) !== 0) return `退出码 ${exitCode}`;
+  if (exitCode !== undefined && exitCode !== null && Number(exitCode) !== 0) return '未通过';
+  if (normState === 'failed' && op.tool==='canvas' && op.action==='view') {
+    return canvasViewErrors.get(op.canvas_view_error) ?? '未通过';
+  }
   if (normState === 'failed') return '未通过';
   if (kind === 'plan') {
     const steps = extractPlanSteps(op);
@@ -596,7 +1002,10 @@ function stateMetaText(op, normState, kind) {
     if (syn && syn.checked && !syn.ok) return '语法错';
     if (syn && syn.checked && syn.ok) return '语法✓';
   }
-  if (kind === 'image' && data.mode === 'ocr_fallback') return 'OCR';
+  if (kind === 'image') {
+    const label = imageModeLabels.get(op.image_mode ?? data.result?.mode ?? data.mode);
+    if (label) return label;
+  }
   if (data.isolated_sandbox === true) {
     return normState === 'done' ? '隔离沙箱 · 完成' : '隔离沙箱';
   }
@@ -666,7 +1075,6 @@ function appendFact(doc, parent, verb, codeText, dimText = '') {
     const c = doc.createElement('span');
     c.className = 'aieyra-t-code';
     c.textContent = truncateInline(codeText, 110);
-    c.title = String(codeText).slice(0, 600);
     body.append(c);
   }
   if (dimText) {
@@ -822,7 +1230,19 @@ function renderOperationDetail(doc, row, detailEl, op, kind) {
   }
 
   if (kind === 'link') {
-    if (data.status) appendFact(doc, detailEl, '状态', data.status, data.target_seat || data.program || '');
+    const progress = op.progress || extractSafeProgress(data.progress || data.data?.progress);
+    if (progress?.worker) {
+      const ph = phaseDisplayText(progress.phase, progress.state);
+      const elapsed = formatDurationShort(progress.elapsed_s);
+      appendFact(doc, detailEl, '专员', `${progress.worker} · ${ph}${elapsed ? ' · ' + elapsed : ''}`, progress.tool_count ? `已执行 ${progress.tool_count} 步` : '');
+    }
+    if (progress?.current_step) {
+      appendFact(doc, detailEl, '正在', progress.current_step.title || developmentLabels.get(progress.current_step.tool) || progress.current_step.tool, progress.current_step.state || '');
+    } else if (progress?.last_step) {
+      appendFact(doc, detailEl, '最近', progress.last_step.title || developmentLabels.get(progress.last_step.tool) || progress.last_step.tool, progress.last_step.state || '');
+    }
+    if (progress?.wait_hint) appendFact(doc, detailEl, '说明', progress.wait_hint);
+    if (data.status && !progress) appendFact(doc, detailEl, '状态', data.status, data.target_seat || data.program || '');
     if (data.draft?.title) appendFact(doc, detailEl, '草稿', data.draft.title, data.draft.severity || '');
     if (data.goal) appendFact(doc, detailEl, '委派', data.goal, data.generation ? `gen ${data.generation}` : '');
     return;
@@ -989,7 +1409,8 @@ function renderOperationDetail(doc, row, detailEl, op, kind) {
   if (kind === 'image') {
     const dim = data.width && data.height ? `${data.width}×${data.height}` : (data.size || '');
     if (target) appendFact(doc, detailEl, '查看', target, dim);
-    const src = data.data_url || data.src || '';
+    const rawSrc = String(data.data_url || data.src || '').trim();
+    const src = /^data:image\/(?:png|jpeg|webp|gif|bmp);base64,[A-Za-z0-9+/=\s]+$/i.test(rawSrc) ? rawSrc : '';
     if (src) {
       const wrap = doc.createElement('div');
       wrap.className = 'aieyra-t-img-row';
@@ -1049,6 +1470,7 @@ export function createChatToolStream({
   else if (scroller) scroller.append(viewport);
 
   const rowMap = new Map();
+  const delegateMap = new Map();
   let ceilingLocked = false;
   let ceilingMotions = [];
   let anchoredNodes = [];
@@ -1057,6 +1479,7 @@ export function createChatToolStream({
   let scrollTarget = null;
   let fadeTimer = 0;
   let layoutRaf = 0;
+  let delegateClockTimer = 0;
   let needsWakeSync = false;
   let closed = false;
 
@@ -1148,6 +1571,7 @@ export function createChatToolStream({
     scrollRaf = win.requestAnimationFrame(step);
   }
 
+  const ceilingToken = Symbol('aieyraCeiling');
   function setCeilingLocked(locked, seamless = true) {
     const anchors = locked ? resolveAnchors() : [];
     const anchor = anchors[0] || null;
@@ -1163,7 +1587,7 @@ export function createChatToolStream({
     cancelCeilingMotions();
     ceilingLocked = locked;
     syncAnchorMarks(locked ? anchors : []);
-    doc.body.dataset.aieyraCeiling = locked ? 'locked' : 'free';
+    updateCeilingOwnership(doc.body, ceilingToken, locked);
     // 锁位后外层容器变为 overflow:hidden + flex 列，必须先将残余 scrollTop 归零，
     // 否则顶部 Eyra/程序光圈与状态栏会被残余滚动偏移永久裁切到视口上方。
     if (locked && scroller && scroller.scrollTop !== 0) {
@@ -1263,9 +1687,95 @@ export function createChatToolStream({
   viewport.addEventListener('wheel', onViewportWheel, {passive: true});
   viewport.addEventListener('keydown', onViewportKeydown);
 
+  function clearDelegateClock() {
+    if (delegateClockTimer) { win.clearTimeout(delegateClockTimer); delegateClockTimer = 0; }
+  }
+  function formatDelegateStatus(rec) {
+    const nowMs = Date.now();
+    const startMs = rec.startMs || 0;
+    const elapsedS = rec.active && startMs > 0 && nowMs >= startMs ? Math.floor((nowMs - startMs) / 1000) : 0;
+    const elapsedText = formatDurationShort(elapsedS);
+    const hasRunningStep = rec.hasRunningStep;
+    const slow = Boolean(rec.active && !hasRunningStep && elapsedS >= 120);
+    let text = '';
+    if (rec.active) {
+      const base = hasRunningStep
+        ? (rec.runningStepLabel ? `正在执行 · ${rec.runningStepLabel}` : '正在执行工具')
+        : (slow ? '深度生成耗时较长' : (elapsedS >= 45 ? '深度思考与编写中' : (phaseDisplayText(rec.phase, rec.rawState) || '思考构思中')));
+      text = elapsedText ? `${base} · 已用 ${elapsedText}` : base;
+    } else {
+      text = phaseDisplayText(rec.rawState, rec.rawState) || (rec.state === 'failed' ? '已停止' : '已完成交付');
+    }
+    return {text, slow, elapsedS};
+  }
+  function isDelegationWaitOp(op) {
+    if (!op || typeof op !== 'object') return false;
+    const tool = String(op.tool || '').toLowerCase();
+    const action = String(op.action || '').toLowerCase();
+    return (
+      (tool === 'link' && action === 'task_result') ||
+      (tool === 'core_link' && (action === 'program_result' || action === 'link_result')) ||
+      (tool === 'agents' && (action === 'program_result' || action === 'wait' || action === 'result')) ||
+      (tool === 'delegate_task' && action === 'program_result') ||
+      (tool === 'center_delegate' && action === 'result')
+    );
+  }
+  function formatWaitSyncMeta(startMs) {
+    const nowMs = Date.now();
+    const elapsedS = startMs > 0 && nowMs >= startMs ? Math.floor((nowMs - startMs) / 1000) : 0;
+    const text = formatDurationShort(elapsedS);
+    return text ? `已等待 ${text}` : '同步等待中';
+  }
+  function paintDelegateClock() {
+    let anyActive = false;
+    for (const rec of delegateMap.values()) {
+      if (!rec.active) continue;
+      anyActive = true;
+      const {text, slow, elapsedS} = formatDelegateStatus(rec);
+      setText(rec.statusEl, text);
+      if (rec.panel.dataset.slow !== String(slow)) rec.panel.dataset.slow = String(slow);
+      if (rec.ring && typeof rec.ring.insertAdjacentHTML === 'function') {
+        const hState = delegateHaloState(rec.phase, rec.state, rec.rawState, rec.hasRunningStep);
+        paintRoleRing(rec.ring, rec.identity, hState, doc, {toolEffect: rec.toolEffect, recent: rec.recent, live: true});
+      }
+      if (rec.emptyEl && !rec.emptyEl.hidden) {
+        const emptyText = elapsedS >= 45
+          ? `正在深度构思与生成内容（已用 ${formatDurationShort(elapsedS)}）…`
+          : '正在整理思路与准备工具…';
+        setText(rec.emptyEl, emptyText);
+      }
+    }
+    for (const entry of rowMap.values()) {
+      if (!entry.waitSync) continue;
+      anyActive = true;
+      setText(entry.metaEl, formatWaitSyncMeta(entry.waitSync.startMs));
+    }
+    return anyActive;
+  }
+  function syncDelegateClock() {
+    clearDelegateClock();
+    if (closed || hidden() || viewport.hidden) return;
+    let hasActive = false;
+    for (const rec of delegateMap.values()) {
+      if (rec.active && rec.startMs > 0) { hasActive = true; break; }
+    }
+    if (!hasActive) {
+      for (const entry of rowMap.values()) {
+        if (entry.waitSync) { hasActive = true; break; }
+      }
+    }
+    if (!hasActive) return;
+    delegateClockTimer = win.setTimeout(() => {
+      delegateClockTimer = 0;
+      if (closed || hidden() || viewport.hidden) return;
+      if (paintDelegateClock()) syncDelegateClock();
+    }, 1000);
+  }
+
   function suspendBackgroundWork() {
     if (layoutRaf) { win.cancelAnimationFrame(layoutRaf); layoutRaf = 0; }
     if (scrollRaf) { win.cancelAnimationFrame(scrollRaf); scrollRaf = 0; }
+    clearDelegateClock();
     cancelCeilingMotions();
     for (const entry of rowMap.values()) {
       clearEntryTimers(entry);
@@ -1278,6 +1788,7 @@ export function createChatToolStream({
       suspendBackgroundWork();
       return;
     }
+    syncDelegateClock();
     if (needsWakeSync && !viewport.hidden && following()) {
       needsWakeSync = false;
       queueLayout(() => {
@@ -1342,7 +1853,7 @@ export function createChatToolStream({
       dot.className = 'aieyra-t-batch-dot';
       const label = doc.createElement('span');
       label.className = 'aieyra-t-batch-label';
-      label.textContent = row.label;label.title=label.textContent;
+      label.textContent = row.label;
       const meta = doc.createElement('span');
       meta.className = 'aieyra-t-batch-meta';
       meta.textContent = row.meta;
@@ -1400,8 +1911,241 @@ export function createChatToolStream({
     detailState(entry,'collapsed');
   }
 
+  function renderPollDetail(detailEl, poll) {
+    detailEl.replaceChildren();
+    if (poll.stepLine) appendFact(doc, detailEl, '专员', poll.stepLine);
+    if (poll.waitHint) appendFact(doc, detailEl, '说明', poll.waitHint);
+    if (poll.history.length) {
+      const list = doc.createElement('div');
+      list.className = 'aieyra-t-batch-list';
+      list.tabIndex = 0;
+      list.setAttribute('role', 'group');
+      list.setAttribute('aria-label', `累计 ${poll.count} 次查询，展示最近 ${poll.history.length} 次`);
+      for (const row of poll.history) {
+        const item = doc.createElement('div');
+        item.className = 'aieyra-t-batch-item';
+        if (row.key) item.dataset.digestKey = row.key;
+        item.dataset.state = row.state;
+        const dot = doc.createElement('span');
+        dot.className = 'aieyra-t-batch-dot';
+        const label = doc.createElement('span');
+        label.className = 'aieyra-t-batch-label';
+        label.textContent = row.label;
+        const meta = doc.createElement('span');
+        meta.className = 'aieyra-t-batch-meta';
+        meta.textContent = row.meta;
+        item.append(dot, label, meta);
+        list.append(item);
+      }
+      detailEl.append(list);
+    }
+  }
+
+  function ensureDelegatePanel(key) {
+    let rec = delegateMap.get(key);
+    if (rec) return {rec, created: false};
+    const panel = doc.createElement('section');
+    panel.className = 'aieyra-delegate-panel';
+    panel.setAttribute('role', 'region');
+    const avatarWrap = doc.createElement('div');
+    avatarWrap.className = 'aieyra-delegate-avatar';
+    const probe = doc.createElement('span');
+    const ring = typeof probe.insertAdjacentHTML === 'function'
+      ? createRoleRing({role: 'conversation', name: '', ring: 'orbit'}, {doc, state: 'idle', live: true})
+      : (() => { const fallback = doc.createElement('span'); fallback.className = 'role-ring'; return fallback; })();
+    avatarWrap.append(ring);
+
+    const main = doc.createElement('div');
+    main.className = 'aieyra-delegate-main';
+    const head = doc.createElement('div');
+    head.className = 'aieyra-delegate-head';
+    const dot = doc.createElement('span');
+    dot.className = 'aieyra-delegate-dot';
+    const nameEl = doc.createElement('strong');
+    nameEl.className = 'aieyra-delegate-name work-name';
+    const roleEl = doc.createElement('span');
+    roleEl.className = 'aieyra-delegate-role';
+    const statusEl = doc.createElement('span');
+    statusEl.className = 'aieyra-delegate-status';
+    const countEl = doc.createElement('span');
+    countEl.className = 'aieyra-delegate-count';
+    head.append(dot, nameEl, roleEl, statusEl, countEl);
+
+    const talkEl = doc.createElement('div');
+    talkEl.className = 'aieyra-delegate-talk';
+    talkEl.hidden = true;
+    const stepsEl = doc.createElement('div');
+    stepsEl.className = 'aieyra-delegate-steps';
+    const emptyEl = doc.createElement('div');
+    emptyEl.className = 'aieyra-delegate-empty';
+    emptyEl.hidden = true;
+    main.append(head, talkEl, stepsEl, emptyEl);
+    panel.append(avatarWrap, main);
+    viewport.append(panel);
+    rec = {
+      panel, avatarWrap, ring, main, head, dot, nameEl, roleEl, statusEl, countEl, talkEl, stepsEl, emptyEl,
+      sig: '', active: false, startMs: 0, phase: '', rawState: '', state: 'done', hasRunningStep: false,
+      runningStepLabel: '', identity: {role: 'conversation', name: '', ring: 'orbit'}, toolEffect: 'generic', recent: null,
+    };
+    delegateMap.set(key, rec);
+    return {rec, created: true};
+  }
+
+  function paintDelegatePanel(rec, d) {
+    const ops = reconcileOperations(Array.isArray(d.operations) ? d.operations : []).map(displayOperation);
+    const grouped = groupOperations(ops);
+    const steps = grouped.map((g, idx) => {
+      if (g.type === 'batch') {
+        const b = projectBatch(g.ops);
+        return {key: g.id, kind: 'batch', state: b.state, label: b.brief, badge: `${g.ops.length} 项`, meta: b.meta};
+      }
+      if (g.type === 'poll') {
+        const p = projectPoll(g.ops, {polling: g.polling});
+        return {key: g.id, kind: p.kind, state: p.state, label: p.brief, badge: `×${p.count}`, meta: p.meta};
+      }
+      const st = normalizeState(g.op.state, g.op);
+      return {
+        key: String(g.op.call_id || g.op.id || idx),
+        kind: g.kind,
+        state: st,
+        label: summarizeBrief(g.op, g.kind),
+        badge: '',
+        meta: stateMetaText(g.op, st, g.kind),
+      };
+    });
+    const rawState = String(d.state || (d.active ? 'running' : 'completed')).toLowerCase();
+    const active = Boolean(d.active);
+    const normState = active ? 'running' : (FAIL_STATES.has(rawState) ? 'failed' : 'done');
+    const runningStep = steps.findLast(s => s.state === 'running') || null;
+    const hasRunningStep = Boolean(runningStep);
+    const startMs = timeMs(d.started_at) || timeMs(ops[0]?.started_at || ops[0]?.ts) || 0;
+    const roleLabel = String(d.role_label || d.roleLabel || '执行者').trim().slice(0, 24);
+    const name = String(d.identity?.name || d.name || roleLabel).trim().slice(0, 48);
+    const leaderName = String(d.leader_name || d.leaderName || 'Mira').trim().slice(0, 32);
+    const phase = String(d.phase || '').trim();
+    const stepCount = Number.isFinite(Number(d.tool_count)) && Number(d.tool_count) > 0 ? Number(d.tool_count) : ops.length;
+    const rawId = d.identity && typeof d.identity === 'object' ? d.identity : {};
+    const identity = {
+      role: rawId.role || 'conversation',
+      name,
+      avatar: rawId.avatar || d.avatar || '',
+      ring: rawId.ring || d.ring || 'orbit',
+      inner: rawId.inner || '',
+      innerColor: rawId.innerColor || '',
+      effects: rawId.effects || d.effects || {},
+      glyph: rawId.glyph || '',
+    };
+    const toolEffect = String(d.tool_effect || d.toolEffect || 'generic');
+    const recent = d.recent || null;
+    const handoff = String(d.handoff || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+    const liveText = String(d.live_text || d.liveText || '').replace(/\s+/g, ' ').trim().slice(0, 110);
+
+    rec.active = active;
+    rec.startMs = startMs;
+    rec.phase = phase;
+    rec.rawState = rawState;
+    rec.state = normState;
+    rec.hasRunningStep = hasRunningStep;
+    rec.runningStepLabel = runningStep ? truncateInline(runningStep.label, 22) : '';
+    rec.identity = identity;
+    rec.toolEffect = toolEffect;
+    rec.recent = recent;
+
+    const idSig = JSON.stringify([identity.name, identity.role, identity.ring, identity.inner, identity.innerColor, identity.effects, (identity.avatar || '').length]);
+    const sig = JSON.stringify([name, roleLabel, leaderName, normState, active, phase, rawState, startMs, stepCount, idSig, toolEffect, recent, handoff, liveText, steps]);
+    if (rec.sig === sig) return false;
+    rec.sig = sig;
+    rec.panel.dataset.state = normState;
+    rec.panel.dataset.work = String(active);
+    rec.panel.dataset.delegateId = String(d.id || '');
+    rec.panel.setAttribute('aria-label', `${name} 执行进度`);
+    applyContactEffects(rec.panel, identity.effects);
+    const hState = delegateHaloState(phase, normState, rawState, hasRunningStep);
+    if (typeof rec.ring.insertAdjacentHTML === 'function') {
+      paintRoleRing(rec.ring, identity, hState, doc, {toolEffect, recent, live: active});
+    } else {
+      rec.ring.dataset.state = hState;
+      rec.ring.dataset.ringEffect = identity.ring || 'orbit';
+      rec.ring.setAttribute('aria-label', name);
+    }
+
+    setText(rec.nameEl, name);
+    setText(rec.roleEl, roleLabel);
+    rec.roleEl.hidden = !roleLabel || roleLabel === name;
+    setText(rec.countEl, stepCount > 0 ? `${stepCount} 步` : '');
+    rec.countEl.hidden = stepCount <= 0;
+
+    const {text, slow, elapsedS} = formatDelegateStatus(rec);
+    setText(rec.statusEl, text);
+    rec.panel.dataset.slow = String(slow);
+
+    // Concise, natural collaboration dialogue lines (only when purposeful).
+    const talks = [];
+    if (handoff) talks.push({speaker: leaderName, role: 'leader', text: handoff});
+    if (active) {
+      if (liveText) talks.push({speaker: name, role: 'worker', text: liveText});
+      else if (steps.length === 0) talks.push({speaker: name, role: 'worker', text: '收到，已进入执行状态，请同步帮我观察。'});
+    } else if (normState === 'done') {
+      talks.push({speaker: name, role: 'worker', text: liveText || '已完成并整理好验证依据，交回给你复核。'});
+    } else if (normState === 'failed') {
+      talks.push({speaker: name, role: 'worker', text: rawState === 'cancelled' ? '已按指令停止当前执行。' : '执行过程中遇到异常，已交回现场记录。'});
+    }
+    const nextTalk = rec.talkEl.cloneNode(false);
+    for (const line of talks) {
+      const row = doc.createElement('div');
+      row.className = 'aieyra-delegate-talk-line';
+      row.dataset.speakerRole = line.role;
+      const who = doc.createElement('span');
+      who.className = 'aieyra-delegate-speaker';
+      who.textContent = line.speaker;
+      const body = doc.createElement('span');
+      body.className = 'aieyra-delegate-quote';
+      body.textContent = line.text;
+      row.append(who, body);
+      nextTalk.append(row);
+    }
+    reconcilePresentation(rec.talkEl, nextTalk, {force: true});
+    rec.talkEl.hidden = talks.length === 0;
+
+    const nextSteps = rec.stepsEl.cloneNode(false);
+    for (const s of steps) {
+      const item = doc.createElement('div');
+      item.className = 'aieyra-delegate-step';
+      item.dataset.digestKey = s.key;
+      item.dataset.kind = s.kind;
+      item.dataset.state = s.state;
+      const glyph = doc.createElement('span');
+      glyph.className = 'aieyra-delegate-step-glyph';
+      glyph.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${TOOL_ICON_GLYPHS[s.kind] || TOOL_ICON_GLYPHS.shell}</svg>`;
+      const label = doc.createElement('span');
+      label.className = 'aieyra-delegate-step-label';
+      label.textContent = s.label;
+      item.append(glyph, label);
+      if (s.badge) {
+        const badge = doc.createElement('span');
+        badge.className = 'aieyra-delegate-step-badge';
+        badge.textContent = s.badge;
+        item.append(badge);
+      }
+      const meta = doc.createElement('span');
+      meta.className = 'aieyra-delegate-step-meta';
+      meta.textContent = s.meta;
+      item.append(meta);
+      nextSteps.append(item);
+    }
+    reconcilePresentation(rec.stepsEl, nextSteps, {force: true});
+    rec.stepsEl.hidden = steps.length === 0;
+    const showEmpty = steps.length === 0 && active && elapsedS >= 45;
+    rec.emptyEl.hidden = !showEmpty;
+    if (showEmpty) {
+      setText(rec.emptyEl, `正在深度构思与生成内容（已用 ${formatDurationShort(elapsedS)}）…`);
+    }
+    return true;
+  }
+
   function clear() {
     needsWakeSync = false;
+    clearDelegateClock();
     cancelCeilingMotions();
     win.cancelAnimationFrame(layoutRaf);layoutRaf=0;
     win.clearTimeout(fadeTimer);
@@ -1415,6 +2159,7 @@ export function createChatToolStream({
     viewport.style.transform = '';
     viewport.replaceChildren();
     rowMap.clear();
+    delegateMap.clear();
     viewport.hidden = true;
     setCeilingLocked(false, false);
   }
@@ -1434,7 +2179,7 @@ export function createChatToolStream({
     const icon = makeToolIcon(doc, kind);
     const main = doc.createElement('div');
     main.className = 'aieyra-t-main';
-    main.innerHTML = `<div class="aieyra-t-brief-line" title="点击展开或折叠详情"><span class="aieyra-t-brief-text"></span><span class="aieyra-t-reaction" hidden></span><span class="aieyra-t-meta"></span></div><div class="aieyra-t-detail"></div>`;
+    main.innerHTML = `<div class="aieyra-t-brief-line"><span class="aieyra-t-brief-text"></span><span class="aieyra-t-reaction" hidden></span><span class="aieyra-t-meta"></span></div><div class="aieyra-t-detail"></div>`;
     const briefEl = main.querySelector('.aieyra-t-brief-text');
     const reactionEl = main.querySelector('.aieyra-t-reaction');
     const metaEl = main.querySelector('.aieyra-t-meta');
@@ -1505,12 +2250,13 @@ export function createChatToolStream({
       if (!hasDetail && entry.hasDetail) entry.row.dataset.manual = 'false';
       entry.hasDetail=hasDetail;control.tabIndex=hasDetail?0:-1;
       control.setAttribute('aria-disabled',String(!hasDetail));
-      control.title=hasDetail?'展开或折叠详情':title;
+      control.removeAttribute('title');
+      control.setAttribute('aria-label',hasDetail?`${title}，点击展开或折叠详情`:title);
     }
     entry.dirtyCollapse=true;
   }
 
-  function update({scope = '', active = false, operations = [], notes = []} = {}) {
+  function update({scope = '', active = false, operations = [], notes = [], delegates = []} = {}) {
     if(closed)return false;
     if (scope !== lastScope) {
       lastScope = scope;
@@ -1519,7 +2265,8 @@ export function createChatToolStream({
     // 压缩记忆等后台维护动作不展示工具执行条（由光环动效与状态栏呈现）
     const visibleOps = reconcileOperations(Array.isArray(operations) ? operations : []).map(displayOperation);
     const visibleNotes = (Array.isArray(notes) ? notes : []).filter(n => n && n.kind !== 'thought' && n.id && n.text);
-    if (!active || (!visibleOps.length && !visibleNotes.length)) {
+    const visibleDelegates = (Array.isArray(delegates) ? delegates : []).filter(d => d && d.id && (d.name || d.role_label || d.roleLabel));
+    if (!active || (!visibleOps.length && !visibleNotes.length && !visibleDelegates.length)) {
       if(!motion()){if(!viewport.hidden)clear();return false;}
       if (!viewport.hidden && !fadeTimer) {
         const fadeScope = lastScope;
@@ -1549,13 +2296,21 @@ export function createChatToolStream({
     const items = [
       ...visibleNotes.map((n, idx) => ({type: 'note', note: n, ts: timeMs(n.ts), order: idx})),
       ...grouped.map((g, idx) => {
-        const first = g.type === 'batch' ? g.ops[0] : g.op;
+        const first = (g.type === 'batch' || g.type === 'poll') ? g.ops[0] : g.op;
         const ts = timeMs(first?.started_at || first?.ts);
         return {...g, ts, order: 10000 + idx};
       }),
-    ].sort((a, b) => (a.ts && b.ts && a.ts !== b.ts) ? a.ts - b.ts : a.order - b.order);
+    ].sort((a, b) => {
+      const aHas = a.ts > 0 ? 0 : 1;
+      const bHas = b.ts > 0 ? 0 : 1;
+      if (aHas !== bHas) return aHas - bHas;
+      if (a.ts !== b.ts) return a.ts - b.ts;
+      return a.order - b.order;
+    });
 
     const keepKeys = new Set();
+    const keepDelegates = new Set();
+    const activeDelegate = visibleDelegates.find(d => d.active) || null;
     let addedNew = false;
     let changed = false;
     const toolEntries = [];
@@ -1598,6 +2353,23 @@ export function createChatToolStream({
         continue;
       }
 
+      if (item.type === 'poll') {
+        const ops = item.ops;
+        const key = item.id;
+        keepKeys.add(key);
+        const poll = projectPoll(ops, {polling: item.polling});
+        const {entry, created} = ensureEntry(key, poll.kind, poll.state);
+        if (created) addedNew = true;
+        entry.row.dataset.poll = 'true';
+        toolEntries.push({entry, normState: poll.state, kind: 'batch'});
+        if (!samePoll(entry.poll, poll)) {
+          entry.poll = poll;
+          changed = true;
+          paintEntry(entry, poll.state, poll.brief, poll.reaction, poll.meta, next => renderPollDetail(next, poll));
+        }
+        continue;
+      }
+
       const op = item.op;
       const kind = item.kind;
       // Plan 每次修订号变化都作为队列尾部新条目再显，避免旧 Plan 被拱走后看不到最新进度
@@ -1607,12 +2379,18 @@ export function createChatToolStream({
 
       const normState = normalizeState(op.state, op);
       const diagSeverity = extractDiagnosticSeverity(op, normState);
-      const briefText = summarizeBrief(op, kind);
+      const isLiveWaitSync = Boolean(normState === 'running' && activeDelegate && isDelegationWaitOp(op));
+      const waitStartMs = isLiveWaitSync ? (timeMs(op.started_at || op.ts) || timeMs(activeDelegate.started_at) || Date.now()) : 0;
+      const baseBrief = summarizeBrief(op, kind);
+      const briefText = isLiveWaitSync && !op.progress?.worker
+        ? `同步等待 ${String(activeDelegate.identity?.name || activeDelegate.name || '执行者').trim().slice(0, 24)} 完成`
+        : baseBrief;
       const reactionText = emotionReaction(op, normState, kind);
-      const metaText = stateMetaText(op, normState, kind);
-      const sig = JSON.stringify([kind,normState,diagSeverity,briefText,reactionText,metaText,op.command,textFingerprint(op.output),textFingerprint(op.detail),op.patch,previewFingerprint(op.preview||op.data),op.targets,op.query,op.results,op.path,op.changes,op.steps]);
+      const metaText = isLiveWaitSync ? formatWaitSyncMeta(waitStartMs) : stateMetaText(op, normState, kind);
+      const sig = JSON.stringify([kind,normState,diagSeverity,briefText,reactionText,isLiveWaitSync?'wait_sync':metaText,op.command,textFingerprint(op.output),textFingerprint(op.detail),op.patch,previewFingerprint(op.preview||op.data),op.targets,op.query,op.results,op.path,op.changes,op.steps]);
 
       const {entry, created} = ensureEntry(key, kind, normState);
+      entry.waitSync = isLiveWaitSync ? {startMs: waitStartMs} : null;
       if (created) {
         addedNew = true;
         entry.row.dataset.operationId = op.id || op.call_id || '';
@@ -1625,6 +2403,8 @@ export function createChatToolStream({
         entry.sig = sig;
         changed=true;
         paintEntry(entry,normState,briefText,reactionText,metaText,next=>renderOperationDetail(doc,entry.row,next,op,kind));
+      } else if (isLiveWaitSync) {
+        setText(entry.metaEl, metaText);
       }
     }
 
@@ -1640,6 +2420,14 @@ export function createChatToolStream({
       scheduleAutoCollapse(entry,normState,kind,isLatest);
     });
 
+    for (const d of visibleDelegates) {
+      const dKey = `delegate:${d.id}:${d.generation ?? 0}`;
+      keepDelegates.add(dKey);
+      const {rec, created} = ensureDelegatePanel(dKey);
+      if (created) addedNew = true;
+      if (paintDelegatePanel(rec, d)) changed = true;
+    }
+
     for (const [key, entry] of rowMap.entries()) {
       if (!keepKeys.has(key)) {
         clearEntryTimers(entry);
@@ -1648,14 +2436,30 @@ export function createChatToolStream({
         changed=true;
       }
     }
+    for (const [dKey, rec] of delegateMap.entries()) {
+      if (!keepDelegates.has(dKey)) {
+        rec.panel.remove();
+        delegateMap.delete(dKey);
+        changed = true;
+      }
+    }
 
     let position=0;
+    // Pin active specialist companion panels at the TOP of the tool stream (right under the
+    // primary role's anchored header) so both roles form a top-aligned dual-halo hierarchy.
+    for (const dKey of keepDelegates) {
+      const panel = delegateMap.get(dKey).panel, at = viewport.children[position++];
+      if (panel === at) continue;
+      if (viewport.moveBefore) viewport.moveBefore(panel, at || null); else viewport.insertBefore(panel, at || null);
+      changed = true;
+    }
     for(const key of keepKeys){
       const row=rowMap.get(key).row,at=viewport.children[position++];
       if(row===at)continue;
       if(viewport.moveBefore)viewport.moveBefore(row,at||null);else viewport.insertBefore(row,at||null);
       changed=true;
     }
+    syncDelegateClock();
     if(changed&&following()){
       if(hidden())needsWakeSync=true;
       else queueLayout(()=>{
@@ -1673,10 +2477,11 @@ export function createChatToolStream({
     clear,
     checkCeilingLock,
     unlockCeiling() { setCeilingLocked(false, false); },
-    get active() { return !viewport.hidden && rowMap.size > 0; },
+    get active() { return !viewport.hidden && (rowMap.size > 0 || delegateMap.size > 0); },
     get ceilingLocked() { return ceilingLocked; },
     close() {
       closed=true;
+      clearDelegateClock();
       doc.removeEventListener?.('visibilitychange', onVisibility);
       bodyVisibilityObserver?.disconnect();
       viewport.removeEventListener('wheel', onViewportWheel);

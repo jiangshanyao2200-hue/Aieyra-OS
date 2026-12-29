@@ -15,7 +15,9 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -24,9 +26,12 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
+	"github.com/aieyra/aieyra-os/CORE/internal/privatefile"
 	"github.com/aieyra/aieyra-os/CORE/platform"
 	"github.com/aieyra/aieyra-os/CORE/tools"
+	"github.com/aieyra/aieyra-os/contracts/storage"
 	terminaltool "github.com/aieyra/aieyra-os/tool/base/official/terminal"
 	terminalcontract "github.com/aieyra/aieyra-os/tool/base/official/terminal/contract"
 )
@@ -99,7 +104,11 @@ func (r ShellResult) Pending() bool {
 
 func shellFailure(code, message string) ShellResult {
 	if len(message) > 4096 {
-		message = message[:4096] + "…"
+		n := 4096
+		for n > 0 && !utf8.RuneStart(message[n]) {
+			n--
+		}
+		message = message[:n] + "…"
 	}
 	return ShellResult{State: "rejected", Error: &ShellError{code, message}}
 }
@@ -110,6 +119,7 @@ type shellJob struct {
 	inputWG          sync.WaitGroup
 	result           ShellResult
 	process          platform.Process
+	scriptPath       string
 	log              *os.File
 	tail             []byte
 	displayTail      string
@@ -137,6 +147,117 @@ type ShellManager struct {
 	generation int // Bound under mu before each model turn; receipts keep their original generation.
 }
 
+const shellMetaFileLimit int64 = 4 << 20
+
+func isAllowedShellBinary(shellPath string) bool {
+	switch platform.ShellWordName(shellPath) {
+	case "pwsh", "powershell", "cmd", "wsl",
+		"bash", "sh", "zsh", "fish", "dash", "ash", "ksh", "mksh", "tcsh", "csh":
+		return true
+	default:
+		return false
+	}
+}
+
+func isTrustedShellLocation(shellPath string) bool {
+	abs, err := filepath.Abs(shellPath)
+	if err != nil || storage.IsUnsafeLocalPath(abs) {
+		return false
+	}
+	dir := filepath.Clean(filepath.Dir(abs))
+	var trustedRoots []string
+	if runtime.GOOS == "windows" {
+		for _, env := range []string{"SystemRoot", "WINDIR"} {
+			if root := strings.TrimSpace(os.Getenv(env)); root != "" {
+				trustedRoots = append(trustedRoots,
+					filepath.Join(root, "System32"),
+					filepath.Join(root, "SysWOW64"),
+				)
+			}
+		}
+		for _, env := range []string{"ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"} {
+			if pf := strings.TrimSpace(os.Getenv(env)); pf != "" {
+				trustedRoots = append(trustedRoots,
+					filepath.Join(pf, "PowerShell"),
+					filepath.Join(pf, "Git"),
+				)
+			}
+		}
+		if local := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); local != "" {
+			trustedRoots = append(trustedRoots, filepath.Join(local, "Microsoft", "WindowsApps"))
+		}
+		// Fallback defaults if env vars are stripped.
+		trustedRoots = append(trustedRoots, `C:\Windows\System32`, `C:\Windows\SysWOW64`, `C:\Program Files\PowerShell`, `C:\Program Files\Git`)
+	} else {
+		trustedRoots = []string{"/bin", "/usr/bin", "/usr/local/bin", "/opt/homebrew/bin"}
+	}
+	norm := func(p string) string {
+		c := filepath.Clean(p)
+		if runtime.GOOS == "windows" {
+			return strings.ToLower(c)
+		}
+		return c
+	}
+	ndir := norm(dir)
+	for _, root := range trustedRoots {
+		nroot := norm(root)
+		if ndir == nroot || strings.HasPrefix(ndir, nroot+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
+}
+
+func isShellOnSystemPath(shellPath string) bool {
+	base := filepath.Base(shellPath)
+	if base == "" || base == "." || base == string(filepath.Separator) {
+		return false
+	}
+	found, err := exec.LookPath(base)
+	if err != nil || errors.Is(err, exec.ErrDot) {
+		return false
+	}
+	stTarget, err1 := os.Stat(shellPath)
+	stFound, err2 := os.Stat(found)
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	return os.SameFile(stTarget, stFound)
+}
+
+func readBoundedShellFile(path string, maxBytes int64) ([]byte, error) {
+	if storage.IsUnsafeLocalPath(path) {
+		return nil, fmt.Errorf("shell metadata path is unsafe")
+	}
+	st, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !st.Mode().IsRegular() || storage.IsRedirectedEntry(path, st) || st.Size() > maxBytes {
+		return nil, fmt.Errorf("shell metadata is not a bounded regular file")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	fst, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !fst.Mode().IsRegular() || !os.SameFile(st, fst) || fst.Size() > maxBytes {
+		return nil, fmt.Errorf("shell metadata changed during read")
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("shell metadata exceeds size limit")
+	}
+	return data, nil
+}
+
 func NewShellManager(root, dir string) (*ShellManager, error) {
 	if root == "" {
 		root, _ = os.Getwd()
@@ -158,7 +279,7 @@ func NewShellManager(root, dir string) (*ShellManager, error) {
 		return nil, err
 	}
 	for _, file := range files {
-		data, e := os.ReadFile(file)
+		data, e := readBoundedShellFile(file, shellMetaFileLimit)
 		if e != nil {
 			return nil, e
 		}
@@ -183,7 +304,7 @@ func NewShellManager(root, dir string) (*ShellManager, error) {
 		close(j.done)
 		if r.State == "interrupted_unknown" {
 			j.tail = recoveredTail
-		} else if tail, e := os.ReadFile(filepath.Join(dir, fmt.Sprintf("%d.tail", r.SessionID))); e == nil {
+		} else if tail, e := readBoundedShellFile(filepath.Join(dir, fmt.Sprintf("%d.tail", r.SessionID)), shellTailLimit); e == nil {
 			j.tail = tail
 		}
 		m.jobs[r.SessionID] = j
@@ -275,7 +396,7 @@ func (m *ShellManager) Execute(ctx context.Context, call ToolCall) ShellResult {
 	r, err := terminaltool.Execute(ctx, call, terminaltool.Service[ShellResult]{
 		Start: func(ctx context.Context, req ShellCommand) ShellResult {
 			reduced := limitShellBudget(ctx, &req.MaxOutputTokens)
-			r := m.start(ctx, req)
+			r := m.startWithPolicy(ctx, req, true)
 			r.BudgetReduced = reduced
 			return r
 		},
@@ -328,10 +449,40 @@ func shellYield(n *int, fallback int) (time.Duration, error) {
 }
 
 func (m *ShellManager) start(ctx context.Context, req ShellCommand) ShellResult {
+	return m.startWithPolicy(ctx, req, false)
+}
+
+func (m *ShellManager) startWithPolicy(ctx context.Context, req ShellCommand, strictShellLocation bool) ShellResult {
 	// Background controls lifetime. Only a requested TTY owns an interactive window.
 	if strings.TrimSpace(req.Cmd) == "" || len(req.Cmd) > 256<<10 || strings.ContainsRune(req.Cmd, 0) {
 		return shellFailure("invalid_command", "cmd 必须是非空命令，最多 256 KiB，且不能含 NUL")
 	}
+	return m.startProcess(ctx, req, strictShellLocation, false, nil)
+}
+
+// startInteractive launches a user-facing interactive desktop PTY directly
+// without double-wrapping the target shell or forcing NO_COLOR=1 / GIT_PAGER=cat.
+func (m *ShellManager) startInteractive(ctx context.Context, shellPath string, args []string, workdir string, env map[string]string, description string) ShellResult {
+	zero := 0
+	yield := 180
+	req := ShellCommand{
+		Cmd:         description,
+		Description: description,
+		Workdir:     workdir,
+		Shell:       shellPath,
+		Env:         env,
+		TTY:         true,
+		Background:  true,
+		TimeoutMS:   &zero,
+		YieldTimeMS: &yield,
+	}
+	if strings.TrimSpace(req.Cmd) == "" {
+		req.Cmd = filepath.Base(shellPath)
+	}
+	return m.startProcess(ctx, req, false, true, args)
+}
+
+func (m *ShellManager) startProcess(ctx context.Context, req ShellCommand, strictShellLocation, interactiveDirect bool, directArgs []string) ShellResult {
 	tokens, err := shellTokens(req.MaxOutputTokens)
 	if err != nil {
 		return shellFailure("invalid_arguments", err.Error())
@@ -353,6 +504,9 @@ func (m *ShellManager) start(ctx context.Context, req ShellCommand) ShellResult 
 		timeout = time.Duration(*req.TimeoutMS) * time.Millisecond
 	}
 	cwd := req.Workdir
+	if cwd != "" && storage.IsUnsafeLocalPath(cwd) {
+		return shellFailure("invalid_workdir", "工作目录不能使用网络共享、设备路径或控制字符")
+	}
 	if m.relocate != nil {
 		cwd = m.relocate(cwd)
 	}
@@ -361,39 +515,85 @@ func (m *ShellManager) start(ctx context.Context, req ShellCommand) ShellResult 
 	} else if !filepath.IsAbs(cwd) {
 		cwd = filepath.Join(m.root, cwd)
 	}
+	if storage.IsUnsafeLocalPath(cwd) {
+		return shellFailure("invalid_workdir", "工作目录不能使用网络共享、设备路径或控制字符")
+	}
 	cwd, err = filepath.Abs(cwd)
-	if err != nil {
-		return shellFailure("invalid_workdir", err.Error())
+	if err != nil || storage.IsUnsafeLocalPath(cwd) {
+		return shellFailure("invalid_workdir", "工作目录无效或不安全")
 	}
 	if st, e := os.Stat(cwd); e != nil || !st.IsDir() {
 		return shellFailure("invalid_workdir", "工作目录不存在或不是目录："+cwd)
 	}
-	shell := req.Shell
+	if req.Shell != "" && storage.IsUnsafeLocalPath(req.Shell) {
+		return shellFailure("shell_unavailable", "Shell 路径包含不安全字符或网络设备前缀")
+	}
+	shell := strings.TrimSpace(req.Shell)
 	if shell == "" {
 		shell, err = platform.DefaultShell()
 	} else {
+		if storage.IsUnsafeLocalPath(shell) || (!interactiveDirect && !isAllowedShellBinary(shell)) {
+			return shellFailure("shell_unavailable", "只允许使用已支持的本机 Shell（如 pwsh、powershell、cmd、bash、sh、zsh、wsl）")
+		}
+		if strings.ContainsAny(shell, "/\\") {
+			if !filepath.IsAbs(shell) {
+				return shellFailure("shell_unavailable", "Shell 路径必须为绝对路径或已安装的本机 Shell 名称，不允许相对路径")
+			}
+			if strictShellLocation && !isTrustedShellLocation(shell) && !isShellOnSystemPath(shell) {
+				return shellFailure("shell_unavailable", "只允许使用系统信任目录或 PATH 内的本机 Shell，不允许任意路径伪造可执行文件")
+			}
+		}
 		shell, err = exec.LookPath(shell)
+		if errors.Is(err, exec.ErrDot) {
+			return shellFailure("shell_unavailable", "不允许从当前工作目录解析 Shell 可执行文件")
+		}
 	}
 	if err != nil {
 		return shellFailure("shell_unavailable", "Shell 不可用，请指定实际安装的 shell 路径")
 	}
+	if storage.IsUnsafeLocalPath(shell) || (!interactiveDirect && !isAllowedShellBinary(shell)) {
+		return shellFailure("shell_unavailable", "解析后的 Shell 路径不受支持或不安全")
+	}
+	if absShell, absErr := filepath.Abs(shell); absErr == nil {
+		shell = absShell
+	}
+	if strictShellLocation && (pathInsidePrivateRoot(cwd, shell) || pathInsidePrivateRoot(m.root, shell)) {
+		return shellFailure("shell_unavailable", "不允许执行位于工作目录内的同名 Shell")
+	}
+	if resolved, evalErr := filepath.EvalSymlinks(shell); evalErr == nil {
+		targetName := platform.ShellWordName(resolved)
+		if storage.IsUnsafeLocalPath(resolved) || (!interactiveDirect && !isAllowedShellBinary(resolved) && targetName != "busybox" && targetName != "wslhost") {
+			return shellFailure("shell_unavailable", "解析后的 Shell 目标不受支持或不安全")
+		}
+		if st, statErr := os.Stat(resolved); statErr != nil || st.IsDir() {
+			return shellFailure("shell_unavailable", "Shell 可执行文件无效")
+		}
+	} else if st, statErr := os.Stat(shell); statErr != nil || st.IsDir() {
+		return shellFailure("shell_unavailable", "Shell 可执行文件无效")
+	}
 	cmdNotice := ""
-	if script, ok := unwrapSelfShell(shell, req.Cmd); ok {
-		req.Cmd = script
-		cmdNotice = "cmd 又套了一层同样的 PowerShell -Command；外层会先展开双引号里的 $变量。已直接在当前 Shell 运行其中的脚本，以后直接写脚本即可。"
+	if !interactiveDirect {
+		if script, ok := unwrapSelfShell(shell, req.Cmd); ok {
+			req.Cmd = script
+			cmdNotice = "cmd 又套了一层同样的 PowerShell -Command；外层会先展开双引号里的 $变量。已直接在当前 Shell 运行其中的脚本，以后直接写脚本即可。"
+		}
 	}
 	guardVars := map[string]string{}
-	for key, value := range req.Env {
-		guardVars[strings.ToLower(key)] = value
-	}
-	if reason := tools.CatastrophicCommandWithEnv(req.Cmd, cwd, m.root, guardVars); reason != "" {
-		r := shellFailure("catastrophic_command", reason+"；命令未执行")
-		r.State, r.Cmd, r.Description, r.Workdir, r.Shell = "blocked", req.Cmd, req.Description, cwd, shell
-		return r
-	}
 	for k, v := range req.Env {
 		if k == "" || strings.ContainsAny(k, "=\x00") || strings.ContainsRune(v, 0) {
 			return shellFailure("invalid_environment", "环境变量名称和值不能含 NUL，名称不能含等号")
+		}
+		lk := strings.ToLower(k)
+		if _, dup := guardVars[lk]; dup {
+			return shellFailure("invalid_environment", "环境变量包含大小写冲突的重复名称")
+		}
+		guardVars[lk] = v
+	}
+	if !interactiveDirect {
+		if reason := tools.CatastrophicCommandWithEnv(req.Cmd, cwd, m.root, guardVars); reason != "" {
+			r := shellFailure("catastrophic_command", reason+"；命令未执行")
+			r.State, r.Cmd, r.Description, r.Workdir, r.Shell = "blocked", req.Cmd, req.Description, cwd, shell
+			return r
 		}
 	}
 	if ctx.Err() != nil {
@@ -446,9 +646,10 @@ func (m *ShellManager) start(ctx context.Context, req ShellCommand) ShellResult 
 		if code != "persistence_failed" {
 			_ = j.persist()
 		}
+		// Release j.mu before acquiring m.mu in releaseProcess to keep lock order acyclic.
+		j.mu.Unlock()
 		m.releaseProcess()
 		close(j.done)
-		j.mu.Unlock()
 		return j.snapshot(tokens, false)
 	}
 	// 先保存执行身份，再创建进程。失败时仍保留可查询记录。
@@ -457,22 +658,37 @@ func (m *ShellManager) start(ctx context.Context, req ShellCommand) ShellResult 
 	}
 	req.Workdir, req.Shell = cwd, shell
 	scriptPath := ""
-	if runtime.GOOS == "windows" && len(req.Cmd) > 8000 && (platform.ShellWordName(shell) == "pwsh" || platform.ShellWordName(shell) == "powershell") {
+	if !interactiveDirect && runtime.GOOS == "windows" && len(req.Cmd) > 8000 && (platform.ShellWordName(shell) == "pwsh" || platform.ShellWordName(shell) == "powershell") {
 		scriptPath = filepath.Join(m.dir, fmt.Sprintf("%d.ps1", id))
 		// Windows 的命令行长度有限；长脚本保存到本执行日志目录，不改用户工作文件。
 		text := "\ufeff" + powerShellEncoding(req.TTY) + "\n" + req.Cmd + "\nif (-not $?) { exit 1 }\n"
-		if err = os.WriteFile(scriptPath, []byte(text), 0600); err != nil {
+		if err = privatefile.Write(scriptPath, []byte(text)); err != nil {
 			return failStart("script_unavailable", err.Error())
 		}
 	}
 	if ctx.Err() != nil {
+		if scriptPath != "" {
+			_ = os.Remove(scriptPath)
+		}
 		return failStart("cancelled", "执行已取消，命令未启动")
 	}
-	process, err := platform.StartShellProcess(platform.ProcessRequest{Shell: req.Shell, Args: shellArgsWithScript(req, scriptPath), Environment: shellEnvironment(req.Env), Workdir: req.Workdir, Command: req.Cmd, TTY: req.TTY}, j)
+	procArgs := directArgs
+	procEnv := interactiveShellEnvironment(req.Env)
+	procCmd := ""
+	if !interactiveDirect {
+		procArgs = shellArgsWithScript(req, scriptPath)
+		procEnv = shellEnvironment(req.Env)
+		procCmd = req.Cmd
+	}
+	process, err := platform.StartShellProcess(platform.ProcessRequest{Shell: req.Shell, Args: procArgs, Environment: procEnv, Workdir: req.Workdir, Command: procCmd, TTY: req.TTY}, j)
 	if err != nil {
+		if scriptPath != "" {
+			_ = os.Remove(scriptPath)
+		}
 		return failStart("spawn_failed", err.Error())
 	}
 	j.process = process
+	j.scriptPath = scriptPath
 	j.result.State = "running"
 	j.mu.Unlock()
 	go j.run(timeout)
@@ -514,17 +730,22 @@ func (j *shellJob) run(timeout time.Duration) {
 		j.log.Close()
 		j.log = nil
 	}
-	if err = os.WriteFile(filepath.Join(j.manager.dir, fmt.Sprintf("%d.tail", j.result.SessionID)), j.tail, 0600); err != nil {
+	if err = privatefile.Write(filepath.Join(j.manager.dir, fmt.Sprintf("%d.tail", j.result.SessionID)), j.tail); err != nil {
 		j.result.LogIncomplete = true
+	}
+	if j.scriptPath != "" {
+		_ = os.Remove(j.scriptPath)
+		j.scriptPath = ""
 	}
 	if err = j.persist(); err != nil {
 		j.result.OK = false
 		j.result.Error = &ShellError{"persistence_failed", "进程已经结束，但状态保存失败：" + err.Error()}
 	}
 	j.process.Close()
+	// Release j.mu before acquiring m.mu in releaseProcess to keep lock order acyclic.
+	j.mu.Unlock()
 	j.manager.releaseProcess()
 	close(j.done)
-	j.mu.Unlock()
 	select {
 	case j.changed <- struct{}{}:
 	default:
@@ -620,6 +841,39 @@ func (m *ShellManager) input(ctx context.Context, req ShellInput) ShellResult {
 		result.InputNotice = runtimePrompt("Matrix/工具说明/终端输入回车.txt")
 	}
 	return result
+}
+
+// waitTerminalOutput blocks until new PTY bytes arrive beyond offset, the
+// process exits, ctx cancels, or wait expires. A tiny 4ms coalesce window groups
+// multi-write TUI frames without perceptible typing latency.
+func (j *shellJob) waitTerminalOutput(ctx context.Context, offset int64, wait time.Duration) {
+	if j == nil || wait <= 0 {
+		return
+	}
+	if wait > 250*time.Millisecond {
+		wait = 250 * time.Millisecond
+	}
+	j.mu.Lock()
+	ready := j.result.LoggedBytes > offset || !j.result.Pending()
+	j.mu.Unlock()
+	if ready {
+		return
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-j.changed:
+		coalesce := time.NewTimer(4 * time.Millisecond)
+		defer coalesce.Stop()
+		select {
+		case <-coalesce.C:
+		case <-j.done:
+		case <-ctx.Done():
+		}
+	case <-j.done:
+	case <-ctx.Done():
+	case <-timer.C:
+	}
 }
 
 func (j *shellJob) wait(ctx context.Context, d time.Duration, tokens int, newOutput bool) ShellResult {
@@ -745,20 +999,38 @@ func (m *ShellManager) Close() {
 	for _, j := range jobs {
 		j.stop("cancelled")
 	}
-	for _, j := range jobs {
-		select {
-		case <-j.done:
-		case <-time.After(3 * time.Second):
+	if len(jobs) == 0 {
+		return
+	}
+	allDone := make(chan struct{})
+	go func() {
+		for _, j := range jobs {
+			<-j.done
 		}
-		inputsDone := make(chan struct{})
-		go func(job *shellJob) {
-			job.inputWG.Wait()
-			close(inputsDone)
-		}(j)
-		select {
-		case <-inputsDone:
-		case <-time.After(3 * time.Second):
+		close(allDone)
+	}()
+	doneTimer := time.NewTimer(3 * time.Second)
+	select {
+	case <-allDone:
+		if !doneTimer.Stop() {
+			<-doneTimer.C
 		}
+	case <-doneTimer.C:
+	}
+	allInputs := make(chan struct{})
+	go func() {
+		for _, j := range jobs {
+			j.inputWG.Wait()
+		}
+		close(allInputs)
+	}()
+	inputTimer := time.NewTimer(3 * time.Second)
+	select {
+	case <-allInputs:
+		if !inputTimer.Stop() {
+			<-inputTimer.C
+		}
+	case <-inputTimer.C:
 	}
 }
 
@@ -768,44 +1040,109 @@ func (j *shellJob) persist() error {
 		return err
 	}
 	path := filepath.Join(j.manager.dir, fmt.Sprintf("%d.json", j.result.SessionID))
-	f, err := os.CreateTemp(j.manager.dir, ".shell-*")
-	if err != nil {
-		return err
+	return privatefile.Write(path, data)
+}
+
+func isSensitiveSubprocessEnvKey(key string) bool {
+	upper := strings.ToUpper(strings.TrimSpace(key))
+	if strings.HasPrefix(upper, "AIEYRA_RUNTIME_") ||
+		strings.HasPrefix(upper, "AIEYRA_OS_OWNER_") ||
+		strings.HasPrefix(upper, "AIEYRA_UPDATE_") {
+		return true
 	}
-	tmp := f.Name()
-	defer os.Remove(tmp)
-	if _, err = f.Write(data); err == nil {
-		err = f.Sync()
+	switch upper {
+	case "AIEYRA_CONFIG_URL", "AIEYRA_WORKSPACE_BRIDGE", "AIEYRA_MATRIX_WINDOW_BRIDGE",
+		"AIEYRA_SETTINGS_HOST", "AIEYRA_CORE_EXECUTABLE",
+		"DEEPSEEK_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY",
+		"GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENROUTER_API_KEY":
+		return true
 	}
-	closeErr := f.Close()
-	if err != nil {
-		return err
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	return os.Rename(tmp, path)
+	return false
 }
 
 func shellEnvironment(overrides map[string]string) []string {
-	// 模型执行的子进程不需要传输层临时凭据；避免环境枚举泄漏调试Key。
-	env := make([]string, 0, len(os.Environ()))
-	for _, pair := range os.Environ() {
-		key, _, _ := strings.Cut(pair, "=")
-		if !strings.HasPrefix(strings.ToUpper(key), "AIEYRA_RUNTIME_") {
-			env = append(env, pair)
+	return buildShellEnvironment(overrides, false)
+}
+
+// interactiveShellEnvironment preserves 24-bit TrueColor and interactive pagers
+// for user desktop terminals while retaining identical secret stripping.
+func interactiveShellEnvironment(overrides map[string]string) []string {
+	return buildShellEnvironment(overrides, true)
+}
+
+func buildShellEnvironment(overrides map[string]string, interactive bool) []string {
+	// 模型执行的子进程不需要传输层与供应商密钥；避免环境枚举泄漏调试Key或上游凭据。
+	env := make([]string, 0, len(os.Environ())+6)
+	hasKey := func(target string) bool {
+		for _, pair := range env {
+			key, _, _ := strings.Cut(pair, "=")
+			if runtime.GOOS == "windows" && strings.EqualFold(key, target) || key == target {
+				return true
+			}
 		}
+		return false
+	}
+	for _, pair := range os.Environ() {
+		key, val, _ := strings.Cut(pair, "=")
+		if isSensitiveSubprocessEnvKey(key) {
+			continue
+		}
+		if interactive {
+			if strings.EqualFold(key, "NO_COLOR") || strings.EqualFold(key, "TERM") || strings.EqualFold(key, "COLORTERM") {
+				continue
+			}
+			if (strings.EqualFold(key, "GIT_PAGER") || strings.EqualFold(key, "PAGER")) && strings.EqualFold(strings.TrimSpace(val), "cat") {
+				continue
+			}
+		}
+		env = append(env, pair)
 	}
 	if runtime.GOOS == "windows" {
 		// Python uses the Windows ANSI code page for redirected streams by default.
-		if _, configured := os.LookupEnv("PYTHONIOENCODING"); !configured {
+		if !hasKey("PYTHONIOENCODING") {
 			env = append(env, "PYTHONIOENCODING=utf-8")
 		}
 	}
-	// Prevent interactive pagers (git log, less, diff) from hanging agent terminals.
-	for _, pair := range [][2]string{{"GIT_PAGER", "cat"}, {"PAGER", "cat"}, {"NO_COLOR", "1"}} {
-		if _, configured := os.LookupEnv(pair[0]); !configured {
-			env = append(env, pair[0]+"="+pair[1])
+	if interactive {
+		for _, pair := range [][2]string{{"TERM", "xterm-256color"}, {"COLORTERM", "truecolor"}} {
+			if !hasKey(pair[0]) {
+				env = append(env, pair[0]+"="+pair[1])
+			}
+		}
+		if runtime.GOOS == "windows" {
+			// Propagate TERM and COLORTERM across the Windows -> WSL ConPTY boundary.
+			wslIdx := -1
+			for i, pair := range env {
+				key, _, _ := strings.Cut(pair, "=")
+				if strings.EqualFold(key, "WSLENV") {
+					wslIdx = i
+					break
+				}
+			}
+			appendSpec := func(cur, spec string) string {
+				if strings.Contains(strings.ToUpper(cur), strings.ToUpper(spec)) {
+					return cur
+				}
+				if cur == "" {
+					return spec
+				}
+				return cur + ":" + spec
+			}
+			if wslIdx >= 0 {
+				k, v, _ := strings.Cut(env[wslIdx], "=")
+				v = appendSpec(v, "TERM/u")
+				v = appendSpec(v, "COLORTERM/u")
+				env[wslIdx] = k + "=" + v
+			} else {
+				env = append(env, "WSLENV=TERM/u:COLORTERM/u")
+			}
+		}
+	} else {
+		// Prevent interactive pagers (git log, less, diff) from hanging agent terminals.
+		for _, pair := range [][2]string{{"GIT_PAGER", "cat"}, {"PAGER", "cat"}, {"NO_COLOR", "1"}} {
+			if !hasKey(pair[0]) {
+				env = append(env, pair[0]+"="+pair[1])
+			}
 		}
 	}
 	if dir := bundledShellToolDir(); dir != "" {
@@ -817,7 +1154,13 @@ func shellEnvironment(overrides map[string]string) []string {
 			}
 		}
 	}
-	for key, value := range overrides {
+	overrideKeys := make([]string, 0, len(overrides))
+	for key := range overrides {
+		overrideKeys = append(overrideKeys, key)
+	}
+	sort.Strings(overrideKeys)
+	for _, key := range overrideKeys {
+		value := overrides[key]
 		found := false
 		for i, pair := range env {
 			k, _, _ := strings.Cut(pair, "=")
@@ -846,7 +1189,7 @@ func powerShellEncoding(tty bool) string {
 }
 
 func shellArgsWithScript(req ShellCommand, scriptPath string) []string {
-	name := strings.ToLower(strings.TrimSuffix(filepath.Base(req.Shell), ".exe"))
+	name := platform.ShellWordName(req.Shell)
 	switch name {
 	case "pwsh", "powershell":
 		args := []string{"-NoLogo"}

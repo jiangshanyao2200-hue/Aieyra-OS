@@ -141,9 +141,15 @@ func (h *WorkspaceHost) controlReview(ctx context.Context, id string, a projectP
 		}
 		return view(), nil
 	}
-	if _, ok := b.Requests[portableHash("review", a.ID)]; ok {
+	reviewFingerprint := portableHash(fmt.Sprint(*a.Expected), a.Binding)
+	if prev, ok := b.Requests[portableHash("review", a.ID)]; ok {
 		v := view()
-		v.Replayed = true
+		legacyMatch := prev == fmt.Sprint(*a.Expected) && (b.Review == nil || b.Review.ID != a.ID || b.Review.Binding == a.Binding)
+		if prev == reviewFingerprint || legacyMatch {
+			v.Replayed = true
+		} else {
+			v.Conflict = true
+		}
 		return v, nil
 	}
 	if b.Revision != *a.Expected || a.Binding != binding {
@@ -163,7 +169,7 @@ func (h *WorkspaceHost) controlReview(ctx context.Context, id string, a projectP
 	}
 	stamp = &reviewStamp{Binding: binding, ID: a.ID, Revision: b.Revision, Scope: scope, Agent: actor.ID, Generation: actor.Generation + 1, State: "running", Started: time.Now().UTC().Format(time.RFC3339Nano)}
 	b.Review = stamp
-	b.Requests[portableHash("review", a.ID)] = fmt.Sprint(b.Revision)
+	b.Requests[portableHash("review", a.ID)] = reviewFingerprint
 	if e := b.save(dir); e != nil {
 		return empty, e
 	}

@@ -21,9 +21,21 @@ type Ranked struct {
 // A memory-only BM25 index is short-lived and bounded by the caller. The
 // tokenizer supplies only normalized words, never an FTS expression from a user.
 func BM25(ctx context.Context, docs map[string]string, terms []string) ([]Ranked, error) {
-	words := Terms(strings.Join(terms, " "))
-	if len(words) == 0 {
+	rawWords := Terms(strings.Join(terms, " "))
+	if len(rawWords) == 0 {
 		return nil, nil
+	}
+	seen := make(map[string]bool, min(len(rawWords), 64))
+	words := make([]string, 0, min(len(rawWords), 64))
+	for _, w := range rawWords {
+		if seen[w] {
+			continue
+		}
+		seen[w] = true
+		words = append(words, w)
+		if len(words) >= 64 {
+			break
+		}
 	}
 	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {

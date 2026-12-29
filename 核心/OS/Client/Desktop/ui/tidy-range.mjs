@@ -30,7 +30,7 @@ export function bindTidyRange(input,options={}){
  if(rawStep!==step&&(options.integer||options.step||!/^any$/i.test(input.step)))input.step=String(step);
  const constrain=value=>{const v=tidyValue(value,spec());return stops?.length?stops.reduce((a,b)=>Math.abs(b-v)<Math.abs(a-v)?b:a):options.integer?Math.round(v):v;};
  let pointer=false,editing=false,original=null;
- const output=options.output||input.parentElement?.querySelector('output'),doc=input.ownerDocument;
+ const output=options.output||input.parentElement?.querySelector('output'),doc=input.ownerDocument,win=doc.defaultView;
  const number=doc.createElement('input');number.type='number';number.className='range-number';number.min=input.min;number.max=input.max;number.step=input.step;
  const name=options.label||input.parentElement?.querySelector('span')?.textContent||input.getAttribute('aria-label')||'数值';
  input.setAttribute('aria-label',name);number.setAttribute('aria-label',name+'精确值');
@@ -41,8 +41,8 @@ export function bindTidyRange(input,options={}){
  const snap=()=>{input.value=String(constrain(pointer&&options.magnetic!==false?magneticValue(input.value,spec()):input.value));paint();};
  const emitInput=()=>{input.dispatchEvent(new Event('input',{bubbles:true}));};
  const emitChange=()=>input.dispatchEvent(new Event('change',{bubbles:true}));
- number.oninput=()=>{if(locked()){paint();return;}if(number.value===''||!Number.isFinite(Number(number.value)))return;original??=input.value;editing=true;try{input.value=String(constrain(number.value));emitInput();}finally{editing=false;}};
- number.onfocus=()=>{original=null;};
+ number.oninput=()=>{if(locked()){paint();return;}if(number.value===''||!Number.isFinite(Number(number.value)))return;pointer=false;original??=input.value;editing=true;try{input.value=String(constrain(number.value));emitInput();}finally{editing=false;}};
+ number.onfocus=()=>{pointer=false;original=null;};
  const Observer=doc.defaultView?.MutationObserver;
  const observer=Observer&&new Observer(paint);
  observer?.observe(input,{attributes:true,attributeFilter:['disabled','aria-disabled','min','max']});
@@ -51,6 +51,7 @@ export function bindTidyRange(input,options={}){
  }
  const finishNumber=(cancel=false)=>{
   if(locked()){paint();return;}
+  pointer=false;
   const restore=cancel||number.value===''||!Number.isFinite(number.valueAsNumber??Number(number.value));
   const before=input.value,start=original??before;
   input.value=restore?start:String(constrain(number.value));
@@ -76,6 +77,7 @@ export function bindTidyRange(input,options={}){
   if(input.value!==before){emitInput();emitChange();}
  };
  input.addEventListener('pointerdown',down);input.addEventListener('pointerup',up);input.addEventListener('pointercancel',up);
+ doc.addEventListener('pointerup',up,true);doc.addEventListener('pointercancel',up,true);win?.addEventListener('blur',up);
  input.addEventListener('input',snap,true);input.addEventListener('keydown',key);paint();
- return {paint,number,setStops(values){stops=values?.filter(Number.isFinite).sort((a,b)=>a-b);input.value=String(constrain(input.value));paint();},close(){observer?.disconnect();number.oninput=number.onfocus=number.onchange=number.onblur=number.onkeydown=null;input.removeEventListener('input',snap,true);input.removeEventListener('keydown',key);input.removeEventListener('pointerdown',down);input.removeEventListener('pointerup',up);input.removeEventListener('pointercancel',up);}};
+ return {paint,number,setStops(values){stops=values?.filter(Number.isFinite).sort((a,b)=>a-b);input.value=String(constrain(input.value));paint();},close(){observer?.disconnect();number.oninput=number.onfocus=number.onchange=number.onblur=number.onkeydown=null;input.removeEventListener('input',snap,true);input.removeEventListener('keydown',key);input.removeEventListener('pointerdown',down);input.removeEventListener('pointerup',up);input.removeEventListener('pointercancel',up);doc.removeEventListener('pointerup',up,true);doc.removeEventListener('pointercancel',up,true);win?.removeEventListener('blur',up);}};
 }

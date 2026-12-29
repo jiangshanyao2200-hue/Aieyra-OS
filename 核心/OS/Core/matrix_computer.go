@@ -45,31 +45,40 @@ type matrixRecord struct {
 	Images   map[string]string
 }
 type matrixComputer struct {
-	actor, project     string
-	previews           map[string]*matrixPreview
-	mu                 sync.Mutex
-	root, config, base string
-	state              matrixRecord
-	shells             map[string]*ShellManager
-	closed             bool
-	stop               context.CancelFunc
-	cancelMu           sync.Mutex
-	installPhase       int
-	guest              *matrixLifetime   // m.mu, one connection for this computer
-	handoff            map[string]uint64 // guarded by cancelMu, per project
-	active             string
-	cancel             context.CancelFunc
+	actor, project             string
+	previews                   map[string]*matrixPreview
+	mu                         sync.Mutex
+	root, config, base         string
+	state                      matrixRecord
+	shells                     map[string]*ShellManager
+	closed                     bool
+	stop                       context.CancelFunc
+	cancelMu                   sync.Mutex
+	installPhase               int
+	guest                      *matrixLifetime   // m.mu, one connection for this computer
+	handoff                    map[string]uint64 // guarded by cancelMu, per project
+	active                     string
+	activeTarget, activeAction string // guarded by cancelMu
+	cancel                     context.CancelFunc
 }
 type pcRequest struct {
 	matrixToolArgs
-	Action  string `json:"action"`
-	Project string `json:"project"`
-	Backend string `json:"backend"`
-	Target  string `json:"target"`
-	Keep    bool   `json:"keep"`
-	Request string `json:"request"`
-	Confirm string `json:"confirm"`
-	secrets []string
+	Expected *matrixSelection `json:"expected_project,omitempty"`
+	Action   string           `json:"action"`
+	Project  string           `json:"project"`
+	Backend  string           `json:"backend"`
+	Target   string           `json:"target"`
+	Shell    string           `json:"shell,omitempty"`
+	Distro   string           `json:"distro,omitempty"`
+	Workdir  string           `json:"workdir,omitempty"`
+	Preset   string           `json:"preset,omitempty"`
+	Label    string           `json:"label,omitempty"`
+	Query    string           `json:"query,omitempty"`
+	Multi    bool             `json:"multi,omitempty"`
+	Keep     bool             `json:"keep"`
+	Request  string           `json:"request"`
+	Confirm  string           `json:"confirm"`
+	secrets  []string
 	workspaceTerminalRequest
 }
 
@@ -205,7 +214,14 @@ func (m *matrixComputer) reaper(ctx context.Context) {
 			if !m.mu.TryLock() {
 				continue
 			}
+			if m.closed || ctx.Err() != nil {
+				m.mu.Unlock()
+				return
+			}
 			for _, p := range m.state.Projects {
+				if m.closed || ctx.Err() != nil {
+					break
+				}
 				if !m.mayCollect(p, now) {
 					continue
 				}
@@ -359,8 +375,24 @@ func (m *matrixComputer) probe(ctx context.Context, e matrixEngine, p *matrixPro
 	}
 	return m.saveProjectState(ctx)
 }
+
+// Bind delayed UI actions to the exact environment that was displayed. The
+// browser may open multiple views with the same project name but stale owners.
+type matrixSelection struct {
+	Computer, Owner, Backend, Container string
+}
+
+func (m *matrixComputer) toolTarget(p *matrixProject) string {
+	// Disposable tools do not mount the interactive container. Their target
+	// follows the project owner and selected backend even between restarts.
+	return matrixSHA([]byte("matrix-tool-v1\x00" + m.engineScope(p.Backend) + "\x00" + p.Owner + "\x00" + p.Name))[:32]
+}
+
 func (m *matrixComputer) manage(ctx context.Context, r pcRequest) (any, error) {
 	p := m.state.Projects[r.Project]
+	if expected := r.Expected; expected != nil && (p == nil || expected.Computer != m.state.ID || expected.Owner != p.Owner || expected.Backend != p.Backend || expected.Container != p.Container) {
+		return nil, errors.New("工作电脑、项目或容器已变化，请刷新后核对目标")
+	}
 	switch r.Action {
 	case "list":
 		return rawJSON(m.state), nil
@@ -379,6 +411,10 @@ func (m *matrixComputer) manage(ctx context.Context, r pcRequest) (any, error) {
 		return nil, m.uninstall(ctx, r.Confirm)
 	case "sleep":
 		return nil, m.sleepDistro(ctx)
+	case "profiles":
+		return m.terminalProfiles(ctx, p), nil
+	case "complete":
+		return m.terminalComplete(p, r.Workdir, r.Query), nil
 	}
 	if p == nil {
 		return nil, errors.New("请先选择项目")
@@ -561,7 +597,10 @@ func (w *Workspace) computerCall(ctx context.Context, args json.RawMessage) (any
 		if err = m.bundled(); err != nil {
 			return nil, err
 		}
-		return map[string]any{"ok": true, "size": 89228801 + matrixEngineArchive, "verified": true, "installation": m.installation()}, nil
+		m.mu.Lock()
+		inst := m.installation()
+		m.mu.Unlock()
+		return map[string]any{"ok": true, "size": 89228801 + matrixEngineArchive, "verified": true, "installation": inst}, nil
 	}
 	if r.Action == "activity" {
 		var terminals []desktopTerminal
@@ -575,6 +614,8 @@ func (w *Workspace) computerCall(ctx context.Context, args json.RawMessage) (any
 			result["member"] = m.actor
 			result["project"] = m.project
 			result["request"] = m.active
+			result["target_id"] = m.activeTarget
+			result["action"] = m.activeAction
 		}
 		m.cancelMu.Unlock()
 		if r.Target == "library" && w.Mode() == HostOS && w.host != nil && w.split == nil && !w.privateAgentScope && CurrentReleaseStage().PortableToolbox {
@@ -594,6 +635,9 @@ func (w *Workspace) computerCall(ctx context.Context, args json.RawMessage) (any
 			return nil, errors.New("终端凭据过滤未就绪")
 		}
 		r.secrets = keys
+		if r.WaitMS > 0 {
+			m.waitTerminal(ctx, r)
+		}
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -617,6 +661,10 @@ func (w *Workspace) computerCall(ctx context.Context, args json.RawMessage) (any
 				p.LastActor = "用户 / Windows"
 				if r.Target == "debian" {
 					p.LastActor = "用户 / Debian"
+				} else if r.Shell == "wsl" {
+					p.LastActor = "用户 / WSL"
+				} else if r.Shell == "cmd" {
+					p.LastActor = "用户 / CMD"
 				}
 			}
 			if err != nil {
@@ -632,7 +680,7 @@ func (w *Workspace) computerCall(ctx context.Context, args json.RawMessage) (any
 		return nil, errors.New(w.manager.redact(err.Error()))
 	}
 	response := map[string]any{"ok": true, "value": value}
-	if r.Action != "read" && r.Action != "input" && r.Action != "resize" {
+	if r.Action != "read" && r.Action != "input" && r.Action != "resize" && r.Action != "profiles" && r.Action != "complete" {
 		for _, p := range m.state.Projects {
 			p.Users = nil
 			if m.hasTerminal(p, "debian") {

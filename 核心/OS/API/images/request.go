@@ -12,11 +12,70 @@ package images
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"github.com/aieyra/aieyra-os/contracts/protocol"
 	"mime/multipart"
+	"net/http"
+	"net/textproto"
+	"path"
 	"path/filepath"
+	"sort"
 	"strconv"
+	"strings"
 )
+
+func sanitizeMultipartToken(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			continue
+		}
+		if r == '\\' || r == '"' {
+			b.WriteByte('\\')
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+func imagePartMeta(rawPath string, data []byte) (string, string) {
+	mimeType := ""
+	ext := ""
+	if len(data) > 0 {
+		switch http.DetectContentType(data) {
+		case "image/png":
+			mimeType, ext = "image/png", ".png"
+		case "image/jpeg":
+			mimeType, ext = "image/jpeg", ".jpg"
+		case "image/webp":
+			mimeType, ext = "image/webp", ".webp"
+		}
+	}
+	normPath := strings.ReplaceAll(strings.TrimSpace(rawPath), "\\", "/")
+	base := path.Base(normPath)
+	if base == "" || base == "." || base == ".." || base == "/" {
+		base = ""
+	}
+	if mimeType == "" {
+		switch strings.ToLower(filepath.Ext(base)) {
+		case ".png":
+			mimeType, ext = "image/png", ".png"
+		case ".jpg", ".jpeg":
+			mimeType, ext = "image/jpeg", ".jpg"
+		case ".webp":
+			mimeType, ext = "image/webp", ".webp"
+		default:
+			mimeType, ext = "application/octet-stream", ".png"
+		}
+	}
+	if base == "" {
+		base = "image" + ext
+	} else if filepath.Ext(base) == "" {
+		base += ext
+	}
+	return base, mimeType
+}
 
 func requestBody(input protocol.ImageRequest) ([]byte, string, error) {
 	if input.Operation != "edit" {
@@ -33,7 +92,13 @@ func requestBody(input protocol.ImageRequest) ([]byte, string, error) {
 	if input.OutputCompression != nil {
 		fields["output_compression"] = strconv.Itoa(*input.OutputCompression)
 	}
-	for k, v := range fields {
+	keys := make([]string, 0, len(fields))
+	for k := range fields {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		v := fields[k]
 		if v != "" {
 			if err := w.WriteField(k, v); err != nil {
 				return nil, "", err
@@ -41,7 +106,11 @@ func requestBody(input protocol.ImageRequest) ([]byte, string, error) {
 		}
 	}
 	add := func(field string, ref protocol.ImageEditInput) error {
-		p, err := w.CreateFormFile(field, filepath.Base(ref.Path))
+		filename, contentType := imagePartMeta(ref.Path, ref.Data)
+		hdr := textproto.MIMEHeader{}
+		hdr.Set("Content-Disposition", fmt.Sprintf(`form-data; name="%s"; filename="%s"`, sanitizeMultipartToken(field), sanitizeMultipartToken(filename)))
+		hdr.Set("Content-Type", contentType)
+		p, err := w.CreatePart(hdr)
 		if err == nil {
 			_, err = p.Write(ref.Data)
 		}

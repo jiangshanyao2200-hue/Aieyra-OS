@@ -93,11 +93,20 @@ module.exports=async function({home,extensions,folder,report,save,config,core,ha
   });
   await until(home,'可见消息动效',()=>document.querySelector('.gr-messages [data-halo-live=true]')!==null);
   const before=await reader();
+  assert(await evaluate(home,()=>[...document.querySelectorAll('.paper-quick')].every(n=>!n.checkVisibility())));
   await point(home,'.gr-room [data-members]');
   await until(home,'群成员',()=>document.querySelectorAll('.gr-member').length===3);
   const after=await reader();
   assert(before.width>before.area*.55&&after.width===before.width&&Math.abs(after.top-before.top)<=2);
   await capture(home,'01-members');
+  await point(home,'#growth-members button.gr-member');
+  await until(home,'共创名片只读',()=>{
+   const card=document.querySelector('dialog.ce-public[open]');
+   return !!card?.querySelector('.ce-name')?.textContent&&!card.querySelector('input,textarea,select,[contenteditable],button:not(.ce-close)');
+  });
+  await capture(home,'01-public-profile');
+  await point(home,'.ce-public .ce-close');
+  await until(home,'关闭资料后保持成员列表',()=>!document.querySelector('dialog.ce-public[open]')&&document.querySelector('#growth-members')?.checkVisibility());
   report.actions.push({before,after});
   await point(home,'.gr-room [data-drawer-close]');
   const composer='.gr-room textarea',draft='跨窗口的草稿';
@@ -145,14 +154,19 @@ module.exports=async function({home,extensions,folder,report,save,config,core,ha
   phase('联系人本窗进入群聊和原位返回');
   await point(directory,'#cp-tab-groups');
   const local='#contacts-view [data-key="group:'+group.id+'"]',shared='#contacts-view [data-public-room="eyra"]';
-  for(const [selector,kind,view,back,id] of [[local,'group','#group-view','.gv-back','group:'+group.id],[shared,'growth','#growth-room-view','.gr-back','public:eyra-growth']]){
+  for(const [selector,kind,view,id] of [[local,'group','#group-view','group:'+group.id],[shared,'growth','#growth-room-view','public:eyra-growth']]){
    await point(directory,selector);
    await until(directory,'群聊在联系人本窗显示',async ([s,kind])=>{
     const d=await window.aieyraExtension.describe();
     return !d.chatTarget&&d.session_scope?.kind===kind&&document.querySelector(s+' textarea')?.checkVisibility();
    },[view,kind]);
    await capture(directory,'04-'+kind);
-   await point(directory,view+' '+back);
+   assert(await evaluate(directory,s=>{
+    const page=document.querySelector(s);
+    return !page.querySelector('.gv-back,.gr-back')&&getComputedStyle(page.querySelector('.gv-head')).position==='absolute';
+   },view));
+   directory.focus();
+   for(const type of ['keyDown','keyUp'])directory.sendInputEvent({type,keyCode:'Escape'});
    await until(directory,'回到原群聊行',async key=>{
     const d=await window.aieyraExtension.describe();
     return !d.session_scope&&document.activeElement?.dataset.key===key&&document.querySelector('#cp-tab-groups').getAttribute('aria-selected')==='true';

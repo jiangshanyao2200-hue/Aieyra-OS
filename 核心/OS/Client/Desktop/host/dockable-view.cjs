@@ -11,6 +11,7 @@
 const {EventEmitter}=require('node:events');
 const path=require('node:path'),{pathToFileURL}=require('node:url');
 const {moduleWindowSpec,restoreModuleBounds}=require('./module-window.cjs');
+const alive=win=>!!win&&!win.isDestroyed?.();
 
 // A page has one WebContentsView. Docking changes its native container, never
 // the renderer, editor state or IPC identity. The detached window has no parent.
@@ -25,14 +26,18 @@ class DockableView extends EventEmitter {
   // Attached pages receive their measured rectangle through setSurface.
  }
  layout(){
-  if(this.destroyed)return;
+  if(this.isDestroyed())return;
+  if(this.host&&(!alive(this.host)||this.host.webContents?.isDestroyed?.()))return;
   const [width,height]=this.host?this.host.getContentSize():[this.rect.width,this.rect.height];
   const bar=this.host?Math.round(this.barHeight*(this.host.webContents.getZoomFactor?.()||1)):0;
   const attached={...this.rect,x:this.rect.x+this.inset};
   const preparing=this.preparing&&!this.host&&!this.visible;
   // Chromium does not allocate a viewport for a fully clipped view. Keep the
   // editor in the resize edge while it prepares its first full-size frame.
-  if(preparing){const [w,h]=this.owner.getContentSize();attached.x=w-1;attached.y=h-1;}
+  if(preparing){
+   if(!alive(this.owner))return;
+   const [w,h]=this.owner.getContentSize();attached.x=w-1;attached.y=h-1;
+  }
   this.view.setBounds(this.host?{x:0,y:bar,width:Math.max(1,width),height:Math.max(1,height-bar)}:attached);
   this.view.setVisible(this.visible||preparing);
  }
@@ -44,19 +49,27 @@ class DockableView extends EventEmitter {
  }
  setSurface(bounds){if(Object.keys(bounds).every(key=>this.rect[key]===bounds[key]))return;this.rect={...bounds};if(this.placement==='attached'){this.layout();this.emit('resize');}}
  setPlacement(next,bounds,minimumSize){
-  if(next===this.placement)return;
+  if(next===this.placement||this.isDestroyed())return;
+  if(next==='detached'&&!alive(this.owner))return;
+  if(next!=='detached'&&!this.host)return;
   this.emit('host-changing');
+  if(this.isDestroyed())return;
   if(next==='detached'){
+   if(!alive(this.owner))return;
    const {session,partition,...shellPreferences}=this.options.webPreferences;
    const host=new this.electron.BrowserWindow({...this.options,...minimumSize,webPreferences:{...shellPreferences,preload:this.shellPreload||this.options.webPreferences.preload,additionalArguments:['--aieyra-extension-kind=shell']},parent:undefined,backgroundColor:'#08090b'});
    this.owner.contentView.removeChildView(this.view);host.contentView.addChildView(this.view);
    this.host=host;this.placement='detached';if(bounds)restoreModuleBounds(host,bounds);
    // Docking can destroy this shell while loadURL/native events are in flight.
    // Only its current live owner may publish readiness or mutate the shared view.
-   const current=()=>!this.destroyed&&this.host===host&&!host.isDestroyed()&&!host.webContents.isDestroyed();
+   const current=()=>!this.isDestroyed()&&this.host===host&&alive(host)&&!host.webContents.isDestroyed();
    this.hostURL=pathToFileURL(path.join(__dirname,'../ui/settings-window.html')).href;
    host.webContents.setWindowOpenHandler(()=>({action:'deny'}));
-   host.webContents.on('will-navigate',event=>event.preventDefault());
+   const blockNav=event=>event.preventDefault();
+   host.webContents.on('will-navigate',blockNav);
+   host.webContents.on('will-redirect',blockNav);
+   host.webContents.on('will-frame-navigate',blockNav);
+   host.webContents.on('render-process-gone',()=>{if(this.host===host&&alive(host))host.destroy();});
    host.webContents.once('did-finish-load',()=>{if(!current())return;
     host.webContents.setZoomMode?.('isolated');
     host.webContents.setZoomFactor?.(this.webContents.getZoomFactor?.()||1);
@@ -70,38 +83,49 @@ class DockableView extends EventEmitter {
    host.on('resized',()=>{if(current())this.emit('user-resized');});
    host.on('closed',()=>{if(this.host===host)this.destroy();});
   }else{
-   const host=this.host;host.contentView.removeChildView(this.view);
-   this.owner.contentView.addChildView(this.view);this.host=null;this.placement='attached';host.destroy();
+   const host=this.host;
+   if(alive(host))host.contentView.removeChildView(this.view);
+   if(!alive(this.owner)){
+    this.host=null;this.placement='attached';
+    if(alive(host))host.destroy();
+    this.destroy();
+    return;
+   }
+   this.owner.contentView.addChildView(this.view);this.host=null;this.placement='attached';
+   if(alive(host))host.destroy();
   }
   this.layout();this.emit('resize');
  }
  loadURL(url){return this.webContents.loadURL(url);}
  getBounds(){
-  if(this.host)return this.host.getBounds();
+  if(alive(this.host))return this.host.getBounds();
+  if(!alive(this.owner))return {...this.rect};
   const p=this.owner.getContentBounds();return {...this.rect,x:p.x+this.rect.x+this.inset,y:p.y+this.rect.y};
  }
- setBounds(bounds){if(this.host)this.host.setBounds(bounds);}
- getContentSize(){return this.host?this.host.getContentSize():[this.rect.width,this.rect.height];}
+ setBounds(bounds){if(alive(this.host))this.host.setBounds(bounds);}
+ getContentSize(){return alive(this.host)?this.host.getContentSize():[this.rect.width,this.rect.height];}
  isDestroyed(){return this.destroyed||this.webContents.isDestroyed();}
  isVisible(){return this.visible;}
- isMinimized(){return (this.host||this.owner).isMinimized();}
- isMaximized(){return !!this.host?.isMaximized();}
- isFocused(){return this.webContents.isFocused();}
- show(){this.visible=true;this.layout();if(this.host?.isMinimized())this.host.restore();this.host?.show();this.emit('show');}
- showInactive(){if(this.visible&&!this.host)return;this.visible=true;this.layout();this.host?.showInactive();this.emit('show');}
- hide(){if(!this.visible&&!this.host)return;this.visible=false;this.layout();this.host?.hide();this.emit('hide');}
+ isMinimized(){const target=this.host||this.owner;return alive(target)?!!target.isMinimized?.():false;}
+ isMaximized(){return alive(this.host)?!!this.host.isMaximized?.():false;}
+ isFocused(){return !this.isDestroyed()&&!!this.webContents.isFocused?.();}
+ // Let Chromium lay out the room at its final size while the new shell is hidden.
+ stageDetached(){if(!this.isDestroyed()&&alive(this.host)){this.visible=true;this.layout();}}
+ show(){if(this.isDestroyed())return;this.visible=true;this.layout();if(alive(this.host)){if(this.host.isMinimized?.())this.host.restore();this.host.show();}this.emit('show');}
+ showInactive(){if(this.isDestroyed()||(this.visible&&!this.host))return;this.visible=true;this.layout();if(alive(this.host))this.host.showInactive();this.emit('show');}
+ hide(){if(this.isDestroyed()||(!this.visible&&!this.host))return;this.visible=false;this.layout();if(alive(this.host))this.host.hide();this.emit('hide');}
  // 缩到左上角：窗口藏起来，页面还挂着，预览能截到。
- park(){this.host?.hide();}
- focus(){(this.host||this.owner).focus();this.webContents.focus();}
- minimize(){(this.host||this.owner).minimize();}
- maximize(){this.host?.maximize();}
- unmaximize(){this.host?.unmaximize();}
- setIgnoreMouseEvents(...args){this.host?.setIgnoreMouseEvents(...args);}
+ park(){if(alive(this.host))this.host.hide();}
+ focus(){if(this.isDestroyed())return;const target=this.host||this.owner;if(alive(target))target.focus?.();this.webContents.focus?.();}
+ minimize(){const target=this.host||this.owner;if(alive(target))target.minimize?.();}
+ maximize(){if(alive(this.host))this.host.maximize?.();}
+ unmaximize(){if(alive(this.host))this.host.unmaximize?.();}
+ setIgnoreMouseEvents(...args){if(alive(this.host))this.host.setIgnoreMouseEvents?.(...args);}
  destroy(){
-  if(this.destroyed)return;this.emit('destroying');this.destroyed=true;
-  const container=this.host||this.owner;if(!container.isDestroyed())container.contentView.removeChildView(this.view);
+  if(this.destroyed)return;this.destroyed=true;this.emit('destroying');
+  const container=this.host||this.owner;if(alive(container))container.contentView.removeChildView(this.view);
   if(!this.webContents.isDestroyed())this.webContents.close();
-  const host=this.host;this.host=null;if(host&&!host.isDestroyed())host.destroy();this.emit('closed');
+  const host=this.host;this.host=null;if(alive(host))host.destroy();this.emit('closed');
  }
 }
 module.exports={DockableView};

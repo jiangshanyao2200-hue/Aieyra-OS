@@ -12,6 +12,7 @@ package CORE
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -435,5 +436,91 @@ func TestCoreLinkCommittedResultRecoveryAndCancellationFence(t *testing.T) {
 	}
 	if _, ok := current.TurnOrigins["late-result"]; ok {
 		t.Fatal("cancelled result admitted into new task")
+	}
+}
+
+func TestFlushLinkInboxDeliversMultipleSameGenerationMessagesWithoutDroppingSecond(t *testing.T) {
+	var seenSecond atomic.Bool
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var calls atomic.Int32
+	m, _ := matrixTestManager(t, func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(raw), "SECOND_SIBLING_MESSAGE") {
+			seenSecond.Store(true)
+		}
+		if calls.Add(1) == 2 {
+			close(entered)
+			<-release
+		}
+		fixtureAnswer(w, "done", "done", nil)
+	})
+	h := NewWorkspaceHost(m.config, "", "")
+	defer h.Close()
+	v, e := h.conversationCall(context.Background(), rawJSON(map[string]any{"action": "create", "request_id": "root-multi", "model_id": "local-model"}))
+	if e != nil {
+		t.Fatal(e)
+	}
+	r := v.(AgentRecord)
+	cm, _ := h.conversationManager()
+	if _, e = cm.Send(cm.owner, r.ID, "init", "user task"); e != nil {
+		t.Fatal(e)
+	}
+	r, e = cm.Wait(context.Background(), cm.owner, r.ID, 5000)
+	if e != nil {
+		t.Fatal(e)
+	}
+	spec := r.Spec
+	spec.ProfileID = r.ID
+	spec.RequestID = "invited-multi"
+	spec.Task = ""
+	member, e := cm.Create(context.WithValue(conversationPermissions(context.Background()), conversationLinkCreateKey{}, conversationLinkBinding{Scope: r.ID, Parent: r.ID}), cm.owner, spec)
+	if e != nil {
+		t.Fatal(e)
+	}
+	conversationGroupsMu.Lock()
+	g, e := cm.linkRoom(r)
+	if e != nil {
+		conversationGroupsMu.Unlock()
+		t.Fatal(e)
+	}
+	// Two sibling messages committed during target's generation 1 finishing window.
+	_, e = cm.appendGroupMessage(g, groupMessage{From: member.ID, To: r.ID, Kind: "message", Text: "FIRST_SIBLING_MESSAGE", Request: "sibling-1", TargetGeneration: 1, SenderGeneration: 1})
+	if e == nil {
+		_, e = cm.appendGroupMessage(g, groupMessage{From: member.ID, To: r.ID, Kind: "message", Text: "SECOND_SIBLING_MESSAGE", Request: "sibling-2", TargetGeneration: 1, SenderGeneration: 1})
+	}
+	conversationGroupsMu.Unlock()
+	if e != nil {
+		t.Fatal(e)
+	}
+	doneFlush := make(chan struct{})
+	go func() {
+		defer close(doneFlush)
+		cm.settleLink(r)
+	}()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first flushed message did not start generation 2")
+	}
+	select {
+	case <-doneFlush:
+	case <-time.After(5 * time.Second):
+		close(release)
+		t.Fatal("flushLinkInbox did not finish")
+	}
+	close(release)
+	final, e := cm.Wait(context.Background(), cm.owner, r.ID, 10000)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, ok := final.TurnGenerations["sibling-1"]; !ok {
+		t.Fatal("first sibling message missing from TurnGenerations")
+	}
+	if _, ok := final.TurnGenerations["sibling-2"]; !ok {
+		t.Fatalf("second sibling message was dropped as stale during flushLinkInbox: %+v", final.TurnGenerations)
+	}
+	if !seenSecond.Load() {
+		t.Fatal("second sibling message was never delivered to model")
 	}
 }

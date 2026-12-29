@@ -1,6 +1,6 @@
 {
   "schema": "aieyra.ui.library/1",
-  "updated_at": "2026-12-19",
+  "updated_at": "2026-12-28",
   "categories": [
     {
       "id": "tokens",
@@ -841,7 +841,6 @@
         "中枢/AIDEBUG/library-preview.mjs",
         "核心/OS/Program/official/link/product/office/web/link.mjs",
         "核心/OS/Program/workspace/workspace.mjs",
-        "核心/OS/Program/settings/settings-canvas.mjs",
         "核心/OS/Program/os/launcher.mjs",
         "核心/OS/Program/operations/operations.mjs"
       ],
@@ -865,10 +864,36 @@
         "reduced-motion"
       ],
       "consumers": [
-        "核心/OS/Program/workspace/studio.mjs",
+        "中枢/UI/agent-sidebar.mjs",
         "中枢/AIDEBUG/library-preview.mjs"
       ],
       "reuse_rule": "子 Agent 身份、消息和动作由宿主传入，对话与输入区按画布内实际可用尺寸重排。宿主保留同一输入节点和业务草稿。",
+      "missing_states": []
+    },
+    {
+      "id": "box.agent-sidebar",
+      "name": "Agent 对话侧栏",
+      "category": "containers",
+      "source": "中枢/UI/agent-sidebar.mjs",
+      "exports": [
+        "createAgentSidebar",
+        "sidebarLayout",
+        "sidebarLimits",
+        "bindSidebarMenu"
+      ],
+      "states": [
+        "empty",
+        "editing",
+        "history",
+        "collapsed",
+        "resized",
+        "reduced-motion"
+      ],
+      "consumers": [
+        "核心/OS/Program/workspace/studio.mjs",
+        "中枢/AIDEBUG/library-preview.mjs"
+      ],
+      "reuse_rule": "在工作区左侧挂载同一套 Agent 对话，省去顶栏，共用横线输入与遮罩，可用加号向下展开工具行，侧栏排版独立保存。拖动右缘调整宽度，双击恢复默认比例。按宿主宽度回传侧栏和可用工作区的尺寸。业务层保留草稿、模型和任务，工作区继续响应操作。",
       "missing_states": []
     },
     {

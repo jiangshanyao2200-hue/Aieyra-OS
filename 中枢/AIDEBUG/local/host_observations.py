@@ -72,7 +72,7 @@ def read_frames(telemetry, event_at, received_at):
 
 
 def read_agent_queue(telemetry, event_at, received_at):
-    system = telemetry.get("system")
+    system = _field(telemetry, "system")
     agents = _field(system, "agents")
     sampled_at = seconds(_field(system, "observedAt"))
     counts = {}
@@ -97,7 +97,7 @@ def read_agent_queue(telemetry, event_at, received_at):
 
 
 def read(telemetry, event_at, received_at):
-    host = telemetry.get("host")
+    host = _field(telemetry, "host")
     raw_clock = _field(host, "observedAt")
     clock = "host" if isinstance(host, dict) and "observedAt" in host else "telemetry"
     sampled_at = seconds(raw_clock) if clock == "host" and isinstance(raw_clock, str) else None
@@ -111,8 +111,10 @@ def read(telemetry, event_at, received_at):
     }
     free = _field(host, "hardware", "disk", "availableBytes")
     total = _field(host, "hardware", "disk", "totalBytes")
-    disk_invalid = free is not None and total is not None and not (
-        _number(free) and _number(total) and 0 <= free <= total and total > 0)
+    free_invalid = free is not None and (not _number(free) or free < 0)
+    total_invalid = total is not None and (not _number(total) or total <= 0)
+    disk_invalid = free_invalid or total_invalid or (
+        free is not None and total is not None and free > total)
     values["disk_free_percent"] = (free / total * 100 if free is not None and total is not None
                                    and not disk_invalid else None)
     fields = {}

@@ -319,7 +319,14 @@ export function createNeuralNames(){
   if(!points.size||!(zoom>0))return;
   const {scale}=cam;
   // Resolve collisions in the visible viewport, including after free flight.
-  const key=[revision,keyboard,zoom.toFixed(5),station,scale.toFixed(4),focus,metrics.width,metrics.height,metrics.toolsBox?.x,metrics.toolsBox?.y,metrics.toolsBox?.w,metrics.toolsBox?.h,controls?.x,controls?.y,controls?.w,controls?.h,cam.x,cam.y].join(':');
+  // CSS dimensions can stay unchanged when a window moves to another
+  // display. Sample its actual ratio once, including the normal 1x case.
+  let dpi=1;
+  for(const p of points.values()){
+   const view=p.neuralTitle?.el?.ownerDocument?.defaultView;
+   if(view){dpi=view.devicePixelRatio||1;break;}
+  }
+  const key=[revision,keyboard,dpi,metrics.x,metrics.y,metrics.dock?.y,metrics.dock?.width,zoom.toFixed(5),station,scale.toFixed(4),focus,metrics.width,metrics.height,metrics.toolsBox?.x,metrics.toolsBox?.y,metrics.toolsBox?.w,metrics.toolsBox?.h,controls?.x,controls?.y,controls?.w,controls?.h,cam.x,cam.y].join(':');
   if(cached===key)return;
   cached=key;
   const visible=[],near=points.get(focus)?.neighbors;
@@ -331,10 +338,8 @@ export function createNeuralNames(){
   const ranked=budget&&!station&&!focus?[...points].filter(([,p])=>!p.region&&p.neuralTitle)
    .sort(([,a],[,b])=>b.neuralTitle.priority-a.neuralTitle.priority):[];
   const named=new Set(ranked.slice(0,budget).map(([id])=>id));
-  let dpi=1;
   for(const [id,p] of points){
    const title=p.neuralTitle;if(!title)continue;
-   if(dpi===1&&title.el?.ownerDocument?.defaultView)dpi=title.el.ownerDocument.defaultView.devicePixelRatio||1;
    const unit=zoom*(p.magnification||1);
    const x=tx+p.x*zoom,y=ty+p.y*zoom,r=p.radius*unit+2;
    if(x+r<0||y+r<0||x-r>metrics.width||y-r>metrics.height||r>metrics.height){
@@ -358,6 +363,7 @@ export function createNeuralNames(){
     w:2*(orbit.rx+68)*unit,h:(2*orbit.ry+144)*unit+16
    }:null;
    const keyTarget=id===keyboard&&!p.growth;
+   if(!omit||keyTarget)title.prepare?.(title);
    const priority=focus===id?20000:keyTarget?Math.max(8500,title.priority):title.priority;
    visible.push({...title,heart:p.heart,caption,legend,voice,keyboard:keyTarget,omit:omit&&!keyTarget,inZone,priority,source:title,x,y,r,unit});
   }

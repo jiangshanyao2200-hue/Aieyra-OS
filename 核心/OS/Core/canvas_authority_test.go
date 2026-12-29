@@ -147,3 +147,32 @@ func TestCanvasOrderRepairLedger(t *testing.T) {
 		t.Fatal("incomplete usage repair", e)
 	}
 }
+
+func TestCanvasGrantRejectsOversizedOrNonRegularFileAndInvalidUsageID(t *testing.T) {
+	config := filepath.Join(t.TempDir(), "config.json")
+	dir, err := canvasDirectory(config, "proj-guard")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Oversized artist-access.json must be rejected cleanly before unbounded read.
+	if err := os.WriteFile(filepath.Join(dir, "artist-access.json"), make([]byte, 70<<10), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := canvasGrantFor(config, "proj-guard"); err == nil {
+		t.Fatal("oversized artist-access.json accepted")
+	}
+	// Directory planted at artist-access.json must be rejected.
+	_ = os.Remove(filepath.Join(dir, "artist-access.json"))
+	if err := os.MkdirAll(filepath.Join(dir, "artist-access.json"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := canvasGrantFor(config, "proj-guard"); err == nil {
+		t.Fatal("directory artist-access.json accepted")
+	}
+	// Usage writer must reject traversal batch IDs.
+	ctx := canvasAccounting(context.Background(), config, "../escape", &canvasImageBinding{canvasImageOwner: canvasImageOwner{ProjectID: "proj-guard"}})
+	writer, _ := ctx.Value(imageUsageWriterKey{}).(func(AgentUsage) error)
+	if writer == nil || writer(AgentUsage{Input: 1}) == nil {
+		t.Fatal("traversal batch_id accepted by canvasAccounting")
+	}
+}

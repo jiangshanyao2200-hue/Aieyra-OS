@@ -110,15 +110,17 @@ func (w *Workspace) loadDynamicPrompts() (dynamicPromptFileState, error) {
 	// The previous shared store already merged all workspace histories. Prefer
 	// its exact generation to replaying the per-session archives again.
 	oldShared := filepath.Join(PrivatePaths(w.config).Context, "dynamic-prompts", w.dynamicProfileKey(), dynamicPromptFile)
-	oldState, oldErr := readDynamicPrompts(oldShared)
-	if oldErr == nil {
-		if err := w.saveDynamicPrompts(&oldState); err != nil {
-			return state, err
+	for _, candidate := range append([]string{oldShared}, w.migratedDynamicPromptCandidates()...) {
+		oldState, oldErr := readDynamicPrompts(candidate)
+		if oldErr == nil {
+			if err := w.saveDynamicPrompts(&oldState); err != nil {
+				return state, err
+			}
+			return oldState, nil
 		}
-		return oldState, nil
-	}
-	if !os.IsNotExist(oldErr) {
-		return state, oldErr
+		if !os.IsNotExist(oldErr) {
+			return state, oldErr
+		}
 	}
 	type prior struct {
 		path     string
@@ -197,4 +199,85 @@ func (w *Workspace) loadDynamicPrompts() (dynamicPromptFileState, error) {
 		return state, err
 	}
 	return state, nil
+}
+
+// migratedDynamicPromptCandidates locates legacy dynamic-prompts.json files
+// carried over by userdata.Migrate (where legacy Data/center moves into
+// Packages/legacy-resources and the profile key changes from legacyHash to ID).
+func (w *Workspace) migratedDynamicPromptCandidates() []string {
+	profile := storage.Bound(w.config)
+	if !profile.Unified {
+		return nil
+	}
+	origins := profile.Origins()
+	if len(origins) == 0 {
+		return nil
+	}
+	var legacyRoots []string
+	var configOrigins []storage.Origin
+	for _, m := range origins {
+		if m.Directory && (m.To == "Legacy/Data" || m.To == "Legacy/Adjacent") {
+			legacyRoots = append(legacyRoots, m.From)
+		}
+		if !m.Directory && m.To == "Config/config.json" {
+			configOrigins = append(configOrigins, m)
+		}
+	}
+	if idCfg := profile.IdentityConfig(); idCfg != "" {
+		found := false
+		for _, m := range configOrigins {
+			if m.From == idCfg {
+				found = true
+				break
+			}
+		}
+		if !found {
+			configOrigins = append(configOrigins, storage.Origin{From: idCfg, To: "Config/config.json", Windows: runtime.GOOS == "windows"})
+		}
+	}
+	keySeen := map[string]bool{}
+	var keys []string
+	addKey := func(rel string, windows bool) {
+		if windows {
+			rel = strings.ToLower(rel)
+		}
+		k := workspaceTextHash(filepath.ToSlash(rel))
+		if k != "" && k != profile.ID && !keySeen[k] {
+			keySeen[k] = true
+			keys = append(keys, k)
+		}
+	}
+	for _, cfg := range configOrigins {
+		normCfg := cfg.From
+		if cfg.Windows {
+			normCfg = strings.ReplaceAll(normCfg, "\\", "/")
+		}
+		cfgDir := strings.TrimRight(normCfg[:max(0, strings.LastIndex(normCfg, "/"))], "/")
+		cfgBase := normCfg[strings.LastIndex(normCfg, "/")+1:]
+		if strings.EqualFold(cfgDir[strings.LastIndex(cfgDir, "/")+1:], "config") {
+			addKey("../Config/"+cfgBase, cfg.Windows)
+		} else if cfgBase != "" {
+			addKey(cfgBase, cfg.Windows)
+		}
+		for _, r := range legacyRoots {
+			if rel, err := filepath.Rel(r, cfg.From); err == nil {
+				addKey(rel, cfg.Windows)
+			}
+		}
+	}
+	paths := PrivatePaths(w.config)
+	seenPath := map[string]bool{}
+	var candidates []string
+	addPath := func(p string) {
+		if p == "" || seenPath[p] {
+			return
+		}
+		seenPath[p] = true
+		candidates = append(candidates, p)
+	}
+	for _, k := range keys {
+		addPath(filepath.Join(paths.Resources, "prompt-revisions", k, dynamicPromptFile))
+		addPath(filepath.Join(paths.Context, "dynamic-prompts", k, dynamicPromptFile))
+	}
+	return candidates
 }

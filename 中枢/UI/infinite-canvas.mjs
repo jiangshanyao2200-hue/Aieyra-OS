@@ -53,9 +53,14 @@ export function createCanvasToolbar(root,{setControlIcon,zoom,fit,min=0,max=Infi
   function update(value){
     const percent=Math.round(value*100);
     if(percent!==lastPercent){
-      scale.textContent=percent+'%';
+      // A zoom sweep changes one text run. Keep the node attached so
+      // child-list observers don't see a replacement on every frame.
+      const text=scale.firstChild;
+      if(text?.nodeType===3&&text===scale.lastChild)text.data=percent+'%';
+      else scale.textContent=percent+'%';
       lastPercent=percent;
     }
+    // A focused Workspace item can override both bounds between updates.
     if(minus.disabled!==(value<=min))minus.disabled=value<=min;
     if(plus.disabled!==(value>=max))plus.disabled=value>=max;
   }
@@ -265,7 +270,7 @@ export function createCanvasCamera({min, max, paint, constrain = value => value,
   }
   function schedule(animation) {
     if (motion !== animation) return;
-    animation.frame = clock.requestAnimationFrame(now => advance(animation, now));
+    animation.frame = clock.requestAnimationFrame(animation.tick);
   }
   function advance(animation, now) {
     if (motion !== animation) return;
@@ -285,6 +290,10 @@ export function createCanvasCamera({min, max, paint, constrain = value => value,
       schedule(animation);
       return;
     }
+    // A synchronous lead can already have painted beyond the timestamp
+    // of the next frame. Keep that frame scheduled without repainting the
+    // same world. First and final paints still report the motion state.
+    const repeated = elapsed > 0 && elapsed === animation.elapsed;
     animation.elapsed = elapsed;
     const t = Math.min(1, elapsed / animation.duration);
     if (t === 1 || reduced()) {
@@ -292,7 +301,7 @@ export function createCanvasCamera({min, max, paint, constrain = value => value,
       commit(animation.to);
       return;
     }
-    commit(mix(animation.from, animation.to, 1 - (1 - t) ** 3));
+    if (!repeated) commit(mix(animation.from, animation.to, 1 - (1 - t) ** 3));
     schedule(animation);
   }
   function fly(value, duration, startedAt, zoom) {
@@ -325,6 +334,7 @@ export function createCanvasCamera({min, max, paint, constrain = value => value,
     const lead = Number.isFinite(startedAt)
       ? Math.min(1000 / 60, duration / 8, Math.max(0, now - startedAt)) : 0;
     const animation = motion = {from: state, to, duration, start: now - lead, elapsed: 0, frame: 0, zoom};
+    animation.tick = timestamp => advance(animation, timestamp);
     if (lead) advance(animation, now);
     else schedule(animation);
   }
@@ -422,7 +432,7 @@ export function bindCanvasPan(surface, camera, {point, blocked = () => false, sc
   const pointers = new Map(), controller = new (win?.AbortController || AbortController)();
   const listen = (type, handler, options) => surface.addEventListener(type, handler,
     {...options, signal:controller.signal});
-  let baseline = null, moved = false, suppressClick = false, suppressTimer = 0;
+  let baseline = null, moved = false, needsCapture = false, suppressClick = false, suppressTimer = 0;
   const clearSuppress = () => {
     suppressClick = false;
     if (suppressTimer) {
@@ -450,8 +460,16 @@ export function bindCanvasPan(surface, camera, {point, blocked = () => false, sc
     onMove();
   }
   function capture() {
+    // A confirmed capture lasts until release or lostpointercapture.
+    // Recheck a new finger and retry transient or unverifiable captures.
+    if (!needsCapture) return;
+    needsCapture = false;
     for (const id of pointers.keys()) {
-      try { if (!surface.hasPointerCapture?.(id)) surface.setPointerCapture?.(id); } catch {}
+      try {
+        if (surface.hasPointerCapture?.(id)) continue;
+        surface.setPointerCapture?.(id);
+        if (!surface.hasPointerCapture?.(id)) needsCapture = true;
+      } catch { needsCapture = true; }
     }
   }
   function rebase() {
@@ -472,6 +490,7 @@ export function bindCanvasPan(surface, camera, {point, blocked = () => false, sc
       onStart(event);
     }
     pointers.set(event.pointerId, client(event));
+    needsCapture = true;
     rebase();
     if (pointers.size === 2) {
       markMoving();
@@ -479,27 +498,29 @@ export function bindCanvasPan(surface, camera, {point, blocked = () => false, sc
     }
   });
   listen('pointermove', event => {
-    if (!pointers.has(event.pointerId)) return;
+    const previous = pointers.get(event.pointerId);
+    if (!previous) return;
     // A native menu or another window may consume pointerup. Pure hover
     // after that must neither take capture nor move the world under a click.
     if ((event.pointerType === 'mouse' || event.pointerType === 'pen') && event.buttons === 0) {
       reset();
       return;
     }
-    const previous = pointers.get(event.pointerId);
     if (previous.x === event.clientX && previous.y === event.clientY) return;
-    pointers.set(event.pointerId, client(event));
-    const now = measure();
+    const current = client(event);
+    pointers.set(event.pointerId, current);
+    const pair = pointers.size === 2 ? measure() : null;
+    const next = pair ? pair.center : current;
     const {center, distance, anchor, camera:from} = baseline;
-    if (!moved && Math.hypot(now.center.x-center.x,now.center.y-center.y) <= 4) return;
+    if (!moved && Math.hypot(next.x-center.x,next.y-center.y) <= 4) return;
     markMoving();
     capture();
     // The screen-space camera uses CSS pixels. Its origin cancels out in
     // a translation, so a move need not synchronously lay out the last paint.
-    const target = screenPixels ? {x:anchor.x+now.center.x-center.x,y:anchor.y+now.center.y-center.y} : point(now.center);
-    const scale = distance ? camera.limit(from.scale * now.distance / distance) : from.scale;
-    const zoomed = zoomAt(from, anchor, scale);
-    camera.set({x:zoomed.x+target.x-anchor.x, y:zoomed.y+target.y-anchor.y, scale});
+    const target = screenPixels ? next : point(next);
+    const start = screenPixels ? center : anchor;
+    const pose = distance ? zoomAt(from, anchor, camera.limit(from.scale * pair.distance / distance)) : from;
+    camera.set({x:pose.x+target.x-start.x, y:pose.y+target.y-start.y, scale:pose.scale});
   });
   function finish(event) {
     if (!pointers.delete(event.pointerId)) return;

@@ -77,6 +77,19 @@ export function createEmptyChatIdentity(doc=document){
 // An avatar may be an inline image. Never duplicate its URL in public
 // comparison attributes on thousands of history rows.
 const portraits=new WeakMap();
+const MAX_AVATAR_SOURCE_LENGTH=4*1024*1024;
+export function safeAvatarSource(raw){
+ if(typeof raw!=='string')return '';
+ const value=raw.trim();
+ if(!value||value.length>MAX_AVATAR_SOURCE_LENGTH||/[\x00-\x1f\x7f]/.test(value))return '';
+ if(/^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(value))return value;
+ // Disallow file://, blob:, network schemes, UNC/backslash, protocol-relative,
+ // query/hash smuggling, absolute paths, and parent-directory traversal.
+ if(/^[a-z][a-z0-9+.-]*:/i.test(value)||value.startsWith('/')||value.startsWith('//')||/[\\?#]/.test(value))return '';
+ const rel=value.startsWith('./')?value.slice(2):value;
+ if(/^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/.test(rel)&&!rel.split('/').some(seg=>seg==='.'||seg==='..'))return value;
+ return '';
+}
 const setData=(node,key,value)=>{if(value){if(node.dataset[key]!==value)node.dataset[key]=value;}else if(key in node.dataset)delete node.dataset[key];};
 export function paintRoleRing(node,identity={},state='idle',doc=document,{toolEffect='generic',live=false,recent=null,history=false,now}={}){
  identity=identity||{};
@@ -96,7 +109,7 @@ export function paintRoleRing(node,identity={},state='idle',doc=document,{toolEf
  const label=[identity.name,visual.title].filter(Boolean).join('，');
  if(node.getAttribute('aria-label')!==label)node.setAttribute('aria-label',label);
  const glyph=identity.glyph||Array.from(identity.name||'')[0]||'·';
- const source=identity.avatar||'',previous=portraits.get(node);
+ const source=safeAvatarSource(identity.avatar||''),previous=portraits.get(node);
  if(!previous||previous.source!==source||previous.glyph!==glyph||previous.face.parentNode!==node){
   node.querySelector(':scope > .role-face')?.remove();
   const face=doc.createElement(source?'img':'span');face.className='role-face';

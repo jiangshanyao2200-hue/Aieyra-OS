@@ -11,9 +11,31 @@
 
 package privatefile
 
-import "os"
+import (
+	"io/fs"
+	"os"
+	"syscall"
+)
+
+func winExtendedPath(p string) string { return p }
 
 func createTemp(dir string) (*os.File, error) {
 	// CreateTemp creates with 0600; no broader permission window is introduced.
 	return os.CreateTemp(dir, ".aieyra-private-*.tmp")
+}
+
+func createExclusive(name string, mode fs.FileMode) (*os.File, error) {
+	perm := mode & 0700
+	if perm == 0 {
+		perm = 0600
+	}
+	return os.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY|syscall.O_NOFOLLOW, perm)
+}
+
+func renameExclusive(src, dst string) error {
+	if err := os.Link(src, dst); err != nil {
+		return err
+	}
+	_ = os.Remove(src)
+	return nil
 }

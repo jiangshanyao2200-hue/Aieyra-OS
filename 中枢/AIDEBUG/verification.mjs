@@ -17,9 +17,11 @@ export function verification(rows){
 // observations before missing evidence, and avoid stale failure attribution.
 export function nextCheck(rows){
  const order=['fail','blocked','expired','unknown'],risk=['blocking','high','medium','low'];
- const rank=row=>(row.basis==='static'?0:100)+order.indexOf(row.status)*10+
-  (risk.includes(row.risk)?risk.indexOf(row.risk):4)+(row.firstBreak===row.id?-1:0);
- const item=rows.filter(r=>order.includes(r.status)).sort((a,b)=>rank(a)-rank(b))[0];
+ const staticPrereq=row=>row.basis==='static'&&(row.status==='fail'||row.status==='blocked');
+ const rank=row=>(staticPrereq(row)?0:100)+order.indexOf(row.status)*10+
+  (row.basis==='static'?0:5)+(risk.includes(row.risk)?risk.indexOf(row.risk):4)+(row.firstBreak===row.id?-1:0);
+ const item=rows.filter(r=>order.includes(r.status))
+  .sort((a,b)=>rank(a)-rank(b)||String(a.id||'').localeCompare(String(b.id||'')))[0];
  if(!item)return null;
  const {id,scene,status,detail,phase,failureSource,captures}=item;
  const replay=typeof scene==='string'&&/^[a-z][a-z0-9-]*$/.test(scene);

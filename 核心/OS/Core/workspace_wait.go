@@ -27,6 +27,10 @@ func (w *Workspace) waitTeamBoundary(ctx context.Context, id string) (AgentRecor
 		}
 		w.manager.mu.Lock()
 		job := w.manager.jobs[id]
+		if job == nil {
+			w.manager.mu.Unlock()
+			return w.manager.Status(w.state.ID, id)
+		}
 		done := job.done
 		w.manager.mu.Unlock()
 		select {

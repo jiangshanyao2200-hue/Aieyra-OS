@@ -14,7 +14,8 @@
 import {fillRange} from './profile-media.mjs';
 import {tidyValue,magneticValue,bindTidyRange} from './tidy-range.mjs';
 
-import chatLayoutSchema from './chat-layout-schema.mjs';
+import chatLayoutSchema,{SIDEBAR_CHAT_LAYOUT} from './chat-layout-schema.mjs';
+export {SIDEBAR_CHAT_LAYOUT};
 export const CHAT_LAYOUT=chatLayoutSchema;
 
 // 拖动接近推荐值或末位 0、5 的整数时磁吸；精确输入不经过此路径。
@@ -23,17 +24,17 @@ export function snapValue(f,raw){
 }
 
 // 缺项用默认值，超出主题支持的范围时取边界。旧版只有一个名字字号时，两人沿用它。
-export function normalizeChatLayout(value={}){
+export function normalizeChatLayout(value={},fields=CHAT_LAYOUT){
  const source={...(value||{})};
  if(source.nameSize!==undefined){source.eyraName??=source.nameSize;source.userName??=source.nameSize;}
  const out={};
- for(const f of CHAT_LAYOUT){
+ for(const f of fields){
   const raw=Number(source[f.key]);
   out[f.key]=Number.isFinite(raw)?tidyValue(raw,f):f.value;
  }
  // The work ring follows Eyra's main avatar. Eyra and the user's message avatar
  // remain independent so the people settings can control them separately.
- out.ring=out.eyraAvatar;
+ if(fields===CHAT_LAYOUT)out.ring=out.eyraAvatar;
  return out;
 }
 
@@ -69,9 +70,9 @@ function autoMargins(style,width,viewportWidth,position){
  return margins;
 }
 // AI-SPEC: chat.avatar-gap-ownership | Eyra 与用户头像到名字的间距各自计算，不改变对方位置 | 知识库/共识/模块/M05-设置外观与光圈动效.md
-export function applyChatLayout(style,value,scale=readViewportScale(),viewportWidth=readViewportWidth()){
- const layout=normalizeChatLayout(value),shown={};
- for(const f of CHAT_LAYOUT){
+export function applyChatLayout(style,value,scale=readViewportScale(),viewportWidth=readViewportWidth(),fields=CHAT_LAYOUT){
+ const layout=normalizeChatLayout(value,fields),shown={};
+ for(const f of fields){
   // 行距是无单位倍数，不缩放；其余按窗口比例收，取整到 0.5px 免得尺寸抖动。
   const n=f.unit==='px'?Number((layout[f.key]*scale).toFixed(2)):layout[f.key];
   shown[f.key]=n;
@@ -87,7 +88,7 @@ export function applyChatLayout(style,value,scale=readViewportScale(),viewportWi
  }
  // Position distributes the space left by the chosen width. Narrow windows
  // naturally have no spare space, so horizontal positioning never clips text.
- const width=Number(shown.maxWidth)||0;
+ const width=Number(shown.maxWidth) || viewportWidth;
  let margins;
  if(style===globalThis.document?.body?.style){
   // Let Chromium resolve the margins in its resize layout. Updating inherited
@@ -103,16 +104,30 @@ export function applyChatLayout(style,value,scale=readViewportScale(),viewportWi
  return shown;
 }
 
+export const normalizeSidebarChatLayout=value=>normalizeChatLayout(value,SIDEBAR_CHAT_LAYOUT);
+export function applySidebarChatLayout(style,value,width){
+ const shown=applyChatLayout(style,value,1,width,SIDEBAR_CHAT_LAYOUT);
+ // The theme's author-specific text rules read these variables directly.
+ // Keep font, color, weight and effects inherited from the global appearance.
+ for(const author of ['assistant','user']){
+  style.setProperty('--os-'+author+'-size',shown.textSize+'px');
+  style.setProperty('--os-'+author+'-line',String(shown.lineHeight));
+ }
+ style.setProperty('--chat-max','100%');
+ return shown;
+}
+
 // The scroll viewport ends above the entire input region, including attachments
 // and queued messages. Measure against its parent: measuring the shortened
 // scroller itself would create a ResizeObserver feedback loop.
 export function bindChatBottomRoom(doc=globalThis.document){
  const win=doc?.defaultView,body=doc?.body;
- if(!win||!body||body.dataset.chatRoomBound)return;
+ if(!win||!body||body.dataset.chatRoomBound)return null;
  body.dataset.chatRoomBound='true';
- let frame=0,settlement=0,observedAnchor=null;
+ let frame=0,settlement=0,observedAnchor=null,closed=false;
  const measure=()=>{
   frame=0;
+  if(closed)return;
   const program=body.dataset.programAgent==='true',scroller=program?doc.querySelector('.program-recent'):doc.getElementById('conversation')||doc.getElementById('conversation-scroll')||doc.getElementById('chat-scroll')||doc.querySelector('.program-recent'),bar=doc.getElementById('bottom-bar');
   if(!scroller)return;
   const readingStyle=win.getComputedStyle(scroller),available=Math.max(0,scroller.clientHeight-(parseFloat(readingStyle.paddingTop)||0)-(parseFloat(readingStyle.paddingBottom)||0)),workHeight=available+'px';
@@ -130,7 +145,7 @@ export function bindChatBottomRoom(doc=globalThis.document){
   const animations=new Set();
   for(let node=anchor;node&&node!==body;node=node.parentElement)for(const animation of node.getAnimations?.()||[])if(animation.playState==='running'&&Number.isFinite(animation.effect?.getComputedTiming().iterations))animations.add(animation);
   const token=++settlement;
-  if(animations.size)void Promise.allSettled([...animations].map(a=>a.finished)).then(()=>{if(token===settlement)schedule();});
+  if(animations.size)void Promise.allSettled([...animations].map(a=>a.finished)).then(()=>{if(!closed&&token===settlement)schedule();});
   let inputLeft=null;
   const axis=readingStyle.getPropertyValue?.('--chat-axis')?.trim(),avatarSize=readingStyle.getPropertyValue?.('--eyra-avatar')?.trim();
   if(cover&&bar.classList.contains('layered-chat-composer')&&body.dataset.chatExpanded!=='false'&&axis&&avatarSize&&scroller.checkVisibility?.()!==false){
@@ -157,7 +172,7 @@ export function bindChatBottomRoom(doc=globalThis.document){
   write(scroller,'--chat-bottom-inset',value);write(doc.getElementById('stage'),'--chat-bottom-inset',value);
   if(inputLeft!==null)write(bar,'--chat-input-left',inputLeft);
  };
- const schedule=()=>{if(!frame&&!doc.hidden&&viewports.some(n=>!n.closest?.('[hidden]')))frame=win.requestAnimationFrame(measure);};
+ const schedule=()=>{if(!closed&&!frame&&!doc.hidden&&viewports.some(n=>!n.closest?.('[hidden]')))frame=win.requestAnimationFrame(measure);};
  const observer=new win.ResizeObserver(schedule);
  doc.addEventListener('visibilitychange',schedule);
  const viewports=[doc.getElementById('conversation'),doc.getElementById('conversation-scroll'),doc.getElementById('chat-scroll'),doc.querySelector?.('.program-recent')].filter(Boolean);
@@ -165,17 +180,32 @@ export function bindChatBottomRoom(doc=globalThis.document){
  for(const viewport of viewports){observer.observe(viewport);entries.observe(viewport,{childList:true,subtree:true,attributes:true,attributeFilter:['data-work','hidden']});}
  for(const id of ['bottom-bar','composer'])if(doc.getElementById(id))observer.observe(doc.getElementById(id));
  win.addEventListener('resize',schedule);
- new win.MutationObserver(records=>{
+ const bodyObserver=new win.MutationObserver(records=>{
   if(records.some(r=>r.target.getAttribute(r.attributeName)!==r.oldValue))schedule();
- }).observe(body,{attributes:true,attributeOldValue:true,attributeFilter:['class','style','data-form','data-chat-expanded','data-program-agent']});
- doc.addEventListener('workspace-inset-change',schedule);doc.addEventListener('os-scale',schedule);
- for(const event of ['workspace-view-change','workspace-form-change','workspace-theme-change'])doc.addEventListener(event,schedule);
+ });
+ bodyObserver.observe(body,{attributes:true,attributeOldValue:true,attributeFilter:['class','style','data-form','data-chat-expanded','data-program-agent']});
+ const docEvents=['workspace-inset-change','os-scale','workspace-view-change','workspace-form-change','workspace-theme-change','workspace-chat-layout-settled'];
+ for(const event of docEvents)doc.addEventListener(event,schedule);
  const settled=event=>{
   if(event.target?.closest?.('#bottom-bar,#composer,#conversation,#conversation-scroll,#chat-scroll,.program-recent,#emergence'))schedule();
  };
  doc.addEventListener('transitionend',settled,true);doc.addEventListener('animationend',settled,true);
- doc.addEventListener('workspace-chat-layout-settled',schedule);
+ const close=()=>{
+  if(closed)return;
+  closed=true;settlement++;observedAnchor=null;
+  if(frame){win.cancelAnimationFrame?.(frame);frame=0;}
+  observer.disconnect();entries.disconnect();bodyObserver.disconnect();
+  doc.removeEventListener('visibilitychange',schedule);
+  win.removeEventListener('resize',schedule);
+  win.removeEventListener('pagehide',close);
+  for(const event of docEvents)doc.removeEventListener(event,schedule);
+  doc.removeEventListener('transitionend',settled,true);
+  doc.removeEventListener('animationend',settled,true);
+  delete body.dataset.chatRoomBound;
+ };
+ win.addEventListener('pagehide',close,{once:true});
  schedule();
+ return {close};
 }
 
 export const shownValue=(f,v)=>f.unit?v+' '+f.unit:f.step&&f.step<1?Number(v).toFixed(2):String(v);
@@ -193,7 +223,7 @@ export function slider(doc,f,value,onInput){
  const paint=v=>{input.value=String(v);precise.paint();fillRange(input);};
  input.oninput=()=>{const v=tidyValue(input.value,f);paint(v);onInput(v);};
  paint(value);
- return {label,input,paint};
+ return {label,input,paint,close(){precise.close?.();}};
 }
 
 // The home template leaves space for Eyra. A new contact window has no

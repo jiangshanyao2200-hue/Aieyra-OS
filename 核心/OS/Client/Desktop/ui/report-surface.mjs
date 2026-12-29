@@ -18,7 +18,7 @@ export function setupReportSurface({read}){
  document.body.append(viewer);
  // Reading is a page transition: preserve the live program and its draft,
  // but do not let Tab or screen readers enter controls behind the report.
- const suspended=new Map();let returnFocus=null,returnKey='',returnId='',closed=false;
+ const suspended=new Set();let returnFocus=null,returnKey='',returnId='',closed=false;
  const focusable=node=>!!node&&node.isConnected&&!node.disabled&&!node.inert&&!node.closest?.('[hidden],[inert]');
  const captureOpener=target=>{
   const active=document.activeElement;
@@ -47,25 +47,28 @@ export function setupReportSurface({read}){
   return null;
  };
  const restore=()=>{
-  for(const [node,inert]of suspended)if(node.isConnected)node.inert=inert;
+  for(const node of suspended)if(node.isConnected)node.inert=false;
   suspended.clear();
   const target=focusable(returnFocus)?returnFocus:findFallback();
   returnFocus=null;returnKey='';returnId='';
-  target?.focus?.({preventScroll:true});
+  if(!document.querySelector?.('dialog:modal'))target?.focus?.({preventScroll:true});
  };
+ let active=false;
  const reading=()=>{
   if(closed)return;
   // Publish only this reader's visibility. A body-wide :has(...[hidden])
   // selector otherwise invalidates unrelated chat subtrees on every text or
   // hidden mutation, including when there is no embedded report to read.
   const visible=String(!viewer.hidden);if(document.body.dataset.scopedReportOpen!==visible)document.body.dataset.scopedReportOpen=visible;
-  if(viewer.hidden){restore();return;}
+  if(viewer.hidden){if(active){active=false;restore();}return;}
+  active=true;
   if(!suspended.size&&!returnFocus)captureOpener(null);
   for(const node of document.body.children){
-   if(node===viewer||['status-rail','report-pop'].includes(node.id)||['SCRIPT','STYLE','LINK'].includes(node.tagName))continue;
-   if(!suspended.has(node))suspended.set(node,node.inert);node.inert=true;
+   if(node===viewer||['status-rail','report-pop'].includes(node.id)||['SCRIPT','STYLE','LINK','DIALOG'].includes(node.tagName)||node.matches?.('[popover]'))continue;
+   if(!node.inert&&!suspended.has(node)){suspended.add(node);node.inert=true;}
   }
-  if(!viewer.contains(document.activeElement)){
+  const hasModal=Boolean(document.querySelector?.('dialog:modal'));
+  if(!hasModal&&!viewer.contains(document.activeElement)){
    const focusTarget=viewer.querySelector('#document-content:not([hidden]), #close-document');
    focusTarget?.focus?.({preventScroll:true});
   }
@@ -82,5 +85,5 @@ export function setupReportSurface({read}){
  const visibility=new MutationObserver(reading);visibility.observe(viewer,{attributes:true,attributeFilter:['hidden']});visibility.observe(document.body,{childList:true});
  const check=r=>{if(r?.ok===false)throw Error(r.error||'报告暂不可读');return r;};
  const reports=setupReports({document:p=>read('document_read',p),documentState:p=>read('document_state',{...p,operation:p.action})},check,isolatedHTML);
- return {paint:reports.paint,open:(target,...rest)=>{if(viewer.hidden)captureOpener(target);return reports.open(target,...rest);},handles:reports.handles,minimize:()=>reports.minimize(),close(){if(closed)return;closed=true;window.removeEventListener('keydown',onEscape,{capture:true});viewer.removeEventListener('wheel',stopBackgroundWheel);visibility.disconnect();restore();reports.dispose();viewer.remove();delete document.body.dataset.scopedReportOpen;}};
+ return {paint:reports.paint,open:(target,...rest)=>{if(viewer.hidden)captureOpener(target);return reports.open(target,...rest);},handles:reports.handles,minimize:()=>reports.minimize(),close(){if(closed)return;closed=true;window.removeEventListener('keydown',onEscape,{capture:true});viewer.removeEventListener('wheel',stopBackgroundWheel);visibility.disconnect();if(active||suspended.size){active=false;restore();}reports.dispose();viewer.remove();delete document.body.dataset.scopedReportOpen;}};
 }

@@ -122,7 +122,8 @@ test('revocation, stale routes and cross-project references fail before enqueue'
 test('interrupted before transmission does not become an active job after restart',async t=>{
  const {program,request,open,received,state}=await setup(t);
  state.lost=state.prepared=true;
- await program.invoke('submit',request);
+ const live=await program.invoke('submit',request);
+ assert.equal(live.state,'interrupted','interrupted before transmission must settle to interrupted in live session');
  const current=await open().invoke('open');
  assert.equal(current.jobs[0].state,'interrupted');
  assert.equal(received.filter(a=>a==='run').length,1);
@@ -243,3 +244,53 @@ test('genuine cancel without a generated image still settles to cancelled and ca
  assert.equal(listed?.savable,undefined);
  await assert.rejects(open().invoke('rescue',{projectId,id:req.id}),/原回执/);
 });
+
+for(const terminal of ['unknown','failed']){
+ test(`late concurrent cancel reply never overwrites terminal ${terminal} order into stuck cancelling`,async t=>{
+  const dir=await fs.mkdtemp(path.join(os.tmpdir(),`studio-cancel-${terminal}-`));
+  t.after(()=>fs.rm(dir,{recursive:true,force:true}));
+  const model={model_id:'image-test',profile_id:'profile',config_revision:'v1'};
+  let batch,releaseRun,releaseCancel,runEntered,cancelEntered;
+  const runWait=new Promise(r=>{runEntered=r;});
+  const cancelWait=new Promise(r=>{cancelEntered=r;});
+  const service=async p=>{
+   if(p.action==='models')return {owner:{actor_id:'artist-default',region_id:'artist-default',project_id:p.project_id,session_id:'example'},
+    access:{enabled:true,revision:1},models:[{...model,ready:true,edit:true}]};
+   if(p.action==='create'){
+    batch={batch_id:p.request_id,canvas:{project_id:p.project_id,session_id:p.session_id,target_artifact_id:p.target_artifact_id,
+     actor_id:p.actor_id,region_id:p.region_id,model_binding:p.model_binding,coord_ref:p.coord_ref,
+     source_artifact_id:p.source_artifact_id,source_version_id:p.source_version_id},state:'prepared'};
+    return batch;
+   }
+   if(p.action==='run'){
+    runEntered();
+    await new Promise(r=>{releaseRun=r;});
+    if(terminal==='unknown')return {...batch,state:'unknown',remote_unknown:true,submitted:1,completed:0,images:[]};
+    return {...batch,state:'failed',submitted:1,completed:0,failed:[{message:'provider failed'}],images:[]};
+   }
+   if(p.action==='cancel'){
+    cancelEntered();
+    await new Promise(r=>{releaseCancel=r;});
+    return {...batch,state:'running',submitted:1,completed:0,cancel_requested:true,images:[]};
+   }
+   return batch;
+  };
+  const open=()=>createWorkspaceProgram({dataRoot:dir,generatedRoot:dir,downloads:dir,imageCall:service,
+   decodeImage:data=>({width:1,height:1,data})});
+  const program=open();
+  const {current:projectId}=await program.invoke('open');
+  const req={projectId,id:'canvas-'+randomUUID(),model,prompt:'late cancel race',artifactId:'art-1',placementId:'pl-1',position:{x:10,y:10},coord:'A1'};
+  const submitP=program.invoke('submit',req);
+  await runWait;
+  const cancelP=program.invoke('cancel',req);
+  await cancelWait;
+  releaseRun();
+  const submitted=await submitP;
+  assert.equal(submitted.state,terminal);
+  releaseCancel();
+  const lateCancel=await cancelP;
+  assert.equal(lateCancel.state,terminal,`late cancel must not overwrite ${terminal} into ${lateCancel.state}`);
+  const listed=(await open().invoke('open')).jobs.find(j=>j.id===req.id);
+  assert.equal(listed?.state,terminal);
+ });
+}

@@ -9,18 +9,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 type codingDispatchKey struct{}
-
-// Admission is checked under the same lock as the worker's transition to
-// running. A late tool call cannot revive a stopped observer or join a busy job.
-func (m *AgentManager) observerDispatchAllowedLocked(o conversationLinkOrigin, child AgentRecord) bool {
-	j := m.jobs[o.From]
-	return j != nil && o.Scope == o.From && o.Hops == 1 && j.record.Generation == o.Generation &&
-		activeAgent(j.record.State) && j.record.State != "cancelling" && !j.record.LinkCancelled &&
-		pairedProgram(j.record) == "workspace" && pairedProgram(child) == "executor"
-}
 
 type codingProjectInfo struct {
 	ID         string `json:"project_id"`
@@ -91,11 +83,12 @@ func (p *portableRun) codingProjects(ctx context.Context, current string) ([]cod
 
 func (p *portableRun) codingDispatch(ctx context.Context, raw json.RawMessage) (any, error) {
 	var a struct {
-		Action, Brief, Binding string
-		Project                string `json:"project_id"`
-		Request                string `json:"request_id"`
-		Generation             int
-		Timeout                int `json:"timeout_ms"`
+		Action, Brief, Binding, Say string
+		Project                     string `json:"project_id"`
+		Request                     string `json:"request_id"`
+		Generation                  int
+		Timeout                     int   `json:"timeout_ms"`
+		Wait                        *bool `json:"wait"`
 	}
 	caller, ok := ctx.Value(programAgentContextKey{}).(programAgentContext)
 	if !ok || caller.program != "workspace" || p.program != "workspace" || p.manager == nil || caller.manager != p.manager ||
@@ -186,9 +179,17 @@ func (p *portableRun) codingDispatch(ctx context.Context, raw json.RawMessage) (
 		return nil, errors.New("请核对此观察者派发的原任务和当前代次")
 	}
 	out["generation"] = a.Generation
+	// A task can finish after its original folder has been detached or its
+	// permission changed. Keep the text receipt compatible across projects.
+	allowEvidence := a.Action == "task_result" && a.Project == current && toolAllowed(ctx, "project_map")
 	switch a.Action {
 	case "dispatch":
 		out["accepted"] = true
+		handoff := utf8Prefix(strings.Join(strings.Fields(a.Say), " "), 120)
+		if handoff == "" {
+			handoff = "Aria 开工了，这项任务交给你实现，我来同步观察和复核。"
+		}
+		out["handoff"] = handoff
 	case "task_cancel":
 		if err = cm.CancelGeneration(cm.owner, id, a.Generation); err != nil {
 			return nil, err
@@ -196,8 +197,14 @@ func (p *portableRun) codingDispatch(ctx context.Context, raw json.RawMessage) (
 		out["accepted"] = true
 		r, err = cm.Status(cm.owner, id)
 	case "task_result":
-		if a.Timeout > 0 && activeAgent(r.State) {
-			r, err = cm.Wait(ctx, cm.owner, id, min(a.Timeout, 30000))
+		if activeAgent(r.State) && r.State != "waiting_user" {
+			wantLongWait := (a.Wait != nil && *a.Wait) || a.Timeout >= 10000
+			if wantLongWait {
+				waitMS := max(a.Timeout, 300000)
+				r, err = cm.WaitUntil(ctx, cm.owner, id, time.Duration(min(waitMS, 600000))*time.Millisecond)
+			} else if a.Timeout > 0 {
+				r, err = cm.Wait(ctx, cm.owner, id, a.Timeout)
+			}
 		}
 	}
 	if err != nil {
@@ -207,15 +214,163 @@ func (p *portableRun) codingDispatch(ctx context.Context, raw json.RawMessage) (
 		return nil, fmt.Errorf("任务代次已变化，请重新核对")
 	}
 	out["state"] = r.State
+	if a.Action == "task_result" && activeAgent(r.State) {
+		if progress := cm.workerProgressSummary(id, a.Generation); progress != nil {
+			out["progress"] = progress
+		}
+	}
 	if a.Action == "task_result" && !activeAgent(r.State) {
 		result, err := cm.conversationResult(id, a.Generation, r.Result)
 		if err != nil {
 			return nil, err
 		}
 		out["result"] = utf8Prefix(cm.redact(result), 3600)
+		if allowEvidence {
+			p.codingResultEvidence(ctx, r, request, out)
+		}
 		if r.Error != "" {
 			out["error"] = utf8Prefix(cm.redact(r.Error), 360)
 		}
 	}
 	return out, nil
+}
+
+// workerProgressSummary builds a bounded, credential-free execution snapshot of
+// a running delegated worker so callers (Mira/Nova/Eyra) can observe real step
+// progress and slow-model wait times instead of blindly polling in tight loops.
+func (m *AgentManager) workerProgressSummary(id string, generation int) map[string]any {
+	if m == nil || id == "" {
+		return nil
+	}
+	m.mu.Lock()
+	job := m.jobs[id]
+	if job == nil {
+		m.mu.Unlock()
+		return nil
+	}
+	rec := job.record
+	runStart := job.runStarted.Load()
+	actCache := job.activity
+	proj := m.streamProjection
+	m.mu.Unlock()
+
+	if generation > 0 && rec.Generation != generation {
+		return nil
+	}
+	var live WorkspaceLive
+	if proj != nil {
+		proj.mu.Lock()
+		if v, ok := proj.live[id]; ok && v.Generation == rec.Generation {
+			live = v
+		}
+		proj.mu.Unlock()
+	}
+	var activeStep, lastStep *AgentActivity
+	toolCount := 0
+	if actCache != nil {
+		actCache.mu.Lock()
+		for _, item := range actCache.items {
+			if item.Generation != rec.Generation || item.Hidden || item.Tool == "" {
+				continue
+			}
+			if item.Tool == "load_tool" || item.Tool == "unload_tool" || item.Tool == "toolbox" {
+				continue
+			}
+			toolCount++
+			if item.State == "running" || item.State == "queued" {
+				if activeStep == nil || item.Sequence > activeStep.Sequence {
+					cp := item
+					activeStep = &cp
+				}
+			} else if lastStep == nil || item.Sequence > lastStep.Sequence {
+				cp := item
+				lastStep = &cp
+			}
+		}
+		actCache.mu.Unlock()
+	}
+
+	now := time.Now()
+	elapsedS := 0
+	if runStart > 0 {
+		elapsedS = max(0, int(now.Sub(time.UnixMilli(runStart)).Seconds()))
+	} else if t, err := time.Parse(time.RFC3339, rec.SubmittedAt); err == nil {
+		elapsedS = max(0, int(now.Sub(t).Seconds()))
+	} else if t, err := time.Parse(time.RFC3339, rec.Updated); err == nil {
+		elapsedS = max(0, int(now.Sub(t).Seconds()))
+	}
+
+	worker := strings.TrimSpace(rec.Spec.Title)
+	if worker == "" {
+		switch pairedProgram(rec) {
+		case "executor":
+			worker = "Aria"
+		case "center_lab":
+			worker = "Vex"
+		case "workstation":
+			worker = "Vera"
+		default:
+			worker = "执行者"
+		}
+	}
+
+	phase := rec.State
+	if activeStep != nil {
+		phase = "tool"
+	} else if live.Phase != "" {
+		phase = live.Phase
+	} else if live.Text != "" {
+		phase = "body"
+	} else if live.Thought != "" {
+		phase = "thinking"
+	}
+
+	safeStep := func(item *AgentActivity) map[string]any {
+		if item == nil {
+			return nil
+		}
+		step := map[string]any{"tool": item.Tool, "state": item.State}
+		if item.Action != "" {
+			step["action"] = item.Action
+		}
+		if item.Tool != "settings" && item.Tool != "browser" && item.Tool != "operations_canvas" {
+			if title := strings.Join(strings.Fields(item.Title), " "); title != "" {
+				step["title"] = utf8Prefix(title, 72)
+			}
+		}
+		return step
+	}
+
+	out := map[string]any{
+		"worker":     utf8Prefix(worker, 48),
+		"state":      rec.State,
+		"phase":      phase,
+		"tool_count": toolCount,
+		"requests":   max(0, rec.Requests-rec.TurnRequestBase),
+		"elapsed_s":  elapsedS,
+	}
+	formatZhDuration := func(sec int) string {
+		if sec < 60 {
+			return fmt.Sprintf("%d 秒", sec)
+		}
+		m, rem := sec/60, sec%60
+		if rem == 0 {
+			return fmt.Sprintf("%d 分钟", m)
+		}
+		return fmt.Sprintf("%d 分 %d 秒", m, rem)
+	}
+	if activeStep != nil {
+		out["current_step"] = safeStep(activeStep)
+		out["wait_hint"] = "执行者正在运行工具，系统将自动等待完成，无需高频轮询。"
+	} else {
+		if lastStep != nil {
+			out["last_step"] = safeStep(lastStep)
+		}
+		if elapsedS >= 90 {
+			out["wait_hint"] = fmt.Sprintf("执行者正在深度思考或生成长内容（已用时 %s），请耐心等待或使用 wait=true 单次等待完成。", formatZhDuration(elapsedS))
+		} else if elapsedS >= 30 {
+			out["wait_hint"] = fmt.Sprintf("执行者正在思考与生成（已用时 %s），系统可单次阻塞等待无需高频轮询。", formatZhDuration(elapsedS))
+		}
+	}
+	return out
 }

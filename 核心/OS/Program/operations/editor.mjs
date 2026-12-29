@@ -5,8 +5,12 @@ export function createEditor(ui,{panel,api,save,board,view,context,focus,close,c
  const {doc,el,btn,ctrl,icon}=ui;
  let epoch=0,rev,origin;
  function hide(){
-  const id=++epoch;panel.hidden=true;panel.style.width='';panel.style.height='';delete panel.dataset.spatialCard;panel.replaceChildren();
-  if(origin?.isConnected)origin.focus({preventScroll:true});else viewport.focus({preventScroll:true});
+  const id=++epoch;const canFocus=viewport.isConnected&&!viewport.closest('[hidden]');
+  panel.hidden=true;panel.style.width='';panel.style.height='';delete panel.dataset.spatialCard;panel.replaceChildren();
+  if(canFocus){
+   if(origin?.isConnected&&!origin.closest('[hidden]'))origin.focus({preventScroll:true});
+   else viewport.focus({preventScroll:true});
+  }
   origin=null;close();
   return id;
  }

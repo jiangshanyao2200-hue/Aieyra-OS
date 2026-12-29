@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	shared "github.com/aieyra/aieyra-os/contracts/search"
+	"github.com/aieyra/aieyra-os/contracts/storage"
 	"github.com/aieyra/aieyra-os/tool/base/official/web_search/contract"
 	"io"
 	"os"
@@ -31,13 +32,20 @@ func Local(ctx context.Context, query string, options LocalOptions) (contract.Re
 	if err := ctx.Err(); err != nil {
 		return r, err
 	}
+	pythonPath := strings.TrimSpace(options.Python)
+	if pythonPath == "" || !filepath.IsAbs(pythonPath) || storage.CheckProfilePath(pythonPath) != nil {
+		return r, fmt.Errorf("本地搜索运行时路径无效")
+	}
+	if st, statErr := os.Lstat(pythonPath); statErr != nil || !st.Mode().IsRegular() || storage.IsRedirectedEntry(pythonPath, st) {
+		return r, fmt.Errorf("本地搜索运行时不可用或存在重定向")
+	}
 	select {
 	case localSearchSlots <- struct{}{}:
 		defer func() { <-localSearchSlots }()
 	case <-ctx.Done():
 		return r, ctx.Err()
 	}
-	cmd := exec.CommandContext(ctx, options.Python, "-I", "-B", "-c", ddgsBridge)
+	cmd := exec.CommandContext(ctx, pythonPath, "-I", "-B", "-c", ddgsBridge)
 	if options.Configure != nil {
 		options.Configure(cmd)
 	}
@@ -45,11 +53,11 @@ func Local(ctx context.Context, query string, options LocalOptions) (contract.Re
 	// the helper. Proxy variables are explicit transport settings only.
 	cmd.Env = []string{}
 	for _, k := range []string{"SystemRoot", "WINDIR", "TEMP", "TMP", "PATH", "SSL_CERT_FILE", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"} {
-		if v, ok := os.LookupEnv(k); ok {
+		if v, ok := os.LookupEnv(k); ok && !strings.ContainsAny(v, "\x00\r\n") {
 			cmd.Env = append(cmd.Env, k+"="+v)
 		}
 	}
-	cmd.Dir = filepath.Dir(options.Python)
+	cmd.Dir = filepath.Dir(pythonPath)
 	input, _ := json.Marshal(map[string]string{"query": query})
 	cmd.Stdin = bytes.NewReader(input)
 	out := &searchOutputBuffer{limit: 128 << 10}

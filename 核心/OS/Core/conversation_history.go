@@ -12,12 +12,37 @@ package CORE
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 )
 
 // Full conversation history and originals use the OS history index, search,
 // pagination and receipt readers. Opening it has no execution side effects.
 // AI-SPEC: chat.history-owner | 读历史前后都核对所属会话；打开档案不启动任何任务 | 知识库/共识/模块/M03-首页Eyra与历史搜索.md
 func (m *AgentManager) conversationHistory(raw json.RawMessage) (any, error) {
+	var args map[string]any
+	if err := json.Unmarshal(raw, &args); err != nil {
+		return nil, err
+	}
+	if args == nil {
+		return nil, fmt.Errorf("历史查询参数必须为 JSON 对象")
+	}
+	// Reject keys that collide under Go's json.Unmarshal EqualFold matching
+	// (including Unicode long-s U+017F folding onto ASCII 's'), which could
+	// otherwise overwrite host-pinned task_id/segment/all_history or id/action.
+	seen := make([]string, 0, len(args))
+	for k := range args {
+		for _, reserved := range []string{"action", "id", "task_id", "segment", "all_history"} {
+			if k != reserved && strings.EqualFold(k, reserved) {
+				return nil, fmt.Errorf("历史查询包含冲突字段名")
+			}
+		}
+		for _, prev := range seen {
+			if strings.EqualFold(prev, k) {
+				return nil, fmt.Errorf("历史查询包含重复折叠字段名")
+			}
+		}
+		seen = append(seen, k)
+	}
 	var p struct{ Action, ID string }
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return nil, err
@@ -37,10 +62,6 @@ func (m *AgentManager) conversationHistory(raw json.RawMessage) (any, error) {
 	}
 	view := j.historyView
 	m.mu.Unlock()
-	var args map[string]any
-	if err = json.Unmarshal(raw, &args); err != nil {
-		return nil, err
-	}
 	args["task_id"], args["segment"], args["all_history"] = p.ID, p.ID, true
 	var result any
 	if p.Action == "history_receipt" {

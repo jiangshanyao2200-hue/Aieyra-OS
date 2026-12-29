@@ -219,7 +219,6 @@ export function paintModelBoundary(node,value,target){
  container.querySelector(':scope > .chat-model-divider')?.remove();
  if(!value)return;
  const mark=el('small','已切换至 '+value,'chat-model-divider');
- mark.title='沿用当前目标、约束与已保存的工作记录。原图像请求保持原归属。';
  container.prepend(mark);
 }
 
@@ -258,7 +257,7 @@ export function setupChatColumn(root,{getProfile,referenceText,compact=false,wor
    next=el('div','','chat-attachments chat-file-labels');
    for(const a of copy){
     const name=el('span',a.name||'附件','chat-file-name');
-    name.title=name.textContent;next.append(name);
+    next.append(name);
    }
   }
   snapshots.set(node,copy);node.querySelector('.chat-main').append(next);
@@ -343,7 +342,7 @@ export function setupChatColumn(root,{getProfile,referenceText,compact=false,wor
    }
    let status=node.querySelector('.chat-work-status');if(!status){status=document.createElement('small');status.className='chat-work-status';node.querySelector('.chat-name').append(status);}
    const summary=e.work.status||'';
-   if(status.textContent!==summary){status.textContent=summary;status.title=summary;}
+   if(status.textContent!==summary){status.textContent=summary;status.removeAttribute('title');}
    if(status.hidden!==!summary)status.hidden=!summary;
    return;
   }
@@ -525,16 +524,17 @@ function signatureOf(e,live){
  // calling JSON.stringify on every historical turn during streaming deltas.
  if(!(e.operation||e.operations||e.work||e.retry||e.memberCards||e.artifacts?.length||
   typeof e.problem==='object'&&e.problem||typeof e.receipt==='object'&&e.receipt||typeof e.brief==='object'&&e.brief)){
-  if(!(e.title||e.talk||e.receipt||e.system||e.greeting||e.role||e.to||e.state||e.delivery||e.streaming||
+  if(!(e.title||e.talk||e.receipt||e.system||e.greeting||e.role||e.to||e.state||e.delivery||e.rejected||e.streaming||
    e.thought||e.subprocess||e.response||e.brief||e.phase||e.effect||e.recent||e.haloState||
    e.problem||e.retryable||e.model_change||e.memberReceipt))return !!live;
+  const recentKey=typeof e.recent==='object'&&e.recent?(e.recent.key??e.recent.id??'1'):(e.recent?String(e.recent):'');
   return (live?'1':'0')+'\x1f'+(e.title||'')+'\x1f'+(e.talk?1:0)+'\x1f'+(e.receipt||'')+'\x1f'+(e.system?1:0)+'\x1f'+
-   (e.greeting?1:0)+'\x1f'+(e.role||'')+'\x1f'+(e.to||'')+'\x1f'+(e.state||'')+'\x1f'+(e.delivery||'')+'\x1f'+
+   (e.greeting?1:0)+'\x1f'+(e.role||'')+'\x1f'+(e.to||'')+'\x1f'+(e.state||'')+'\x1f'+(e.delivery||'')+'\x1f'+(e.rejected?1:0)+'\x1f'+
    (e.streaming?1:0)+'\x1f'+(e.thought?1:0)+'\x1f'+(e.subprocess?1:0)+'\x1f'+(e.response?1:0)+'\x1f'+
-   (e.brief||'')+'\x1f'+(e.phase||'')+'\x1f'+(e.effect||'')+'\x1f'+(e.recent?1:0)+'\x1f'+(e.haloState||'')+'\x1f'+
+   (e.brief||'')+'\x1f'+(e.phase||'')+'\x1f'+(e.effect||'')+'\x1f'+recentKey+'\x1f'+(e.haloState||'')+'\x1f'+
    (e.problem||'')+'\x1f'+(e.retryable?1:0)+'\x1f'+(e.model_change||'')+'\x1f'+(e.memberReceipt?1:0);
  }
- const fields=[e.title,e.talk,e.receipt,e.system,e.greeting,e.role,e.to,e.state,e.delivery,e.streaming,
+ const fields=[e.title,e.talk,e.receipt,e.system,e.greeting,e.role,e.to,e.state,e.delivery,!!e.rejected,e.streaming,
   e.thought,e.subprocess,e.response,e.brief,e.operation,e.operations,e.phase,e.effect,e.recent,e.haloState,
   e.work,e.problem,e.retryable,e.retry,e.model_change,e.memberReceipt,e.memberCards,e.artifacts?.length?e.artifacts:null];
  return JSON.stringify([!!live,fields]);

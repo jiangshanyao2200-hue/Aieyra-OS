@@ -164,7 +164,9 @@ function apply(s,body){
 }
 function applyBasic(s,body){
  if(s.adapter!=='openai')return body;
- const o=s.model_options||{},protocol=s.api_protocol,router=new URL(s.base_url).hostname==='openrouter.ai';
+ const o=s.model_options||{},protocol=s.api_protocol;
+ let host='';try{host=new URL(s.base_url).hostname.toLowerCase();}catch{}
+ const router=host==='openrouter.ai',opencode=host==='opencode.ai';
  const reasoning={};if(o.reasoning_effort!==undefined)reasoning.effort=o.reasoning_effort;if(o.reasoning_enabled!==undefined)reasoning.enabled=o.reasoning_enabled;if(o.reasoning_budget!==undefined)reasoning.max_tokens=o.reasoning_budget;
  if(protocol==='google_generate'){
   const g=body.generationConfig||{};
@@ -176,25 +178,32 @@ function applyBasic(s,body){
    else if(['XHIGH','MAX','ULTRA'].includes(level))thinking.thinkingLevel='HIGH';
    else thinking.thinkingLevel=level;
   }
-  if(o.reasoning_enabled===false&&o.reasoning_budget===undefined){
+  if(o.reasoning_enabled===false){
    delete thinking.thinkingLevel;
    thinking.includeThoughts=false;
    thinking.thinkingBudget=0;
+  }else if(o.reasoning_budget!==undefined){
+   thinking.includeThoughts=true;
+   thinking.thinkingBudget=o.reasoning_budget;
   }
-  if(o.reasoning_budget!==undefined){thinking.includeThoughts=true;thinking.thinkingBudget=o.reasoning_budget;}
   if(s.api_profiles?.find(p=>p.id===s.active_profile)?.reasoning===true||o.reasoning_effort||o.reasoning_budget!==undefined||typeof o.reasoning_enabled==='boolean')g.thinkingConfig=thinking;
   if(Object.keys(g).length)body.generationConfig=g;return body;
  }
  if(protocol==='anthropic_messages'){
-  if(o.reasoning_budget)body.thinking={type:'enabled',budget_tokens:o.reasoning_budget};
-  else if(o.reasoning_effort||o.reasoning_enabled===true)body.thinking={type:'adaptive'};
-  else if(o.reasoning_enabled===false)body.thinking={type:'disabled'};
-  if(o.reasoning_effort)body.output_config={effort:o.reasoning_effort};return body;
+  const effortStr=typeof o.reasoning_effort==='string'?o.reasoning_effort:'';
+  if(o.reasoning_enabled===false||effortStr.toUpperCase()==='NONE'){
+   body.thinking={type:'disabled'};
+   return body;
+  }
+  if(o.reasoning_budget!==undefined)body.thinking={type:'enabled',budget_tokens:o.reasoning_budget};
+  else if(o.reasoning_effort!==undefined||o.reasoning_enabled===true)body.thinking={type:'adaptive'};
+  if(effortStr)body.output_config={effort:effortStr};
+  return body;
  }
  if(o.service_tier!==undefined)body.service_tier=o.service_tier;
  if(protocol==='responses'){
   // 与 Go 的旧配置兼容范围一致；v1 留空仍使用服务商默认，公开摘要取决于上游。
-  if((s.model_pool_version||0)===0&&new URL(s.base_url).hostname==='opencode.ai'&&o.reasoning_summary==null)reasoning.summary='auto';
+  if((s.model_pool_version||0)===0&&opencode&&o.reasoning_summary==null)reasoning.summary='auto';
   if(o.reasoning_summary!==undefined)reasoning.summary=o.reasoning_summary;
   if(Object.keys(reasoning).length)body.reasoning=reasoning;return body;
  }
@@ -205,7 +214,7 @@ function applyBasic(s,body){
  }
  if(router&&Object.keys(reasoning).length)body.reasoning=reasoning;
  else if(o.reasoning_effort)body.reasoning_effort=o.reasoning_effort;
- if(new URL(s.base_url).hostname==='opencode.ai'&&typeof o.reasoning_enabled==='boolean')body.thinking={type:o.reasoning_enabled?'enabled':'disabled'};
+ if(opencode&&typeof o.reasoning_enabled==='boolean')body.thinking={type:o.reasoning_enabled?'enabled':'disabled'};
  return body;
 }
 module.exports={specs,forProfile,get,edit,validate,fields,apply,checkValue,labels,get bundled(){return bundled();},isSampling,stripSampling};

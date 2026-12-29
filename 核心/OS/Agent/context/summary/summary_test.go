@@ -21,7 +21,15 @@ import (
 )
 
 func TestSummaryKeepsSourceAndRejectsUnverifiedCandidates(t *testing.T) {
-	messages := []protocol.Message{{Role: protocol.RoleAssistant, Content: "verified progress", ResponseItems: []json.RawMessage{json.RawMessage(`{"encrypted_content":"OPAQUE"}`)}, NativeContent: json.RawMessage(`{"signature":"OPAQUE"}`), ReasoningContent: "PRIVATE_REASONING"}, {Role: protocol.RoleUser, Content: "保留我的原文"}}
+	messages := []protocol.Message{{
+		Role:             protocol.RoleAssistant,
+		Content:          "verified progress",
+		ResponseItems:    []json.RawMessage{json.RawMessage(`{"encrypted_content":"OPAQUE"}`)},
+		NativeContent:    json.RawMessage(`{"signature":"OPAQUE"}`),
+		ExtraContent:     json.RawMessage(`{"google":{"thought_signature":"OPAQUE_EXTRA"}}`),
+		ToolCalls:        []protocol.ToolCall{{ID: "c1", Function: protocol.FunctionCall{Name: "read", Arguments: "{}"}, ExtraContent: json.RawMessage(`{"google":{"thought_signature":"OPAQUE_TOOL_EXTRA"}}`)}},
+		ReasoningContent: "PRIVATE_REASONING",
+	}, {Role: protocol.RoleUser, Content: "保留我的原文"}}
 	original, _ := json.Marshal(messages)
 	for _, mode := range []string{"ok", "wrong-source", "missing-fields", "trailing", "cut-off", "cancelled"} {
 		t.Run(mode, func(t *testing.T) {

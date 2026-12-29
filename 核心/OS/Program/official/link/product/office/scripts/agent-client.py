@@ -49,6 +49,7 @@ import argparse
 import http.client
 import importlib.util
 import json
+import stat
 import os
 import re
 import signal
@@ -148,6 +149,11 @@ class AgentClient:
         # dispatches need this budget. Keep status polling short, and never
         # resend a message automatically on an ambiguous timeout.
         wait = self.timeout
+        if route == "office/wait" and isinstance(body, dict):
+            # The station HTTP timeout normally expires before a 60-second wait.
+            seconds = body.get("timeout", 30)
+            if type(seconds) is int and 0 <= seconds <= 60:
+                wait = max(wait, seconds + 5)
         if body is not None and route in ("office/self-test", "office/reload", "office/send", "office/send-many"):
             wait = max(wait, 12)
         try:
@@ -1079,9 +1085,24 @@ def cli_json_object(raw, error_code):
 
 
 # @chain-region cli_body_file | calls: ClientError, cli_json_object, path.read_text
-def cli_body_file(path):
+def cli_body_file(path, *, max_bytes=1048576):
     try:
-        raw = sys.stdin.buffer.read().decode("utf-8-sig") if path == Path("-") else path.read_text(encoding="utf-8-sig")
+        if path == Path("-"):
+            data = sys.stdin.buffer.read(max_bytes + 1)
+        else:
+            p = Path(path)
+            st = p.lstat()
+            if not stat.S_ISREG(st.st_mode):
+                raise ClientError("agent_body_file_unreadable")
+            if st.st_size > max_bytes:
+                raise ClientError("agent_body_file_too_large")
+            with p.open("rb") as stream:
+                data = stream.read(max_bytes + 1)
+        if len(data) > max_bytes:
+            raise ClientError("agent_body_file_too_large")
+        raw = data.decode("utf-8-sig")
+    except ClientError:
+        raise
     except (OSError, UnicodeError):
         raise ClientError("agent_body_file_unreadable") from None
     return cli_json_object(raw, "invalid_agent_body_json")

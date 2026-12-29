@@ -14,6 +14,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"strings"
+	"unicode/utf8"
 )
 
 type Binding struct {
@@ -62,26 +63,45 @@ func MessageRequest(sender, request string) string {
 
 const maxHops = 12
 
+func hasControlChars(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
 func ValidateMessage(request, text string, hops, textLimit int) error {
 	switch {
-	case request == "" || len(request) > 128:
-		return errors.New("协作需要非空且不超过 128 字节的 request_id")
-	case strings.TrimSpace(text) == "" || len(text) > textLimit:
-		return errors.New("协作消息为空或超过长度上限")
-	case hops > maxHops:
-		return errors.New("本轮协作已达接力上限，请交回会话主角")
+	case strings.TrimSpace(request) == "" || len(request) > 128 || !utf8.ValidString(request) || hasControlChars(request):
+		return errors.New("协作需要非空且不超过 128 字节的有效 request_id")
+	case textLimit <= 0 || strings.TrimSpace(text) == "" || len(text) > textLimit || !utf8.ValidString(text):
+		return errors.New("协作消息为空、包含无效字符或超过长度上限")
+	case hops < 0 || hops > maxHops:
+		return errors.New("本轮协作接力次数无效或已达上限，请交回会话主角")
 	default:
 		return nil
 	}
 }
 
 func (o Origin) Valid(validID func(string) bool, generation int) bool {
-	return validID(o.Scope) && validID(o.From) && o.Generation >= 0 && o.Hops >= 0 &&
-		o.Hops <= maxHops && generation >= 1 &&
+	return validID != nil && validID(o.Scope) && validID(o.From) && o.Generation >= 0 &&
+		o.TargetGeneration >= 0 && o.ReplyGeneration >= 0 &&
+		o.Hops >= 0 && o.Hops <= maxHops && generation >= 1 &&
 		(o.Kind == "message" || o.Kind == "result" || o.Kind == "intervention")
 }
 
 func (b Mailbox) Stopped(o Origin) bool {
+	if o.TargetGeneration < 0 {
+		return true
+	}
+	if o.Kind == "result" && o.ReplyGeneration < 0 {
+		return true
+	}
+	if b.StoppedThrough <= 0 {
+		return false
+	}
 	generation := o.TargetGeneration
 	if o.Kind == "result" && o.ReplyGeneration > 0 {
 		generation = o.ReplyGeneration

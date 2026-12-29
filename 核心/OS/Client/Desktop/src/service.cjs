@@ -50,41 +50,67 @@ handlers['agent:computer']=async (payload,signal)=>{
  catch(e){return {ok:false,error:String(e.message)};}
 };
 const providers=require('./provider-settings.cjs').createProviderSettings(fetch,configFile);
-const rendererSettings=settings=>({...settings,official_account:{}});
+function redactMessage(raw, ...sources) {
+ let message = String(raw || '');
+ const secrets = new Set(), seen = new WeakSet();
+ const collect = v => {
+  if (!v || typeof v !== 'object') return;
+  if (seen.has(v)) return;
+  seen.add(v);
+  if (Array.isArray(v)) { for (const x of v) collect(x); return; }
+  for (const [k, x] of Object.entries(v)) {
+   if (k === 'session_cookies') {
+    for (const c of Array.isArray(x) ? x : []) if (typeof c?.value === 'string' && c.value) secrets.add(c.value);
+   } else if (k === 'api_key' || k === 'api_key_history') {
+    for (const key of Array.isArray(x) ? x : [x]) if (typeof key === 'string' && key) secrets.add(key);
+   } else collect(x);
+  }
+ };
+ for (const src of sources) collect(src);
+ try { collect(cfg.load(configFile).settings); } catch {}
+ for (const key of [...secrets].sort((a, b) => b.length - a.length)) {
+  message = message.split(key).join('[redacted]');
+ }
+ return message;
+}
+const rendererSettings=settings=>({...settings,official_account:{},aieyra_key_drafts:{},user_connection_drafts:{}});
 const uiResult=settings=>({ok:true,settings:rendererSettings(providers.decorate(settings)),nativeFields:require('./native-config.cjs').fields(providers.decorate(settings))});
-handlers['config:draft-state']=payload=>({ok:true,dirty:require('./settings-draft.cjs').dirty(payload.settings,payload.baseline,providers)});
-handlers['provider:filter']=payload=>uiResult(payload.settings);
+handlers['config:draft-state']=payload=>{
+ if(!payload||typeof payload!=='object')return {ok:false,errors:['配置草稿状态参数无效']};
+ return {ok:true,dirty:require('./settings-draft.cjs').dirty(payload.settings,payload.baseline,providers)};
+};
+handlers['provider:filter']=payload=>{
+ if(!payload||typeof payload!=='object'||!payload.settings||typeof payload.settings!=='object')return {ok:false,errors:['服务商筛选参数无效']};
+ return uiResult(payload.settings);
+};
 for(const action of ['select','discover','choose','add'])handlers['provider:'+action]=async payload=>{
  try {
   const current=cfg.load(configFile).settings;
   if(action==='discover'){const result=await providers.discover(payload.settings);return {...uiResult(result.settings),notice:result.notice};}
   return uiResult(providers[action](current,payload.settings,payload.id));
- } catch(e){return {ok:false,errors:[e.status? (payload?.settings?.language==='en-US'?'Model catalog request failed: ':'模型目录请求失败：')+'HTTP '+e.status : e.message==='fetch failed' ? (payload?.settings?.language==='en-US'?'Unable to reach provider; check your connection and retry':'无法连接服务商，请检查网络后重试') : String(e.message).split(String(payload?.settings?.api_key||'NON_SECRET')).join('[redacted]')]};}
+ } catch(e){return {ok:false,errors:[e.status? (payload?.settings?.language==='en-US'?'Model catalog request failed: ':'模型目录请求失败：')+'HTTP '+e.status : e.message==='fetch failed' ? (payload?.settings?.language==='en-US'?'Unable to reach provider; check your connection and retry':'无法连接服务商，请检查网络后重试') : redactMessage(e.message,payload?.settings)]};}
 };
 for(const action of ['edit','select','apply','cancel','toggle','matrix','use','remove'])handlers['pool:'+action]=payload=>{
- try{return uiResult(providers.poolAction(payload.settings,action,payload.id));}catch(e){return {ok:false,errors:[e.message]};}
+ try{return uiResult(providers.poolAction(payload.settings,action,payload.id));}catch(e){return {ok:false,errors:[redactMessage(e.message,payload?.settings)]};}
 };
 handlers['pool:test']=async payload=>{
- try{const s=pool.editDraft(providers.capture(payload.settings)),p=s.api_profiles.find(p=>p.id===payload.id);if(!p)throw Error('模型池中没有此模型');const active=pool.activate(s,p);pool.validate(active,true);const errors=spec.validate(active);if(errors.length)return {ok:false,errors};return {ok:true,result:await api.ping(active)};}catch(e){return {ok:false,errors:[e.apiError?'HTTP '+e.apiError.status+': '+(e.apiError.hint||'模型请求未成功'):e.message]};}
+ try{const s=pool.editDraft(providers.capture(payload.settings)),p=s.api_profiles.find(p=>p.id===payload.id);if(!p)throw Error('模型池中没有此模型');const active=pool.activate(s,p);pool.validate(active,true);const errors=spec.validate(active);if(errors.length)return {ok:false,errors};return {ok:true,result:await api.ping(active)};}catch(e){return {ok:false,errors:[e.apiError?'HTTP '+e.apiError.status+': '+(e.apiError.hint||'模型请求未成功'):redactMessage(e.message,payload?.settings)]};}
 };
 for(const mode of ['refresh','probe'])handlers['pool:'+mode]=async payload=>{
- try{const result=await providers.learn(payload.settings,payload.id,mode,payload.parameters);return result.ok?{...uiResult(result.settings),notice:result.notice,result:result.result}:result;}catch(e){return {ok:false,errors:[e.status?'HTTP '+e.status:e.message]};}
+ try{const result=await providers.learn(payload.settings,payload.id,mode,payload.parameters);return result.ok?{...uiResult(result.settings),notice:result.notice,result:result.result}:result;}catch(e){return {ok:false,errors:[e.status?'HTTP '+e.status:redactMessage(e.message,payload?.settings)]};}
 };
 const system=require('./system-settings.cjs').createSystemSettings(configFile,onWrite,providers);
 handlers['system:settings'] = async payload => {
  try { return await system.call(payload?.action,payload?.arguments||{},String(payload?.session_id||'')); }
  catch (e) {
-  let message=String(e.message);const secrets=[];
-  const collect=v=>{if(Array.isArray(v)){for(const x of v)collect(x);}else if(v&&typeof v==='object'){for(const [k,x]of Object.entries(v)){if(k==='session_cookies')secrets.push(...(Array.isArray(x)?x.map(c=>c.value):[]));else if(k==='api_key'||k==='api_key_history')secrets.push(...(Array.isArray(x)?x:[x]));else collect(x);}}};
-  collect(payload?.arguments);try{collect(cfg.load(configFile).settings);}catch{}
-  for(const key of secrets)if(typeof key==='string'&&key)message=message.split(key).join('[redacted]');
-  return {ok:false,code:e.code,errors:[message]};
+  return {ok:false,code:e.code,errors:[redactMessage(e.message,payload?.arguments)]};
  }
 };
 handlers['system:choices'] = payload => system.choice(payload?.action,payload||{});
 handlers['config:models'] = () => system.call('models');
 handlers['config:draft-profile'] = payload => {
- try{return uiResult(providers.poolAction(payload.settings,'use',payload.id));}catch(e){return {ok:false,errors:[e.message]};}
+ if(!payload||typeof payload!=='object'||!payload.settings||typeof payload.settings!=='object')return {ok:false,errors:['模型草稿参数无效']};
+ try{return uiResult(providers.poolAction(payload.settings,'use',payload.id));}catch(e){return {ok:false,errors:[redactMessage(e.message,payload?.settings)]};}
 };
 /** 界面初始化所需的全部数据：字段规范 + 当前配置 + 提示词状态。 */
 handlers['config:bootstrap'] = () => {
@@ -196,6 +222,7 @@ handlers['config:preview'] = (settings) => {
 
 /** 测试连接。 */
 handlers['api:ping'] = async (settings) => {
+  if (!settings || typeof settings !== 'object' || Array.isArray(settings)) return { ok: false, errors: ['连接测试参数无效'] };
   if(settings.model_pool_version===1){try{const r=await providers.discover(settings);return {...uiResult(r.settings),result:{elapsedMs:0,models:r.settings.__models.length},notice:r.notice};}catch(e){return {ok:false,errors:[e.status?'HTTP '+e.status:'服务商目录连接失败，请检查网络与代理']};}}
   const s = { ...settings };
   delete s.__resolvedPromptDir;
@@ -207,7 +234,7 @@ handlers['api:ping'] = async (settings) => {
   } catch (err) {
     return {
       ok: false,
-      errors: [err.message],
+      errors: [redactMessage(err.message, s)],
       hint: s.adapter==='openai' ? (s.language==='en-US'?'Check this provider’s key, balance, model access and request parameters.':'请检查当前服务商的密钥、余额、模型权限和请求参数。') : (err.apiError && err.apiError.hint) || '',
       status: (err.apiError && err.apiError.status) || 0,
     };
@@ -224,7 +251,7 @@ handlers['api:models'] = async (settings) => {
   } catch (err) {
     return {
       ok: false,
-      errors: [err.message],
+      errors: [redactMessage(err.message, s)],
       hint: (err.apiError && err.apiError.hint) || '',
     };
   }

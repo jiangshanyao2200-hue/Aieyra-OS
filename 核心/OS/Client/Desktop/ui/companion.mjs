@@ -13,10 +13,11 @@ import {composerLayout} from './composer-surface.mjs';
 import {recentHomeTurns} from './conversation-pages.mjs';
 import {isolatedHTML} from './html-document.mjs';
 import {applyBackground} from './window-theme.mjs';
+import {mountChatMaterial} from './chat-material.mjs';
 import {setupWallpaperMotion} from './wallpaper-motion.mjs';
 import {el} from './views.mjs';
 import {createHomeExecutionGate,homeThinkingSeconds,homeTurnOperations} from './home-work-turn.mjs';
-import {workingConversation,delegatedMember,setupWorkDocuments} from './current-work.mjs';
+import {workingConversation,inlineWorkNotes,delegatedMember,setupWorkDocuments} from './current-work.mjs';
 import {renderMarkdown} from './markdown.mjs';
 import {setupPresence} from './presence.mjs';
 import {setupReports} from './reports.mjs';
@@ -498,7 +499,7 @@ function pendingMessages(previous,attempts,accepted,session,delivered){
     }));
 }
 
-export function setupCompanion(api,check,{openSettings,openHistory,navigation,onFlow,beforeLayout}){
+export function setupCompanion(api,check,{openSettings,openHistory,navigation,onFlow,beforeLayout,dailyConversation}){
   const wallpaperMotion=setupWallpaperMotion(api);
   const caption=$('presence-caption');caption.hidden=true;
   let captionFull='';
@@ -514,6 +515,8 @@ export function setupCompanion(api,check,{openSettings,openHistory,navigation,on
       if(open)requestAnimationFrame(()=>{if(!closed&&!navigation.current){scheduleInput();refreshLatest();}});
     }
   });
+  const chatMaterial=mountChatMaterial(document,$('screen').querySelector('.chat-layer-veil'),
+    api.chatLayerPreference&&(q=>api.chatLayerPreference({...q,key:'material:home'})));
   const chooseEyra=event=>chatLayer.set(event.detail.open,{animate:!navigation.sessionActive,notify:!navigation.sessionActive});
   document.addEventListener('workspace-eyra-layer',chooseEyra);
   const layerVisibility=()=>chatLayer.enable(!navigation.current);
@@ -553,16 +556,18 @@ export function setupCompanion(api,check,{openSettings,openHistory,navigation,on
   window.__aieyraHomeToolStream=homeToolStream;
   const partnerLine=document.createElement('div');partnerLine.className='turn-assistant';partnerLine.hidden=true;$('voice').after(partnerLine);
   const thinkingTime=document.createElement('span');thinkingTime.className='presence-thinking-time';thinkingTime.hidden=true;$('eyra-work-status').after(thinkingTime);
-  let memberKey='',memberBusy=false,memberNext=0,memberItem=null;
+  let memberKey='',memberBusy=false,memberNext=0,memberItem=null,memberItems=[];
   function readMember(member,task,epoch,turn,visible){
     const key=member?JSON.stringify([task,epoch,turn,member.id,member.generation]):'';
-    if(key!==memberKey){memberKey=key;memberItem=null;memberBusy=false;memberNext=0;}
+    if(key!==memberKey){memberKey=key;memberItem=null;memberItems=[];memberBusy=false;memberNext=0;}
     if(!member||!visible||memberBusy||Date.now()<memberNext||!api.activity)return;
     memberNext=Date.now()+900;memberBusy=true;
     Promise.resolve(api.activity({task_id:task,id:member.id})).then(page=>{
       if(closed||memberKey!==key)return;
-      const item=(page?.items||[]).findLast(i=>!i.hidden&&i.generation===member.generation&&i.tool&&!['ask_user','human'].includes(i.tool));
-      if(item)memberItem={...item,call_id:item.id,member:member.id,name:member.name,assistant:true};
+      const list=(page?.items||[]).filter(i=>!i.hidden&&i.generation===member.generation&&i.tool&&!['ask_user','human','load_tool','unload_tool','toolbox'].includes(i.tool)).map(i=>({...i,call_id:i.call_id||i.id,member:member.id,member_name:member.name,name:member.name,assistant:true}));
+      memberItems=list;
+      const item=list.at(-1)||null;
+      if(item)memberItem=item;
       if(member.result&&item)memberNext=Infinity;
     }).catch(()=>{}).finally(()=>{if(memberKey===key)memberBusy=false;});
   }
@@ -591,8 +596,10 @@ export function setupCompanion(api,check,{openSettings,openHistory,navigation,on
   }
   // 换形态先恢复正文、聊天列和滚动位置，再让 desktop-shell 测光圈终点。
   // 不能等下一次 150ms 重绘：隐藏的聊天列展开会把已经开始滑行的光圈拉到屏外（seq78）。
-  document.addEventListener('workspace-form-settle',()=>{if(lastSnapshot)paint(lastSnapshot,lastPresentation,lastDisconnected,undefined,{settle:true});});
-  $('answer-stage').addEventListener('scroll',()=>{const box=$('answer-stage');followStrip=box.scrollHeight-box.scrollTop-box.clientHeight<6;},{passive:true});
+  const uiListeners=new AbortController();
+  const signal=uiListeners.signal;
+  document.addEventListener('workspace-form-settle',()=>{if(!closed&&lastSnapshot)paint(lastSnapshot,lastPresentation,lastDisconnected,undefined,{settle:true});},{signal});
+  $('answer-stage').addEventListener('scroll',()=>{const box=$('answer-stage');followStrip=box.scrollHeight-box.scrollTop-box.clientHeight<6;},{passive:true,signal});
   // 聊天列跟底（用户 2026-10-13：往上滚经常被拉回去）。只有用户自己的滚动（滚轮、触控板、拖滚动条、键盘）才改变"跟不跟"：
   // 往上动一下就停止跟随；回到最底（差 12px 以内）才恢复。程序自己滚到底、内容长高产生的 scroll 事件一律不算。
   // 旧做法在"离底 40px 内"就恢复跟随，触控板一点点往上滚时还没出这 40px 就被判回跟随，下一次重绘又拽回底部。
@@ -619,16 +626,16 @@ export function setupCompanion(api,check,{openSettings,openHistory,navigation,on
     if(layerFrame){cancelAnimationFrame(layerFrame);layerFrame=0;}
     followChat=readingIntent.following;
   };
-  chatScroller.addEventListener('aieyra:brief-reading',markUser);
-  chatScroller.addEventListener('wheel',markUser,{passive:true});
-  chatScroller.addEventListener('pointerdown',e=>{if(e.target===chatScroller)markUser(e);},{passive:true});
-  chatScroller.addEventListener('touchstart',markUser,{passive:true});
-  chatScroller.addEventListener('keydown',e=>{if(['PageUp','PageDown','ArrowUp','ArrowDown','Home','End',' '].includes(e.key))markUser(e);});
+  chatScroller.addEventListener('aieyra:brief-reading',markUser,{signal});
+  chatScroller.addEventListener('wheel',markUser,{passive:true,signal});
+  chatScroller.addEventListener('pointerdown',e=>{if(e.target===chatScroller)markUser(e);},{passive:true,signal});
+  chatScroller.addEventListener('touchstart',markUser,{passive:true,signal});
+  chatScroller.addEventListener('keydown',e=>{if(['PageUp','PageDown','ArrowUp','ArrowDown','Home','End',' '].includes(e.key))markUser(e);},{signal});
   chatScroller.addEventListener('scroll',()=>{
     if(nativeChat||!columnForm())return;
     if(readingIntent.scrolled(chatScroller.scrollHeight-chatScroller.scrollTop-chatScroller.clientHeight<=12))followChat=readingIntent.following;
     refreshLatest();
-  },{passive:true});
+  },{passive:true,signal});
   // Follow actual layout growth too: font loading, wrapping and settled messages
   // can change height after the last text delta. Respect the reader's scroll.
   const followLayout=new ResizeObserver(scheduleFollow);
@@ -689,6 +696,7 @@ export function setupCompanion(api,check,{openSettings,openHistory,navigation,on
     identityKey='';paintIdentity('matrix');
     // 首页背景：图片、模糊、遮罩（desktop-shell.css 的 has-space-background）。
     applyBackground(document.body,profile);
+    chatMaterial.paint({program:'home',layered:true,profile,identity:{name:profile.eyraName}});
     wallpaperMotion.update(profile);
     if(lastSnapshot)paint(lastSnapshot,lastPresentation,lastDisconnected);
   }
@@ -879,22 +887,34 @@ export function setupCompanion(api,check,{openSettings,openHistory,navigation,on
       workJournal.update({...journalValue,text:shownFlow.live?.new_body?'':shownFlow.live?.text||journalValue.text});
     }
     const journal=workJournal.snapshot();
-    const streamNotes=[];
-    if(activeExecution&&visibleHome&&journal.key===flow.workKey&&activities.length){
-      for(const row of journal.rows){
-        if(row.kind!=='body')continue;
-        const text=row.text.trim().split(/\r?\n/)[0].slice(0,120);
-        if(text)streamNotes.push({id:row.id,kind:'prose',text,ts:row.startedAt||0});
-      }
-    }
+    const conversationSlot=workingConversation(journal);
+    const streamNotes=activeExecution&&visibleHome&&journal.key===flow.workKey&&activities.length
+      ?inlineWorkNotes(journal,stableWork?conversationSlot:null):[];
     // Retire the inline tools in the same layout update as the final answer.
     // Removing their height after a fade clamps the outer scroll a second time.
     if(!activeExecution&&homeToolStream.active)homeToolStream.clear();
-    const inlineStreamActive=homeToolStream.update({scope:streamScope,active:visibleHome&&activeExecution,operations:mergedOps,notes:streamNotes});
+    const homeDelegates=member&&activeExecution?[{
+      id:member.id,
+      name:member.name||'协作成员',
+      leader_name:roleIdentity(viewProfile(),'matrix').name,
+      role_label:'协作成员',
+      identity:{role:'conversation',name:member.name||'协作成员',ring:'orbit',effects:{},avatar:''},
+      generation:member.generation,
+      state:member.result?'completed':(member.state||'running'),
+      active:!member.result&&['queued','running','cancelling','waiting_user'].includes(member.state||'running'),
+      phase:memberItems.some(i=>i.state==='running'||i.state==='queued')?'tool':(member.result?'completed':'running'),
+      handoff:member.task?`${member.name||'助手'}，这项交给你协同处理，我来同步跟进。`:'',
+      status:member.result?'已完成交付':'正在执行',
+      started_at:memberItems[0]?.started_at||0,
+      updated_at:memberItems.at(-1)?.started_at||0,
+      tool_count:memberItems.length,
+      operations:memberItems,
+    }]:[];
+    const inlineStreamActive=homeToolStream.update({scope:streamScope,active:visibleHome&&activeExecution,operations:activities,notes:streamNotes,delegates:homeDelegates});
     projection.update({core_epoch:next.core_epoch,scope_id:next.session_id,flow_key:streamScope,active:activeExecution,hidden:!visibleHome||shellActive||inlineStreamActive,operations:mergedOps});
     const workKey=shownFlow.workKey,workEntryId=retryingTurn&&responseRows.get(shownFlow.turnID)||'home-work:'+workKey;
     if(problem&&shownFlow.turnID){problem.id=responseRows.get(shownFlow.turnID)||workEntryId;problem.response=true;responseRows.set(shownFlow.turnID,problem.id);}
-    const workValue={...journalValue,key:workKey,journal:workingConversation(journal)};
+    const workValue={...journalValue,key:workKey,journal:conversationSlot};
     if(stableWork&&shownFlow.turnID)responseRows.set(shownFlow.turnID,workEntryId);
     if(paired)homeRunIds.set(flow.turnID,matrix.id+':'+matrix.generation);
     const mapResponseEntries=list=>{
@@ -913,7 +933,6 @@ export function setupCompanion(api,check,{openSettings,openHistory,navigation,on
       pendingHomeReceipt(matrix,historyRows,pairedTurns,homeRunIds,responseRows);
     if(awaitingReceipt)historyRows.push(awaitingReceipt);
     const pairedEntry=paired?{id:workEntryId,runId:matrix.id+':'+matrix.generation,
-      stopRun:{id:matrix.id,generation:matrix.generation,name:roleIdentity(viewProfile(),'matrix').name},
       from:'eyra',role:'matrix',turnID:flow.turnID,identity:roleIdentity(viewProfile(),'matrix'),
       response:true,text:'',streaming:true,phase:flow.state,
       work:{key:workKey,phase:workValue.phase,status:statusText,journal:workValue.journal}}:null;
@@ -981,7 +1000,7 @@ export function setupCompanion(api,check,{openSettings,openHistory,navigation,on
       workTranscript.update(workValue);
       $('voice').dataset.signature='work:'+workKey;
       $('voice').hidden=!workValue.journal.rows.length;
-      const workEntry={id:workEntryId,runId:matrix?.id+':'+matrix?.generation,stopRun:partner&&matrix?.id?{id:matrix.id,generation:matrix.generation,name:roleIdentity(viewProfile(),portalRole).name}:null,from:'eyra',role:portalRole,turnID:shownFlow.turnID,identity:roleIdentity(viewProfile(),portalRole),response:true,text:'',streaming:true,phase:shownFlow.state,work:{key:workKey,phase:workValue.phase,status:statusText,journal:workTranscript.snapshot(),reading:workTranscript.reading}};
+      const workEntry={id:workEntryId,runId:matrix?.id+':'+matrix?.generation,from:'eyra',role:portalRole,turnID:shownFlow.turnID,identity:roleIdentity(viewProfile(),portalRole),response:true,text:'',streaming:true,phase:shownFlow.state,work:{key:workKey,phase:workValue.phase,status:statusText,journal:workTranscript.snapshot(),reading:workTranscript.reading}};
       if(retryingTurn&&!historyEntries.some(e=>e.id===workEntryId))historyEntries.push(workEntry);
       if(!retryingTurn||!overlayEntries.some(e=>e.id===workEntryId))overlayEntries.push(workEntry);
       overlayEntries.push(...trailingRounds);
@@ -1044,10 +1063,11 @@ export function setupCompanion(api,check,{openSettings,openHistory,navigation,on
       }else if(!homeToolStream.ceilingLocked)restoreChatReading(scroller,readerAnchor);
     }
     refreshLatest();
+    dailyConversation?.paint(next,historyEntries,responseRows,columnShown&&!nativeChat&&!disconnected);
   }
   function pinVoice(role){voiceRotation.pin(role);if(lastSnapshot)paint(lastSnapshot,lastPresentation,lastDisconnected);}
   return {paint,resizeInput,toggleChat:()=>chatLayer.toggle(),toggleFromTab:()=>chatLayer.toggleFromTab(),expandChat:options=>chatLayer.set(true,options),get chatExpanded(){return chatLayer.expanded;},get chatPosition(){return chatLayer.position;},moveChat(position,options){chatLayer.move(position,options);},get compactRows(){return compactRows;},get compactLive(){return compactLive;},get compactTools(){return compactTools;},get nativeBackground(){return false;},get chatEntries(){return overlayEntries;},get portalReading(){return portalReading();},nativeChatVisibility,acceptPortalReading,get currentPlan(){return lastPresentation?.plan()||null;},get reportHandles(){return reports.handles();},openDocument:(...a)=>reports.open(...a),notice:(...a)=>reports.notice(...a),
-    close(){if(closed)return;closed=true;chatProjector.reset();document.removeEventListener('workspace-eyra-layer',chooseEyra);homeToolStream.close();latest.remove();projection.close();shellWorkspace.close();shellStage.remove();documents.remove();cancelAnimationFrame(resizeFrame);cancelAnimationFrame(layerFrame);cancelAnimationFrame(followFrame);chatScroller.removeEventListener('aieyra:brief-reading',markUser);inputAttributes.disconnect();inputResize.disconnect();for(const event of ['input','focus','blur'])$('message').removeEventListener(event,scheduleInput);window.removeEventListener('resize',scheduleInput);for(const event of ['workspace-view-change','workspace-inset-change','workspace-theme-change'])document.removeEventListener(event,scheduleInput);document.fonts?.removeEventListener('loadingdone',scheduleInput);reports.dispose();chatLayer.close();workTranscript?.close();document.removeEventListener('workspace-view-change',layerVisibility);followLayout.disconnect();thinkingTime.remove();partnerLine.remove();trailing.remove();chatMotion.close();chat.close();avatars.close();typer.detach();landing.detach();thoughtView.detach();window.removeEventListener('os-scale',scaleProfile);document.removeEventListener('workspace-view-before-change',rememberReading);document.removeEventListener('workspace-form-before-change',rememberReading);},
+    close(){if(closed)return;closed=true;wallpaperMotion.close();uiListeners.abort();chatProjector.reset();document.removeEventListener('workspace-eyra-layer',chooseEyra);homeToolStream.close();latest.remove();projection.close();shellWorkspace.close();shellStage.remove();documents.remove();cancelAnimationFrame(resizeFrame);cancelAnimationFrame(layerFrame);cancelAnimationFrame(followFrame);inputAttributes.disconnect();inputResize.disconnect();for(const event of ['input','focus','blur'])$('message').removeEventListener(event,scheduleInput);window.removeEventListener('resize',scheduleInput);for(const event of ['workspace-view-change','workspace-inset-change','workspace-theme-change'])document.removeEventListener(event,scheduleInput);document.fonts?.removeEventListener('loadingdone',scheduleInput);reports.dispose();chatMaterial.close();chatLayer.close();workTranscript?.close();document.removeEventListener('workspace-view-change',layerVisibility);followLayout.disconnect();thinkingTime.remove();partnerLine.remove();trailing.remove();chatMotion.close();chat.close();avatars.close();typer.detach();landing.detach();thoughtView.detach();window.removeEventListener('os-scale',scaleProfile);document.removeEventListener('workspace-view-before-change',rememberReading);document.removeEventListener('workspace-form-before-change',rememberReading);},
     get pendingQuestion(){return question;},
     get lastBody(){return lastSnapshot?.messages?.findLast(m=>m.text&&(m.from==='user'||m.from==='matrix'&&m.to==='user'&&m.state==='completed'));},get profile(){return {...profile};},
     get viewProfile(){return viewProfile();},

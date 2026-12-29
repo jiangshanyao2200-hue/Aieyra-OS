@@ -161,8 +161,40 @@ func diffArtifacts(before, after map[string]fileStamp) []WorkspaceArtifact {
 	return out
 }
 
+func artifactPathBlocked(resolved, config string) bool {
+	if config == "" {
+		return false
+	}
+	norm := func(p string) string {
+		if real, err := filepath.EvalSymlinks(p); err == nil {
+			p = real
+		}
+		return filepath.Clean(p)
+	}
+	target := norm(resolved)
+	for _, rawRoot := range privateStateRoots(config) {
+		stateRoot := norm(rawRoot)
+		rel, err := filepath.Rel(stateRoot, target)
+		if err == nil && (rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel))) {
+			return true
+		}
+		// Case-insensitive match on case-insensitive filesystems (e.g. Windows).
+		if strings.EqualFold(stateRoot, target) {
+			return true
+		}
+		prefix := strings.ToLower(stateRoot)
+		if !strings.HasSuffix(prefix, string(filepath.Separator)) {
+			prefix += string(filepath.Separator)
+		}
+		if strings.HasPrefix(strings.ToLower(target), prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 // workspace.artifact：把回复卡片上的相对路径换成工作目录里的绝对路径，供宿主打开、在文件夹中显示或预览。
-// 只认工作目录里现存的普通文件；绝对路径、..、经符号链接逃出工作目录的一律拒绝。
+// 只认工作目录里现存的普通文件；绝对路径、..、点文件、经符号链接或指向 OS 私有状态的路径一律拒绝。
 func (w *Workspace) artifactPath(args json.RawMessage) (any, error) {
 	var p struct {
 		Path string `json:"path"`
@@ -172,16 +204,57 @@ func (w *Workspace) artifactPath(args json.RawMessage) (any, error) {
 	}
 	w.mu.Lock()
 	root := w.state.Workdir
+	config := w.config
 	w.mu.Unlock()
-	rel := filepath.FromSlash(strings.TrimSpace(p.Path))
-	if rel == "" || filepath.IsAbs(rel) || filepath.VolumeName(rel) != "" || strings.HasPrefix(rel, string(filepath.Separator)) {
+	trimmed := strings.TrimSpace(p.Path)
+	if trimmed == "" || strings.IndexFunc(trimmed, func(r rune) bool { return r < 0x20 || r == 0x7f }) >= 0 {
 		return nil, fmt.Errorf("产物路径无效")
+	}
+	rel := filepath.FromSlash(trimmed)
+	if !filepath.IsLocal(rel) || rel == "." || filepath.IsAbs(rel) || filepath.VolumeName(rel) != "" || strings.HasPrefix(rel, string(filepath.Separator)) {
+		return nil, fmt.Errorf("产物路径无效")
+	}
+	cleanRel := filepath.Clean(rel)
+	if !filepath.IsLocal(cleanRel) || cleanRel == "." {
+		return nil, fmt.Errorf("产物路径无效")
+	}
+	parts := strings.Split(filepath.ToSlash(cleanRel), "/")
+	for _, part := range parts {
+		if part == "" || part == "." || part == ".." || strings.HasPrefix(part, ".") {
+			return nil, fmt.Errorf("产物路径无效")
+		}
 	}
 	base, err := filepath.EvalSymlinks(root)
 	if err != nil {
 		return nil, fmt.Errorf("工作目录不可用")
 	}
-	resolved, err := filepath.EvalSymlinks(filepath.Join(root, rel))
+	rootDir, err := os.OpenRoot(base)
+	if err != nil {
+		return nil, fmt.Errorf("工作目录不可用")
+	}
+	defer rootDir.Close()
+	cur := ""
+	for i, part := range parts {
+		if cur == "" {
+			cur = part
+		} else {
+			cur = filepath.Join(cur, part)
+		}
+		st, statErr := rootDir.Lstat(cur)
+		if statErr != nil {
+			return nil, fmt.Errorf("文件已不存在")
+		}
+		if storage.IsRedirectedEntry(filepath.Join(base, cur), st) {
+			return nil, fmt.Errorf("产物不能通过符号链接访问")
+		}
+		if i < len(parts)-1 && !st.IsDir() {
+			return nil, fmt.Errorf("文件已不存在")
+		}
+		if i == len(parts)-1 && !st.Mode().IsRegular() {
+			return nil, fmt.Errorf("文件已不存在")
+		}
+	}
+	resolved, err := filepath.EvalSymlinks(filepath.Join(base, cleanRel))
 	if err != nil {
 		return nil, fmt.Errorf("文件已不存在")
 	}
@@ -189,8 +262,11 @@ func (w *Workspace) artifactPath(args json.RawMessage) (any, error) {
 	if err != nil || inside == ".." || strings.HasPrefix(inside, ".."+string(filepath.Separator)) || filepath.IsAbs(inside) {
 		return nil, fmt.Errorf("产物不在工作目录里")
 	}
-	info, err := os.Stat(resolved)
-	if err != nil || !info.Mode().IsRegular() {
+	if artifactPathBlocked(resolved, config) {
+		return nil, fmt.Errorf("私有状态路径不可作为产物暴露")
+	}
+	info, err := os.Lstat(resolved)
+	if err != nil || !info.Mode().IsRegular() || storage.IsRedirectedEntry(resolved, info) {
 		return nil, fmt.Errorf("文件已不存在")
 	}
 	return map[string]any{"path": resolved, "name": filepath.Base(resolved), "kind": artifactKind(resolved), "size": info.Size()}, nil

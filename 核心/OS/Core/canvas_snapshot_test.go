@@ -65,4 +65,93 @@ func TestCanvasSnapshotAddressAndDigest(t *testing.T) {
 	if _, err := s.selectWork(root, portableArgs{Action: "view", Coord: "-AA-2#1"}); err == nil {
 		t.Fatal("address alone cannot read pixels")
 	}
+	// Reject negative CanvasSchemaVersion.
+	negRaw := rawJSON(obj{"canvasSchemaVersion": -1, "projectId": "proj-a", "placements": placements, "artifacts": obj{}})
+	negEnvelope := rawJSON(obj{"revision": 8, "scene": json.RawMessage(negRaw), "scene_sha256": fmt.Sprintf("%x", sha256.Sum256(negRaw))})
+	if err := os.WriteFile(filepath.Join(dir, "scene.json"), negEnvelope, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readCanvasSnapshot(root, "proj-a"); err == nil {
+		t.Fatal("negative canvasSchemaVersion was accepted")
+	}
+	// Reject oversized scene.json (>16 MiB).
+	big, err := os.Create(filepath.Join(dir, "scene.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := big.Truncate((16 << 20) + 1); err != nil {
+		big.Close()
+		t.Fatal(err)
+	}
+	big.Close()
+	if _, err := readCanvasSnapshot(root, "proj-a"); err == nil {
+		t.Fatal("oversized scene.json was accepted")
+	}
+}
+
+func TestCanvasPublicNumberFollowsPlacementAndVersion(t *testing.T) {
+	type obj = map[string]any
+	scene := canvasSnapshot{}
+	err := json.Unmarshal(rawJSON(obj{
+		"projectId": "project",
+		"artifacts": obj{"a": obj{"artifactId": "a", "serial": 1, "versions": []obj{{"versionId": "v1"}, {"versionId": "v2"}}}},
+		"placements": []obj{
+			{"placementId": "copy", "artifactId": "a", "serial": 2, "coordRef": "A-1", "activeVersionId": "v2"},
+			{"placementId": "first", "artifactId": "a", "coordRef": "B1", "activeVersionId": "v2"},
+		},
+		"reference": obj{"projectId": "project", "artifactId": "a", "placementId": "first", "versionId": "v2"},
+	}), &scene)
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := func(label string) obj {
+		t.Helper()
+		v, err := scene.selectWork(nil, portableArgs{Action: "list", Coord: label})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v.(obj)
+	}
+	for _, q := range []struct{ label, placement, address, version string }{
+		{"A-001", "first", "A-001", "v2"}, {"＠ａ－００１．Ｖ１", "first", "A-001", "v1"},
+		{"A-002", "copy", "A-002", "v2"}, {"A-1#1", "copy", "A-002", "v2"},
+	} {
+		got := list(q.label)
+		rows := got["rows"].([]any)
+		if len(rows) != 1 {
+			t.Fatal(q, got)
+		}
+		row := rows[0].(obj)
+		if row["address"] != q.address || row["placement_id"] != q.placement || row["version_id"] != q.version {
+			t.Fatal(q, row)
+		}
+		if (got["selected"] != nil) != (q.placement == "first" && q.version == "v2") {
+			t.Fatal("wrong selected revision", q, got)
+		}
+	}
+	scene.Placements[1].CoordRef = "-AA-3"
+	if got := list("A-001")["rows"].([]any)[0].(obj); got["coord"] != "-AA-3" || got["address"] != "A-001" {
+		t.Fatal(got)
+	}
+	if got := list("A-001·v8")["rows"].([]any); len(got) != 0 {
+		t.Fatal("missing version substituted", got)
+	}
+	scene.Reference.VersionID = "v8"
+	if list("A-001")["selected"] != nil {
+		t.Fatal("stale selection returned")
+	}
+	for _, a := range []portableArgs{
+		{Action: "view", Coord: "A-001"},
+		{Action: "view", Coord: "A-001", Artifact: "a", Placement: "copy", Version: "v1"},
+		{Action: "list", Coord: "A-001·v2", Version: "v1"},
+		{Action: "list", Coord: "A-000"},
+	} {
+		if _, err := scene.selectWork(nil, a); err == nil {
+			t.Fatal("ambiguous or unbound lookup", a)
+		}
+	}
+	scene.Placements[1].Serial = 2
+	if _, err := scene.selectWork(nil, portableArgs{Action: "list", Coord: "A-002"}); err == nil {
+		t.Fatal("duplicate number accepted")
+	}
 }

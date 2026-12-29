@@ -15,6 +15,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/aieyra/aieyra-os/contracts/storage"
 )
 
 func (s *SettingsService) callMemory(ctx context.Context, session string, args json.RawMessage) (json.RawMessage, error) {
@@ -47,8 +49,8 @@ func (s *SettingsService) callMemory(ctx context.Context, session string, args j
 		a["token_budget"] = settings.MemorySurfaceTokens
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	store, err := s.memoryStoreLocked(false)
+	s.mu.Unlock()
 	if err != nil {
 		return nil, err
 	}
@@ -66,8 +68,8 @@ func (s *SettingsService) existingMemoryProjects(ctx context.Context, projects [
 		return nil, err
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	store, err := s.memoryStoreLocked(true)
+	s.mu.Unlock()
 	if err != nil || store == nil {
 		return nil, err
 	}
@@ -96,6 +98,29 @@ func (s *SettingsService) memoryStoreLocked(existingOnly bool) (*memoryStore, er
 			if !os.IsNotExist(e) {
 				return nil, e
 			}
+		}
+	}
+	if err := storage.CheckProfilePath(directory); err != nil {
+		return nil, fmt.Errorf("记忆目录路径异常: %w", err)
+	}
+	if st, err := os.Lstat(directory); err == nil {
+		if storage.IsRedirectedEntry(directory, st) || !st.IsDir() {
+			return nil, fmt.Errorf("记忆目录不是普通本地目录")
+		}
+	} else if !os.IsNotExist(err) {
+		return nil, err
+	}
+	for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
+		candidate := file + suffix
+		if err := storage.CheckProfilePath(candidate); err != nil {
+			return nil, fmt.Errorf("记忆数据库路径异常: %w", err)
+		}
+		if st, err := os.Lstat(candidate); err == nil {
+			if storage.IsRedirectedEntry(candidate, st) || !st.Mode().IsRegular() {
+				return nil, fmt.Errorf("记忆数据库文件不是普通文件")
+			}
+		} else if !os.IsNotExist(err) {
+			return nil, err
 		}
 	}
 	if existingOnly {

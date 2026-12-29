@@ -200,10 +200,10 @@ func (s *Store) pacCall(ctx context.Context, db memorySQL, a memoryRow, scope, s
 		if owner != nil && owner["scope"] != "global" && owner["scope"] != scope {
 			return nil, fmt.Errorf("原文不属于当前项目")
 		}
-		if a["position"] == nil || memInt(a["position"]) < 0 {
+		pos, okPos := memStrictInt(a["position"])
+		if !okPos || pos < 0 {
 			return nil, fmt.Errorf("原文位置无效")
 		}
-		pos := memInt(a["position"])
 		return s.pacOriginal(ctx, db, a, memoryRow{"id": key, "session": key, "first_pos": pos, "last_pos": pos})
 	case "pac_seal", "pac_merge":
 		return s.pacCommit(ctx, db, a, scope, session)
@@ -310,8 +310,9 @@ func (s *Store) pacCommit(ctx context.Context, db memorySQL, a memoryRow, scope,
 		if e != nil {
 			return nil, e
 		}
-		first, last := memInt(a["first_pos"]), memInt(a["last_pos"])
-		if a["first_pos"] == nil || a["last_pos"] == nil || first < 0 || last < first {
+		first, okFirst := memStrictInt(a["first_pos"])
+		last, okLast := memStrictInt(a["last_pos"])
+		if !okFirst || !okLast || first < 0 || last < first {
 			return nil, fmt.Errorf("封存原文范围无效")
 		}
 		owner, e := memoryOne(ctx, db, "SELECT scope FROM transcript_scopes WHERE session=?", key)
@@ -468,8 +469,11 @@ func (s *Store) pacOriginal(ctx context.Context, db memorySQL, a, packet memoryR
 		}
 	}
 	row, err := memoryOne(ctx, db, "SELECT t.pos,t.at,t.role,t.name,t.content,t.truncated,p.payload,p.digest FROM transcript t LEFT JOIN transcript_payloads p ON p.session=t.session AND p.pos=t.pos WHERE t.session=? AND t.pos=?", key, pos)
-	if err != nil || row == nil {
+	if err != nil {
 		return nil, fmt.Errorf("原文不可用: %v", err)
+	}
+	if row == nil {
+		return nil, fmt.Errorf("原文不可用")
 	}
 	body := memString(row["payload"])
 	full := body != ""

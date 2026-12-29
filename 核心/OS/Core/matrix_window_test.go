@@ -10,13 +10,16 @@
 package CORE
 
 import (
+	"bufio"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -167,5 +170,63 @@ func TestMatrixTaskWindowRealBridge(t *testing.T) {
 	}
 	if err = WriteMatrixJSON(filepath.Join(out, "report.json"), map[string]any{"ok": true, "checks": []string{"Go launches real Desktop Electron entry", "authenticated loopback startup receives visible ready", "repeated open reuses owned process", "default display has native noactivate and mouse passthrough", "explicit interactive enables input without activating window", "hide and reopen reuse the current mode", "display restores native input protection", "parent bridge disconnect exits owned Electron without a process kill", "parent TCP reset exits owned Electron without an unhandled error dialog"}}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestMatrixWindowBridgeRejectsOversizedLineAndSurvivesRoguePeer(t *testing.T) {
+	// Direct unit check: oversized line without newline immediately fails with ErrBufferFull.
+	oversized := strings.Repeat("x", matrixWindowLineLimit+512)
+	if _, err := readMatrixWindowLine(bufio.NewReaderSize(strings.NewReader(oversized), matrixWindowLineLimit)); !errors.Is(err, bufio.ErrBufferFull) {
+		t.Fatalf("expected bufio.ErrBufferFull on oversized line, got %v", err)
+	}
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+
+	const expectedToken = "valid-matrix-window-token-0123456789abcdef"
+	addr := listener.Addr().String()
+
+	errCh := make(chan error, 1)
+	go func() {
+		// 1. Rogue peer streaming oversized non-newline payload (must be rejected without killing listener)
+		if c1, err := net.Dial("tcp", addr); err == nil {
+			_, _ = c1.Write([]byte(strings.Repeat("A", matrixWindowLineLimit+2048)))
+			_ = c1.Close()
+		}
+		// 2. Rogue peer sending wrong token (must be rejected without killing listener)
+		if c2, err := net.Dial("tcp", addr); err == nil {
+			_, _ = c2.Write([]byte(`{"token":"wrong-token"}` + "\n"))
+			_ = c2.Close()
+		}
+		// 3. Legitimate child authenticating with expected token
+		c3, err := net.Dial("tcp", addr)
+		if err != nil {
+			errCh <- err
+			return
+		}
+		defer c3.Close()
+		if _, err := c3.Write([]byte(`{"token":"` + expectedToken + `"}` + "\n")); err != nil {
+			errCh <- err
+			return
+		}
+		// Keep open briefly so server receives cleanly
+		buf := make([]byte, 16)
+		_, _ = c3.Read(buf)
+		errCh <- nil
+	}()
+
+	conn, reader, err := acceptMatrixWindowBridge(listener, expectedToken, time.Now().Add(4*time.Second))
+	if err != nil {
+		t.Fatalf("bridge failed to survive rogue peers and accept valid child: %v", err)
+	}
+	_ = conn.Close()
+	if reader == nil {
+		t.Fatal("expected non-nil reader")
+	}
+	if clientErr := <-errCh; clientErr != nil {
+		t.Fatalf("client goroutine error: %v", clientErr)
 	}
 }

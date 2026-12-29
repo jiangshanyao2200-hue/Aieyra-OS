@@ -1,28 +1,54 @@
 /* 公共区域位于原 Link 世界坐标，详情独立于镜头，只随窗口缩放。 */
 #growth-office,#growth-details,.gl-seat-popover{
- --gl-line:rgba(172,208,231,.16);--gl-mint:#77dfbb;--gl-accent:#8fcfff;--gl-amber:#f3be72;
+ --gl-line:var(--line);--gl-mint:var(--mint);--gl-accent:var(--accent);--gl-amber:light-dark(#88520c,#f3be72);
  font:14px/1.5 var(--os-interface-font,var(--ui-font,system-ui));color:var(--ink,#eff6ff);
 }
 #growth-office{position:absolute;width:486px;height:62px;transform:translateX(-50%);pointer-events:none;user-select:none}
 #growth-office .project-zone{width:100%;margin:0}
+/* Past contacts stay legible behind the current membership tree. */
+#lines path.member-route.contact{opacity:.24}
+#lines path.member-route.work{opacity:.48}
+/* One heading above the local tree and the account directory. */
+#board #growth-office[data-tree] > h2.project-zone{top:var(--tree-offset)}
+#board #growth-office[data-tree]:has(.gl-desk)::before{
+  content:"共创成员";position:absolute;inset:calc(17px + var(--members-offset,0px)) 0 auto;text-align:center;
+  color:var(--paper-ink,var(--ink));opacity:.8;letter-spacing:.09em;font-size:13px;
+}
+#board #growth-office[data-account-root]:not(:has(.gl-desk:not([data-self=true])))::before{display:none}
+@media(max-width:560px){
+  #board:has(.speech:not([data-parked])) #growth-office[data-tree]:has(.gl-desk)::before{visibility:hidden}
+}
+#growth-office[data-tree] .gl-sync{font-variant-numeric:tabular-nums;max-width:340px;line-height:18px;text-wrap:balance}
 #growth-office button{pointer-events:auto;cursor:pointer;padding:0;border:0;background:none;color:inherit;font:inherit;letter-spacing:inherit}
 #growth-office button:focus-visible{outline:1px solid currentColor;outline-offset:4px}
-#growth-office :is([role=status],[data-more]){position:absolute;left:50%;translate:-50% 0;white-space:nowrap;font-size:14px;color:var(--dim);text-shadow:0 1px 3px #080d18}
-#growth-office [role=status]{top:34px}
-#growth-office [data-more]{bottom:0}
-#surface[data-ready]:not([data-view=stations]) #world #growth-office{visibility:visible}
-#surface[data-ready] #world #growth-office :is(.gl-desk,.gl-desk *,button){pointer-events:auto}
+#growth-office .gl-title{display:grid;justify-items:center;gap:5px;text-shadow:0 1px 4px var(--paper-edge,#060c1e)}
+#growth-office .gl-heading{cursor:default}
+#open-growth[aria-expanded=true]{color:var(--mint)}
+#growth-office .gl-sync{--signal:var(--gl-mint)}
+#growth-office .gl-sync:is([data-sync=retrying],[data-sync=offline]){--signal:var(--gl-amber)}
+#growth-office .gl-sync:not([data-sync=live],[data-sync=retrying],[data-sync=offline]){--signal:var(--gl-accent)}
+#growth-office .gl-title:has(#connection:not([hidden])) .gl-sync{display:none}
+#growth-office [data-more]{position:absolute;left:50%;bottom:0;translate:-50% 0;white-space:nowrap;color:var(--paper-ink,var(--dim));text-shadow:0 1px 3px var(--paper-edge,#080d18)}
+#surface[data-ready][data-view=stations] #world #growth-office :is(.gl-desk,.gl-desk *,button){pointer-events:auto}
 #growth-office .gl-layout{position:absolute;left:50%;top:0}
 /* Public seats use the same fixed footprint and name / state / brief
    baselines as the permanent team. Keep identity separate from the task. */
 #growth-office .gl-desk{pointer-events:auto;cursor:pointer}
 #growth-office .gl-desk .seat-art{flex:none}
+#growth-office .gl-desk[data-self=true] .seat-art::before{
+ content:"";position:absolute;width:90px;aspect-ratio:1;top:1px;border-radius:50%;pointer-events:none;
+ background:radial-gradient(closest-side,color-mix(in srgb,var(--station-accent) 24%,transparent),transparent);
+ box-shadow:0 0 0 1px color-mix(in srgb,var(--station-accent) 45%,transparent),0 0 23px color-mix(in srgb,var(--station-accent) 25%,transparent)
+}
+#growth-office .gl-desk[data-self=true] .name{flex-direction:row;gap:4px;font-weight:650}
+#growth-office .gl-desk[data-self=true] .name small{flex:none;width:auto;color:var(--gl-mint);font-size:12px}
+
 #growth-office .gl-desk .name{line-height:27px}
 #growth-office .gl-desk .seat-state{gap:6px;line-height:19px;min-height:19px}
 #growth-office .gl-desk .seat-worker{font-weight:480}
 #growth-office .gl-desk .seat-brief{
  max-width:calc(100% - 12px);font-size:13px;line-height:19px;text-align:center;
- color:color-mix(in srgb,var(--station-accent) 35%,#f0f4fc);font-weight:460
+ color:color-mix(in srgb,var(--station-accent) 35%,var(--ink));font-weight:460
 }
 #growth-office .gl-desk[data-online=false] .seat-brief{color:var(--dim)}
 #growth-office .gl-desk:is(:focus-visible,[aria-expanded=true]) .name span{color:var(--station-accent)}
@@ -33,7 +59,7 @@
 }
 #growth-office .gl-emblem .role-face{
  position:relative;display:grid;place-items:center;width:70%;height:70%;border-radius:50%;object-fit:cover;
- background:color-mix(in srgb,var(--station-accent) 16%,#172538);color:#f3fbff;font:600 20px/1 var(--os-interface-font,system-ui)
+ background:color-mix(in srgb,var(--station-accent) 16%,var(--paper));color:var(--paper-ink,var(--ink));font:600 20px/1 var(--os-interface-font,system-ui)
 }
 #growth-office .gl-desk[data-online=false] .gl-emblem{opacity:.67}
 #growth-office .gl-desk:not([data-state=working]) .gl-emblem,
@@ -42,13 +68,13 @@
 #growth-office .gl-desk:not([data-state=working]) .gl-emblem::after{animation:none!important}
 #growth-office [hidden],#growth-details[hidden],#growth-details [hidden]{display:none!important}
 #growth-details{position:fixed;inset:14px 14px 14px auto;width:min(524px,calc(100% - 28px));z-index:30;display:flex;
- flex-direction:column;border:1px solid var(--gl-line);background:var(--panel,rgba(12,19,31,.94));border-radius:20px;
- backdrop-filter:blur(24px);overflow:hidden;box-shadow:0 16px 46px #020a1766;user-select:text;overflow-wrap:anywhere}
+ flex-direction:column;border:0;background:var(--panel);border-radius:var(--ui-radius);
+ backdrop-filter:var(--panel-filter);overflow:hidden;box-shadow:var(--panel-shadow);user-select:text;overflow-wrap:anywhere}
 
 #growth-details .gl-topbar{
- flex:none;display:flex;align-items:center;gap:12px;flex-wrap:wrap;
- padding:10px 16px;border-bottom:1px solid var(--gl-line);
- background:rgba(11,17,28,.72);backdrop-filter:blur(16px);z-index:6;
+ flex:none;display:flex;align-items:center;gap:10px 12px;flex-wrap:wrap;
+ padding:12px 18px;border-bottom:1px solid var(--gl-line);
+ background:transparent;z-index:6;
 }
 #growth-details .gl-brand{display:flex;align-items:center;gap:9px;min-width:0}
 #growth-details .gl-brand svg{color:var(--gl-mint);flex:none}
@@ -58,28 +84,34 @@
  background:rgba(107,232,190,.12);border:1px solid rgba(107,232,190,.3);white-space:nowrap;
 }
 #growth-details .gl-id:empty{display:none}
-#growth-details .gl-top{flex:1 1 220px;display:flex;align-items:center;gap:8px;min-width:0;max-width:460px}
+#growth-details .gl-top{order:1;flex:1 0 100%;display:flex;align-items:center;min-width:0}
+#growth-details .gl-top:has(select[hidden]){display:none}
+#growth-details .gl-top select{width:100%;max-width:100%}
 #growth-details .gl-head-actions{margin-left:auto;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 
 #growth-office .gl-svg-lines{position:absolute;inset:0;width:1px;height:1px;overflow:visible;pointer-events:none;z-index:1}
 #growth-office .gl-edge{fill:none;stroke-width:1.8;stroke-linecap:round;opacity:.34}
-#growth-office .gl-edge[data-kind=issue]{stroke:#7ec4ff;stroke-dasharray:6 6}
-#growth-office .gl-edge[data-kind=peer]{stroke:#6be8be;stroke-width:1.8;opacity:.46}
+#growth-office .gl-edge[data-kind=issue]{stroke:var(--gl-accent);stroke-dasharray:6 6}
+#growth-office .gl-edge[data-kind=peer]{stroke:var(--gl-mint);stroke-width:1.8;opacity:.46}
 #growth-office .gl-directory{position:relative;z-index:2}
 .gl-seat-popover{display:flex;flex-direction:column;min-height:0;min-width:0;overflow:hidden;overflow-wrap:anywhere}
-.gl-seat-popover[hidden],.gl-seat-notice:empty,#growth-details footer:empty{display:none}
+.gl-seat-popover[hidden],#growth-details footer:empty{display:none}
 .gl-pop-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:15px 16px 0}
-.gl-pop-head>div{display:grid;min-width:0;gap:5px}
+.gl-pop-head>div{display:grid;min-width:0;gap:4px;flex:1}
+.gl-avatar{
+ display:grid;place-items:center;flex:none;width:40px;height:40px;overflow:hidden;border-radius:50%;
+ font-size:16px;font-weight:560;color:var(--gl-accent);background:color-mix(in srgb,var(--gl-accent) 13%,transparent);
+ box-shadow:0 0 0 1px var(--gl-line);
+}
+.gl-avatar img{width:100%;height:100%;object-fit:cover}
 .gl-pop-head b{display:block;font-size:17px;line-height:1.45;font-weight:570}
 .gl-pop-head small{display:flex;align-items:center;gap:7px}
 .gl-pop-head small::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--panel-accent)}
-.gl-seat-notice:empty{display:none}
 @media(prefers-reduced-motion:no-preference){
- .gl-pop-body{animation:gl-reveal .23s ease-out both}
+ body:not(.reduce-motion,[data-visible=false]) .gl-pop-body{animation:gl-reveal .18s ease-out both}
  @keyframes gl-reveal{from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:none}}
 }
-.gl-pop-head small,.gl-seat-notice{font-size:12px;color:var(--dim)}
-.gl-seat-notice{padding:4px 16px}
+.gl-pop-head small{font-size:12px;color:var(--dim)}
 .gl-pop-close{width:28px;height:28px;min-height:28px;padding:0;border:0;background:transparent;font-size:18px}
 .gl-pop-body{padding:12px 16px 18px;overflow:auto;display:grid;gap:10px;scrollbar-width:thin;overscroll-behavior:contain}
 .gl-pop-body h4,.gl-pop-body p{margin:0;font-size:13px}
@@ -87,24 +119,33 @@
 .gl-pop-task strong{font-size:14px;font-weight:570;color:var(--panel-accent)}
 .gl-pop-body .gl-pop-bio{font-size:13px;line-height:1.65;color:var(--dim)}
 .gl-pop-task :is(span,small),.gl-pop-body h4{font-size:12px;color:var(--dim)}
-.gl-pop-actions,.gl-peer-form{display:grid;gap:8px}
-.gl-pop-actions{grid-template-columns:repeat(auto-fit,minmax(128px,1fr))}
-.gl-peer-thread{display:grid;gap:10px;padding:0 4px 0 0;user-select:text;max-height:min(245px,30vh);overflow:auto;scrollbar-width:thin;overscroll-behavior:contain}
+.gl-pop-body .gl-agenda{display:grid;gap:8px;border-top:1px solid var(--gl-line);padding-top:12px}
+.gl-pop-body .gl-agenda h4{font-size:14px;font-weight:570;color:var(--ink)}
+.gl-agenda-list,.gl-agenda-work,.gl-agenda-row{display:grid;gap:6px;min-width:0}
+.gl-agenda-list:empty,.gl-agenda>small:empty{display:none}
+.gl-agenda-row{padding:6px 0 6px 12px;border-left:2px solid var(--gl-line);font-size:13px}
+.gl-agenda-row[data-live=true]{border-left-color:var(--gl-mint)}
+.gl-agenda-row strong{font-size:14px;line-height:1.5;font-weight:560}
+:is(.gl-agenda,.gl-local) :is(small,code,summary),.gl-agenda-work p{font-size:12px;color:var(--dim)}
+.gl-agenda-work{padding:6px 0 0;border-top:1px solid var(--gl-line)}
+:is(.gl-agenda,.gl-local) code{display:block;white-space:pre-wrap;overflow-wrap:anywhere;margin-top:4px}
+:is(.gl-agenda,.gl-local) summary{cursor:pointer;color:var(--gl-accent)}
+.gl-agenda-pages,.gl-agenda-line{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
+.gl-agenda-line>:last-child{flex:none}
+.gl-agenda-row[data-live=true] .gl-agenda-line>:last-child{color:var(--gl-mint)}
+.gl-agenda-pages button{color:var(--gl-accent);background:none;border:0;cursor:pointer}
+.gl-agenda-pages button:disabled{opacity:.45;cursor:default}
 .gl-pop-body [hidden]{display:none!important}
-.gl-peer-msg small{color:var(--dim)}
-.gl-peer-msg p{white-space:pre-wrap}
-.gl-peer-form .gl-row{justify-content:space-between}
-.gl-peer-form input[type=checkbox]{appearance:auto;width:14px;height:14px;min-width:14px;min-height:14px;margin:2px 0 0;accent-color:var(--gl-mint);cursor:pointer}
 
 /* Right Collapsible Glass Workbench */
 #growth-details .gl-workbench{
  width:min(440px,42%);min-width:320px;border-left:1px solid var(--gl-line);
- background:rgba(11,17,28,.82);backdrop-filter:blur(22px);
+ background:var(--field);
  display:flex;flex-direction:column;min-height:0;
 }
 #growth-details .gl-main{flex:1;min-height:0;padding:16px 18px 22px;overflow:auto;scrollbar-width:thin}
 #growth-details .gl-issue-intro{
- padding:12px 14px;border-radius:12px;background:rgba(255,255,255,.04);border:1px solid var(--gl-line);
+ padding:12px 14px;border-radius:12px;background:var(--field);border:1px solid var(--gl-line);
  margin-bottom:14px;display:grid;gap:6px;
 }
 #growth-details .gl-fb-chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
@@ -115,7 +156,7 @@
 :is(#growth-details,.gl-seat-popover) .gl-row b{margin-right:auto}
 #growth-details .gl-task{
  padding:12px 13px;border-radius:12px;margin-bottom:10px;
- background:rgba(255,255,255,.035);border:1px solid var(--gl-line);display:grid;gap:5px;
+ background:var(--field);border:1px solid var(--gl-line);display:grid;gap:5px;
 }
 #growth-details .gl-stage-tag{
  font-size:11.5px;padding:1px 8px;border-radius:999px;background:rgba(126,196,255,.14);color:var(--gl-accent);
@@ -131,7 +172,7 @@
 #growth-details .gl-grants h4{margin:0;font-size:12.5px;color:var(--dim)}
 #growth-details .gl-access{
  display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;
- border-radius:10px;background:rgba(255,255,255,.035);border:1px solid var(--gl-line);
+ border-radius:10px;background:var(--field);border:1px solid var(--gl-line);
 }
 
 /* Editor & Unified Line Diff */
@@ -142,22 +183,22 @@
 #growth-details .gl-hint{font-size:12.5px;color:var(--dim);line-height:1.65}
 #growth-details .gl-field{display:grid;gap:4px;font-size:12px;color:var(--dim)}
 #growth-details .gl-task-spec,#growth-details .gl-fb-pick{
- padding:10px;border-radius:10px;background:rgba(255,255,255,.035);border:1px solid var(--gl-line);display:grid;gap:6px;
+ padding:10px;border-radius:10px;background:var(--field);border:1px solid var(--gl-line);display:grid;gap:6px;
 }
 #growth-details .gl-diff-box{
- border-radius:10px;overflow:hidden;border:1px solid var(--gl-line);background:rgba(6,10,18,.78);
+ border-radius:10px;overflow:hidden;border:1px solid var(--gl-line);background:var(--field);
 }
 #growth-details .gl-diff-head{
  display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;
- background:rgba(255,255,255,.04);border-bottom:1px solid var(--gl-line);font-size:12px;
+ background:var(--field);border-bottom:1px solid var(--gl-line);font-size:12px;
 }
 #growth-details .gl-diff-head b{font-family:var(--ui-mono,Consolas,monospace);font-size:11.5px}
 #growth-details .gl-diff-stat{color:var(--gl-mint);font-family:var(--ui-mono,Consolas,monospace);font-size:11px}
 #growth-details .gl-diff-lines{max-height:240px;overflow:auto;font:12px/1.55 var(--ui-mono,Consolas,monospace)}
 #growth-details .gl-diff-row{display:grid;grid-template-columns:34px 34px 16px minmax(0,1fr);padding:1px 8px}
-#growth-details .gl-diff-row[data-type=add]{background:rgba(82,216,158,.15);color:#bdfbe0}
-#growth-details .gl-diff-row[data-type=del]{background:rgba(255,112,102,.16);color:#ffc5be}
-#growth-details .gl-ln{color:rgba(195,214,238,.45);text-align:right;padding-right:6px;user-select:none}
+#growth-details .gl-diff-row[data-type=add]{background:rgba(82,216,158,.15);color:light-dark(#135a3d,#bdfbe0)}
+#growth-details .gl-diff-row[data-type=del]{background:rgba(255,112,102,.16);color:light-dark(#8c2f24,#ffc5be)}
+#growth-details .gl-ln{color:var(--dim);text-align:right;padding-right:6px;user-select:none}
 #growth-details .gl-sg{text-align:center;font-weight:700;user-select:none}
 #growth-details .gl-diff-row code{white-space:pre-wrap;overflow-wrap:anywhere}
 #growth-details .gl-diff-more{padding:6px 10px;color:var(--dim);font-size:11.5px}
@@ -168,45 +209,60 @@
 #growth-details .gl-compare{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
 #growth-details pre{
  user-select:text;white-space:pre-wrap;overflow:auto;max-height:200px;
- font:11.5px/1.55 var(--ui-mono,Consolas,monospace);background:rgba(5,9,16,.62);
+ font:11.5px/1.55 var(--ui-mono,Consolas,monospace);background:var(--field);
  border:1px solid var(--gl-line);border-radius:8px;margin:4px 0 0;padding:8px 10px;
 }
 #growth-details .gl-discussion{
  max-height:36vh;overflow:auto;display:grid;gap:8px;padding:10px;
- border-radius:10px;background:rgba(6,10,18,.52);border:1px solid var(--gl-line);
+ border-radius:10px;background:var(--field);border:1px solid var(--gl-line);
 }
 #growth-details .gl-discussion article{padding:7px 0}
 #growth-details .gl-discussion p{margin:3px 0 0;white-space:pre-wrap;font-size:13px}
 
 :is(#growth-details,.gl-seat-popover) :is(input:not([type=checkbox]),textarea,select){
  display:block;box-sizing:border-box;width:100%;min-width:0;
- background:rgba(14,22,36,.84);color:inherit;border:1px solid var(--gl-line);
+ background:var(--field);color:inherit;border:1px solid var(--gl-line);
  border-radius:9px;padding:7px 10px;font:inherit;
 }
-#growth-details select{font-weight:600;color:#eaf4ff}
+#growth-details select{font-weight:600;color:var(--ink)}
 #growth-details textarea{resize:vertical}
 #growth-details .gl-code{min-height:170px;font:12.5px/1.55 var(--ui-mono,Consolas,monospace);white-space:pre}
-:is(#growth-details,.gl-seat-popover) .gl-check{display:flex;align-items:flex-start;gap:7px;font-size:12.5px;color:#d6e4f5}
-:is(#growth-details,.gl-seat-popover) .gl-check input{flex:none;margin-top:3px}
 #growth-details button{font-size:12.5px;white-space:nowrap}
 :is(#growth-details,.gl-seat-popover) .gl-primary{
- color:#a8f7dc;background:rgba(107,232,190,.14);border-color:rgba(107,232,190,.42);
+ color:var(--gl-mint);background:rgba(107,232,190,.14);border-color:rgba(107,232,190,.42);
 }
 :is(#growth-details,.gl-seat-popover) .gl-primary:hover{background:rgba(107,232,190,.24);border-color:rgba(107,232,190,.66)}
 #growth-details footer{
  flex:none;padding:9px 18px;border-top:1px solid var(--gl-line);
- background:rgba(10,16,26,.76);font-size:12px;color:var(--dim);min-height:38px;
+ background:transparent;font-size:12px;color:var(--dim);min-height:38px;
 }
 
-#growth-details .gl-topbar{flex-wrap:wrap;padding:14px 16px;min-height:auto}
-#growth-details .gl-brand{flex-basis:100%}
 #growth-details .gl-body{min-height:0;flex:1;display:flex}
 #growth-details .gl-workbench{position:relative;inset:auto;width:100%;min-width:0;
  max-height:100%;border:0;border-radius:0;box-shadow:none;background:none}
 #growth-details [inert]{display:none}
 #growth-details .gl-main{scrollbar-width:thin;scrollbar-color:#67849766 transparent}
 @media(prefers-reduced-motion:no-preference){
- #growth-details:not([hidden]){animation:gl-appear .2s ease-out}
- @keyframes gl-appear{from{opacity:0;transform:translateX(12px)}}
+ body:not(.reduce-motion,[data-visible=false]) #growth-details:not([hidden]){animation:gl-appear .18s ease-out}
+ @keyframes gl-appear{from{opacity:0;transform:translateX(6px)}}
 }
 @media(max-width:520px){#growth-details .gl-compare{grid-template-columns:1fr}}
+
+#growth-details .gl-work-tools {padding:0 0 12px;border-bottom:1px solid var(--gl-line);margin-bottom:12px}
+#growth-details .gl-work-tools:empty{display:none}
+#growth-details .gl-local{margin-bottom:14px;padding-bottom:12px;border-bottom:1px solid var(--gl-line)}
+#growth-details .gl-local-head{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:4px 12px;margin-bottom:8px}
+#growth-details .gl-local-list{display:grid;gap:8px}
+#growth-details .gl-local-list strong{white-space:pre-wrap}
+#growth-details .gl-local-list summary:focus-visible{outline:1px solid var(--gl-accent);outline-offset:2px}
+#growth-details .gl-my-seat{display:grid;grid-template-columns:40px minmax(0,1fr);gap:8px 12px;align-items:center;margin-bottom:12px}
+#growth-details .gl-my-seat>div{display:grid;gap:2px;overflow-wrap:anywhere}
+#growth-details .gl-my-seat b{font-size:16px;line-height:1.4;font-weight:570}
+#growth-details .gl-my-seat small{font-size:12px;color:var(--gl-amber)}
+#growth-details .gl-my-seat[data-connected=true] small{color:var(--gl-mint)}
+#growth-details .gl-catalog {max-height:34vh;overflow:auto;scrollbar-width:thin}
+#growth-details :is(.gl-catalog label,.gl-select-check) {display:flex;align-items:center;gap:8px;padding:8px 0;font-size:12px;overflow-wrap:anywhere}
+#growth-details :is(.gl-catalog,.gl-select-check) input[type=checkbox] {width:16px;height:16px;flex:none;margin:0;appearance:auto;cursor:pointer}
+#growth-details .gl-track {margin:10px 0;font-size:13px}
+#growth-details .gl-track summary {cursor:pointer}
+#growth-details .gl-tasks[hidden] {display:none}

@@ -9,9 +9,10 @@
 package coding
 
 import (
+	"io"
 	"os"
-	"path/filepath"
 	"strings"
+	"unicode/utf8"
 )
 
 // ModelFamily identifies the target frontier cloud model family so prompt
@@ -97,35 +98,89 @@ func BuildSystemPromptWithOptions(opts PromptOptions) string {
 	return strings.Join(parts, "\n\n")
 }
 
+func isUnsafeWorkspacePath(p string) bool {
+	if p == "" {
+		return true
+	}
+	for i := 0; i < len(p); i++ {
+		if p[i] < 0x20 || p[i] == 0x7f {
+			return true
+		}
+	}
+	// Reject UNC (including mixed-slash \/ and /\) and NT root-device (\??\ / /??/) paths.
+	if len(p) >= 2 && (p[0] == '\\' || p[0] == '/') && (p[1] == '\\' || p[1] == '/') {
+		return true
+	}
+	if len(p) >= 3 && (p[0] == '\\' || p[0] == '/') && p[1] == '?' && p[2] == '?' && (len(p) == 3 || p[3] == '\\' || p[3] == '/') {
+		return true
+	}
+	return false
+}
+
 // LoadWorkspaceAgentsMD reads AGENTS.md (or CLAUDE.md fallback) from workdir if present.
+// Uses os.OpenRoot to block symlink/junction escapes outside workdir, caps the read
+// size before allocation, and truncates on valid UTF-8 rune boundaries.
 func LoadWorkspaceAgentsMD(workdir string, maxBytes int) string {
-	if strings.TrimSpace(workdir) == "" {
+	w := strings.TrimSpace(workdir)
+	if isUnsafeWorkspacePath(w) {
 		return ""
 	}
 	if maxBytes <= 0 {
 		maxBytes = 12 * 1024
 	}
+	root, err := os.OpenRoot(w)
+	if err != nil {
+		return ""
+	}
+	defer root.Close()
 	for _, name := range []string{"AGENTS.md", "CLAUDE.md"} {
-		p := filepath.Join(workdir, name)
-		data, err := os.ReadFile(p)
-		if err != nil || len(data) == 0 {
+		linfo, lerr := root.Lstat(name)
+		if lerr != nil || linfo.Mode()&os.ModeSymlink != 0 || !linfo.Mode().IsRegular() {
 			continue
 		}
+		f, err := root.Open(name)
+		if err != nil {
+			continue
+		}
+		info, statErr := f.Stat()
+		if statErr != nil || !info.Mode().IsRegular() || !os.SameFile(linfo, info) {
+			_ = f.Close()
+			continue
+		}
+		data, readErr := io.ReadAll(io.LimitReader(f, int64(maxBytes)+1))
+		_ = f.Close()
+		if readErr != nil || len(data) == 0 {
+			continue
+		}
+		truncated := len(data) > maxBytes
 		text := strings.TrimSpace(string(data))
-		if len(text) > maxBytes {
-			text = text[:maxBytes] + "\n... [truncated]"
+		if text == "" && !truncated {
+			continue
+		}
+		if truncated || len(text) > maxBytes {
+			text = truncateUTF8Bytes(text, maxBytes) + "\n... [truncated]"
 		}
 		return text
 	}
 	return ""
 }
 
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	n := maxBytes
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	for n > 0 && !utf8.ValidString(s[:n]) {
+		n--
+	}
+	return s[:n]
+}
+
 // WrapUntrusted envelopes raw external data (web pages, external logs) as
 // reference data so indirect text never silently impersonates the user.
 func WrapUntrusted(source, content string) string {
-	src := strings.TrimSpace(source)
-	if src == "" {
-		src = "external"
-	}
-	return "<untrusted_context source=\"" + strings.ReplaceAll(src, "\"", "'") + "\">\n" + content + "\n</untrusted_context>"
+	return WrapExternalContext(source, content)
 }

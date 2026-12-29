@@ -24,10 +24,76 @@ export const linkAssetFile = linkProgram + '/os-assets.json';
 const publicationRoots = ['核心', '中枢'];
 const runtimeFile = /\.(?:[cm]?js|json|html|css|svg|ico|avif|png|jpe?g|gif|webp|woff2?|ttf|otf|wav|ogg|m4a|mp[34]|webm|wasm|md|txt)$/i;
 const ignoredNames = new Set(['AGENTS.md', 'CODEMAP.md', 'node_modules', 'test', 'tests', 'testdata', 'fixtures']);
-const moduleBlockPattern = /[ \t]*<!-- module:([a-z0-9_,-]+):start -->\r?\n([\s\S]*?)[ \t]*<!-- module:\1:end -->\r?\n?/g;
+const moduleBlockPattern = /[ \t]*<!-- module:([a-z0-9_,-]+):start -->\r?\n((?:(?!(?:<!-- module:[a-z0-9_,-]+:(?:start|end) -->))[\s\S])*?)[ \t]*<!-- module:\1:end -->\r?\n?/g;
 
 function normalizeRel(base, full) {
   return path.relative(base, full).split(path.sep).join('/');
+}
+
+function isWithinDir(parent, candidate) {
+  const base = path.resolve(parent);
+  const target = path.resolve(candidate);
+  const rel = path.relative(
+    process.platform === 'win32' ? base.toLowerCase() : base,
+    process.platform === 'win32' ? target.toLowerCase() : target,
+  );
+  return rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel);
+}
+
+function hasRedirectedAncestor(baseDir, targetPath) {
+  const rootAbs = path.resolve(baseDir);
+  const targetAbs = path.resolve(targetPath);
+  if (!isWithinDir(rootAbs, targetAbs)) return true;
+  const rel = path.relative(rootAbs, targetAbs);
+  const parts = rel ? rel.split(path.sep).filter(Boolean) : [];
+  let cur = rootAbs;
+  const rootSt = fs.lstatSync(cur);
+  if (rootSt.isSymbolicLink()) return true;
+  for (const seg of parts) {
+    cur = path.join(cur, seg);
+    const st = fs.lstatSync(cur);
+    if (st.isSymbolicLink()) return true;
+  }
+  const realBase = fs.realpathSync(rootAbs);
+  const realTarget = fs.realpathSync(targetAbs);
+  return !isWithinDir(realBase, realTarget);
+}
+
+function isUnsafeStagePath(p) {
+  if (typeof p !== 'string' || !p || /[\x00-\x1f\x7f]/.test(p)) return true;
+  if (p.length >= 2 && (p[0] === '\\' || p[0] === '/') && (p[1] === '\\' || p[1] === '/')) return true;
+  if (p === '\\??' || p === '/??' || p.startsWith('\\??\\') || p.startsWith('/??/') || p.startsWith('\\??/') || p.startsWith('/??\\')) return true;
+  return false;
+}
+
+function readRegularNoFollow(file, maxBytes = 64 * 1024 * 1024) {
+  if (isUnsafeStagePath(file)) return null;
+  const pre = fs.lstatSync(file, { bigint: true });
+  if (!pre.isFile() || pre.isSymbolicLink() || pre.size > BigInt(maxBytes)) {
+    return null;
+  }
+  const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
+  const fd = fs.openSync(file, flags);
+  try {
+    const st = fs.fstatSync(fd, { bigint: true });
+    if (!st.isFile() || st.size > BigInt(maxBytes) || (pre.ino !== 0n && st.ino !== 0n && (st.dev !== pre.dev || st.ino !== pre.ino))) {
+      return null;
+    }
+    const len = Number(st.size);
+    const buf = Buffer.allocUnsafe(len);
+    let offset = 0;
+    while (offset < len) {
+      const n = fs.readSync(fd, buf, offset, len - offset, null);
+      if (n <= 0) break;
+      offset += n;
+    }
+    if (offset !== len) return null;
+    const probe = Buffer.allocUnsafe(1);
+    if (fs.readSync(fd, probe, 0, 1, null) > 0) return null;
+    return buf;
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 function writeIfChanged(file, content) {
@@ -64,10 +130,16 @@ function updateBodyAttributes(html, resolved) {
 export function transformIndexHtml(raw, resolved, { stripMarkers = true } = {}) {
   let page = updateBodyAttributes(raw, resolved);
   if (stripMarkers) {
-    page = page.replace(moduleBlockPattern, (_full, list, inner) => {
-      const owners = list.split(',').map(item => item.trim()).filter(Boolean);
-      return owners.some(id => resolved.moduleSet.has(id)) ? inner : '';
-    });
+    // Peel innermost module blocks iteratively so nested valid blocks match verifyEditionIntegrity's stack check.
+    for (let pass = 0; pass < 16; pass++) {
+      let changed = false;
+      page = page.replace(moduleBlockPattern, (_full, list, inner) => {
+        changed = true;
+        const owners = list.split(',').map(item => item.trim()).filter(Boolean);
+        return owners.some(id => resolved.moduleSet.has(id)) ? inner : '';
+      });
+      if (!changed) break;
+    }
   }
   if (resolved.product && resolved.product !== 'Aieyra OS') {
     page = page.replace(/(<!--[\s\S]*?-->|<[^>]+>)|([^<]+)/g, (_m, tag, text) =>
@@ -75,7 +147,7 @@ export function transformIndexHtml(raw, resolved, { stripMarkers = true } = {}) 
     );
   }
   if (resolved.brandHtml && resolved.brandHtml !== 'Aieyra <b>OS</b>') {
-    page = page.replace('Aieyra <b>OS</b>', resolved.brandHtml);
+    page = page.replace('Aieyra <b>OS</b>', () => resolved.brandHtml);
   }
   return page;
 }
@@ -94,13 +166,20 @@ function copyTree(baseRoot, destination, resolved) {
   for (const relative of resolved.roots) {
     const from = path.join(baseRoot, relative);
     if (!fs.existsSync(from)) throw Error(`模块根目录缺失：${relative}`);
+    if (hasRedirectedAncestor(baseRoot, from)) throw Error('发布资源路径包含重定向祖先：' + from);
     const to = path.join(destination, relative);
     fs.mkdirSync(path.dirname(to), { recursive: true });
     fs.cpSync(from, to, { recursive: true, filter: copyFilter });
   }
+  function rejectSymlink(source) {
+    if (fs.lstatSync(source).isSymbolicLink()) throw Error('发布资源不能是链接：' + source);
+    return true;
+  }
   for (const relative of resolved.files) {
     const from = path.join(baseRoot, relative);
     if (!fs.existsSync(from)) throw Error(`模块声明文件缺失：${relative}`);
+    rejectSymlink(from);
+    if (hasRedirectedAncestor(baseRoot, from)) throw Error('发布资源路径包含重定向祖先：' + from);
     const to = path.join(destination, relative);
     fs.mkdirSync(path.dirname(to), { recursive: true });
     fs.cpSync(from, to);
@@ -108,9 +187,10 @@ function copyTree(baseRoot, destination, resolved) {
   for (const relative of resolved.runtimeBundles) {
     const from = path.join(baseRoot, relative);
     if (!fs.existsSync(from)) throw Error(`运行依赖目录缺失：${relative}`);
+    if (hasRedirectedAncestor(baseRoot, from)) throw Error('发布资源路径包含重定向祖先：' + from);
     const to = path.join(destination, relative);
     fs.mkdirSync(path.dirname(to), { recursive: true });
-    fs.cpSync(from, to, { recursive: true });
+    fs.cpSync(from, to, { recursive: true, filter: rejectSymlink });
   }
 }
 
@@ -118,6 +198,10 @@ function walkTree(dir, out = []) {
   if (!fs.existsSync(dir)) return out;
   for (const entry of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name, 'en'))) {
     const file = path.join(dir, entry.name);
+    if (entry.isSymbolicLink()) {
+      if (ignoredNames.has(entry.name) || entry.name === 'dist') continue;
+      throw Error('发布资源目录禁止符号链接：' + file);
+    }
     if (entry.isDirectory()) {
       if (!ignoredNames.has(entry.name) && entry.name !== 'dist') walkTree(file, out);
     } else if (entry.isFile()) {
@@ -338,11 +422,19 @@ export function verifyStagedTree(destination, resolved) {
   for (const relative of resolved.excludedFiles) {
     if (fs.existsSync(path.join(destination, relative))) issues.push(`产物混入未装配模块的文件：${relative}`);
   }
+  const stagedUiDir = path.resolve(destination, desktop, 'ui');
   for (const row of resolved.dockCatalog) {
     if (row.page) {
-      const target = path.resolve(destination, desktop, 'ui', row.page);
-      if (!fs.existsSync(target) || !fs.statSync(target).isFile()) {
-        issues.push(`顶栏入口 ${row.id} 指向的页面不存在：${row.page}`);
+      const target = path.resolve(stagedUiDir, row.page);
+      let ok = false;
+      if (isWithinDir(stagedUiDir, target)) {
+        try {
+          const st = fs.lstatSync(target);
+          ok = st.isFile() && !st.isSymbolicLink();
+        } catch {}
+      }
+      if (!ok) {
+        issues.push(`顶栏入口 ${row.id} 指向的页面不存在或越界：${row.page}`);
       }
     }
   }
@@ -390,34 +482,101 @@ export function verifyOfficialPayloads(baseRoot = root) {
   // would otherwise disable unrelated native tools, including Aria's shell.
   for (const [kind, directory] of [['程序', 'Program/official'], ['工具', 'Tool'], ['智能体', 'Agent/official']]) {
     const base = path.join(baseRoot, os, directory);
+    const readJsonNoFollow = (ancestor, target, label) => {
+      if (hasRedirectedAncestor(ancestor, target)) throw Error(label + ' 路径存在重定向');
+      const raw = readRegularNoFollow(target, 4 * 1024 * 1024);
+      if (!raw) throw Error(label + ' 不是有效普通文件');
+      return JSON.parse(raw.toString('utf8'));
+    };
     try {
       const agent = kind === '智能体', program = kind === '程序';
       const catalog = agent
         ? fs.readdirSync(base, {withFileTypes:true}).filter(entry => entry.isDirectory() && !/^[._]/.test(entry.name)).map(entry => entry.name)
-        : JSON.parse(fs.readFileSync(path.join(base, 'catalog.json'), 'utf8'));
+        : readJsonNoFollow(base, path.join(base, 'catalog.json'), '官方' + kind + '目录');
       if (agent && !catalog.length) throw Error('缺少官方智能体包');
       for (const row of catalog) {
-        const folder = program || agent ? row : row.folder;
-        const valid = agent ? /^[A-Za-z][A-Za-z0-9_-]*$/ : program ? /^[a-z][a-z0-9_-]*$/ : /^(base|toolbox)\/official\/[a-z][a-z0-9_-]*$/;
-        if (typeof folder !== 'string' || !valid.test(folder)) throw Error('无效的官方' + kind + '目录');
-        const dir = path.join(base, folder);
-        const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8'));
-        if (agent) {
-          const definition = JSON.parse(fs.readFileSync(path.join(dir, 'definition.json'), 'utf8'));
-          if (manifest.kind !== 'agent' || manifest.id !== definition.id || manifest.version !== definition.version || !manifest.files?.['definition.json'])
-            issues.push('官方智能体 ' + folder + ' 的定义与发行清单不一致');
-          for (const file of fs.readdirSync(dir, {recursive:true, withFileTypes:true})) {
-            if (!file.isFile()) continue;
-            const relative = path.relative(dir,path.join(file.parentPath ?? file.path,file.name)).split(path.sep).join('/');
-            if (relative === 'manifest.json' || relative.split('/').some(part=>/^[._]/.test(part))) continue;
-            if (!Object.hasOwn(manifest.files,relative)) issues.push('官方智能体 ' + folder + ' 未登记文件 ' + relative);
+        try {
+          const folder = program || agent ? row : row.folder;
+          const valid = agent ? /^[A-Za-z][A-Za-z0-9_-]*$/ : program ? /^[a-z][a-z0-9_-]*$/ : /^(base|toolbox)\/official\/[a-z][a-z0-9_-]*$/;
+          if (typeof folder !== 'string' || !valid.test(folder)) throw Error('无效的官方' + kind + '目录');
+          const dir = path.join(base, folder);
+          const manifest = readJsonNoFollow(base, path.join(dir, 'manifest.json'), '官方' + kind + ' ' + folder + ' 清单');
+          if (!manifest?.files || typeof manifest.files !== 'object' || Array.isArray(manifest.files)) {
+            throw Error('官方' + kind + ' ' + folder + ' 缺少有效发行文件清单');
           }
-        } else if (!program && manifest.id !== row.id) issues.push('官方工具 ' + folder + ' 与目录声明的标识不同');
-        for (const [entry, declared] of Object.entries(manifest.files)) {
-          if (entry.split('/').some(part => !part || part === '.' || part === '..' || /[\\:]/.test(part))) throw Error('无效的官方' + kind + '文件名');
-          const bytes = fs.readFileSync(path.join(dir, entry));
-          if (bytes.length !== declared.size || createHash('sha256').update(bytes).digest('hex') !== declared.sha256)
-            issues.push('官方' + kind + ' ' + folder + ' 的 ' + entry + ' 与发行清单不符，请核对版本和摘要');
+          if (agent) {
+            const definition = readJsonNoFollow(dir, path.join(dir, 'definition.json'), '官方智能体 ' + folder + ' 定义');
+            if (manifest.kind !== 'agent' || manifest.id !== definition.id || manifest.version !== definition.version || !manifest.files?.['definition.json'])
+              issues.push('官方智能体 ' + folder + ' 的定义与发行清单不一致');
+            for (const file of fs.readdirSync(dir, {recursive:true, withFileTypes:true})) {
+              const relative = path.relative(dir,path.join(file.parentPath ?? file.path,file.name)).split(path.sep).join('/');
+              if (file.isSymbolicLink()) {
+                issues.push('官方智能体 ' + folder + ' 禁止符号链接 ' + relative);
+                continue;
+              }
+              if (!file.isFile()) continue;
+              if (relative === 'manifest.json' || relative.split('/').some(part => part.startsWith('.') || ignoredNames.has(part))) continue;
+              if (!Object.hasOwn(manifest.files,relative)) issues.push('官方智能体 ' + folder + ' 未登记文件 ' + relative);
+            }
+          } else {
+            if (!program && manifest.id !== row.id) issues.push('官方工具 ' + folder + ' 与目录声明的标识不同');
+            const stack = [dir];
+            while (stack.length) {
+              const cur = stack.pop();
+              for (const entry of fs.readdirSync(cur, { withFileTypes: true })) {
+                const full = path.join(cur, entry.name);
+                const relative = path.relative(dir, full).split(path.sep).join('/');
+                if (entry.isSymbolicLink()) {
+                  issues.push('官方' + kind + ' ' + folder + ' 禁止符号链接 ' + relative);
+                  continue;
+                }
+                if (entry.name.startsWith('.') || ignoredNames.has(entry.name)) continue;
+                if (entry.isDirectory()) {
+                  // Skip embedded third-party runtime bundle directory (e.g., Link's Python runtime).
+                  if (program && relative === 'product/runtime') continue;
+                  stack.push(full);
+                  continue;
+                }
+                if (!entry.isFile()) continue;
+                if (relative === 'manifest.json' || relative === 'os-assets.json' || /[.-](?:test|spec)\.[cm]?js$/i.test(entry.name)) continue;
+                if (/\.[cm]?js$/i.test(entry.name) && !Object.hasOwn(manifest.files, relative)) {
+                  issues.push('官方' + kind + ' ' + folder + ' 未登记运行脚本 ' + relative);
+                }
+              }
+            }
+          }
+          for (const [entry, declared] of Object.entries(manifest.files)) {
+            if (entry.split('/').some(part => !part || part === '.' || part === '..' || /[\\:]/.test(part))) {
+              issues.push('官方' + kind + ' ' + folder + ' 包含无效文件名：' + entry);
+              continue;
+            }
+            const target = path.join(dir, entry);
+            let redirected = false;
+            try {
+              redirected = hasRedirectedAncestor(dir, target);
+            } catch {
+              issues.push('官方' + kind + ' ' + folder + ' 缺少文件 ' + entry);
+              continue;
+            }
+            if (redirected) {
+              issues.push('官方' + kind + ' ' + folder + ' 的 ' + entry + ' 不是普通文件');
+              continue;
+            }
+            let bytes;
+            try {
+              bytes = readRegularNoFollow(target);
+            } catch {
+              bytes = null;
+            }
+            if (!bytes) {
+              issues.push('官方' + kind + ' ' + folder + ' 的 ' + entry + ' 不是普通文件');
+              continue;
+            }
+            if (bytes.length !== declared?.size || createHash('sha256').update(bytes).digest('hex') !== declared?.sha256)
+              issues.push('官方' + kind + ' ' + folder + ' 的 ' + entry + ' 与发行清单不符，请核对版本和摘要');
+          }
+        } catch (error) {
+          issues.push(error.message);
         }
       }
     } catch (error) { issues.push(error.message); }
@@ -472,9 +631,17 @@ export function verifyEditionIntegrity(baseRoot = root, targetEditions = null) {
       if (!fs.existsSync(full)) issues.push(`模块 ${mod.id} 的声明文件不存在：${filePath}`);
     }
     if (mod.dock?.page) {
-      const target = path.resolve(baseRoot, desktop, 'ui', mod.dock.page);
-      if (!fs.existsSync(target) || !fs.statSync(target).isFile()) {
-        issues.push(`模块 ${mod.id} 的顶栏入口页面不存在：${mod.dock.page}`);
+      const uiDir = path.resolve(baseRoot, desktop, 'ui');
+      const target = path.resolve(uiDir, mod.dock.page);
+      let ok = false;
+      if (isWithinDir(uiDir, target)) {
+        try {
+          const st = fs.lstatSync(target);
+          ok = st.isFile() && !st.isSymbolicLink();
+        } catch {}
+      }
+      if (!ok) {
+        issues.push(`模块 ${mod.id} 的顶栏入口页面不存在或越界：${mod.dock.page}`);
       }
     }
   }
@@ -530,6 +697,7 @@ export function syncInplace(editionId = 'research', baseRoot = root) {
 async function* walkFiles(dir) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name, 'en'))) {
     const file = path.join(dir, entry.name);
+    if (entry.isSymbolicLink()) throw Error('发布目录禁止包含符号链接：' + file);
     if (entry.isDirectory()) yield* walkFiles(file);
     else if (entry.isFile()) yield file;
     else throw Error('发布目录含有非普通文件：' + file);
@@ -537,22 +705,55 @@ async function* walkFiles(dir) {
 }
 
 export async function computeDigest(destination) {
+  if (isUnsafeStagePath(destination) || !path.isAbsolute(destination)) {
+    throw Error('摘要目标路径无效或不安全');
+  }
+  const destAbs = path.resolve(destination);
+  const destSt = fs.lstatSync(destAbs);
+  if (destSt.isSymbolicLink() || !destSt.isDirectory()) {
+    throw Error('摘要目标路径不可为符号链接或非常规目录');
+  }
   const manifest = [];
   for (const base of publicationRoots) {
-    const full = path.join(destination, base);
-    if (!fs.existsSync(full)) continue;
+    const full = path.join(destAbs, base);
+    let baseSt;
+    try {
+      baseSt = fs.lstatSync(full);
+    } catch (err) {
+      if (err?.code === 'ENOENT') continue;
+      throw err;
+    }
+    if (baseSt.isSymbolicLink() || !baseSt.isDirectory()) {
+      throw Error('发布根目录不可为符号链接或非常规目录：' + full);
+    }
     for await (const file of walkFiles(full)) {
       const hash = createHash('sha256');
       for await (const chunk of fs.createReadStream(file)) hash.update(chunk);
-      manifest.push(normalizeRel(destination, file) + ' ' + hash.digest('hex'));
+      manifest.push(normalizeRel(destAbs, file) + ' ' + hash.digest('hex'));
     }
   }
   return createHash('sha256').update(manifest.sort().join('\n')).digest('hex');
 }
 
 export function stageEdition(editionId, destination) {
+  if (isUnsafeStagePath(destination) || !path.isAbsolute(destination)) {
+    throw Error('暂存目标路径无效或不安全');
+  }
+  const destAbs = path.resolve(destination);
+  let ancestor = path.dirname(destAbs);
+  while (true) {
+    try {
+      const st = fs.lstatSync(ancestor);
+      if (st.isSymbolicLink() || !st.isDirectory()) throw Error('暂存目标路径祖先包含符号链接');
+    } catch (err) {
+      if (err.code !== 'ENOENT') throw err;
+    }
+    const next = path.dirname(ancestor);
+    if (next === ancestor) break;
+    ancestor = next;
+  }
   const resolved = resolveEdition(editionId, editionsDir);
-  fs.mkdirSync(destination);
+  fs.mkdirSync(destAbs);
   copyTree(root, destination, resolved);
 
   for (const [relative, content] of runtimeManifests(resolved)) writeIfChanged(path.join(destination, relative), content);
@@ -566,6 +767,9 @@ export function stageEdition(editionId, destination) {
   if (resolved.config && Object.keys(resolved.config).length) {
     edit(destination, os + '/Config/运行参数.json', raw => {
       const config = JSON.parse(raw);
+      if (!config || typeof config !== 'object' || Array.isArray(config)) {
+        throw Error('运行参数.json 必须是有效 JSON 对象');
+      }
       Object.assign(config, resolved.config);
       return JSON.stringify(config, null, 2) + '\n';
     });
@@ -575,7 +779,7 @@ export function stageEdition(editionId, destination) {
   fs.writeFileSync(
     path.join(destination, '本目录由 Aieyra OS 自动生成.txt'),
     [
-      `本目录（${resolved.product} / ${resolved.id}）由 Aieyra OS 通过版本配方自动装配生成。`,
+      `本目录（${resolved.product} / ${resolved.id}）由源码通过版本配方自动装配生成。`,
       '请勿在此目录直接修改源码；所有代码变更请在 Aieyra OS 中进行后重新运行 build.ps1 发布。',
       `包含模块：${resolved.modules.join(', ')}`,
       '',

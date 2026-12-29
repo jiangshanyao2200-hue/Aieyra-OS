@@ -116,22 +116,7 @@ func (e *APIError) Hint() string {
 	return ""
 }
 
-func ParseAPIError(resp *http.Response) error {
-	// Raw 只保留前 8K 用于展示；Message 的判定用完整（限 1M）正文，
-	// 否则长 message 被截断后 Hint()（依赖 reasoning_content/thinking/model
-	// 关键字）直接失效，只剩一句空话。
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	full := strings.TrimSpace(string(raw))
-	short := full
-	if len(short) > 8192 {
-		cut := 8192
-		for cut > 0 && !utf8.RuneStart(short[cut]) {
-			cut--
-		}
-		short = short[:cut]
-	}
-	apiErr := &APIError{StatusCode: resp.StatusCode, Raw: short, RetryAfter: RetryAfter(resp.Header.Get("Retry-After"), time.Now())}
-
+func parseAPIErrorBody(raw []byte, apiErr *APIError) bool {
 	// 形态 1：标准 {error:{message,type,code,status}}（兼容数字 code）。
 	var envelope struct {
 		Error struct {
@@ -148,7 +133,7 @@ func ParseAPIError(resp *http.Response) error {
 			apiErr.Type = envelope.Error.Status
 		}
 		apiErr.Code = string(envelope.Error.Code)
-		return apiErr
+		return true
 	}
 	// 形态 2：网关常见的 {"error":"string"}。
 	var strForm struct {
@@ -156,7 +141,7 @@ func ParseAPIError(resp *http.Response) error {
 	}
 	if json.Unmarshal(raw, &strForm) == nil && strForm.Error != "" {
 		apiErr.Message = strForm.Error
-		return apiErr
+		return true
 	}
 	// 形态 3：扁平 {message/code/type/status}（兼容数字 code）。
 	var flat struct {
@@ -172,7 +157,36 @@ func ParseAPIError(resp *http.Response) error {
 		if apiErr.Type == "" {
 			apiErr.Type = flat.Status
 		}
+		return true
+	}
+	return false
+}
+
+func ParseAPIError(resp *http.Response) error {
+	// Raw 只保留前 8K 用于展示；Message 的判定用完整（限 1M）正文，
+	// 否则长 message 被截断后 Hint()（依赖 reasoning_content/thinking/model
+	// 关键字）直接失效，只剩一句空话。
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	full := strings.TrimSpace(string(raw))
+	short := full
+	if len(short) > 8192 {
+		cut := 8192
+		for cut > 0 && !utf8.RuneStart(short[cut]) {
+			cut--
+		}
+		short = short[:cut]
+	}
+	apiErr := &APIError{StatusCode: resp.StatusCode, Raw: short, RetryAfter: RetryAfter(resp.Header.Get("Retry-After"), time.Now())}
+
+	if parseAPIErrorBody(raw, apiErr) {
 		return apiErr
+	}
+	// Gemini :streamGenerateContent?alt=sse 等接口常返回顶层数组错包 [{"error":{...}}]。
+	if strings.HasPrefix(full, "[") {
+		var arr []json.RawMessage
+		if json.Unmarshal(raw, &arr) == nil && len(arr) > 0 && parseAPIErrorBody(arr[0], apiErr) {
+			return apiErr
+		}
 	}
 	// 形态 4：CDN / 反向代理 / 中转网关返回 HTML 错页（如 HTTP 512 套餐到期、502 Bad Gateway 等）。
 	// 严禁把整段几千字节 HTML 源码直接污染错误消息与系统通知。
@@ -282,6 +296,10 @@ func SummarizeHTMLError(body, contentType string, statusCode int) (string, bool)
 }
 
 func RetryAfter(value string, now time.Time) time.Duration {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return 0
+	}
 	if seconds, err := strconv.ParseInt(value, 10, 64); err == nil && seconds >= 0 {
 		if seconds > 30 {
 			return 31 * time.Second
@@ -310,7 +328,8 @@ func TransientRequestError(err error) string {
 		if api.Transient {
 			return "http_" + strconv.Itoa(api.StatusCode)
 		}
-		if api.StatusCode == 408 || api.StatusCode == 429 || api.StatusCode == 500 || api.StatusCode == 502 || api.StatusCode == 503 || api.StatusCode == 504 {
+		switch api.StatusCode {
+		case 408, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524, 529:
 			return "http_" + strconv.Itoa(api.StatusCode)
 		}
 		return ""

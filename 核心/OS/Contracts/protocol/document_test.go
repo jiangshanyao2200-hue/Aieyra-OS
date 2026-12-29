@@ -28,3 +28,16 @@ func TestReportDeliveryMetadataRoundTrip(t *testing.T) {
 		t.Fatal(string(data), err)
 	}
 }
+
+func TestCloneMessagesOwnsExtraContent(t *testing.T) {
+	orig := []Message{{
+		Role:         RoleAssistant,
+		Content:      "hi",
+		ExtraContent: json.RawMessage(`"sig-original"`),
+	}}
+	cloned := CloneMessages(orig)
+	orig[0].ExtraContent[1] = 'X'
+	if string(cloned[0].ExtraContent) != `"sig-original"` {
+		t.Fatalf("CloneMessages aliased Message.ExtraContent: got %s", cloned[0].ExtraContent)
+	}
+}

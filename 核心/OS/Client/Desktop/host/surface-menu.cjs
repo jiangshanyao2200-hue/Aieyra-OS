@@ -18,6 +18,7 @@ const {publicAppearance}=require('../../../Theme/runtime/projection.cjs');
 // a small owned native window, sharing the same themed HTML for all surfaces.
 function createSurfaceMenu({electron,win:defaultOwner,theme,offscreen=false,displayDebug=false}){
  const url=pathToFileURL(path.join(__dirname,'../ui/surface-menu.html')).href;
+ const alive=w=>!!w&&!w.isDestroyed();
  let win=defaultOwner;
  let view=null,loaded=false,pending=null,sequence=0,closed=false,unwatch=[],presented=false,closing=null,bounds=null,zoom=null,tips=null;
  const firstFrame=createPopupPaint({
@@ -71,9 +72,15 @@ function createSurfaceMenu({electron,win:defaultOwner,theme,offscreen=false,disp
   const area=electron.screen.getDisplayMatching(owner).workArea;
   width=Math.min(area.width,Math.ceil(width*z));height=Math.min(area.height,Math.ceil(height*z));
   if(pending.attachment)width=Math.min(area.width,Math.ceil(Math.min(pending.attachment.width,owner.width/z)*z));
-  const x=Math.max(area.x,Math.min(area.x+area.width-width,Math.round(owner.x+pending.x*z)));
+  const caption=pending.passive&&pending.preview;
+  const x=Math.max(area.x,Math.min(area.x+area.width-width,Math.round(owner.x+(caption?(owner.width-width)/2:pending.x*z))));
   let y=Math.max(area.y,Math.min(area.y+area.height-height,Math.round(owner.y+pending.y*z)));
-  if(pending.attachment){
+  if(caption){
+   // Use the measured caption height and the owning window's DIP bounds at its current zoom.
+   const gap=Math.max(26*z,Math.min(68*z,owner.height*.055));
+   height=Math.min(height,owner.height,Math.max(1,Math.ceil((pending.attachment?.maxHeight??800)*z)));
+   y=Math.max(area.y,Math.min(area.y+area.height-height,Math.max(owner.y,Math.round(owner.y+owner.height-height-gap))));
+  }else if(pending.attachment){
    // Attached dropdowns never flip back over the titlebar when content grows.
    // Floor the anchor edge so fractional DPI scaling never leaves a 1px light leak seam.
    y=Math.max(area.y,Math.min(area.y+area.height-1,Math.floor(owner.y+pending.y*z)));
@@ -103,12 +110,16 @@ function createSurfaceMenu({electron,win:defaultOwner,theme,offscreen=false,disp
    if(!asked||!presented)return;
    if(!asked.anchor){finish();return;}
    setImmediate(()=>{
-    if(pending!==asked||view?.isFocused())return;
-    if(!win.isFocused()||!asked.triggerDown&&!onTrigger(asked))finish();
+    if(pending!==asked||!alive(view)||view.isFocused())return;
+    if(!alive(win)||!win.isFocused()||!asked.triggerDown&&!onTrigger(asked))finish();
    });
   });
   view.on('close',event=>{if(!closed){event.preventDefault();finish();}});
-  view.webContents.setWindowOpenHandler(()=>({action:'deny'}));view.webContents.on('will-navigate',event=>event.preventDefault());
+  view.webContents.setWindowOpenHandler(()=>({action:'deny'}));
+  const blockNav=event=>event.preventDefault();
+  view.webContents.on('will-navigate',blockNav);
+  view.webContents.on('will-redirect',blockNav);
+  view.webContents.on('will-frame-navigate',blockNav);
   const popup=view;
   // Destroying an independent owner also destroys its child menu without a close request.
   popup.once('closed',()=>{
@@ -116,7 +127,7 @@ function createSurfaceMenu({electron,win:defaultOwner,theme,offscreen=false,disp
    view=null;loaded=false;bounds=null;zoom=null;tips?.close();tips=null;
    finish(null,{immediate:true});
   });
-  view.webContents.on('did-finish-load',()=>{if(closed||view!==popup)return;loaded=true;paint();});
+  view.webContents.on('did-finish-load',()=>{if(closed||view!==popup||!alive(popup))return;loaded=true;paint();});
   const failed=()=>{if(view===popup&&!popup.isDestroyed())popup.destroy();};
   view.webContents.on('render-process-gone',failed);
   void view.webContents.loadURL(url).catch(failed);
@@ -129,7 +140,8 @@ function createSurfaceMenu({electron,win:defaultOwner,theme,offscreen=false,disp
   const asked=pending;
   // Focus may move from the title bar to the owned card to click an action.
   const checkFocus=()=>setImmediate(()=>{
-   if(pending===asked&&!win.isFocused()&&!view?.isFocused())finish();
+   if(pending!==asked)return;
+   if(!alive(win)||(!win.isFocused()&&(!alive(view)||!view.isFocused())))finish();
   });
   listen(win,'blur',checkFocus);
   if(!asked.passive||!anchor)return;
@@ -139,8 +151,9 @@ function createSurfaceMenu({electron,win:defaultOwner,theme,offscreen=false,disp
   let outsideSince=null;
   const timer=setInterval(()=>{
    if(pending!==asked)return;
+   if(!alive(win)){finish();return;}
    const cursor=electron.screen.getCursorScreenPoint();
-   if(!win.isFocused()&&!view?.isFocused()){finish();return;}
+   if(!win.isFocused()&&(!alive(view)||!view.isFocused())){finish();return;}
    if(contains(button,cursor)||(asked.layoutRevision&&contains(bounds,cursor))){outsideSince=null;return;}
    // Allow the pointer to cross the gap between the button and the native card.
    outsideSince??=Date.now();
@@ -161,7 +174,7 @@ function createSurfaceMenu({electron,win:defaultOwner,theme,offscreen=false,disp
  const unwatchOwner=()=>{if(win&&!win.isDestroyed())ownerEvents.forEach(event=>{try{win.removeListener(event,dismiss);}catch{}});};
  watchOwner();
  electron.ipcMain.handle('surface-menu:action',(event,p={})=>{
-  if(closed||event.sender!==view?.webContents||event.senderFrame!==view.webContents.mainFrame||event.senderFrame.url!==url)return {ok:false};
+  if(!p||typeof p!=='object'||closed||event.sender!==view?.webContents||event.senderFrame!==view.webContents.mainFrame||event.senderFrame.url!==url)return {ok:false};
   if(p.action==='hidden'&&closing?.id===p.id){hidden();return {ok:true};}
   if(!pending||p.id!==pending.id)return {ok:false};
   if(p.action==='tip'&&(pending.models||pending.apps)){
@@ -180,11 +193,11 @@ function createSurfaceMenu({electron,win:defaultOwner,theme,offscreen=false,disp
    void Promise.resolve(asked.onToggle(p.value)).then(apps=>{if(pending===asked&&apps){asked.apps=apps;paint();}}).catch(()=>{});
   }
   else if(p.action==='dismiss'){
-   const origin=!pending.passive&&!displayDebug&&view.isFocused()&&win.isVisible()&&pending.origin;
+   const origin=!pending.passive&&!displayDebug&&alive(view)&&view.isFocused()&&alive(win)&&win.isVisible()&&pending.origin;
    finish();
    // Only an explicit dismissal from the focused menu returns the keyboard;
    // closing on blur must leave the user's new window alone.
-   if(origin&&!origin.isDestroyed()){win.focus();origin.focus();}
+   if(origin&&alive(win)&&!origin.isDestroyed()){win.focus();origin.focus();}
   }
   else if(p.action==='leave'&&pending.passive){if(!pending.trackAccountPointer)finish();}
   else return {ok:false};

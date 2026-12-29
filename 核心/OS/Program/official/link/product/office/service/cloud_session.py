@@ -103,19 +103,17 @@ class SessionVault:
                 pending.write_bytes(self._windows(raw, True))
                 os.replace(pending, self.file)
             elif sys.platform == "darwin":
-                # macOS owns the encryption key; no account secret enters the shared database.
+                # macOS owns the encryption key; pass the secret via security -i stdin so argv stays clean.
+                def quote_arg(val):
+                    return '"' + val.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+                script = (
+                    f"add-generic-password -U -s {quote_arg('cn.aieyra.control')} "
+                    f"-a {quote_arg(self.account)} -w {quote_arg(raw.decode('utf-8'))}\n"
+                ).encode("utf-8")
                 r = subprocess.run(
-                    [
-                        "security",
-                        "add-generic-password",
-                        "-U",
-                        "-s",
-                        "cn.aieyra.control",
-                        "-a",
-                        self.account,
-                        "-w",
-                        raw.decode(),
-                    ],
+                    ["security", "-i"],
+                    input=script,
                     capture_output=True,
                     timeout=5,
                 )

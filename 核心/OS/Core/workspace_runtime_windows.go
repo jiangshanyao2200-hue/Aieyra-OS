@@ -10,15 +10,15 @@
 package CORE
 
 import (
-	"syscall"
+	"os"
+
+	"github.com/aieyra/aieyra-os/contracts/storage"
 )
 
-// Never traverse junctions, mount points or other Windows reparse points.
+// Never traverse junctions, mount points or other Windows name-surrogate
+// reparse points, while still permitting ordinary directories and cloud
+// placeholders accepted by Contracts/storage (including long paths).
 func ordinaryRuntimeDirectory(path string) bool {
-	p, err := syscall.UTF16PtrFromString(path)
-	if err != nil {
-		return false
-	}
-	attributes, err := syscall.GetFileAttributes(p)
-	return err == nil && attributes&syscall.FILE_ATTRIBUTE_DIRECTORY != 0 && attributes&syscall.FILE_ATTRIBUTE_REPARSE_POINT == 0
+	info, err := os.Lstat(path)
+	return err == nil && info.IsDir() && !storage.IsRedirectedEntry(path, info)
 }

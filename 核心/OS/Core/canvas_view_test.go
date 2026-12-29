@@ -43,14 +43,26 @@ func TestPortableCanvasPixelTransport(t *testing.T) {
 				last = string(row.Output)
 			}
 		}
-		if i >= 9 || i%3 == 2 {
-			if i >= 9 {
+		if i >= 12 || i%3 == 2 {
+			if i >= 12 {
 				t.Error("unexpected request")
 			} else if i >= 6 {
-				if !strings.Contains(last, "校验失败") || strings.Contains(last, digest) {
-					t.Errorf("bad original accepted %.300s", last)
+				want := "canvas_original_changed"
+				if i >= 9 {
+					want = "canvas_original_missing"
 				}
-			} else if !strings.Contains(last, digest) || strings.Contains(last, file) || strings.Contains(last, "canvas-view-") || !strings.Contains(string(raw), "data:image/png;base64,") {
+				if !strings.Contains(last, want) || strings.Contains(last, digest) || strings.Contains(last, "image_mode") {
+					t.Errorf("wrong failed view receipt %.300s", last)
+				}
+				for index, item := range payload.Input {
+					if strings.Contains(string(item.Output), "data:image/") {
+						t.Errorf("request %d replayed an old tool image from input %d (%s)", i, index, item.Type)
+					}
+				}
+				if strings.Contains(string(raw), "data:image/") {
+					t.Errorf("request %d had %d images after a failed read", i, strings.Count(string(raw), "data:image/"))
+				}
+			} else if !strings.Contains(last, "native_vision") || !strings.Contains(last, digest) || strings.Contains(last, file) || strings.Contains(last, "canvas-view-") || !strings.Contains(string(raw), "data:image/png;base64,") {
 				t.Errorf("missing or unscoped pixels on %d, %.420s", i, last)
 			}
 			fixtureAnswer(w, id, "received", nil)
@@ -113,9 +125,14 @@ func TestPortableCanvasPixelTransport(t *testing.T) {
 	put(filepath.Join(project, "scene.json"), rawJSON(obj{"scene": obj{"projectId": "proj-a", "placements": []any{obj{"coordRef": "D4", "placementId": "pl-x", "artifactId": "art-x", "activeVersionId": "v2"}}, "artifacts": obj{"art-x": obj{"artifactId": "art-x", "adoptedVersionId": "v2", "versions": []any{obj{"versionId": "v1", "file": file, "sha256": digest}, obj{"versionId": "v2"}}}}}}))
 	put(filepath.Join(project, "assets", file), png)
 	ctx := context.Background()
-	for i, name := range []string{"workspace", "executor", "workspace"} {
+	for i, name := range []string{"workspace", "executor", "workspace", "executor"} {
 		if i == 2 {
 			put(filepath.Join(project, "assets", file), []byte("corrupt"))
+		}
+		if i == 3 {
+			if err := os.Remove(filepath.Join(project, "assets", file)); err != nil {
+				t.Fatal(err)
+			}
 		}
 		s, e := h.conversationCall(ctx, rawJSON(obj{"action": "program_open", "program": name, "project_id": "proj-a"}))
 		if e != nil {
@@ -131,5 +148,42 @@ func TestPortableCanvasPixelTransport(t *testing.T) {
 		if e != nil || activeAgent(result.State) || result.Error != "" || int(n.Load()) != 3*(i+1) {
 			t.Fatalf("%v %s %v at %d", e, result.State, result.Error, n.Load())
 		}
+	}
+}
+
+func TestReadCanvasPixelsUsesRootLstatAndSameFileWithoutEvalSymlinksAncestorBreak(t *testing.T) {
+	dir := t.TempDir()
+	assetsDir := filepath.Join(dir, "assets")
+	if err := os.MkdirAll(assetsDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	png := imageGenTestPNG(t)
+	digest := fmt.Sprintf("%x", sha256.Sum256(png))
+	file := digest + ".png"
+	if err := os.WriteFile(filepath.Join(assetsDir, file), png, 0600); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	item := canvasReadArtifact{
+		ArtifactID: "art-1",
+		Versions:   []struct{ VersionID, File, SHA256 string }{{VersionID: "v1", File: file, SHA256: digest}},
+	}
+	ticket, err := readCanvasPixels(root, "proj-a", item, "A1", portableArgs{Artifact: "art-1", Placement: "pl-1", Version: "v1"})
+	if err != nil || ticket == nil || ticket.facts["sha256"] != digest {
+		t.Fatalf("readCanvasPixels failed for regular asset: ticket=%+v err=%v", ticket, err)
+	}
+	// Replace the file with a directory of the same name -> must be rejected by root.Lstat regular check.
+	if err := os.Remove(filepath.Join(assetsDir, file)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(assetsDir, file), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readCanvasPixels(root, "proj-a", item, "A1", portableArgs{Artifact: "art-1", Placement: "pl-1", Version: "v1"}); err == nil {
+		t.Fatal("readCanvasPixels accepted non-regular asset entry")
 	}
 }

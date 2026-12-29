@@ -370,7 +370,7 @@ export function buildProjectFeed({
   const banner = offline
     ? '暂时连不上，显示上次的进展'
     : !enabled
-      ? '当前办公室仅提供工位实况，最后确认步骤与接续时间未知'
+      ? '项目板暂不可用'
       : '';
 
   const issues = Array.isArray(cleanData?.issues) ? cleanData.issues : [];
@@ -406,6 +406,8 @@ export function buildProjectFeed({
     const kindName = ISSUE_KINDS[item.category] || '待处理';
     const note = item.latest_note;
     const hasFollower = Boolean(note?.name);
+    // The current issue already shows this note. Older follow-ups still belong in history.
+    if (hasFollower && note.seq && cleanText(note.brief)) openIssueSeqs.add(note.seq);
     const author = hasFollower ? cleanText(note.name) : '还没人接';
     const verb = hasFollower ? '已跟进' : '待处理';
     const brief = cleanText(item.brief, 140) || `${targetName}（${kindName}）需要核对`;
@@ -469,9 +471,9 @@ export function buildProjectFeed({
         icon: 'alert',
         tone: 'alert',
         actor: '',
-        author: '还不清楚谁在处理',
+        author: '负责人待核对',
         verb: '待确认负责方',
-        headline: '当前缺少明确的负责记录，无法确认是否已有人接手。',
+        headline: refText || '暂无负责记录',
         badge: '归属未知',
         at: 0,
         timeText: '',
@@ -568,6 +570,7 @@ export function buildProjectFeed({
       author: hasOwner ? author : '负责人待核对',
       verb: currentBadge,
       headline: headlineText,
+      concern: blocked || peers.length ? currentBadge : '',
       subline: extra,
       badge: currentBadge,
       at: timestamp(claim.at || member?.reported_at) || 0,
@@ -591,7 +594,7 @@ export function buildProjectFeed({
   let prevSig = '';
   for (const ev of historyEvents.slice().reverse()) {
     const actor = ev.actor || '';
-    const author = cleanText(ev.name || memberByActor.get(actor)?.name) || '还不清楚谁在处理';
+    const author = cleanText(ev.name || memberByActor.get(actor)?.name) || '工位待核对';
     const brief = cleanText(ev.brief, 140);
     const sig = `${actor}|${ev.action}|${brief}`;
     if (sig === prevSig) continue; // collapse consecutive duplicate reports
@@ -627,7 +630,7 @@ export function buildProjectFeed({
       actor,
       author,
       verb,
-      headline: brief || withSpace(author, `${verb}。`),
+      headline: brief || verb,
       badge,
       at: timestamp(ev.at) || 0,
       timeText: formatRelativeTime(ev.at, now),
@@ -691,7 +694,7 @@ export function buildProjectFeed({
                         : tone === 'paused' ? '任务已暂停'
                           : tone === 'waiting' ? '正在等待你的确认'
                             : detail.isRealFinish ? '已收工待命，当前无在办原单'
-                              : `${label}，暂无新的公开进展`));
+                              : label));
     const subline = detail.contactKind === 'binding_invalid'
       ? (hasActiveTask ? '原单在办 · 不可沿旧会话续接' : '不可沿旧会话续接')
       : detail.executionKind === 'repurposed'
@@ -719,7 +722,7 @@ export function buildProjectFeed({
       section: 'current',
       priority: hasPendingDelivery || tone === 'working' || tone === 'waiting' || tone === 'alert' ? 2 : 4,
       standalone: hasPendingDelivery || tone === 'alert' || tone === 'lost',
-      kind: 'status',
+      kind: hasPendingDelivery ? 'mail' : 'status',
       icon: tone === 'working' ? 'working' : tone === 'waiting' ? 'waiting' : tone === 'paused' ? 'paused' : tone === 'lost' ? 'lost' : tone === 'alert' ? 'alert' : 'info',
       tone,
       actor,
@@ -768,7 +771,7 @@ export function buildProjectFeed({
 
   const memberDetails = members.map(m => stationStatusDetail(m, { hasActiveTask: activeTaskActors.has(m.actor) }));
 
-  // Summary counts (kept structured for tests/diagnostics; UI renders calm human sentence)
+  // Retain the full public projection for callers outside the compact panel.
   const counts = {
     busy: memberDetails.filter(d => d.executionKind === 'working').length,
     waiting: memberDetails.filter(d => d.executionKind === 'waiting').length,
@@ -835,5 +838,20 @@ export function buildProjectFeed({
     build: cleanData?.build_queue || null,
     latestSeq: Math.max(0, ...dedupedEvents.map(e => Number(e.seq) || 0), ...items.map(i => Number(i.seq) || 0)),
     readOnly: true,
+  };
+}
+
+// A historical "begin" is a record of a claim, never a live work signal.
+// Keep only the public headline plus actionable exceptions such as conflicts.
+export function feedActivity(item) {
+  const history = item.section === 'history';
+  const active = !history && (item.id.startsWith('station:') || item.kind === 'working');
+  const kind = item.kind === 'mail' ? 'mail' : item.kind === 'handoff' ? 'released'
+    : item.icon === 'working' && !active ? 'owned' : item.icon;
+  const concern = item.kind === 'plan' ? item.badge : item.concern;
+  return {
+    id:item.id, section:history ? 'history' : 'current', kind,
+    label:item.author, text:concern ? concern + ' · ' + item.headline : item.headline,
+    action:history ? item.verb : item.badge,
   };
 }

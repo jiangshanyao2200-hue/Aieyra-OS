@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"unicode/utf8"
 )
 
 func ValidateSchema(schema map[string]any) error { return validateSchema(schema, 0) }
@@ -35,20 +36,17 @@ func validateSchema(schema map[string]any, depth int) error {
 			return fmt.Errorf("unsupported schema field %s", key)
 		}
 	}
-	if values, present := schema["enum"]; present {
-		items, ok := values.([]any)
-		if !ok || len(items) == 0 || len(items) > 128 || schema["type"] == "array" || schema["type"] == "object" {
-			return fmt.Errorf("enum must be a nonempty bounded array of primitive values")
-		}
-		base := map[string]any{"type": schema["type"]}
-		for _, item := range items {
-			if err := validateValue(base, item, depth); err != nil {
-				return fmt.Errorf("enum value has the wrong type: %w", err)
-			}
+	if desc, hasDesc := schema["description"]; hasDesc {
+		s, ok := desc.(string)
+		if !ok || len(s) > 2000 || !utf8.ValidString(s) {
+			return fmt.Errorf("schema description must be a bounded UTF-8 string")
 		}
 	}
 	switch schema["type"] {
 	case "object":
+		if _, hasEnum := schema["enum"]; hasEnum {
+			return fmt.Errorf("enum must be a nonempty bounded array of primitive values")
+		}
 		if schema["additionalProperties"] != false {
 			return fmt.Errorf("object schema requires additionalProperties:false")
 		}
@@ -56,7 +54,10 @@ func validateSchema(schema map[string]any, depth int) error {
 		if !ok || len(props) > 32 {
 			return fmt.Errorf("object properties invalid")
 		}
-		for _, v := range props {
+		for key, v := range props {
+			if key == "" || len(key) > 128 || key == "__proto__" || key == "constructor" || key == "prototype" || !utf8.ValidString(key) || hasControlChar(key) {
+				return fmt.Errorf("property name invalid: %s", key)
+			}
 			child, ok := v.(map[string]any)
 			if !ok {
 				return fmt.Errorf("property schema invalid")
@@ -67,23 +68,40 @@ func validateSchema(schema map[string]any, depth int) error {
 		}
 		if req, has := schema["required"]; has {
 			items, ok := req.([]any)
-			if !ok {
-				return fmt.Errorf("required must be an array")
+			if !ok || len(items) > len(props) {
+				return fmt.Errorf("required must be a bounded array")
 			}
+			seen := map[string]bool{}
 			for _, v := range items {
 				k, ok := v.(string)
-				if !ok || props[k] == nil {
-					return fmt.Errorf("required property is not defined")
+				if !ok || props[k] == nil || seen[k] {
+					return fmt.Errorf("required property is not defined or duplicated")
 				}
+				seen[k] = true
 			}
 		}
 	case "array":
+		if _, hasEnum := schema["enum"]; hasEnum {
+			return fmt.Errorf("enum must be a nonempty bounded array of primitive values")
+		}
 		child, ok := schema["items"].(map[string]any)
 		if !ok {
 			return fmt.Errorf("array items invalid")
 		}
 		return validateSchema(child, depth+1)
 	case "string", "number", "integer", "boolean":
+		if values, present := schema["enum"]; present {
+			items, ok := values.([]any)
+			if !ok || len(items) == 0 || len(items) > 128 {
+				return fmt.Errorf("enum must be a nonempty bounded array of primitive values")
+			}
+			base := map[string]any{"type": schema["type"]}
+			for _, item := range items {
+				if err := validateValue(base, item, depth); err != nil {
+					return fmt.Errorf("enum value has the wrong type: %w", err)
+				}
+			}
+		}
 	default:
 		return fmt.Errorf("unsupported schema type")
 	}
@@ -94,11 +112,25 @@ func validateValue(schema map[string]any, value any, depth int) error {
 		return fmt.Errorf("argument nesting exceeds schema")
 	}
 	if values, ok := schema["enum"].([]any); ok {
-		b, _ := json.Marshal(value)
+		normalized := value
+		if f, isFloat := normalized.(float64); isFloat && f == 0 {
+			normalized = 0.0
+		}
+		b, err := json.Marshal(normalized)
+		if err != nil {
+			return fmt.Errorf("argument not in enum")
+		}
 		found := false
 		for _, v := range values {
-			other, _ := json.Marshal(v)
-			found = found || string(b) == string(other)
+			candidate := v
+			if f, isFloat := candidate.(float64); isFloat && f == 0 {
+				candidate = 0.0
+			}
+			other, err := json.Marshal(candidate)
+			if err == nil && string(b) == string(other) {
+				found = true
+				break
+			}
 		}
 		if !found {
 			return fmt.Errorf("argument not in enum")
@@ -138,8 +170,9 @@ func validateValue(schema map[string]any, value any, depth int) error {
 			}
 		}
 	case "string":
-		if _, ok := value.(string); !ok {
-			return fmt.Errorf("expected string")
+		s, ok := value.(string)
+		if !ok || !utf8.ValidString(s) {
+			return fmt.Errorf("expected valid UTF-8 string")
 		}
 	case "boolean":
 		if _, ok := value.(bool); !ok {
@@ -155,4 +188,13 @@ func validateValue(schema map[string]any, value any, depth int) error {
 		}
 	}
 	return nil
+}
+
+func hasControlChar(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
 }

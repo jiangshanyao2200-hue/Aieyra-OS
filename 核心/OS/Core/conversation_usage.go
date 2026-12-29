@@ -48,6 +48,19 @@ func (m *AgentManager) conversationUsageSince(id string, all bool, since time.Ti
 		roles := []map[string]any{}
 		usage := []AgentUsage{}
 		recent := []map[string]any{}
+		outcomes := map[string]int{
+			"succeeded":    0,
+			"retried":      0,
+			"stream_error": 0,
+			"cancelled":    0,
+			"failed":       0,
+			"unknown":      0,
+		}
+		usageStatusCounts := map[string]int{
+			"reported":  0,
+			"estimated": 0,
+			"unknown":   0,
+		}
 		title, kind, model := "Eyra", "home", ""
 		var lead *AgentRecord
 		for _, r := range rows {
@@ -72,7 +85,52 @@ func (m *AgentManager) conversationUsageSince(id string, all bool, since time.Ti
 			roles = append(roles, map[string]any{"id": r.ID, "name": name, "role": role, "state": r.State, "generation": r.Generation, "usage": workspaceUsage(scopedUsage), "context": r.Context})
 			usage = append(usage, scopedUsage...)
 			for _, u := range scopedUsage {
-				recent = append(recent, map[string]any{"at": u.At, "role": name, "model": u.Model, "kind": u.Kind, "input": u.Input, "output": u.Output, "cached": u.Cached, "reasoning": u.Reasoning, "reported": u.Reported, "estimated": u.Estimated, "duration_ms": u.DurationMS, "session": scope, "task": r.ID})
+				outcome := normalizeTurnOutcome(u)
+				usageStatus := normalizeTurnUsageStatus(u)
+				errCat, httpStatus := normalizeTurnErrorAndHTTP(u)
+				if u.ServiceRequests == 0 {
+					outcomes[outcome]++
+					usageStatusCounts[usageStatus]++
+				}
+				isReported := usageStatus == "reported"
+				isEstimated := usageStatus == "estimated"
+				var inputTokens, outputTokens, cachedTokens, reasoningTokens any
+				if isReported || isEstimated {
+					inputTokens = u.Input
+					outputTokens = u.Output
+				}
+				if isReported && u.Cached != nil && *u.Cached >= 0 && *u.Cached <= u.Input {
+					cachedTokens = *u.Cached
+				}
+				if isReported && u.Reasoning != nil && *u.Reasoning >= 0 {
+					reasoningTokens = *u.Reasoning
+				}
+				durationMS := u.DurationMS
+				if durationMS < 0 {
+					durationMS = 0
+				}
+				recent = append(recent, map[string]any{
+					"at":             u.At,
+					"role":           name,
+					"model":          u.Model,
+					"kind":           u.Kind,
+					"outcome":        outcome,
+					"error_category": errCat,
+					"http_status":    httpStatus,
+					"attempt":        u.Attempt,
+					"partial_output": u.PartialOutput,
+					"usage_status":   usageStatus,
+					"input":          inputTokens,
+					"output":         outputTokens,
+					"cached":         cachedTokens,
+					"reasoning":      reasoningTokens,
+					"reported":       isReported,
+					"estimated":      isEstimated,
+					"duration_ms":    durationMS,
+					"timing":         cloneTurnTiming(u.Timing),
+					"session":        scope,
+					"task":           r.ID,
+				})
 			}
 		}
 		if kind == "group" {
@@ -103,11 +161,38 @@ func (m *AgentManager) conversationUsageSince(id string, all bool, since time.Ti
 				modelName = s.Model
 			}
 		}
-		sort.SliceStable(recent, func(i, j int) bool { return recent[i]["at"].(string) < recent[j]["at"].(string) })
+		sort.SliceStable(recent, func(i, j int) bool {
+			ai, aj := recent[i]["at"].(string), recent[j]["at"].(string)
+			ti, ei := time.Parse(time.RFC3339Nano, ai)
+			tj, ej := time.Parse(time.RFC3339Nano, aj)
+			if ei == nil && ej == nil && !ti.Equal(tj) {
+				return ti.Before(tj)
+			}
+			if (ei == nil) != (ej == nil) {
+				return ej == nil
+			}
+			return ai < aj
+		})
 		if len(recent) > 200 {
 			recent = recent[len(recent)-200:]
 		}
-		sessions = append(sessions, map[string]any{"id": scope, "session_id": scope, "title": title, "kind": kind, "roles": roles, "usage": workspaceUsage(usage), "context": context, "model_id": model, "model_name": modelName, "model_override": override, "model_target": target, "revision": revision, "recent": recent})
+		sessions = append(sessions, map[string]any{
+			"id":                  scope,
+			"session_id":          scope,
+			"title":               title,
+			"kind":                kind,
+			"roles":               roles,
+			"usage":               workspaceUsage(usage),
+			"outcomes":            outcomes,
+			"usage_status_counts": usageStatusCounts,
+			"context":             context,
+			"model_id":            model,
+			"model_name":          modelName,
+			"model_override":      override,
+			"model_target":        target,
+			"revision":            revision,
+			"recent":              recent,
+		})
 	}
 	sort.Slice(sessions, func(i, j int) bool { return sessions[i]["id"].(string) < sessions[j]["id"].(string) })
 	return map[string]any{"ok": true, "sessions": sessions}

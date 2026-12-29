@@ -2,7 +2,9 @@
 // never authorizes a model dispatch and cannot stand in for a lost receipt.
 'use strict';
 const fs=require('node:fs/promises');
+const {constants:fsc}=require('node:fs');
 const {createHash,randomUUID}=require('node:crypto');
+const {TextDecoder}=require('node:util');
 const {atomic}=require('./desktop-store.cjs');
 
 const checksum=doc=>createHash('sha256').update(JSON.stringify(doc)).digest('hex');
@@ -13,15 +15,29 @@ const missing=async file=>{
   catch(e){if(e.code==='ENOENT')return true;throw unavailable();}
 };
 async function bytes(file){
+  const maxOrder=8*1024*1024;
+  let fh;
   try{
-    const info=await fs.lstat(file);
-    if(!info.isFile()||info.isSymbolicLink()||info.size>8*1024*1024)throw unavailable();
-    return await fs.readFile(file);
+    const info=await fs.lstat(file,{bigint:true});
+    if(!info.isFile()||info.isSymbolicLink()||info.nlink>1n||info.size>BigInt(maxOrder))throw unavailable();
+    fh=await fs.open(file,fsc.O_RDONLY|(fsc.O_NOFOLLOW||0)|(fsc.O_NONBLOCK||0));
+    const fst=await fh.stat({bigint:true});
+    if(!fst.isFile()||fst.nlink>1n||fst.dev!==info.dev||fst.ino!==info.ino||fst.size>BigInt(maxOrder))throw unavailable();
+    const chunks=[];let total=0;const buf=Buffer.allocUnsafe(65536);
+    for(;;){
+      const {bytesRead}=await fh.read(buf,0,Math.min(buf.length,maxOrder+1-total),null);
+      if(!bytesRead)break;
+      total+=bytesRead;
+      if(total>maxOrder)throw unavailable();
+      chunks.push(Buffer.from(buf.subarray(0,bytesRead)));
+    }
+    return Buffer.concat(chunks,total);
   }catch(e){if(e.code==='ENOENT')return null;throw unavailable();}
+  finally{if(fh)await fh.close().catch(()=>{});}
 }
 function decode(buffer,projectId,id,{summary=false,copy=false}={}){
   let doc;
-  try{doc=JSON.parse(buffer.toString('utf8'));}catch{throw damaged();}
+  try{doc=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(buffer));}catch{throw damaged();}
   if(!doc||typeof doc!=='object'||Array.isArray(doc))throw damaged();
   const {orderSeal,...job}=doc,{owner}=job;
   // Reject known foreign records and unknown formats before considering
@@ -75,7 +91,14 @@ async function writeOrder(file,job){
   // interpret this successful commit as permission to generate another image.
   try{
     const previous=await bytes(file+'.safe');
-    if(previous)decode(previous,job.projectId,job.id,{copy:true});
+    if(previous){
+      try{decode(previous,job.projectId,job.id,{copy:true});}
+      catch(e){
+        if(!e?.damaged)throw e;
+        // Quarantine a damaged secondary copy so subsequent commits restore redundancy.
+        await fs.rename(file+'.safe',file+'.safe.damaged-'+randomUUID());
+      }
+    }
     await atomic(file+'.safe',sealed);
     return true;
   }catch{return false;}

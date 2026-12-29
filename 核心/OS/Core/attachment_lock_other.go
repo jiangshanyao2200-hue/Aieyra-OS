@@ -13,24 +13,48 @@ package CORE
 
 import (
 	"errors"
+	"fmt"
 	"golang.org/x/sys/unix"
 	"os"
 )
 
 func lockAttachmentUsage(path string, exclusive bool) (func(), error) {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
-	if err != nil {
-		return nil, err
-	}
 	flags := unix.LOCK_SH
 	if exclusive {
 		flags = unix.LOCK_EX | unix.LOCK_NB
 	}
-	if err = unix.Flock(int(f.Fd()), flags); err != nil {
-		f.Close()
-		return nil, err
+	for attempt := 0; attempt < 8; attempt++ {
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|unix.O_NOFOLLOW, 0600)
+		if err != nil {
+			return nil, err
+		}
+		if err = unix.Flock(int(f.Fd()), flags); err != nil {
+			_ = f.Close()
+			return nil, err
+		}
+		opened, err := f.Stat()
+		if err != nil || !opened.Mode().IsRegular() {
+			_ = unix.Flock(int(f.Fd()), unix.LOCK_UN)
+			_ = f.Close()
+			if err != nil {
+				return nil, err
+			}
+			return nil, fmt.Errorf("attachment lock must be a regular file: %s", path)
+		}
+		current, err := os.Lstat(path)
+		if err == nil && current.Mode().IsRegular() && os.SameFile(opened, current) {
+			return func() { _ = unix.Flock(int(f.Fd()), unix.LOCK_UN); _ = f.Close() }, nil
+		}
+		_ = unix.Flock(int(f.Fd()), unix.LOCK_UN)
+		_ = f.Close()
+		if err != nil && !os.IsNotExist(err) {
+			return nil, err
+		}
+		if err == nil && !current.Mode().IsRegular() {
+			return nil, fmt.Errorf("attachment lock must be a regular file: %s", path)
+		}
 	}
-	return func() { unix.Flock(int(f.Fd()), unix.LOCK_UN); f.Close() }, nil
+	return nil, fmt.Errorf("attachment lock path changed concurrently: %s", path)
 }
 
 func attachmentProcessAbsent(pid int) bool {

@@ -18,7 +18,7 @@ function move(parent,node,before=null){
 }
 function state(doc){let value=documents.get(doc);if(!value){value={key:'',definition:null,bindings:new Set(),staticBindings:[],style:null,serial:0,batch:0,dirty:false};documents.set(doc,value);}return value;}
 function binding(root,surface,slots,kind='layouts',onChange=()=>{}){
- return {root,surface,slots,kind,onChange,originals:[],frame:null,css:'',restore(){this.onChange(false);if(!this.originals.length)return;for(const {node,marker}of this.originals)if(marker.parentNode)move(marker.parentNode,node,marker.nextSibling);this.frame?.remove();this.frame=null;this.css='';for(const node of Object.values(slots))node.removeAttribute('data-theme-node');},dispose(){this.restore();for(const {marker}of this.originals)marker.remove();this.originals=[];}};
+ return {root,surface,slots,kind,onChange,wasConnected:!!root?.isConnected,originals:[],frame:null,css:'',restore(){this.onChange(false);if(!this.originals.length)return;for(const {node,marker}of this.originals)if(marker.parentNode)move(marker.parentNode,node,marker.nextSibling);this.frame?.remove();this.frame=null;this.css='';for(const node of Object.values(slots))node.removeAttribute('data-theme-node');},dispose(){this.restore();for(const {marker}of this.originals)marker.remove();this.originals=[];}};
 }
 function snapshot(doc){
  const active=doc.activeElement,selection=doc.getSelection(),ranges=[];
@@ -63,7 +63,30 @@ function paint(b,tree,s){
  // state remain the same objects across both switching and recovery.
  b.root.append(frame);b.frame=frame;node(tree,frame);b.css=css.join('\n');b.onChange(true);
 }
-function collect(s){const list=[];for(const ref of s.bindings){const b=ref.deref();if(!b){s.bindings.delete(ref);continue;}list.push(b);}return [...s.staticBindings,...list];}
+function collect(s){
+ const list=[];
+ const stale=[];
+ for(const ref of [...s.bindings]){
+  const b=ref.deref();
+  if(!b){s.bindings.delete(ref);continue;}
+  if(b.root?.isConnected)b.wasConnected=true;
+  if(b.wasConnected&&b.root&&b.root.isConnected===false){
+   stale.push({ref,b});
+   continue;
+  }
+  list.push(b);
+ }
+ if(stale.length){
+  s.batch++;
+  try{
+   for(const {ref,b} of stale){
+    b.release?.(false);
+    s.bindings.delete(ref);
+   }
+  }finally{s.batch--;}
+ }
+ return [...s.staticBindings,...list];
+}
 function sheet(doc,s){
  if(s.batch){s.dirty=true;return;}s.dirty=false;
  const def=s.definition,css=[fontFaces(s.selection)];
@@ -77,9 +100,16 @@ function sheet(doc,s){
 function bind(root,surface,slots,doc,kind,onChange,partial=false){
  root._themeBinding?.release?.();
  const s=state(doc),b=binding(root,surface,slots,kind,onChange),ref=new WeakRef(b);b.partial=partial;root._themeBinding=b;s.bindings.add(ref);
- paint(b,s.definition?.[kind]?.[surface],s);if(b.css)sheet(doc,s);
  let disposed=false;
- return b.release=()=>{if(disposed)return;disposed=true;const styled=!!b.css;b.dispose();s.bindings.delete(ref);if(root._themeBinding===b)delete root._themeBinding;if(styled)sheet(doc,s);};
+ const release=(rebuild=true)=>{if(disposed)return;disposed=true;const styled=!!b.css;b.dispose();s.bindings.delete(ref);if(root._themeBinding===b)delete root._themeBinding;if(styled&&rebuild)sheet(doc,s);};
+ b.release=release;
+ try{
+  paint(b,s.definition?.[kind]?.[surface],s);if(b.css)sheet(doc,s);
+ }catch(error){
+  release();
+  throw error;
+ }
+ return release;
 }
 // AI-NODE: desktop.theme | 主题插槽 | export function bindThemeComponent | foundation.theme
 export function bindThemeComponent(root,surface,slots,doc=root?.ownerDocument){

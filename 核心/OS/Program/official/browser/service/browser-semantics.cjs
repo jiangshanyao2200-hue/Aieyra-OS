@@ -6,8 +6,9 @@ function observe(a){
   const edited=()=>{globalThis.__aieyraEdited=true;};
   document.addEventListener('input',edited,true);document.addEventListener('change',edited,true);
  }
+ const sensitiveRe=/(?:^|[_-])(token|secret|credential|password|otp|api[_-]?key)(?:$|[_-])/i;
  const sensitive=e=>e.matches('input[type=password],[autocomplete*=password],[autocomplete=one-time-code],[autocomplete^="cc-"]')||
-  /(?:^|[_-])(token|secret|credential|password|otp|api[_-]?key)(?:$|[_-])/i.test(e.name||e.id||'');
+  sensitiveRe.test(String(e.name||''))||sensitiveRe.test(String(e.id||''));
  // Keep the decision in this isolated world. Never use the field's value
  // to classify it and never forward an autofilled secret with a handle.
  const handoff=element=>{

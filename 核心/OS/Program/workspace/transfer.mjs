@@ -38,33 +38,46 @@ export function droppedNames(api,files){
 
 // Read entries during the drop event. Chromium detaches DataTransfer as soon
 // as the handler yields. readEntries may deliver more than one page.
+const MAX_DROP_DEPTH=8,MAX_DROP_FILES=150,MAX_DROP_VISITED=2000;
 export async function imageDrops(transfer){
   const entries=[...transfer.items||[]].filter(i=>i.kind==='file').map(i=>i.webkitGetAsEntry?.());
   const original=[...transfer.files||[]];
-  if(!entries.some(e=>e?.isDirectory))return [{files:original}];
+  if(!entries.some(e=>e?.isDirectory))return [{files:original.slice(0,MAX_DROP_FILES)}];
   const loose=[],groups=[];
+  let totalFiles=0,visitedEntries=0,truncated=false,visitTruncated=false;
   const supported=name=>/\.(png|jpe?g|webp)$/i.test(name);
   const order=new Intl.Collator('zh-Hans',{numeric:true,sensitivity:'base'});
-  async function collect(entry,group){
+  async function collect(entry,group,depth=0){
+    if(totalFiles>=MAX_DROP_FILES){if(!truncated){truncated=true;group.errors.push({error:'单次拖入图片过多，已截断至 '+MAX_DROP_FILES+' 张'});}return;}
+    if(++visitedEntries>MAX_DROP_VISITED){if(!visitTruncated){visitTruncated=true;group.errors.push({error:'拖入目录条目过多，已停止继续遍历'});}return;}
     try{
       if(entry.isFile){
-        if(supported(entry.name))group.files.push(await new Promise((ok,no)=>entry.file(ok,no)));
+        if(supported(entry.name)){
+          if(totalFiles>=MAX_DROP_FILES){if(!truncated){truncated=true;group.errors.push({error:'单次拖入图片过多，已截断至 '+MAX_DROP_FILES+' 张'});}return;}
+          group.files.push(await new Promise((ok,no)=>entry.file(ok,no)));
+          totalFiles++;
+        }
         return;
       }
+      if(depth>=MAX_DROP_DEPTH){group.errors.push({error:'目录层级超过 '+MAX_DROP_DEPTH+' 层，已跳过深层目录'});return;}
       const reader=entry.createReader(),children=[];
       for(;;){
         const page=await new Promise((ok,no)=>reader.readEntries(ok,no));
         if(!page.length)break;
         children.push(...page);
+        if(children.length>MAX_DROP_FILES*2)break;
       }
-      for(const child of children.sort((a,b)=>order.compare(a.name,b.name)))await collect(child,group);
+      for(const child of children.sort((a,b)=>order.compare(a.name,b.name))){
+        await collect(child,group,depth+1);
+        if(totalFiles>=MAX_DROP_FILES||visitedEntries>MAX_DROP_VISITED)break;
+      }
     }catch{group.errors.push({error:'有文件无法读取'});}
   }
   for(const [i,entry] of entries.entries()){
     if(entry?.isDirectory){
       const group={name:entry.name.slice(0,80),files:[],errors:[]};
-      await collect(entry,group);groups.push(group);
-    }else if(original[i])loose.push(original[i]);
+      await collect(entry,group,0);groups.push(group);
+    }else if(original[i]&&totalFiles<MAX_DROP_FILES){loose.push(original[i]);totalFiles++;}
   }
   if(loose.length)groups.push({files:loose});
   return groups;

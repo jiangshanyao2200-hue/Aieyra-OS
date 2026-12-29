@@ -311,3 +311,34 @@ func TestSettingsServiceExternalShutdownKeepsServer(t *testing.T) {
 		t.Fatal("external service changed")
 	}
 }
+
+func TestSettingsServiceCancelledStartDoesNotRacePipeAndWait(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("local Node runtime unavailable")
+	}
+	runtime := filepath.Join(t.TempDir(), filepath.Base(node))
+	if err := os.Link(node, runtime); err != nil {
+		in, err := os.Open(node)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := os.OpenFile(runtime, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0700)
+		if err != nil {
+			in.Close()
+			t.Fatal(err)
+		}
+		_, err = io.Copy(out, in)
+		in.Close()
+		closeErr := out.Close()
+		if err != nil || closeErr != nil {
+			t.Fatal("runtime copy failed", err, closeErr)
+		}
+	}
+	client, _ := settingsShutdownFixture(t, runtime, "startup")
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	if _, err := client.address(ctx); err == nil {
+		t.Fatal("expected cancelled/timed-out start to fail")
+	}
+}

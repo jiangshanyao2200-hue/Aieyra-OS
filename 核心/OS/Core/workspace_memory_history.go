@@ -32,25 +32,64 @@ func (w *Workspace) memoryHistoryEnabled() bool {
 	settings, err := Load(w.config)
 	return err == nil && settings.MemoryEnabled
 }
-func (w *Workspace) memoryHistory(before string, limit int) ([]historyEntry, error) {
-	if !w.memoryHistoryEnabled() {
-		return nil, nil
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
+func (w *Workspace) memoryHistoryChunk(ctx context.Context, before string, limit int) ([]memoryHistoryRow, error) {
 	data, err := w.memory(ctx, map[string]any{"action": "transcript_history", "exclude_prefix": w.state.ID + "/", "before": before, "limit": limit})
 	if err != nil {
 		return nil, err
 	}
-	var result struct{ Rows []memoryHistoryRow }
+	var result struct {
+		OK    *bool              `json:"ok"`
+		Error string             `json:"error"`
+		Rows  []memoryHistoryRow `json:"rows"`
+	}
 	if err = json.Unmarshal(data, &result); err != nil {
 		return nil, err
 	}
-	return projectMemoryRows(result.Rows), nil
+	if result.OK != nil && !*result.OK {
+		msg := strings.TrimSpace(result.Error)
+		if msg == "" {
+			msg = "历史记忆查询失败"
+		}
+		return nil, fmt.Errorf("%s", msg)
+	}
+	return result.Rows, nil
+}
+func (w *Workspace) memoryHistory(before string, limit int) ([]historyEntry, error) {
+	if !w.memoryHistoryEnabled() || limit <= 0 {
+		return nil, nil
+	}
+	timeout := 3 * time.Second
+	if limit > 51 {
+		timeout = 6 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	var all []memoryHistoryRow
+	cursor := before
+	for len(all) < limit {
+		chunk := min(51, limit-len(all))
+		batch, err := w.memoryHistoryChunk(ctx, cursor, chunk)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, batch...)
+		if len(batch) < chunk {
+			break
+		}
+		last := batch[len(batch)-1]
+		next := fmt.Sprintf("%020d:memory:%s:%012d", last.At*1000000, last.Session, last.Pos)
+		if next == cursor {
+			return nil, fmt.Errorf("历史记录游标未推进")
+		}
+		cursor = next
+	}
+	return projectMemoryRows(all), nil
 }
 
 // The archive service uses an exclusive cursor and caps each response at 51
 // records. A numbered view needs only its window plus lookahead for the pager.
+const maxHistoryScanRows = 4096
+
 func (w *Workspace) historyPageMemory(page int, query string, authors map[string]bool) ([]historyEntry, error) {
 	if !w.memoryHistoryEnabled() {
 		return nil, nil
@@ -58,7 +97,7 @@ func (w *Workspace) historyPageMemory(page int, query string, authors map[string
 	var rows []historyEntry
 	before, needle := "", strings.ToLower(query)
 	matched, turns := false, 0
-	for {
+	for len(rows) < maxHistoryScanRows {
 		batch, err := w.memoryHistory(before, 51)
 		if err != nil || len(batch) == 0 {
 			return rows, err
@@ -75,6 +114,9 @@ func (w *Workspace) historyPageMemory(page int, query string, authors map[string
 					return rows, nil
 				}
 			}
+			if len(rows) >= maxHistoryScanRows {
+				return rows, nil
+			}
 		}
 		next := historyKey(batch[len(batch)-1])
 		if next == before {
@@ -82,6 +124,7 @@ func (w *Workspace) historyPageMemory(page int, query string, authors map[string
 		}
 		before = next
 	}
+	return rows, nil
 }
 
 type memoryHistoryRow struct {
@@ -165,13 +208,22 @@ func (w *Workspace) memoryHistoryOriginal(id string) (string, bool, error) {
 		return "", false, err
 	}
 	var result struct {
-		Row struct {
+		OK    *bool  `json:"ok"`
+		Error string `json:"error"`
+		Row   struct {
 			Content   string
 			Truncated int
-		}
+		} `json:"row"`
 	}
 	if err = json.Unmarshal(data, &result); err != nil {
 		return "", false, err
+	}
+	if result.OK != nil && !*result.OK {
+		msg := strings.TrimSpace(result.Error)
+		if msg == "" {
+			msg = "历史原文已不可用"
+		}
+		return "", false, fmt.Errorf("%s", msg)
 	}
 	return result.Row.Content, result.Row.Truncated != 0, nil
 }

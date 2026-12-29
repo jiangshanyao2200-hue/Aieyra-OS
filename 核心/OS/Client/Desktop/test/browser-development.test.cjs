@@ -13,10 +13,19 @@ test('browser CSS source is stock until authorized, bounded, digest-checked and 
  const v=patch('538px','640px');
  assert.throws(()=>patch('372px','400px'),/stale/);
  assert.throws(()=>w.apply('source_preview',v.digest),/test/);
- assert.equal(w.apply('source_test',v.digest).cases.length,4);
+ const measured=w.apply('source_test',v.digest);
+ assert.equal(measured.verification,'computed_bounds');
+ assert.equal(measured.cases.length,4);
+ assert.deepEqual(measured.changes,[{field:'address',before_px:538,after_px:640,delta_px:102}]);
+ assert.deepEqual(w.apply('source_diff').changes,measured.changes);
+ const [small,,large]=measured.cases;
+ assert.deepEqual([small.address,small.find,small.findExpanded],[296,254,296]);
+ assert.deepEqual([large.before.address,large.address],[538,640]);
  assert.deepEqual(w.apply('source_preview',v.digest).preview,{address:640,find:372});
  assert.equal(development().apply('source_read').digest,first.digest);
  assert.equal(w.apply('source_undo',v.digest).source,first.source);assert.equal(w.status().preview,null);
+ assert.deepEqual(w.apply('source_diff').changes,[]);
+ assert.throws(()=>w.apply('source_preview',v.digest),/stale/);
  w.release();assert.throws(()=>w.apply('source_read'),/released/);
 });
 test('source grant cannot carry to a fresh workspace or be supplied from a page',async()=>{

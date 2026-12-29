@@ -14,8 +14,93 @@ export function validBuild(build){
   (!Object.hasOwn(build,'runtime_digest')||digestPattern.test(build.runtime_digest??''))&&
   typeof build.built_at==='string'&&Number.isFinite(Date.parse(build.built_at));
 }
+// Fresh launches stay idle. Only a replacement host reports complete.
+// A hot handoff itself still has to prove completion on the replacement PID.
+export const settledHandoff=state=>state==='idle'||state==='complete';
+
 export function sameBuild(a,b){
  return validBuild(a)&&validBuild(b)&&['build_id','source_digest','runtime_digest','built_at'].every(key=>(a[key]??null)===(b[key]??null));
+}
+
+// Hash the actual product entrypoints separately from the complete runtime.
+// Never substitute an aggregate workspace digest for a loaded page or handler.
+export const chainFiles=Object.freeze({
+ entry:'核心/OS/Client/Desktop/host/main.cjs',
+ preload:'核心/OS/Client/Desktop/host/preload.cjs',
+ extension:'核心/OS/Client/Desktop/host/extension-preload.cjs',
+ linkPreload:'核心/OS/Program/official/link/product/desktop/link-preload.cjs',
+ home:'核心/OS/Client/Desktop/ui/index.html',
+ renderer:'核心/OS/Client/Desktop/host/entry.mjs',
+ code:'核心/OS/Program/code/code.mjs',
+ flow:'核心/OS/Program/code/activity-flow.mjs',
+ link:'核心/OS/Program/official/link/product/office/web/link.mjs',
+ growth:'核心/OS/Program/official/link/product/office/web/growth-office.mjs',
+ hub:'中枢/AIDEBUG/growth.mjs',
+ settings:'核心/OS/Program/settings/updates.mjs',
+ contacts:'核心/OS/Program/contacts/growth-people.mjs'
+});
+export function chainAssets(root){
+ return Object.fromEntries(Object.entries(chainFiles).map(([key,name])=>[key,hash(path.resolve(root,name))]));
+}
+
+export const primarySurfaces=Object.freeze(['eyra','code','link','hub','settings','contacts']);
+export const rendererKeys=Object.freeze({eyra:['renderer'],code:['code','flow'],contacts:['contacts'],
+ settings:['settings'],hub:['hub'],link:['link','growth']});
+export function assessChain({disk,assets,runtime,instance,isolated}){
+ const issues=[],check=(ok,id)=>{if(!ok)issues.push(id)};
+ check(disk?.state==='pass'&&digestPattern.test(disk.binarySHA),'receipt');
+ check(digestPattern.test(runtime)&&disk?.build?.runtime===runtime,'workspace');
+ check(sameBuild(instance?.build,disk?.build),'running-build');
+ check(instance?.isolated===isolated,'profile');
+ check(instance?.binary===disk?.binarySHA&&digestPattern.test(instance?.binary),'running-binary');
+ for(const key of Object.keys(chainFiles))
+  check(digestPattern.test(assets?.[key])&&instance?.assets?.[key]===assets[key],'asset.'+key);
+ check(instance?.entryLoaded===true,'main-entry');
+ check(instance?.preload===assets?.preload&&digestPattern.test(instance?.preload),'mounted-preload');
+ check(instance?.ipc?.complete===true&&digestPattern.test(instance?.ipc?.digest),'ipc-registry');
+ check(instance?.ipc?.unchanged===true,'handler-replaced');
+ return {passed:!issues.length,issues};
+}
+
+export function compareChains({candidate,daily,candidateCheck,dailyCheck,results,stable,foreground,shortcut}){
+ const missing=primarySurfaces.filter(name=>{
+  const row=results?.[name];
+  return row?.request!==true||row?.returned!==true||row?.displayed!==true||
+    row?.viaPreload!==true||row?.unchanged!==true||!digestPattern.test(row?.screenshot)||
+    rendererKeys[name].some(k=>!digestPattern.test(row.scripts?.[k])||row.scripts[k]!==candidate?.assets?.[k]);
+ });
+ const differences=[];
+ if(!stable)differences.push('changed-during-test');
+ if(missing.length)differences.push('unproven-surfaces');
+ const isolated=!!(stable&&candidateCheck?.passed&&!missing.length);
+ if(!isolated)differences.push('candidate-not-proven');
+ if(!dailyCheck?.passed)differences.push('daily-not-proven');
+ if(!sameBuild(candidate?.build,daily?.build))differences.push('different-build');
+ if(!candidate?.binary||candidate.binary!==daily?.binary)differences.push('different-binary');
+ if(!candidate?.ipc?.digest||candidate.ipc.digest!==daily?.ipc?.digest)differences.push('different-ipc');
+ if(!foreground)differences.push('daily-not-visible');
+ if(!shortcut)differences.push('daily-launch-mismatch');
+ for(const key of Object.keys(chainFiles))
+  if(!candidate?.assets?.[key]||candidate.assets[key]!==daily?.assets?.[key])differences.push('different-'+key);
+ const dailyMissing=primarySurfaces.filter(key=>daily?.observed?.[key]!==true);
+ if(dailyMissing.length)differences.push('daily-pages-unobserved');
+ return {passed:!differences.length,isolated,missing,dailyMissing,differences};
+}
+
+// Used only with matching release and workspace digests. The style watcher
+// emits "reopen" even for a stylesheet with no consumers in mounted windows.
+// Core is compiled, never dynamically reloaded. File access notifications
+// can request a restart with identical source, receipt and running binary.
+// Neither kind of historical hint replaces the digest or a pending/failed batch.
+export function reloadReady(reload){
+ if(reload?.pending!==0)return false;
+ const r=reload.latest;
+ if(!r)return true;
+ if(r.failed!==0)return false;
+ if(r.state==='applied')return true;
+ if(r.kind==='core'&&r.state==='restart'&&r.applied===0)return true;
+ return r.state==='reopen'&&r.kind==='styles'&&r.applied===0&&Array.isArray(r.files)&&
+  r.files.length>0&&r.files.length===r.fileCount&&r.files.every(f=>typeof f==='string'&&/\.css$/i.test(f));
 }
 
 // Hash a stable handle and check the path again after reading the sidecar.

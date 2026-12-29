@@ -49,7 +49,7 @@ const promptResource=name=>/^Prompt\/(?:Matrix\/(?:默认|运行协定|工具说
 const mediaResource=/^(?:runtime\/media\/(?:runtime-manifest\.json|README\.txt|LICENSE|ffprobe\.exe|ffmpeg\.exe)|scripts\/(?:provision-media\.py|media-runtime\.lock\.json))$/;
 function safeName(value){
  if(typeof value==='string'&&mediaResource.test(value))return value;
- if(typeof value!=='string'||!value||value.length>512||/[\\:\x00-\x1f]/.test(value)||value.startsWith('/')||protectedPath(value)||promptSidecar(value)||value.split('/').some(p=>!p||p==='.'||p==='..'||/[. ]$/.test(p)||/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(p)))throw Error('更新文件路径无效或属于个人数据');
+ if(typeof value!=='string'||!value||value.length>512||/[\\:\x00-\x1f\x7f]/.test(value)||value.startsWith('/')||protectedPath(value)||promptSidecar(value)||value.split('/').some(p=>!p||p==='.'||p==='..'||/[. ]$/.test(p)||/^(con|conin\$|conout\$|prn|aux|nul|com[0-9]|lpt[0-9])(?:\s*\.|\s*$)/i.test(p)))throw Error('更新文件路径无效或属于个人数据');
  if(!(value.startsWith('Config/')&&publicConfig.has(value.slice(7)))&&!promptResource(value)&&!moduleSource(value)&&!developmentDocuments.has(value)&&!moduleExecutables.has(value)&&!/^(Core\/|Desktop\/|Client\/Desktop\/|Aieyra (?:OS|CLI)\.exe$|README\.md$|LICENSE$|Control\/app\/(?:service\/|web\/|scripts\/|runtime\/python\/|config\/release-public\.pem$|LICENSE$)|Link\/app\/(?:link-core\/|runtime\/link\/aieyra-link\.exe$|LICENSE$)|runtime\/search\/|scripts\/(?:build\-provenance\.py|development\-docs\.py|build\-cli\.py|build\-linux\.py|build\-macos\.py|build\-module\-launchers\.ps1|check\-modules\.py|CLI\-README\.md|create\-launchers\.ps1|sync\-cli\-entry\.ps1|create\-module\-shortcuts\.ps1|export\-source\.py|install\-cli\.sh|install\-linux\.sh|link_product\.py|LINUX\-README\.md|package\-link\.py|package\-release\.py|plugins\.py|PLUGINS\.md|provision\-search\.py|public\-privacy\-policy\.json|public\-privacy\.py|PUBLIC\-README\.md|release\-metadata\.json|resources\.py|runtime\-files\.py|search\-runtime\.lock\.json|sign\-link\.cjs|smoke\-macos\.cjs|update\-model\-reference\.py|winres\.py)$)/.test(value))throw Error('更新路径不属于产品');return value;
 }
 function plainPath(root,name,missing=false){
@@ -58,8 +58,41 @@ function plainPath(root,name,missing=false){
  for(const part of name.split('/')){current=path.join(current,part);try{const st=fs.lstatSync(current);if(st.isSymbolicLink()||st.isFile()&&st.nlink>1)throw Error('更新文件不能通过链接读写');}catch(e){if(e.code==='ENOENT'&&missing)return path.join(root,...name.split('/'));throw e;}}
  return current;
 }
-function fileHash(file){const h=crypto.createHash('sha256'),fd=fs.openSync(file,'r'),b=Buffer.alloc(1024*1024);try{let n;while((n=fs.readSync(fd,b,0,b.length,null)))h.update(b.subarray(0,n));return h.digest('hex');}finally{fs.closeSync(fd);}}
-function read(file,maximum=32*1024*1024){const st=fs.lstatSync(file);if(!st.isFile()||st.isSymbolicLink()||st.nlink>1||st.size>maximum)throw Error('文件类型或大小不支持');return fs.readFileSync(file);}
+const OPEN_NOFOLLOW_RDONLY=(fs.constants?.O_RDONLY??0)|(fs.constants?.O_NOFOLLOW||0)|(fs.constants?.O_NONBLOCK||0);
+function fileMeta(file){
+ const st=fs.lstatSync(file,{bigint:true});
+ if(!st.isFile()||st.isSymbolicLink()||st.nlink>1n)throw Error('更新目标须为没有链接的普通文件');
+ const fd=fs.openSync(file,OPEN_NOFOLLOW_RDONLY);
+ const h=crypto.createHash('sha256'),b=Buffer.allocUnsafe(1024*1024);
+ let size=0;
+ try{
+  const opened=fs.fstatSync(fd,{bigint:true});
+  if(!opened.isFile()||opened.nlink>1n||(st.ino!==0n&&(opened.dev!==st.dev||opened.ino!==st.ino)))throw Error('更新目标在核对期间已变化');
+  let n;while((n=fs.readSync(fd,b,0,b.length,null))>0){size+=n;h.update(b.subarray(0,n));}
+  const after=fs.lstatSync(file,{bigint:true});
+  if(!after.isFile()||after.isSymbolicLink()||after.nlink>1n||(st.ino!==0n&&(after.dev!==st.dev||after.ino!==st.ino)))throw Error('更新目标在核对期间已变化');
+  return {sha256:h.digest('hex'),size};
+ }finally{fs.closeSync(fd);}
+}
+function fileHash(file){return fileMeta(file).sha256;}
+function read(file,maximum=32*1024*1024){
+ const st=fs.lstatSync(file,{bigint:true});
+ if(!st.isFile()||st.isSymbolicLink()||st.nlink>1n||st.size>BigInt(maximum))throw Error('文件类型或大小不支持');
+ const fd=fs.openSync(file,OPEN_NOFOLLOW_RDONLY);
+ try{
+  const opened=fs.fstatSync(fd,{bigint:true});
+  if(!opened.isFile()||opened.nlink>1n||opened.size>BigInt(maximum)||(st.ino!==0n&&opened.ino!==0n&&(opened.dev!==st.dev||opened.ino!==st.ino)))throw Error('文件类型或大小不支持');
+  const chunks=[];let total=0;const buf=Buffer.alloc(Math.min(65536,maximum+1));
+  for(;;){
+   const n=fs.readSync(fd,buf,0,Math.min(buf.length,maximum+1-total),null);
+   if(!n)break;
+   total+=n;
+   if(total>maximum)throw Error('文件类型或大小不支持');
+   chunks.push(Buffer.from(buf.subarray(0,n)));
+  }
+  return Buffer.concat(chunks,total);
+ }finally{fs.closeSync(fd);}
+}
 function validateFiles(files){
  if(!files||typeof files!=='object'||Array.isArray(files)||Object.keys(files).length>10000)throw Error('文件清单无效');const seen=new Set();
  for(const [name,value]of Object.entries(files)){safeName(name);const lower=name.toLowerCase();if(seen.has(lower))throw Error('更新文件大小写冲突');seen.add(lower);if(!value||!/^[a-f0-9]{64}$/.test(value.sha256)||!Number.isSafeInteger(value.size)||value.size<0||value.size>1024**3)throw Error('文件摘要无效');}
@@ -85,14 +118,14 @@ function expandBootstrap(p){
 function verifySigned(envelope,key,kind){
  if(envelope?.algorithm!=='Ed25519'||typeof envelope.payload!=='string'||envelope.payload.length>24*1024*1024||typeof envelope.signature!=='string')throw Error('缺少签名发布信息');
  const data=Buffer.from(envelope.payload,'base64'),signature=Buffer.from(envelope.signature,'base64');if(data.toString('base64')!==envelope.payload||signature.length!==64||signature.toString('base64')!==envelope.signature||!crypto.verify(null,data,key,signature))throw Error('官方签名验证失败');const p=JSON.parse(data);
- if(p.product!=='aieyra-os'||!Number.isSafeInteger(p.sequence)||p.sequence<1||!/^\d+\.\d+\.\d+$/.test(p.version))throw Error('发布身份不正确');
+ if(!p||typeof p!=='object'||Array.isArray(p)||p.product!=='aieyra-os'||!Number.isSafeInteger(p.sequence)||p.sequence<1||!/^\d+\.\d+\.\d+$/.test(p.version))throw Error('发布身份不正确');
  if(kind==='baseline'){if(p.schema!=='aieyra-os-baseline-v1')throw Error('基线结构不兼容');validateFiles(p.files);return expandBootstrap(p);}
  else {if(p.channel!=='stable'||!Array.isArray(p.artifacts)||!p.artifacts.length||p.artifacts.length>12||!/^[a-z0-9][a-z0-9.-]{0,99}$/.test(p.id)||!Number.isFinite(Date.parse(p.publishedAt)))throw Error('发布清单无效');const names=new Set();for(const a of p.artifacts){if(!a||!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,179}$/.test(a.name)||names.has(a.name.toLowerCase())||!Number.isSafeInteger(a.size)||a.size<1||a.size>2**31||!/^[a-f0-9]{64}$/.test(a.sha256))throw Error('下载清单无效');names.add(a.name.toLowerCase());}}
  if(p.sourceCommit!==undefined&&(typeof p.sourceCommit!=='string'||!/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(p.sourceCommit)))throw Error('发布源码编号无效');
  return p;
 }
 function inventory(root,names){
- const files={};for(const name of [...new Set(names)].sort()){try{const file=plainPath(root,name),st=fs.statSync(file);if(!st.isFile())throw Error('文件被目录替换');files[name]={sha256:fileHash(file),size:st.size};}catch(e){if(e.code!=='ENOENT')throw e;}}
+ const files={};for(const name of [...new Set(names)].sort()){try{const file=plainPath(root,name);files[name]=fileMeta(file);}catch(e){if(e.code!=='ENOENT')throw e;}}
  return files;
 }
 
@@ -120,7 +153,7 @@ async function inventoryAsync(root,names,{cache,fresh=false,signal}={}){
    if(!stat.isFile()||stat.isSymbolicLink()||stat.nlink>1n)throw Error('更新目标须为没有链接的普通文件：'+name);
    const identity=fileIdentity(stat),saved=cache?.get(file);
    if(!fresh&&stat.ino!==0n&&saved?.identity===identity)return saved.meta;
-   const handle=await open(file,'r');
+   const handle=await open(file,OPEN_NOFOLLOW_RDONLY);
    try{
     const opened=await handle.stat({bigint:true});
     if(!opened.isFile()||opened.nlink>1n||fileIdentity(opened)!==identity)throw Error('核对期间文件已变化：'+name);
@@ -142,14 +175,78 @@ async function inventoryAsync(root,names,{cache,fresh=false,signal}={}){
  if(failed)throw failed.reason;
  return Object.fromEntries(paths.flatMap((name,at)=>results[at]?[[name,results[at]]]:[]));
 }
+function verifyPlainSegments(root,rel,expectFile){
+ let cur=path.resolve(root);
+ const parts=rel.split('/').filter(Boolean);
+ for(let i=0;i<parts.length;i++){
+  cur=path.join(cur,parts[i]);
+  let st;
+  try{st=fs.lstatSync(cur,{bigint:true});}catch(e){if(e.code==='ENOENT')return null;throw e;}
+  if(st.isSymbolicLink())throw Error('产品目录内发现链接');
+  const isLast=i===parts.length-1;
+  if(!isLast&&!st.isDirectory())return null;
+  if(isLast){
+   if(expectFile){
+    if(!st.isFile()||st.nlink>1n)throw Error('产品目录内发现链接');
+   }else if(!st.isDirectory()){
+    return null;
+   }
+  }
+ }
+ return cur;
+}
 function sourceNames(root){
+ const resolvedRoot=path.resolve(root);
+ const rootStat=fs.lstatSync(resolvedRoot,{bigint:true});
+ if(rootStat.isSymbolicLink()||!rootStat.isDirectory())throw Error('产品目录内发现链接');
  const names=[];for(const prefix of new Set(['Core','Control/app/service','Control/app/web','Control/app/scripts','Link/app/link-core',...moduleLayout.source_trees])){
-  const visit=(dir)=>{if(!fs.existsSync(dir))return;for(const entry of fs.readdirSync(dir,{withFileTypes:true})){const file=path.join(dir,entry.name),name=path.relative(root,file).split(path.sep).join('/');if(entry.isSymbolicLink())throw Error('产品目录内发现链接');if(protectedPath(name,entry.isDirectory())||promptSidecar(name)||name==='Config/official-baseline.json'||name.startsWith('Client/Desktop/node_modules/'))continue;if(entry.isDirectory())visit(file);else{safeName(name);names.push(name);}}};visit(path.join(root,prefix));
- }for(const name of declaredFiles)if(fs.existsSync(path.join(root,name))){safeName(name);names.push(name);}return names;
+  const top=verifyPlainSegments(resolvedRoot,prefix,false);
+  if(!top)continue;
+  const visit=(dir)=>{for(const entry of fs.readdirSync(dir,{withFileTypes:true})){const file=path.join(dir,entry.name),name=path.relative(resolvedRoot,file).split(path.sep).join('/');if(entry.isSymbolicLink())throw Error('产品目录内发现链接');if(protectedPath(name,entry.isDirectory())||promptSidecar(name)||name==='Config/official-baseline.json'||name.startsWith('Client/Desktop/node_modules/'))continue;if(entry.isDirectory()){const dst=fs.lstatSync(file,{bigint:true});if(dst.isSymbolicLink()||!dst.isDirectory())throw Error('产品目录内发现链接');visit(file);}else{safeName(name);names.push(name);}}};visit(top);
+ }for(const name of declaredFiles){if(verifyPlainSegments(resolvedRoot,name,true)){safeName(name);names.push(name);}}return names;
 }
 function same(a,b){return a?.sha256===b?.sha256&&a?.size===b?.size;}
 function compare(base,local,incoming){return [...new Set([...Object.keys(base),...Object.keys(local),...Object.keys(incoming)])].sort().map(name=>{safeName(name);const b=base[name],l=local[name],n=incoming[name];return {name,base:b||null,local:l||null,incoming:n||null,choice:same(l,n)?'local':same(l,b)?'incoming':same(n,b)?'local':'conflict'};});}
-function atomicJSON(file,value){fs.mkdirSync(path.dirname(file),{recursive:true});const temp=file+'.'+crypto.randomUUID()+'.tmp';try{fs.writeFileSync(temp,JSON.stringify(value,null,2),{flag:'wx',mode:0o600});fs.renameSync(temp,file);}finally{if(fs.existsSync(temp))fs.unlinkSync(temp);}}
+const TRANSIENT=new Set(['EPERM','EACCES','EBUSY','ETXTBSY']);
+function waitTransient(attempt){
+ const delay=Math.min(160,20*2**Math.max(0,attempt));
+ try{if(typeof Atomics?.wait==='function'){Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,delay);return;}}catch{}
+ const deadline=Date.now()+delay;while(Date.now()<deadline){}
+}
+function atomicJSON(file,value){
+ if(typeof file!=='string'||!file.trim()||/[\x00-\x1f\x7f]/.test(file)||/^(?:[\\/]{2}|[\\/]\?\?(?:[\\/]|$))/.test(file)||file.replaceAll('\\','/').split('/').includes('..'))throw Error('更新目标路径无效');
+ const resolved=path.resolve(file);
+ const dir=path.dirname(resolved);
+ const parts=[];
+ for(let cur=dir;;cur=path.dirname(cur)){parts.push(cur);if(path.dirname(cur)===cur)break;}
+ for(let i=parts.length-1;i>=0;i--){
+  try{
+   const st=fs.lstatSync(parts[i],{bigint:true});
+   if(st.isSymbolicLink()||!st.isDirectory())throw Error('更新目标目录不能经过链接');
+  }catch(err){if(err?.code==='ENOENT')break;throw err;}
+ }
+ fs.mkdirSync(dir,{recursive:true,mode:0o700});
+ const dirStat=fs.lstatSync(dir,{bigint:true});
+ if(dirStat.isSymbolicLink()||!dirStat.isDirectory())throw Error('更新目标目录不能经过链接');
+ const existing=fs.lstatSync(resolved,{bigint:true,throwIfNoEntry:false});
+ if(existing&&(existing.isSymbolicLink()||!existing.isFile()||existing.nlink>1n))throw Error('更新目标须为没有链接的普通文件');
+ const temp=resolved+'.'+crypto.randomUUID()+'.tmp';
+ const bytes=Buffer.from(JSON.stringify(value,null,2),'utf8');
+ let fd=null;
+ try{
+  fd=fs.openSync(temp,'wx',0o600);
+  fs.writeFileSync(fd,bytes);
+  fs.fsyncSync(fd);
+  fs.closeSync(fd);fd=null;
+  for(let attempt=0;;attempt++){
+   try{fs.renameSync(temp,resolved);return;}
+   catch(err){if(!TRANSIENT.has(String(err?.code||'').toUpperCase())||attempt>=4)throw err;waitTransient(attempt);}
+  }
+ }finally{
+  if(fd!==null)try{fs.closeSync(fd);}catch{}
+  try{fs.unlinkSync(temp);}catch(err){if(err?.code!=='ENOENT')throw err;}
+ }
+}
 // Reserve space before downloads, expansion and replacement backups. A later
 // disk change can still fail a write; the existing journal owns that recovery.
 function requireSpace(directory,bytes){
@@ -160,4 +257,4 @@ function requireSpace(directory,bytes){
  const available=BigInt(stats.bavail)*BigInt(stats.bsize),required=BigInt(bytes)+64n*1024n*1024n;
  if(available<required)throw Object.assign(Error('磁盘空间不足，请释放空间后继续原更新；当前程序和审阅记录已保留'),{code:'update_space',shortfall:Number(required-available)});
 }
-module.exports={diskFS:fs,BOOTSTRAP,hash,safeName,plainPath,fileHash,read,validateFiles,verifySigned,inventory,inventoryAsync,sourceNames,same,compare,atomicJSON,requireSpace,fileIdentity};
+module.exports={diskFS:fs,BOOTSTRAP,hash,safeName,plainPath,fileMeta,fileHash,read,validateFiles,verifySigned,inventory,inventoryAsync,sourceNames,same,compare,atomicJSON,requireSpace,fileIdentity};

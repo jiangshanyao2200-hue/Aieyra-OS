@@ -2,6 +2,7 @@
 // AI-CHAIN: os.desktop -> os.servers | 从公共工具管理用户授权的 SSH 档案、监控与终端 | workspace | workspace.servers
 import {Terminal} from '../../../Client/Desktop/ui/vendor/xterm.mjs';
 import {FitAddon} from '../../../Client/Desktop/ui/vendor/xterm-fit.mjs';
+import {Unicode11Addon} from '../../../Client/Desktop/ui/vendor/xterm-unicode11.mjs';
 import {openTerminal as mountTerminal} from '../../../Client/Desktop/ui/terminal-host.mjs';
 import {cropImage} from '../../../../../中枢/UI/image-crop.mjs';
 
@@ -13,26 +14,26 @@ export function setupServerDesk(api,navigation){
   <button id="sv-ask-add" class="sv-add" type="button"><i aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></i><span>添加服务器</span></button>
  </section>
  <section id="sv-v-detail" aria-label="服务器详情" hidden>
-  <button id="sv-server-back" type="button" class="sv-back" aria-label="返回服务器列表">‹ 返回列表</button>
+  <button id="sv-server-back" type="button" class="sv-back" aria-label="返回服务器列表">‹ 列表</button>
   <header class="sv-hero">
    <span id="sv-d-cover" class="sv-cover"></span>
    <div class="sv-identity">
     <h1 id="sv-d-name"></h1>
     <p id="sv-d-os"></p>
-    <p class="sv-address"><span id="sv-d-address">地址已隐藏</span><button id="sv-d-reveal" class="sv-link" type="button">查看 IP</button></p>
+    <p class="sv-address"><svg class="sv-mini-ico" viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="7" width="9" height="6.5" rx="1.5"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg><span id="sv-d-address">已隐藏</span><button id="sv-d-reveal" class="sv-link" type="button">显示</button></p>
    </div>
    <div id="sv-d-actions" class="sv-actions"></div>
   </header>
   <p id="sv-summary"></p>
-  <details id="sv-server-manage"><summary>管理服务器</summary><div id="sv-m-rows"></div></details>
+  <details id="sv-server-manage"><summary>管理</summary><div id="sv-m-rows"></div></details>
   <p id="sv-d-error" class="sv-error" role="status" hidden></p>
   <section id="sv-trust" hidden>
  <strong>首次连接，请向管理员核对主机指纹</strong><code id="sv-digest"></code><div><button id="sv-reject">取消</button><button id="sv-accept">核对无误，连接</button></div>
 </section><div id="sv-d-tiles" class="sv-tiles"></div>
   <div class="sv-columns">
-   <section><h2>硬盘</h2><div id="sv-d-disks" class="sv-lines"></div></section>
-   <section><h2>进程</h2><div id="sv-d-procs" class="sv-lines"></div></section>
-   <section><h2>容器</h2><div id="sv-d-boxes" class="sv-lines"></div></section>
+   <section><h2><svg class="sv-mini-ico" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="4.5" width="11" height="7" rx="1.6"/><path d="M5 8h.01M7.5 8h3.5"/></svg>硬盘</h2><div id="sv-d-disks" class="sv-lines"></div></section>
+   <section><h2><svg class="sv-mini-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 10.5 5.5 7l2.5 2.5L11 5.5l2.5 2.5"/></svg>进程</h2><div id="sv-d-procs" class="sv-lines"></div></section>
+   <section><h2><svg class="sv-mini-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2 13 4.8v6.4L8 14 3 11.2V4.8L8 2Z"/><path d="M3 4.8 8 7.6l5-2.8M8 7.6V14"/></svg>容器</h2><div id="sv-d-boxes" class="sv-lines"></div></section>
   </div>
   <section class="sv-terminal" id="sv-terminal" hidden><header><span id="sv-t-title">终端</span><button id="sv-t-close" class="pill" type="button">关闭</button></header><div id="sv-t-screen"></div></section>
  </section>
@@ -160,7 +161,19 @@ function paintRows(){
   row.cells.replaceChildren(...metrics(s.last));
  }
 }
-function tile(label,value,foot,graph){const t=el('div','sv-tile'),head=el('div','sv-tile-head');head.append(el('small','',label),el('b','',value));t.append(head);if(graph)t.append(graph);const f=el('div','sv-tile-foot');for(const part of foot)f.append(el('span','',part));t.append(f);return t;}
+const TILE_ICONS={
+ cpu:'<rect x="4.5" y="4.5" width="7" height="7" rx="1.2"/><path d="M6.5 2v2.5M9.5 2v2.5M6.5 11.5V14M9.5 11.5V14M2 6.5h2.5M2 9.5h2.5M11.5 6.5H14M11.5 9.5H14"/>',
+ mem:'<rect x="2.5" y="4.5" width="11" height="7" rx="1.4"/><path d="M5.5 7v2M8 7v2M10.5 7v2"/>',
+ net:'<path d="M4.5 11.5 4.5 4.5M2.5 6.5l2-2 2 2M11.5 4.5v7M9.5 9.5l2 2 2-2"/>',
+ io:'<rect x="2.5" y="4.5" width="11" height="7" rx="1.5"/><path d="M5 8h.01M7.5 8h3.5"/>',
+};
+function tile(kind,label,value,foot,graph){
+ const t=el('div','sv-tile'),head=el('div','sv-tile-head'),title=el('small','sv-tile-label');
+ t.dataset.kind=kind;
+ title.innerHTML='<svg class="sv-mini-ico" viewBox="0 0 16 16" aria-hidden="true">'+(TILE_ICONS[kind]||'')+'</svg><span>'+label+'</span>';
+ head.append(title,el('b','',value));t.append(head);if(graph)t.append(graph);
+ const f=el('div','sv-tile-foot');for(const part of foot)f.append(el('span','',part));t.append(f);return t;
+}
 function line(name,value,detail,pct){const row=el('div','sv-line'),top=el('div','sv-line-top');top.append(el('span','',name),el('b','',value));row.append(top);if(pct!==undefined)row.append(bar(pct));if(detail)row.append(el('em','',detail));return row;}
 function paintActions(s){
  const connect=orb(s.connected?'断开':'连接',s.connected?ICON.servers:ICON.probe,run(()=>s.connected?disconnect(s):connectTo(s)));
@@ -171,7 +184,7 @@ function paintActions(s){
  tools.push(edit);$('d-actions').replaceChildren(...tools);
 }
 let revealTimer=0;
-function hideAddress(){clearTimeout(revealTimer);$('d-address').textContent='地址已隐藏';$('d-address').dataset.hidden='true';$('d-reveal').textContent='查看 IP';}
+function hideAddress(){clearTimeout(revealTimer);$('d-address').textContent='已隐藏';$('d-address').dataset.hidden='true';$('d-reveal').textContent='显示';}
 $('d-reveal').onclick=()=>{
  const s=servers.find(x=>x.id===selected);if(!s)return;
  if($('d-address').dataset.hidden!=='true'){hideAddress();return;}
@@ -185,15 +198,15 @@ function paintDetail(){
  $('d-error').textContent=s.error||'';$('d-error').hidden=!s.error;
  const l=s.last,h=histories.get(s.id);if(!l){for(const id of ['d-tiles','d-disks','d-procs','d-boxes'])$(id).replaceChildren();return;}
  const tiles=[
-  tile('CPU',percent(l.cpu),[(l.cores||'—')+' 核','负载 '+String(l.load||'—').split(' ')[0]],paintChart('cpu',h?.cpu,100,h?.seq)),
-  tile('内存',percent(l.mem_used_pct),[bytes(l.mem_total_kb-l.mem_avail_kb)+' / '+bytes(l.mem_total_kb),l.swap_total_kb?'Swap '+percent(l.swap_used_pct):'缓存 '+bytes(l.mem_cached_kb)],paintChart('mem',h?.mem,100,h?.seq)),
-  tile('带宽','↓ '+rate(l.rx_rate),['↑ '+rate(l.tx_rate),(l.conns||0)+' 连接'],paintChart('net',h?.rx,1024,h?.seq)),
-  tile('硬盘读写','读 '+rate(l.read_rate),['写 '+rate(l.write_rate),'累计 ↓ '+total(l.net_rx)],paintChart('io',h?.io,1024,h?.seq)),
+  tile('cpu','CPU',percent(l.cpu),[(l.cores||'—')+' 核','负载 '+String(l.load||'—').split(' ')[0]],paintChart('cpu',h?.cpu,100,h?.seq)),
+  tile('mem','内存',percent(l.mem_used_pct),[bytes(l.mem_total_kb-l.mem_avail_kb)+' / '+bytes(l.mem_total_kb),l.swap_total_kb?'Swap '+percent(l.swap_used_pct):'缓存 '+bytes(l.mem_cached_kb)],paintChart('mem',h?.mem,100,h?.seq)),
+  tile('net','带宽','↓ '+rate(l.rx_rate),['↑ '+rate(l.tx_rate),(l.conns||0)+' 连接'],paintChart('net',h?.rx,1024,h?.seq)),
+  tile('io','读写','读 '+rate(l.read_rate),['写 '+rate(l.write_rate),'↓ '+total(l.net_rx)],paintChart('io',h?.io,1024,h?.seq)),
  ];
  $('d-tiles').replaceChildren(...tiles);
- $('d-disks').replaceChildren(...(l.disks||[]).map(d=>{const p=d.total_kb?d.used_kb*100/d.total_kb:0;return line(d.mount,percent(p),bytes(d.used_kb)+' / '+bytes(d.total_kb),p);}));
- $('d-procs').replaceChildren(...(l.top||[]).map(p=>line(p.name,p.cpu+'% CPU','内存 '+p.mem+'%　PID '+p.pid)));
- $('d-boxes').replaceChildren(...(l.containers?.length?l.containers.map(c=>line(c.name,'',c.status)):[el('p','sv-none','没有运行中的容器')]));
+ $('d-disks').replaceChildren(...(l.disks||[]).slice(0,32).map(d=>{const p=d.total_kb?d.used_kb*100/d.total_kb:0;return line(d.mount,percent(p),bytes(d.used_kb)+' / '+bytes(d.total_kb),p);}));
+ $('d-procs').replaceChildren(...(l.top||[]).slice(0,16).map(p=>line(p.name,p.cpu+'%','RAM '+p.mem+'% · #'+p.pid)));
+ $('d-boxes').replaceChildren(...(l.containers?.length?l.containers.slice(0,64).map(c=>line(c.name,'',c.status)):[el('p','sv-none','无容器')]));
 }
 // 换图：和头像同一个裁切弹窗，保存后所有位置立刻换上。
 const imageChoices=new Map();
@@ -223,9 +236,21 @@ async function changeImage(s){
 async function resetImage(s){const current=imageChoice(s);try{await call({action:'image_clear',id:s.id});applyImage(current,'');}catch(e){if(current()&&selected===s.id)say(e.message,true);}}
 async function randomImage(s){const current=imageChoice(s);try{const result=await call({action:'image_random',id:s.id});applyImage(current,result.image,'已随机选择头像');}catch(e){if(current()&&selected===s.id)say(e.message,true);}}
 function armed(button,label,run){
+ let disarmTimer=0,running=false;
  button.onclick=()=>{
-  if(button.dataset.armed!=='true'){button.dataset.armed='true';button.querySelector('span').textContent='确认'+label;setTimeout(()=>{if(button.isConnected){button.dataset.armed='false';button.querySelector('span').textContent=label;}},3000);return;}
-  run();
+  if(running||button.disabled)return;
+  if(button.dataset.armed!=='true'){
+   button.dataset.armed='true';button.querySelector('span').textContent='确认'+label;
+   clearTimeout(disarmTimer);
+   disarmTimer=setTimeout(()=>{if(button.isConnected&&!running){button.dataset.armed='false';button.querySelector('span').textContent=label;}},3000);
+   return;
+  }
+  clearTimeout(disarmTimer);
+  running=true;button.disabled=true;button.dataset.armed='false';
+  Promise.resolve(run()).finally(()=>{
+   running=false;
+   if(button.isConnected){button.disabled=false;button.querySelector('span').textContent=label;}
+  });
  };
  return button;
 }
@@ -234,7 +259,7 @@ function paintManage(){
   const row=el('div','sv-manage-row'),cover=el('button','sv-cover sv-cover-edit'),copy=el('span','sv-copy'),actions=el('div','sv-actions');
   cover.type='button';cover.setAttribute('aria-label','更换 '+s.name+' 的图');cover.onclick=()=>void changeImage(s);paintCover(cover,s);
   copy.append(el('strong','',s.name),el('span','sv-sub',({key:'密钥',password:'密码',agent:'SSH Agent'})[s.auth]));
-  const remove=armed(orb('移除服务器',ICON.remove),'移除服务器',()=>void call({action:'remove',id:s.id}).then(()=>{histories.delete(s.id);if(selected===s.id){closeTerminal();selected='';show('list');}return refresh();}).catch(e=>say(e.message,true)));remove.dataset.danger='true';
+  const remove=armed(orb('移除服务器',ICON.remove),'移除服务器',()=>call({action:'remove',id:s.id}).then(()=>{histories.delete(s.id);if(selected===s.id){closeTerminal();selected='';show('list');}return refresh();}).catch(e=>say(e.message,true)));remove.dataset.danger='true';
   actions.append(orb('上传',ICON.picture,()=>void changeImage(s)),orb('随机',ICON.refresh,()=>void randomImage(s)));
   const clearImage=orb('移除',ICON.remove,()=>void resetImage(s));clearImage.setAttribute('aria-label','移除头像');clearImage.disabled=!s.image;actions.append(clearImage);
   actions.append(remove);
@@ -402,8 +427,24 @@ function showTerminal(open){
 async function openTerminal(){
  const s=servers.find(x=>x.id===selected);if(!s||term)return;const own=++terminalEpoch;
  clearTimeout(timer);showTerminal(true);$('t-title').textContent=s.name+'　终端';
- term=new Terminal({allowTransparency:true,scrollback:5000,fontSize:13,fontFamily:'Consolas, "Cascadia Mono", monospace',cursorBlink:true,theme:{background:'#00000000',foreground:'#dce2ee',cursor:'#c9d6ff',selectionBackground:'#a9c0ec38'}});
- const current=term;fit=new FitAddon();current.loadAddon(fit);const ownFit=fit,host=mountTerminal(current,$('t-screen'));ownFit.fit();paintActions(s);$('terminal').scrollIntoView({block:'nearest'});
+ term=new Terminal({
+  allowTransparency:true,allowProposedApi:true,scrollback:8000,fontSize:13.5,lineHeight:1.42,
+  fontFamily:'"Cascadia Code", "JetBrains Mono", "Cascadia Mono", Consolas, monospace',
+  cursorBlink:true,cursorStyle:'bar',cursorWidth:2,linkHandler:{activate(){}},
+  minimumContrastRatio:4.5,
+  theme:{
+   background:'#10182700',foreground:'#f1f5ff',cursor:'#7ef7d0',cursorAccent:'#0b111e',
+   selectionBackground:'#7eb6ff55',
+   black:'#5a6882',red:'#ff8799',green:'#7cebb7',yellow:'#f8d78b',
+   blue:'#86b8ff',magenta:'#d8a6ff',cyan:'#72e0f5',white:'#e6eefb',
+   brightBlack:'#95a7c2',brightRed:'#ffabb6',brightGreen:'#a6f8d0',brightYellow:'#ffe5a3',
+   brightBlue:'#b0d1ff',brightMagenta:'#eac6ff',brightCyan:'#a2f4ff',brightWhite:'#ffffff'
+  }
+ });
+ const current=term;
+ for(const oscId of [0,1,2,8,52])current.parser?.registerOscHandler?.(oscId,()=>true);
+ try{const u11=new Unicode11Addon();current.loadAddon(u11);current.unicode.activeVersion='11';}catch{}
+ fit=new FitAddon();current.loadAddon(fit);const ownFit=fit,host=mountTerminal(current,$('t-screen'));ownFit.fit();paintActions(s);$('terminal').scrollIntoView({block:'nearest'});
  try{
   const r=await call({action:'terminal_open',id:s.id,cols:current.cols,rows:current.rows});
   if(own!==terminalEpoch||term!==current){await call({action:'terminal_close',key:r.key}).catch(e=>say('终端关闭未确认：'+e.message,true));return;}
@@ -429,7 +470,7 @@ root.addEventListener('keydown',e=>{
  e.preventDefault();e.stopPropagation();
  if(challenge)cancelTrust();else if(view==='form')$('cancel').click();else show('list');
 });
-window.addEventListener('pagehide',()=>{watcher.disconnect();clearTimeout(timer);unlisten?.();closeTerminal();},{once:true});
+window.addEventListener('pagehide',()=>{watcher.disconnect();document.removeEventListener('visibilitychange',syncVisibility);clearTimeout(timer);clearTimeout(notice);clearTimeout(revealTimer);unlisten?.();closeTerminal();},{once:true});
 return {
  root,open:syncVisibility,
  async prepareClose(confirm){
@@ -438,11 +479,14 @@ return {
   if(live.length||term||view==='form'){
    const warning=[view==='form'?'未保存的编辑会丢失。':'',live.length?'将断开 '+live.length+' 个服务器连接。':'',term?'远程终端会关闭。':''].join('');
    if(!await confirm(warning,'确认关闭'))return false;
-   for(const server of live)await disconnect(server);
+   if(connecting.size||$('save').disabled&&view==='form')throw Error('正在保存或连接，请稍后关闭');
+   for(const server of servers.filter(s=>s.connected))await disconnect(server);
+   if(term)closeTerminal();
   }
   return true;
  },
  close(){
+  closeTerminal();clearTimeout(revealTimer);
   syncVisibility();show('list');clearTimeout(timer);clearTimeout(notice);
   charts.clear();histories.clear();imageChoices.clear();pendingList=null;selected='';$('secret').value='';
  }

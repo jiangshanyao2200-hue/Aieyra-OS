@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"time"
@@ -12,19 +13,114 @@ import (
 	"github.com/aieyra/aieyra-os/CORE/assembly/desktop"
 	"github.com/aieyra/aieyra-os/CORE/assembly/editions"
 	"github.com/aieyra/aieyra-os/CORE/host"
+	"github.com/aieyra/aieyra-os/contracts/storage"
 )
+
+func isUnsafeHostPath(p string) bool {
+	return storage.IsUnsafeLocalPath(p)
+}
+
+// The UI runner reads receipts after the process exits. Only hand back a
+// profile created directly in its scratch directory. Never delete the supplied path.
+func runnerOwnsDemoProfile(dir string) bool {
+	parent := os.Getenv("AIEYRA_DEMO_SCRATCH")
+	return os.Getenv("AIEYRA_DEMO_SCENE") != "" && filepath.IsAbs(parent) && filepath.Clean(parent) == filepath.Dir(dir)
+}
+
+func validateDemoProfileDir(dir string) error {
+	if isUnsafeHostPath(dir) {
+		return fmt.Errorf("演示资料目录路径不安全")
+	}
+	if err := storage.CheckProfilePath(dir); err != nil {
+		return fmt.Errorf("演示资料目录存在重定向: %w", err)
+	}
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() || storage.IsRedirectedEntry(dir, info) {
+		return fmt.Errorf("演示资料目录无效")
+	}
+	return nil
+}
+
+func checkDesktopEntry(entry string) error {
+	if isUnsafeHostPath(entry) {
+		return fmt.Errorf("拒绝不安全的桌面入口路径")
+	}
+	if err := storage.CheckProfilePath(entry); err != nil {
+		return fmt.Errorf("桌面入口路径存在重定向: %w", err)
+	}
+	info, err := os.Lstat(entry)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() || storage.IsRedirectedEntry(entry, info) {
+		return fmt.Errorf("入口不是常规文件")
+	}
+	return nil
+}
+
+func readBoundedRegularFile(file string, maxBytes int64) ([]byte, error) {
+	if isUnsafeHostPath(file) {
+		return nil, fmt.Errorf("拒绝不安全路径：%s", filepath.Base(file))
+	}
+	if err := storage.CheckProfilePath(file); err != nil {
+		return nil, fmt.Errorf("文件路径存在重定向：%w", err)
+	}
+	linfo, err := os.Lstat(file)
+	if err != nil {
+		return nil, err
+	}
+	if !linfo.Mode().IsRegular() || storage.IsRedirectedEntry(file, linfo) || linfo.Size() > maxBytes {
+		return nil, fmt.Errorf("文件不是受限常规文件：%s", filepath.Base(file))
+	}
+	f, err := os.Open(file)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !os.SameFile(linfo, info) || !info.Mode().IsRegular() || info.Size() > maxBytes {
+		return nil, fmt.Errorf("文件在读取时发生变化或超出限制：%s", filepath.Base(file))
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(raw)) > maxBytes {
+		return nil, fmt.Errorf("文件超出大小限制：%s", filepath.Base(file))
+	}
+	return raw, nil
+}
 
 // AI-NODE: core.launch | 桌面启动 | Aieyra OS.exe | foundation.launch
 func run() error {
-	if handled, err := host.RunDesktopWorker(os.Args[1:], os.Stdin, os.Stdout); handled {
+	return runArgs(os.Args[1:])
+}
+
+func runArgs(args []string) error {
+	if handled, err := host.RunDesktopWorker(args, os.Stdin, os.Stdout); handled {
 		return err
 	}
-	module := flag.String("module", "", "打开已登记的桌面模块")
-	restart := flag.Bool("restart", false, "热重启正在运行的桌面宿主并保留独立程序窗口")
-	demo := flag.Bool("aidebug", false, "在独立资料中启动可见演示")
-	version := flag.Bool("version", false, "显示版本")
-	buildInfo := flag.Bool("build-info", false, "输出当前可执行文件的构建信息")
-	flag.Parse()
+	if handled, err := host.RunDesktopMaintenance(args); handled {
+		return err
+	}
+	fs := flag.NewFlagSet("aieyra-os", flag.ContinueOnError)
+	module := fs.String("module", "", "打开已登记的桌面模块")
+	restart := fs.Bool("restart", false, "热重启正在运行的桌面宿主并保留独立程序窗口")
+	demo := fs.Bool("aidebug", false, "在独立资料中启动可见演示")
+	version := fs.Bool("version", false, "显示版本")
+	buildInfo := fs.Bool("build-info", false, "输出当前可执行文件的构建信息")
+	// Accepted when relaunched by managed update helpers (host.launchUpdated).
+	_ = fs.String("config", "", "更新恢复重启兼容参数")
+	_ = fs.String("workdir", "", "更新恢复重启兼容参数")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
 	resolved, err := editions.Resolve(host.DesktopEdition)
 	if err != nil {
 		return err
@@ -43,8 +139,8 @@ func run() error {
 		fmt.Println(product, host.Version)
 		return nil
 	}
-	if flag.NArg() != 0 {
-		return fmt.Errorf("未知参数 %q", flag.Arg(0))
+	if fs.NArg() != 0 {
+		return fmt.Errorf("未知参数 %q", fs.Arg(0))
 	}
 	exe, err := os.Executable()
 	if err != nil {
@@ -61,8 +157,15 @@ func runInstalledDesktop(exe string, resolved editions.Resolved, module *string,
 		return err
 	}
 	installDir := filepath.Dir(installExe)
+	if !*demo {
+		if handedOff, err := host.RecoverManagedUpdate(installDir); err != nil {
+			return err
+		} else if handedOff {
+			return nil
+		}
+	}
 	root := filepath.Join(installDir, "核心", "OS")
-	if _, err := os.Stat(filepath.Join(root, "Client", "Desktop", "host", "main.cjs")); err != nil {
+	if err := checkDesktopEntry(filepath.Join(root, "Client", "Desktop", "host", "main.cjs")); err != nil {
 		return fmt.Errorf("未找到%s的桌面运行文件: %w", product, err)
 	}
 	for key, value := range map[string]string{
@@ -114,13 +217,19 @@ func runInstalledDesktop(exe string, resolved editions.Resolved, module *string,
 		if err != nil {
 			return err
 		}
+		if !runnerOwnsDemoProfile(dir) {
+			defer os.RemoveAll(dir)
+		}
+		if err := validateDemoProfileDir(dir); err != nil {
+			return err
+		}
 		config = filepath.Join(dir, "settings.json")
 		workdir = filepath.Join(dir, "Project")
 		if err = os.Mkdir(workdir, 0700); err != nil {
 			return err
 		}
 		// AI-CHAIN: core.launch -> core.config | 读取同一发布默认配置
-		defaults, err := os.ReadFile(filepath.Join(root, "Config", "默认设置.json"))
+		defaults, err := readBoundedRegularFile(filepath.Join(root, "Config", "默认设置.json"), 1<<20)
 		if err != nil {
 			return err
 		}
@@ -144,7 +253,7 @@ func runInstalledDesktop(exe string, resolved editions.Resolved, module *string,
 		}
 	} else {
 		local := os.Getenv("LOCALAPPDATA")
-		if !filepath.IsAbs(local) {
+		if !filepath.IsAbs(local) || isUnsafeHostPath(local) {
 			return fmt.Errorf("无法定位%s的本机资料目录", product)
 		}
 		profileRoot, err := resolved.Recipe.Profile.Locate(installDir, local)
@@ -194,12 +303,15 @@ func runInstalledDesktop(exe string, resolved editions.Resolved, module *string,
 // The private launcher binds this run's local gateway before Core reads settings.
 // Files live in a newly created profile. No command or path is read from a marker.
 func awaitAgentBinding(dir string, timeout time.Duration) error {
+	if err := validateDemoProfileDir(dir); err != nil {
+		return err
+	}
 	if err := os.WriteFile(filepath.Join(dir, ".agent-ready"), nil, 0600); err != nil {
 		return err
 	}
 	bound := filepath.Join(dir, ".agent-bound")
 	for end := time.Now().Add(timeout); time.Now().Before(end); time.Sleep(25 * time.Millisecond) {
-		if info, err := os.Lstat(bound); err == nil && info.Mode().IsRegular() {
+		if info, err := os.Lstat(bound); err == nil && info.Mode().IsRegular() && !storage.IsRedirectedEntry(bound, info) {
 			return nil
 		} else if err != nil && !os.IsNotExist(err) {
 			return err

@@ -32,6 +32,9 @@ func TestUnwrapSelfShell(t *testing.T) {
 		{pwsh, `pwsh.exe -Command 'Write-Output ''it''s'''`, `Write-Output 'it's'`, true},
 		{pwsh, "pwsh -Command \"a`nb\"", "a\nb", true},
 		{pwsh, "pwsh -Command \"`u{263A}\"", "\u263a", true},
+		{pwsh, "pwsh -Command \"`u{中文}\"", "u{中文}", true},
+		{pwsh, "pwsh -Command \"`u{中文} echo ok\"", "u{中文} echo ok", true},
+		{pwsh, "pwsh -Command \"`u{110000}\"", "u{110000}", true},
 		{"C:/example/WindowsPowerShell/v1.0/powershell.exe", `powershell -NoProfile -Command "Get-Date"`, "Get-Date", true},
 		// 不同引擎、带其他参数、脚本不是完整引号串、外层不是 PowerShell：都原样运行。
 		{pwsh, `powershell -NoProfile -Command "Get-Date"`, "", false},

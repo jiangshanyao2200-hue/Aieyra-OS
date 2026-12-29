@@ -1,11 +1,45 @@
-import {stationPriority} from './station-priority.mjs';
-import {channelPresence, communicationCurrent, fresh, linkStatus, stationChannel, stationStatusDetail, timestamp} from './station-status.mjs';
+import {pairEvents, publicSpeaker, stationPriority} from './station-priority.mjs';
+import {awaitingLocalReport, channelPresence, communicationCurrent, fresh, linkStatus, stationChannel, stationStatusDetail, timestamp} from './station-status.mjs';
 
 export const roles = {core: '核心领导', leader: '项目领导', deputy: '副手', member: '成员'};
 const tier = {core: 0, leader: 1, deputy: 2, member: 3};
 const recentWindow = 5 * 60_000;
 const taskPriority = {blocked:0, doing:1, planned:2, delivered:3};
 const pairKey = (a,b) => JSON.stringify([a,b].sort());
+
+// Older offices mixed inferred task relations and connectivity probes in
+// contacts. Only their explicit message / handoff labels prove interaction.
+const legacyMessages=new Set(['群聊提及','群聊回复','定向消息','原生投递']);
+const interactionKinds=new Set(['delivery','handoff','群聊提及','群聊回复','定向消息']);
+function interactionTime(row){
+  if(row.check||row.is_check||row.status_check||row.priority==='silent')return NaN;
+  if(Object.hasOwn(row,'interactionAt')||Object.hasOwn(row,'kind')){
+    if(!interactionKinds.has(row.kind)||!['number','string'].includes(typeof row.interactionAt))return NaN;
+    return timestamp(row.interactionAt);
+  }
+  return legacyMessages.has(row.reason)||/^工单交接 · \S/u.test(row.reason)?timestamp(row.at):NaN;
+}
+
+// A live receipt and the historical projection must agree about the occupants.
+export function currentInteraction(from,to,at,now=Date.now()){
+  return !!(from&&to&&from.id!==to.id&&from.actor_id&&to.actor_id&&from.actor_id!==to.actor_id&&
+    !from.binding_invalid&&!to.binding_invalid&&Number.isFinite(at)&&at>0&&at<=now+60000&&
+    at>=Math.max(from.started||0,to.started||0));
+}
+
+// One path per pair. A receipt has priority over a concurrent speech
+// highlight. Without a recent public event the historical path is static.
+export function stationRoutes(routes,signals){
+  const byPair=new Map(routes.map(row=>[pairKey(row.a,row.b),row]));
+  for(const {a,b,phase,at} of signals){
+    if(!a||!b||a===b)continue;
+    const key=pairKey(a,b),row=byPair.get(key);
+    if(row?.phase&&phase==='speech')continue;
+    byPair.set(key,{...row,a:row?.a??a,b:row?.b??b,kind:'work',
+      interactionAt:Math.max(at,row?.interactionAt||0),phase});
+  }
+  return [...byPair.values()];
+}
 
 // Ordinary actor messages use the core desk when one person also holds the Link duty.
 export function primaryStations(stations) {
@@ -18,13 +52,53 @@ export function primaryStations(stations) {
   return byActor;
 }
 
-function overlap(first, second) {
-  const paths = task => task.write_paths?.length ? task.write_paths :
-    task.scope && task.scope !== '*' ? [task.scope] : [];
-  for (const a of paths(first)) for (const b of paths(second)) {
-    if (a === b || a.startsWith(b + '/') || b.startsWith(a + '/')) return a.length >= b.length ? a : b;
+// Match project_board.task_paths / overlaps. Preserve spelling for display.
+function pathKey(path) {
+  return path.toLowerCase().replaceAll('ß','ss').replaceAll('ς','σ');
+}
+function taskPaths(task) {
+  const paths=Array.isArray(task?.write_paths)&&task.write_paths.length ? task.write_paths : [task?.scope];
+  const entries=new Map(), descendants=new Map();
+  for(const raw of paths){
+    if(typeof raw!=='string')continue;
+    const path=raw.normalize('NFC').replaceAll('\\','/').replace(/\/+$/,'');
+    const key=pathKey(path);
+    if(!key||entries.has(key))continue;
+    const row={key,path,parents:[]};
+    entries.set(key,row);
+    // Index segment boundaries once per ticket. A large change list should
+    // not require comparing every filename with every other filename.
+    for(let i=key.indexOf('/');i!==-1;i=key.indexOf('/',i+1)){
+      const parent=key.slice(0,i);
+      row.parents.push(parent);
+      if(!descendants.has(parent))descendants.set(parent,[]);
+      descendants.get(parent).push(row);
+    }
   }
-  return '';
+  return {entries,descendants};
+}
+function intersections(first,second,result) {
+  let matched=false;
+  function add(row){
+    if(!result.has(row.key))result.set(row.key,row.path);
+    matched=true;
+  }
+  if(!first.entries.size||!second.entries.size)return false;
+  for(const row of first.entries.values()){
+    if(second.entries.has('*')||second.entries.has(row.key)||row.parents.some(p=>second.entries.has(p)))add(row);
+    const nested=row.key==='*'?second.entries.values():second.descendants.get(row.key);
+    if(nested)for(const child of nested)add(child);
+  }
+  return matched;
+}
+// Reuse one index per immutable project snapshot. An intersection of declared
+// ranges alone is not evidence that either worker has a reservation.
+export function sharedPaths(first,second,index=new Map()) {
+  if(!index.has(first))index.set(first,taskPaths(first));
+  if(!index.has(second))index.set(second,taskPaths(second));
+  const result=new Map();
+  intersections(index.get(first),index.get(second),result);
+  return [...result.values()];
 }
 
 // AI-NODE: link.presence | Link 工位状态与报工 | stationMap | link.presence
@@ -65,7 +139,55 @@ export function teamStations(raw,now=Date.now()){
   });
 }
 
-export function stationMap(data, reachable = true, now = Date.now(), onDuty = false) {
+// Older servers and cached frames can still include the entire registry.
+// Match the local archive projection without treating a missed poll as expiry.
+function waitingForReview(seat,now) {
+  const {runtime,presence}=seat;
+  if(!seat.actor_id || seat.connected || runtime?.bound || seat.binding_invalid ||
+     (presence?.source==='native_host' && presence.state==='running'))return false;
+  if(seat.membership_state==='standby')return true;
+  if(runtime?.adapter!=='aieyra-agent/1' || runtime.seat_id && runtime.seat_id!==seat.id)return false;
+  const native=seat.station_binding?.native_session_id;
+  if(native && native!==runtime.native_session_id)return false;
+  if(awaitingLocalReport(seat,now))return false;
+  return ['expired','disconnected','closed','revoked','invalidated','offline'].includes(runtime.session_state);
+}
+
+// The local registry stays intact. Only collapse a redundant rendering of
+// the very same binding. Never infer a window from its label, host or avatar.
+function uniqueDesks(seats) {
+  const primary=new Map();
+  const key=s=>{
+    const native=s.station_binding?.native_session_id;
+    if(!native || !s.actor_id || s.binding_invalid || s.permanent || s.pending_operation ||
+       s.role!=='member' || s.assignedWork.length || s.activeWork.length)return;
+    return JSON.stringify([s.project,s.branch_id,s.platform,native]);
+  };
+  const rank=s=>s.connected===true&&s.runtime?.bound&&s.runtime.native_session_id===s.station_binding.native_session_id?2:
+    s.connected===false&&s.runtime?.session_state==='expired'?0:1;
+  for(const seat of seats){
+    const id=key(seat);
+    if(!id)continue;
+    const first=primary.get(id);
+    if(!first || rank(seat)>rank(first))primary.set(id,seat);
+  }
+  return seats.filter(seat=>{
+    const kept=primary.get(key(seat));
+    return !kept || kept===seat || (kept.actor_id!==seat.actor_id && !(rank(kept)===2&&rank(seat)===0));
+  });
+}
+
+const projectRank=s=>s.permanent==='core'||s.role==='core'?0:s.role==='leader'?1:s.role==='deputy'?2:3;
+function markTree(seats,memberRoot){
+  // Membership and the viewer's directory card are independent of worker
+  // leases. Never promote a worker on a heartbeat or persist a visual role.
+  const joined=seats.filter(s=>s.project==='os' && s.co_creation===true && s.actor_id &&
+    !s.binding_invalid && !s.retainedDesk && s.membership_state==='active');
+  joined.sort((a,b)=>projectRank(a)-projectRank(b));
+  for(const [i,seat] of joined.entries())seat.treeRole=memberRoot||i?'child':'root';
+}
+
+export function stationMap(data, reachable = true, now = Date.now(), onDuty = false, _legacyAway = false, includeVacant = true, memberRoot = false, includePlanned = false) {
   const grants = new Map(data.governance.filter(g => g.active).map(g => [g.actor_id, g]));
   const tasks = new Map(data.tasks.map(t => [t.id, t]));
   const assignments = new Map();
@@ -80,7 +202,13 @@ export function stationMap(data, reachable = true, now = Date.now(), onDuty = fa
     !/^(program:|team-)/.test(seat.id) && !String(seat.actor_id).startsWith('team-') && !['removed','archived','retired'].includes(seat.desired_state) &&
     !['removed','archived','retired'].includes(seat.membership_state) &&
     (!onDuty || (seat.membership_state!=='standby' && (!roster || roster.has(seat.actor_id)))));
-  const seats = visible.map(seat => {
+  let awayCount = 0, retainedCount = 0;
+  let seats = visible.filter(seat=>{
+    if(!waitingForReview(seat,now))return true;
+    awayCount++;
+    if(seat.canvas_clear===false)retainedCount++;
+    return false;
+  }).map(seat => {
     const grant = grants.get(seat.actor_id);
     const scopes = grant?.projects || [];
     const global = scopes.includes('*');
@@ -147,7 +275,7 @@ export function stationMap(data, reachable = true, now = Date.now(), onDuty = fa
       const slot = slots.find(s=>s.id===id);
       if (!slot) continue;
       const occupant = slot.actor && occupants.get(slot.actor);
-      if (!occupant && (hosted || slot.actor)) continue;
+      if (!occupant && (!includeVacant || hosted || slot.actor)) continue;
       const key = occupant || id;
       if (!assigned.has(key)) assigned.set(key,[]);
       assigned.get(key).push(slot);
@@ -172,6 +300,10 @@ export function stationMap(data, reachable = true, now = Date.now(), onDuty = fa
       else seats.splice(index,1,seat);
     }
   }
+  if(onDuty){
+    seats=uniqueDesks(seats);
+    markTree(seats,memberRoot);
+  }
   for(const live of teamStations(data.os_seats||[],now)){
     const item=reachable?live:{...live,notice:'',members:live.members?.map(m=>({...m,state:'lost',running:0,areas:[],assignment:'',summary:''}))};
     const guest=item.source==='internal_link';
@@ -188,13 +320,49 @@ export function stationMap(data, reachable = true, now = Date.now(), onDuty = fa
       summary:active||item.notice?item.summary||item.assignment||'':'',
       work:done?[{id:item.id+'-last',title:done.title,status:'completed',updated:done.at}]:[]});
   }
-  const edges = [], history = [], contacts = new Map();
+  const edges = [], routes = [], history = [], contacts = new Map();
+  // A reported task and an assigned ticket can be the same object. Extend
+  // only the relationship graph, never the worker's reported task or state.
+  const ranges = new Map(), relationWork = new Map();
+  for(const seat of seats){
+    const work=new Set(seat.activeWork);
+    if(includePlanned)for(const task of seat.assignedWork||[]){
+      if((task.owner||task.assignee)===seat.actor_id)work.add(task);
+    }
+    relationWork.set(seat,work);
+    for(const task of work)if(!ranges.has(task))ranges.set(task,taskPaths(task));
+  }
   const primary = primaryStations(seats);
+  // Aggregate evidence independently of the latest layout hint. A newer
+  // path overlap must neither create a line nor overwrite a real delivery.
+  const interactions=new Map();
+  function observe(from,to,at){
+    if(!currentInteraction(from,to,at,now))return;
+    if(at<=(interactions.get(from)?.get(to)||0))return;
+    if(!interactions.has(from))interactions.set(from,new Map());
+    if(!interactions.has(to))interactions.set(to,new Map());
+    interactions.get(from).set(to,at);
+    interactions.get(to).set(from,at);
+  }
   for(const contact of data.contacts || []) {
+    if(!contact||contact.source===contact.target)continue;
+    observe(primary.get(contact.source),primary.get(contact.target),interactionTime(contact));
     const at = timestamp(contact.at);
     if(!contact.reason || !Number.isFinite(at) || at > now+60000) continue;
     const key = pairKey(contact.source, contact.target);
     if (!contacts.has(key) || contacts.get(key).at < at) contacts.set(key,{at,reason:contact.reason});
+  }
+  // The host publishes short, attributed events. Map both members of a
+  // shared desk through the same identity rules as the speech overlay.
+  if(reachable&&data.os_seats?.length){
+    for(const event of pairEvents(data.os_seats,seats)){
+      const from=primary.get(event.actor);
+      if(!from?.osSeat||!publicSpeaker(from,event))continue;
+      for(const id of event.targets){
+        const to=primary.get(id);
+        if(to?.osSeat&&publicSpeaker(to,{}))observe(from,to,timestamp(event.at));
+      }
+    }
   }
   for (let i = 0; i < seats.length; i++) {
     const a = seats[i];
@@ -203,32 +371,48 @@ export function stationMap(data, reachable = true, now = Date.now(), onDuty = fa
       const contact = primary.get(a.actor_id)===a && primary.get(b.actor_id)===b
         ? contacts.get(pairKey(a.actor_id,b.actor_id)) : undefined;
       if (contact) history.push({a:a.id,b:b.id,kind:'contact',at:contact.at});
-      const reasons = new Set();
+      const tree=a.treeRole && b.treeRole && a.treeRole!==b.treeRole;
+      const first=tree&&b.treeRole==='root'?b:a,second=first===a?b:a;
+      const interactionAt=interactions.get(a)?.get(b);
+      // Membership is a layout anchor only, including when the account is visible.
+      if(interactionAt)routes.push({a:first.id,b:second.id,interactionAt,
+        kind:now-interactionAt<recentWindow?'work':'contact'});
+      const firstWork=relationWork.get(a),secondWork=relationWork.get(b);
+      if(!tree&&!contact&&(!firstWork.size||!secondWork.size))continue;
+      const reasons = new Set(), paths = new Map(), dependencies = new Map(), sharedTasks = new Set();
       let at = contact?.at || 0;
-      for (const t of a.activeWork) for (const u of b.activeWork) {
-        let reason;
-        if (t.id===u.id) reason='共同任务 · '+t.title;
-        else if (t.depends_on?.includes(u.id) || u.depends_on?.includes(t.id)) reason='任务依赖 · '+t.title+' / '+u.title;
-        else if (t.project===u.project) {
-          const path=overlap(t,u);
-          if (path) reason='工作范围交集 · '+path;
-        }
-        if (reason) {
-          reasons.add(reason);
-          for (const [seat,task] of [[a,t],[b,u]]) {
-            const report = seat.runtime?.work_report;
-            at = Math.max(at, timestamp(task.activity_at || task.updated || task.created) || 0,
-              report?.task === task.id ? timestamp(report.at) || 0 : 0);
+      for (const t of firstWork) for (const u of secondWork) {
+        if(t.id===u.id){
+          sharedTasks.add(t.id);
+          reasons.add('共同任务 · '+(t.title||t.id));
+        }else{
+          const shared=t.project && t.project===u.project && intersections(ranges.get(t),ranges.get(u),paths);
+          let dependent=false;
+          for(const [task,source] of [[t,u],[u,t]]){
+            if(!Array.isArray(task.depends_on)||!task.depends_on.includes(source.id))continue;
+            dependent=true;
+            dependencies.set(JSON.stringify([task.id,source.id]),{task:task.id,dependsOn:source.id});
+            reasons.add('任务依赖 · '+(task.title||task.id)+' ← '+(source.title||source.id));
           }
+          if(!shared&&!dependent)continue;
+        }
+        // A ticket update alone cannot make a new scope line look active.
+        if(includePlanned&&(!a.activeWork.includes(t)||!b.activeWork.includes(u)||
+          t.status==='planned'||u.status==='planned'))continue;
+        for (const [seat,task] of [[a,t],[b,u]]) {
+          const report = seat.runtime?.work_report;
+          at = Math.max(at, timestamp(task.activity_at || task.updated || task.created) || 0,
+            report?.task === task.id ? timestamp(report.at) || 0 : 0);
         }
       }
-      if (!reasons.size && (!contact || Math.max(a.started,b.started)>at)) continue;
+      if (!tree && !paths.size && !reasons.size && (!contact || Math.max(a.started,b.started)>at)) continue;
+      for(const path of paths.values())reasons.add('工作范围交集 · '+path);
       if (contact?.reason) reasons.add(contact.reason);
-      edges.push({a:a.id,b:b.id,at,kind:at && now-at<recentWindow ? 'work' : 'contact',
-        reasons:[...reasons]});
+      edges.push({a:first.id,b:second.id,at,kind:tree?'co-creation':at && now-at<recentWindow ? 'work' : 'contact',
+        reasons:[...reasons],paths:[...paths.values()],dependencies:[...dependencies.values()],sharedTasks:[...sharedTasks]});
     }
   }
-  return {seats, edges, history};
+  return {seats, edges, routes, history, awayCount, retainedCount};
 }
 
 function collaborationOrder(ids, edges, previous) {
@@ -236,10 +420,10 @@ function collaborationOrder(ids, edges, previous) {
   const order = [...(previous?.order || []).filter(id=>members.has(id))];
   for (const id of ids) if (!order.includes(id)) order.push(id);
   const weights = new Map();
-  for (const {a,b,kind} of edges) {
+  for (const {a,b,kind,weight} of edges) {
     if (a===b || !members.has(a) || !members.has(b)) continue;
     const key = pairKey(a,b);
-    weights.set(key,(weights.get(key) || 0) + (kind==='work' ? 8 : 1));
+    weights.set(key,(weights.get(key) || 0) + (weight ?? (kind==='work' ? 8 : 1)));
   }
   const gained = [...weights].some(([key,value]) => value > (previous?.weights.get(key) || 0));
   if (gained || order.length !== previous?.order.length) {
@@ -266,10 +450,15 @@ function collaborationOrder(ids, edges, previous) {
 }
 
 // A visual preference cannot assign roles or move a seat into another project.
-export function stationScope(s){
+function orderScope(s){
  const project=s.project_id||s.project;
  if(!project)return null;
  return JSON.stringify([s.team?'team':s.permanent&&!s.nativeSeat?'permanent':'desk',project,s.branch_id||'']);
+}
+export function stationScope(s){
+ if(s.treeRole==='root'||s.retainedDesk)return null;
+ const key=orderScope(s);
+ return s.treeRole==='child'&&key?'tree:'+key:key;
 }
 export function stationSlots(seats,points,scope){
  return seats.filter(s=>scope&&stationScope(s)===scope&&points.has(s.id))
@@ -277,7 +466,12 @@ export function stationSlots(seats,points,scope){
   .map(s=>s.id);
 }
 export function applyStationOrder(seats,points,orders){
- for(const [scope,order] of orders){
+ // Reuse a previous manual order among surviving branch members only.
+ const active=new Map(orders);
+ for(const s of seats)if(s.treeRole==='child'&&!active.has(stationScope(s))&&orders.has(orderScope(s))){
+  active.set(stationScope(s),orders.get(orderScope(s)));
+ }
+ for(const [scope,order] of active){
   if(!Array.isArray(order)||order.length>2048)continue;
   const ids=stationSlots(seats,points,scope),known=new Set(ids),valid=[...new Set(order.filter(id=>known.has(id)))];
   if(valid.length<2)continue;
@@ -287,20 +481,115 @@ export function applyStationOrder(seats,points,orders){
  }
  return points;
 }
+function deskOrder(seats) {
+  const rank=s=>s.permanent==='core' ? -3 : s.permanent==='maintainer' ? -2 : s.permanent ? -1 : tier[s.role]??tier.member;
+  return [...seats].sort((a,b)=>Number(!!a.retainedDesk)-Number(!!b.retainedDesk) || rank(a)-rank(b) ||
+    (timestamp(a.created)||0)-(timestamp(b.created)||0) || (a.nativeSeat||a.id).localeCompare(b.nativeSeat||b.id) ||
+    a.id.localeCompare(b.id));
+}
 function groupPositions(seats, width) {
   // A role determines the reading order, not a row break. Each native desk
   // occupies 192 px and needs a 16 px gap before the next desk.
   const columns=Math.max(1,Math.floor((width+16)/208));
-  const rank=s=>s.permanent==='core' ? -3 : s.permanent==='maintainer' ? -2 : s.permanent ? -1 : tier[s.role]??tier.member;
-  const ordered=[...seats].sort((a,b)=>rank(a)-rank(b) ||
-    (timestamp(a.created)||0)-(timestamp(b.created)||0) || (a.nativeSeat||a.id).localeCompare(b.nativeSeat||b.id) ||
-    a.id.localeCompare(b.id));
+  const ordered=deskOrder(seats);
   const positions=new Map();
-  ordered.forEach((seat,i)=>{
-    const row=Math.floor(i/columns), count=Math.min(columns,ordered.length-row*columns);
-    positions.set(seat.id,{x:(i%columns-(count-1)/2)*208,y:row*171});
-  });
+  const active=ordered.filter(s=>!s.retainedDesk);
+  const retained=ordered.slice(active.length);
+  function place(group,start){
+    group.forEach((seat,i)=>{
+      const row=Math.floor(i/columns),count=Math.min(columns,group.length-row*columns);
+      positions.set(seat.id,{x:(i%columns-(count-1)/2)*208,y:start+row*171});
+    });
+  }
+  place(active,0);
+  place(retained,Math.ceil(active.length/columns)*171);
   return positions;
+}
+
+// The geometry depends on relationships, never the message clock or the
+// worker's presence. One busy pair does not gain weight by repeating a path.
+function relationWeight(edge) {
+  return (edge.paths?.length?12:0)+(edge.dependencies?.length?8:0)+(edge.sharedTasks?.length?4:0);
+}
+
+// Fill from the centre outwards. Straight columns leave a clear channel for
+// long routes, and the narrowest view still fits three desks at canvas scale.
+function projectSlots(count,width) {
+  if(!count)return [];
+  const radius=Math.min(Math.ceil((Math.sqrt(count)-1)/2),Math.max(1,Math.floor((width-212)/448)));
+  const rows=Math.ceil((count/(2*radius+1)-1)/2);
+  const points=[];
+  for(let y=-rows;y<=rows;y++)for(let x=-radius;x<=radius;x++){
+    points.push({x:x*224,y:y*212});
+  }
+  const distance=p=>(p.x/224)**2+(p.y/212)**2;
+  points.sort((a,b)=>distance(a)-distance(b)||Math.abs(a.y)-Math.abs(b.y)||a.y-b.y||a.x-b.x);
+  const slots=points.slice(0,count);
+  const top=Math.min(...slots.map(p=>p.y));
+  return slots.map(p=>({x:p.x,y:p.y-top}));
+}
+
+// Start with the most connected station, then place close collaborators
+// nearest to their already placed peers. Previous slots settle ties and
+// survive the disappearance of a link. Manual order is still applied last.
+function placeCollaborators(ids,slots,edges,previous,ordering,key,root) {
+  const old=previous.get(key);
+  const members=new Map(ids.map(id=>[id,{id,links:[],degree:0,pull:0,x:0,y:0}]));
+  const weights=new Map();
+  for(const edge of edges){
+    const a=members.get(edge.a),b=members.get(edge.b),weight=relationWeight(edge);
+    if(!weight||edge.a===edge.b||(!a&&edge.a!==root)||(!b&&edge.b!==root))continue;
+    weights.set(pairKey(edge.a,edge.b),weight);
+    if(a)a.degree+=weight;
+    if(b)b.degree+=weight;
+    if(a&&b){a.links.push([b,weight]);b.links.push([a,weight]);}
+  }
+  const gained=[...weights].some(([pair,w])=>w>(old?.weights.get(pair)||0));
+  const order=Array(ids.length);
+  if(!gained){
+    // Keep surviving slots in place, including when a new worker fills a gap.
+    for(const [i,id] of (old?.order||[]).slice(0,ids.length).entries()){
+      if(members.delete(id))order[i]=id;
+    }
+    const remaining=members.keys();
+    for(let i=0;i<ids.length;i++)if(order[i]===undefined)order[i]=remaining.next().value;
+  }else{
+    const oldSlot=new Map(old?.order.map((id,i)=>[id,i]));
+    while(members.size){
+      let next;
+      for(const item of members.values()){
+        if(!next||item.pull>next.pull||item.pull===next.pull&&item.degree>next.degree)next=item;
+      }
+      let best=-1,cost=Infinity;
+      for(let i=0;i<slots.length;i++){
+        if(order[i]!==undefined)continue;
+        const p=slots[i];
+        const distance=next.pull?(p.x-next.x/next.pull)**2+(p.y-next.y/next.pull)**2:i;
+        const score=distance-(oldSlot.get(next.id)===i&&next.pull?96**2:0);
+        if(score<cost){cost=score;best=i;}
+      }
+      order[best]=next.id;
+      members.delete(next.id);
+      for(const [peer,w] of next.links){
+        peer.pull+=w;
+        peer.x+=slots[best].x*w;
+        peer.y+=slots[best].y*w;
+      }
+    }
+  }
+  ordering.set(key,{order,weights});
+  return new Map(order.map((id,i)=>[id,slots[i]]));
+}
+
+function projectPositions(seats,width,edges,previous,ordering,key) {
+  const active=deskOrder(seats.filter(s=>!s.retainedDesk)).map(s=>s.id);
+  const slots=projectSlots(active.length,width);
+  const points=placeCollaborators(active,slots,edges,previous,ordering,key);
+  const below=slots.length?Math.max(...slots.map(p=>p.y))+212:0;
+  for(const [id,p] of groupPositions(seats.filter(s=>s.retainedDesk),width)){
+    points.set(id,{x:p.x,y:p.y+below});
+  }
+  return points;
 }
 
 // One footprint for the team layout, hit areas and overlap tests.
@@ -308,8 +597,11 @@ export const teamFootprint=Object.freeze({width:154,height:166});
 const halfDesk=teamFootprint.height/2, sectionGap=24;
 // Same-row quadratic routes start 38 px above center and bend up to 188 px.
 // Budget the midpoint of the longest possible arc even after desk reordering.
+function rowBend(span){
+  return Math.min(94,45+span*.065+Math.max(0,span-240)*.12);
+}
 function rowRise(span){
-  return Math.max(halfDesk,Math.ceil(19+Math.min(94,45+span*.065)));
+  return Math.max(halfDesk,Math.ceil(19+rowBend(span)));
 }
 function labelRoom(name,width){
   // Two 18px dividers and two 14px gaps flank the title in link.css.
@@ -327,21 +619,71 @@ export function officeViewport(width,height,desks){
   const span=Math.ceil(Math.sqrt(2*cell*desks*aspect));
   return {width:Math.max(width,Math.min(span,9*208)),height};
 }
-export function teamGrid(total,viewport){
+// The public directory routes peers by point rather than by station ID.
+// Retain the points placed by that layout, not other pages or prior grids.
+const gridPeers=new WeakMap();
+export function teamGrid(total,viewport,scale=1){
+ const placed=new Map();
  const width=viewport?.width||1100;
  const threeAcross=width>=415||(width>=360&&viewport?.height<490);
  const capacity=width>=1030?9:width>=530?4:threeAcross?3:2;
  const rows=Math.ceil(total/capacity)||1,cols=Math.ceil(total/rows)||1;
- const stride=Math.min(cols>4?198:188,Math.max(teamFootprint.width+6,width/cols));
- const pitch=194,span=cols*stride;
+ const stride=Math.min(cols>4?198:188,Math.max(Math.ceil(teamFootprint.width*scale)+6,width/cols));
+ const pitch=Math.max(194,Math.ceil(teamFootprint.height*scale)+24),span=cols*stride;
  return {rows,cols,pitch,span,point(i){
   const row=Math.floor(i/cols),count=Math.min(cols,total-row*cols);
-  return {x:(i%cols-(count-1)/2)*stride,y:row*pitch};
+  const p={x:(i%cols-(count-1)/2)*stride,y:row*pitch};
+  placed.set(i,p);
+  gridPeers.set(p,placed);
+  return p;
  }};
 }
+// Reserve space between the existing common heading and the public member
+// directory. The private desks keep their original DOM, IDs and detail panes.
+// Both renderers use these coordinates. The account stays in the public
+// directory and has no private actor ID, route, assignment or drop target.
+export function communityTree(children,viewport,account=false){
+  // Reserve the centre for the owner. Use the two closest seats first,
+  // then grow outwards in pairs before starting any additional rows.
+  const pairs=Math.min(4,Math.ceil(children/2),Math.max(1,Math.floor(((viewport?.width||1248)-232)/416)));
+  const flank=Math.min(children,pairs*2),more=children-flank;
+  const rows=Math.ceil(more/(2*pairs+1)),cols=Math.ceil(more/(rows||1));
+  const half=account?Math.ceil(halfDesk*1.14):halfDesk;
+  const rail=pairs*208+114;
+  const root={x:0,y:76+half,rail,half};
+  return {root,width:2*rail+12,height:76+2*half+28+rows*214,
+    point(i){
+      if(i<flank)return {x:(i%2?1:-1)*(Math.floor(i/2)+1)*208,y:root.y};
+      const index=i-flank,row=Math.floor(index/cols),count=Math.min(cols,more-row*cols);
+      return {x:(index%cols-(count-1)/2)*208,y:root.y+half-halfDesk+(row+1)*214};
+    }};
+}
+function positionTree(tree,positions,viewport,top,account,collaboration){
+  const root=tree.find(s=>s.treeRole==='root');
+  if(!tree.length||!root&&!account)return {width:0,height:0};
+  const children=tree.filter(s=>s!==root).sort((a,b)=>projectRank(a)-projectRank(b));
+  const layout=communityTree(children.length,viewport,account);
+  const point={...layout.root,y:top+layout.root.y};
+  if(root)positions.set(root.id,point);
+  // The public directory measures this block separately. Reuse exactly its
+  // slots, with the closest collaborators beside the real or visual root.
+  const slots=children.map((_,i)=>layout.point(i));
+  if(collaboration){
+    const {edges,previous,ordering}=collaboration;
+    slots.sort((a,b)=>a.y-b.y||Math.abs(a.x)-Math.abs(b.x)||a.x-b.x);
+    const points=placeCollaborators(children.map(s=>s.id),slots,edges,previous,ordering,'collaboration:community',root?.id);
+    for(const [id,p] of points)positions.set(id,{x:p.x,y:top+p.y});
+  }else{
+    children.forEach((s,i)=>positions.set(s.id,{x:slots[i].x,y:top+slots[i].y}));
+  }
+  return {width:layout.width,height:layout.height,accountPoint:account?point:null};
+}
+
+
 // A public office is a measured block, never a synthetic identity in the
 // local roster. Always compose from fresh world coordinates, not old offsets.
-export function layout({seats, edges}, projects, viewport, organizations = [], previous = new Map(), office = null) {
+export function layout({seats, edges}, projects, viewport, organizations = [], previous = new Map(), office = null, mode = 'grid') {
+  const collaborative=mode==='collaboration';
   // Internal identities have their own roster, independent of repository
   // configuration, the external duty roster and public display names.
   const team=seats.filter(s=>s.team);
@@ -349,17 +691,16 @@ export function layout({seats, edges}, projects, viewport, organizations = [], p
     const priority=['browser','link','core','executor','iris','center','settings','workspace','workstation'];
     const rank=s=>priority.includes(s.program)?priority.indexOf(s.program):priority.length;
     team.sort((a,b)=>rank(a)-rank(b)||a.id.localeCompare(b.id));
-    const rest=seats.filter(s=>!s.team), own=new Set(rest.map(s=>s.id));
-    const external=layout({seats:rest,edges:edges.filter(e=>own.has(e.a)&&own.has(e.b))},projects,viewport,organizations,previous);
+    const tree=office?seats.filter(s=>s.treeRole):[];
+    const rest=seats.filter(s=>!s.team&&(!office||!s.treeRole)), own=new Set(rest.map(s=>s.id));
+    const external=layout({seats:rest,edges:edges.filter(e=>own.has(e.a)&&own.has(e.b))},projects,viewport,organizations,previous,null,mode);
     const {positions,zones,regions}=external;
     const {rows,pitch,span,point}=teamGrid(team.length,viewport);
     const id='eyra-team',name='艾拉 AI 团队',x=0,y=-(rows-1)*pitch/2;
-    const publicTop=team.length ? -y+halfDesk+sectionGap : 0;
-    if(office){
-      const half=office.width/2;
-      external.publicBounds={left:x-half,right:x+half,top:publicTop,bottom:publicTop+office.height};
-    }
-    const nextTop=office?external.publicBounds.bottom+sectionGap:publicTop;
+    // The directory is last. Loading another public page must not displace
+    // the user's active project or its branch headings.
+    const nextTop=team.length ? -y+halfDesk+sectionGap : 0;
+    let publicTop=nextTop;
     if(positions.size){
       const bounds=[...positions.values()];
       const left=Math.min(...bounds.map(p=>p.x-96),...zones.map(z=>z.left));
@@ -370,6 +711,21 @@ export function layout({seats, edges}, projects, viewport, organizations = [], p
       const dx=-(left+right)/2,dy=nextTop-top;
       for(const point of bounds){point.x+=dx;point.y+=dy;}
       for(const z of zones){z.left+=dx;z.top+=dy;}
+      publicTop=Math.max(...bounds.map(p=>p.y))+halfDesk+sectionGap;
+      if(tree.length&&office?.accountRoot)publicTop+=24;
+    }
+    if(office){
+      const branch=positionTree(tree,positions,viewport,publicTop,!!office.accountRoot,
+        collaborative?{edges,previous,ordering:external.ordering}:null);
+      const half=Math.max(office.width,branch.width)/2;
+      const top=branch.accountPoint?publicTop:publicTop+branch.height;
+      external.publicBounds={left:x-half,right:x+half,top,bottom:top+office.height};
+      if(tree.length){
+        external.publicBounds.treeTop=publicTop;
+        if(branch.accountPoint)external.publicBounds.accountPoint=branch.accountPoint;
+        const desks=tree.map(s=>s.id);
+        regions.push({id:'link:community',name:'Aieyra OS 共创',community:true,desks,members:[...desks]});
+      }
     }
     if(!team.length)return external;
     team.forEach((s,i)=>{
@@ -420,7 +776,8 @@ export function layout({seats, edges}, projects, viewport, organizations = [], p
     members.get(id).push(seat);
   }
   const projectOf = new Map(seats.filter(s=>!positions.has(s.id)).map(s=>[s.id,groupOf(s)]));
-  const domainLinks = edges.map(e=>({...e,a:projectOf.get(e.a),b:projectOf.get(e.b)}));
+  const domainLinks = edges.map(e=>({a:projectOf.get(e.a),b:projectOf.get(e.b),kind:e.kind,
+    weight:collaborative?relationWeight(e):undefined})).filter(e=>e.weight!==0);
   const defaultOrder = [...members.keys()].sort((a,b) => {
     if (a === 'os') return -1;
     if (b === 'os') return 1;
@@ -444,7 +801,10 @@ export function layout({seats, edges}, projects, viewport, organizations = [], p
     const parts=[];
     let minX=Infinity,maxX=-Infinity;
     for(const branch of [...branches.keys()].sort((a,b)=>a.localeCompare(b,'zh-CN'))){
-      const points=groupPositions(branches.get(branch),boardWidth);
+      const desks=branches.get(branch);
+      const points=collaborative?
+        projectPositions(desks,boardWidth,edges,previous,ordering,JSON.stringify(['collaboration',id,branch])):
+        groupPositions(desks,boardWidth);
       for(const point of points.values()){
         minX=Math.min(minX,point.x);
         maxX=Math.max(maxX,point.x);
@@ -511,9 +871,17 @@ export function layout({seats, edges}, projects, viewport, organizations = [], p
 
 // Keep the project order stable while the camera crosses the level boundaries.
 // Aggregate exclusively from the visible seats. Retired assignments never add a desk.
-export function deskGroups(regions, seats, all = false) {
+export function deskGroups(regions, seats, all = false, community = []) {
   const byID = new Map(seats.map(row => [row.id, row]));
-  const entries = all ? [{id:'link', name:'Link', members:[...byID.keys()]}] : regions;
+  const members = [];
+  for(const row of community) {
+    if(!row?.id||byID.has(row.id))continue;
+    members.push(row.id);byID.set(row.id,row);
+  }
+  const joined=regions.some(g=>g.community);
+  const entries = all ? [{id:'link', name:'Link', members:[...byID.keys()]}] :
+    joined ? regions.map(g=>g.community?{...g,members:[...g.members,...members]}:g) :
+    members.length ? [...regions,{id:'link:community',name:'OS 共创',members,community:true}] : regions;
   return entries.flatMap(group => {
     const rows = [...new Set(group.members)].map(id => byID.get(id)).filter(Boolean);
     if (!rows.length) return [];
@@ -531,7 +899,7 @@ export function deskGroups(regions, seats, all = false) {
       state: alert.length ? 'waiting' : active.length ? 'working' : revoked===count ? 'revoked' : lost===count ? 'lost' :
         offline===count ? 'offline' : expired===count ? 'expired' : paused===count ? 'paused' :
         expired ? 'expired' : paused ? 'paused' : deferred ? 'deferred' : 'idle',
-      rows, whole: all, team: !all && group.id === 'eyra-team'}];
+      rows, whole: all, ...(group.community?{community:true}:{}), team: !all && group.id === 'eyra-team'}];
   });
 }
 
@@ -570,24 +938,201 @@ export function groupGrid(count, width, height, whole = false) {
   });
 }
 
-// Route adjacent desks on the right, longer jumps on the left. The side
-// stays fixed when the sender and recipient swap. Keep the vertical run
-// outside the 192 px card, even when it passes other desks in this column.
-export function deskRoute(a,b,kind) {
+// Curves are expressed in world pixels. The portrait is 112–118 by 92;
+// reserve its breathing room and the first two lines of desk text. The
+// signed-in public account has a larger footprint than ordinary desks.
+function obstacle(p){
+  const w=p.half>halfDesk?86:76,h=p.half>halfDesk?116:103;
+  const l=p.x-w,r=p.x+w,t=p.y-h,b=p.y+63;
+  return {p,l,r,t,b,corners:[{x:l,y:t},{x:r,y:t},{x:l,y:b},{x:r,y:b}]};
+}
+const distance=(a,b)=>Math.hypot(b.x-a.x,b.y-a.y);
+const mix=(a,b,t)=>({x:a.x+(b.x-a.x)*t,y:a.y+(b.y-a.y)*t});
+const point=p=>Math.round(p.x*100)/100+' '+Math.round(p.y*100)/100;
+
+// First open rectangle hit by a segment. Tangents along an outside edge
+// are legal, which lets adjacent detours reuse the same corridor.
+function blocker(a,b,boxes){
+  let first=1,hit;
+  for(const box of boxes){
+    const {l,r,t,b:bottom}=box;
+    if(a.x<=l&&b.x<=l||a.x>=r&&b.x>=r||a.y<=t&&b.y<=t||a.y>=bottom&&b.y>=bottom)continue;
+    const dx=b.x-a.x,dy=b.y-a.y;
+    const enter=Math.max(0,dx?((dx>0?l:r)-a.x)/dx:0,dy?((dy>0?t:bottom)-a.y)/dy:0);
+    const exit=Math.min(first,dx?((dx>0?r:l)-a.x)/dx:1,dy?((dy>0?bottom:t)-a.y)/dy:1);
+    if(enter<exit){first=enter;hit=box;}
+  }
+  return hit;
+}
+
+// A ray to the destination exposes only the corners that can improve
+// this path. Reuse corners by identity; never construct an all-pairs graph.
+function detour(start,end,boxes){
+  const open=[{p:start,cost:0,score:0}],best=new Map();
+  while(open.length){
+    let next=0;
+    for(let i=1;i<open.length;i++)if(open[i].score<open[next].score)next=i;
+    const step=open.splice(next,1)[0];
+    if(best.get(step.p)<step.cost)continue;
+    const box=blocker(step.p,end,boxes);
+    if(!box){
+      const route=[end];
+      for(let s=step;s;s=s.prev)route.push(s.p);
+      route.reverse();
+      // Remove redundant corners before rounding the remaining turns.
+      for(let i=0;i<route.length-2;i++){
+        let j=route.length-1;
+        while(j>i+1&&blocker(route[i],route[j],boxes))j--;
+        route.splice(i+1,j-i-1);
+      }
+      return route;
+    }
+    for(const p of box.corners){
+      const cost=step.cost+distance(step.p,p);
+      if(p===step.p||best.get(p)<=cost||blocker(step.p,p,boxes))continue;
+      best.set(p,cost);
+      open.push({p,prev:step,cost,score:cost+distance(p,end)});
+    }
+  }
+  // Overlapping portraits while swapping desks can leave no safe exit.
+  return [];
+}
+
+function trimPortrait(p,q){
+  const t=Math.min(64/Math.abs(q.x-p.x),(q.y<p.y?54:108)/Math.abs(q.y-p.y));
+  return mix(p,q,Math.min(1,t));
+}
+function roundedRoute(path,guards){
+  if(path.length<2)return '';
+  const last=path.length-1;
+  path[0]=trimPortrait(path[0],path[1]);
+  path[last]=trimPortrait(path[last],path[last-1]);
+  let d='M'+point(path[0]);
+  if(last===1){
+    const [a,b]=path,mid=mix(a,b,.5);
+    const bend=Math.min(.18,8/distance(a,b));
+    const control={x:mid.x+(b.y-a.y)*bend,y:mid.y-(b.x-a.x)*bend};
+    if(curveBlocked([a,control,b],guards))return '';
+    return d+' Q'+point(control)+' '+point(b);
+  }
+  let previous=path[0];
+  for(let i=1;i<last;i++){
+    const p=path[i],a=path[i-1],b=path[i+1],inset=distance(p,a),out=distance(p,b);
+    if(!inset||!out)continue;
+    // For a quadratic fillet the maximum cut is half this radius. It
+    // stays within the 12px safety margin even at a full reversal.
+    const turn=Math.min(22,inset/2,out/2);
+    const entry=mix(p,a,turn/inset),exit=mix(p,b,turn/out);
+    if(blocker(previous,entry,guards)||curveBlocked([entry,p,exit],guards))return '';
+    d+=' L'+point(entry)+' Q'+point(p)+' '+point(exit);
+    previous=exit;
+  }
+  return blocker(previous,path[last],guards)?'':d+' L'+point(path[last]);
+}
+
+function directCurve(a,b,railOffset=112){
+  const dx=b.x-a.x,dy=b.y-a.y;
+  if(Math.abs(dy)<.5){
+    const bend=rowBend(Math.abs(dx)),shift=Math.sign(dx)*64;
+    return [{x:a.x+shift,y:a.y-38},{x:(a.x+b.x)/2,y:(a.y+b.y)/2-bend*2},{x:b.x-shift,y:b.y-38}];
+  }
+  if(Math.abs(dx)<144){
+    const side=(Math.abs(dy)<250?1:-1)*Math.sign(railOffset),rail=side*Math.abs(railOffset);
+    return [{x:a.x+side*64,y:a.y-38},{x:a.x+rail,y:a.y-38},
+      {x:b.x+rail,y:b.y-38},{x:b.x+side*64,y:b.y-38}];
+  }
+  const center=(a.x+b.x)/2,inset=Math.sign(dx)*64;
+  return [{x:a.x+inset,y:a.y-38},{x:center,y:a.y-38},
+    {x:center,y:b.y-38},{x:b.x-inset,y:b.y-38}];
+}
+
+// Subdivide only when an obstacle overlaps the curve's control hull.
+// A conservative rejection takes the rounded detour instead of clipping.
+function curveBlocked(curve,boxes,depth=0){
+  const xs=curve.map(p=>p.x),ys=curve.map(p=>p.y);
+  const l=Math.min(...xs),r=Math.max(...xs),t=Math.min(...ys),b=Math.max(...ys);
+  const nearby=boxes.filter(o=>l<o.r&&r>o.l&&t<o.b&&b>o.t);
+  if(!nearby.length)return false;
+  if(depth===5)return true;
+  const left=[],right=[];
+  for(let row=curve;row.length;row=row.slice(1).map((p,i)=>mix(row[i],p,.5))){
+    left.push(row[0]);right.unshift(row.at(-1));
+  }
+  return curveBlocked(left,nearby,depth+1)||curveBlocked(right,nearby,depth+1);
+}
+
+// Static routes are cached only for this layout. Zoom and pan transform
+// the shared world. A receipt and a mention never request different lanes.
+export function createDeskRouter(positions,extra=[]){
+  const obstacles=[...positions.values(),...extra].map(obstacle),account=extra.find(p=>p.rail);
+  const cache=new Map();
+  return (from,to)=>{
+    const key=pairKey(from,to);
+    if(cache.has(key))return cache.get(key);
+    let a=positions.get(from),b=positions.get(to);
+    if(!a||!b||Math.abs(a.x-b.x)<128&&Math.abs(a.y-b.y)<108)return '';
+    if(a.x>b.x||a.x===b.x&&a.y>b.y)[a,b]=[b,a];
+    const d=deskRoute(a,b,null,account,obstacles);
+    cache.set(key,d);
+    return d;
+  };
+}
+
+// Keep cross-project conversations out of the heading, portrait and
+// activity lines. Use the same curve in reverse for actual delivery flow.
+function crossAccountRoute(a,b,account,others){
+  const down=a.y<b.y,upper=down?a:b,lower=down?b:a;
+  const start={x:upper.x,y:upper.y+(upper.half||halfDesk)};
+  const end={x:lower.x,y:lower.y-halfDesk-9};
+  const side=Math.sign(lower.x)||Math.sign(upper.x)||1;
+  const top=account.y-account.half-76;
+  const bottom=lower.y-halfDesk-14;
+  const outer=lower.y>account.y+.5;
+  // With just the section title between the desks, leave room for the
+  // title without making a detour around the whole width of the office.
+  const titleOnly=upper.y===account.y&&lower.y-upper.y<2*194;
+  const lane=side*(titleOnly?Math.max(86,Math.abs(lower.x)):
+    outer?Math.max(192,account.rail+2):192+Math.min(42,Math.abs(lower.x)/10));
+  const shoulder=Math.max(start.y+18,top-10);
+  const turn=Math.min(72,Math.max(0,(bottom-shoulder)/2));
+  const points=[start,{x:start.x,y:shoulder+8},{x:lane,y:shoulder-10},
+    {x:lane,y:shoulder+turn},{x:lane,y:bottom-turn},
+    {x:lane,y:bottom+10},{x:end.x,y:bottom-8},end];
+  if(curveBlocked(points.slice(0,4),others)||blocker(points[3],points[4],others)||
+     curveBlocked(points.slice(4),others))return '';
+  if(!down)points.reverse();
+  const [p,c1,c2,entry,exit,c3,c4,q]=points.map(p=>p.x+' '+p.y);
+  return 'M'+p+' C'+c1+' '+c2+' '+entry+(entry===exit?'':' L'+exit)+' C'+c3+' '+c4+' '+q;
+}
+
+// The public directory and the local graph share one curve generator.
+// Kind and transport mode never influence geometry.
+export function deskRoute(a,b,_kind,account,obstacles) {
   const span=Math.abs(b.y-a.y);
-  if(Math.abs(a.x-b.x)<.5 && span>=120) {
-    const side=span<250?1:-1, dir=Math.sign(b.y-a.y);
-    const x=a.x+side*36, end=b.x+side*36, rail=a.x+side*100;
-    const top=a.y-38, bottom=b.y-38, turn=dir*38;
-    return 'M'+x+','+top+' Q'+rail+','+top+' '+rail+','+(top+turn)
-      +' L'+rail+','+(bottom-turn)+' Q'+rail+','+bottom+' '+end+','+bottom;
+  if(span<.5&&Math.abs(a.x-b.x)<.5)return '';
+  if(!obstacles){
+    const grid=gridPeers.get(a)||gridPeers.get(b);
+    obstacles=grid?Array.from(grid.values(),obstacle):[];
+    if(account&&account!==a&&account!==b)obstacles.push(obstacle(account));
   }
-  if(Math.abs(a.y-b.y)<.5) {
-    const bend = Math.min(94,45+Math.abs(b.x-a.x)*.065);
-    const inset=Math.sign(b.x-a.x)*Math.min(34,Math.abs(b.x-a.x)/4);
-    return 'M'+(a.x+inset)+','+(a.y-38)+' Q'+((a.x+b.x)/2)+','+(a.y-bend*2)+' '+(b.x-inset)+','+(b.y-38);
+  const others=obstacles.filter(box=>box.p!==a&&box.p!==b);
+  const anchor=account||(a.rail?a:b.rail?b:null);
+  if(anchor){
+    const first=Math.min(a.y,b.y),last=Math.max(a.y,b.y);
+    if(first<anchor.y&&last>=anchor.y||Math.abs(first-anchor.y)<.5&&span>250){
+      const crossing=crossAccountRoute(a,b,anchor,others);
+      if(crossing)return crossing;
+    }
   }
-  const dir=Math.sign(b.y-a.y), y1=a.y+dir*(dir>0?76:38), y2=b.y-dir*(dir>0?38:76);
-  const mid=(y1+y2)/2, offset = kind==='work'?8:0;
-  return 'M'+(a.x+offset)+','+y1+' C'+(a.x+offset)+','+mid+' '+(b.x+offset)+','+mid+' '+(b.x+offset)+','+y2;
+  const ends=[a,b].map(p=>({l:p.x-62,r:p.x+62,t:p.y-91,b:p.y+18}));
+  const guards=others.concat(ends);
+  // In a tight column or staggered row the usual lane can run into
+  // a neighbour. Try both shoulders before a longer rounded detour.
+  const shifts=Math.abs(a.x-b.x)<144?[112,84,-112,-84]:[112];
+  for(const shift of shifts){
+    const curve=directCurve(a,b,shift);
+    if(!curveBlocked(curve,guards))
+      return 'M'+point(curve[0])+(curve.length===3?' Q':' C')+curve.slice(1).map(point).join(' ');
+  }
+  return roundedRoute(detour({x:a.x,y:a.y-38},{x:b.x,y:b.y-38},others),ends);
 }

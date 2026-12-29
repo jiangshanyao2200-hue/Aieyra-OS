@@ -28,7 +28,7 @@ func historyToolSummary(tool, input string) string {
 	if input == "" {
 		return ""
 	}
-	if tool == "apply_patch" || strings.HasPrefix(input, "*** Begin Patch") {
+	if strings.HasPrefix(input, "*** Begin Patch") {
 		return historyClip(historyPatchFiles(input))
 	}
 	var args map[string]any
@@ -43,11 +43,8 @@ func historyToolSummary(tool, input string) string {
 		}
 		return ""
 	}
-	if patch := text("patch", "input"); strings.HasPrefix(patch, "*** Begin Patch") {
-		if raw, _ := args["patch"].(string); raw != "" {
-			return historyClip(historyPatchFiles(raw))
-		}
-		if raw, _ := args["input"].(string); raw != "" {
+	for _, key := range []string{"patch", "input"} {
+		if raw, _ := args[key].(string); strings.HasPrefix(strings.TrimSpace(raw), "*** Begin Patch") {
 			return historyClip(historyPatchFiles(raw))
 		}
 	}

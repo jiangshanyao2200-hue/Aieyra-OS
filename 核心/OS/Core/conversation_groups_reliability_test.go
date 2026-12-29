@@ -206,6 +206,37 @@ func TestGroupLogIsTheCommitPoint(t *testing.T) {
 	}
 }
 
+func TestGroupIndexRejectsOversizedLineAndReadGroupRejectsOversizedSnapshot(t *testing.T) {
+	f := newGroupFixture(t, nil)
+	id := f.group()
+	conversationGroupsMu.Lock()
+	defer conversationGroupsMu.Unlock()
+	g, err := f.m.readGroup(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logPath := f.m.groupLogPath(id)
+	delete(groupLogs, logPath)
+	big := make([]byte, (8<<20)+128)
+	for i := range big {
+		big[i] = 'a'
+	}
+	if err := os.WriteFile(logPath, big, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.m.groupIndex(g); err == nil || !strings.Contains(err.Error(), "8 MiB") {
+		t.Fatalf("expected 8 MiB line cap error, got %v", err)
+	}
+	// Oversized group metadata snapshot must also fail cleanly.
+	metaPath := filepath.Join(f.m.groupDir(), id+".json")
+	if err := os.WriteFile(metaPath, big, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.m.readGroup(id); err == nil || !strings.Contains(err.Error(), "8 MiB") {
+		t.Fatalf("expected 8 MiB snapshot cap error, got %v", err)
+	}
+}
+
 // The same request id never posts twice; other text under it is a conflict.
 func TestGroupPostIsIdempotent(t *testing.T) {
 	f := newGroupFixture(t, nil)

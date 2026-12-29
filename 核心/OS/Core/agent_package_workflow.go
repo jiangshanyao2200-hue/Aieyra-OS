@@ -104,7 +104,18 @@ func (m *AgentManager) createWorkflowPackageAgent(ctx context.Context, d *workbo
 // checked against both persisted sides before narrowing authority to exactly
 // one accepted workflow. A specialist cannot approve its own checkpoint.
 func (r packageRuntimeContext) workflow(ctx context.Context, operation string, raw json.RawMessage) (json.RawMessage, error) {
-	i := r.record.Instance
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	r.manager.mu.Lock()
+	self := r.manager.jobs[r.record.ID]
+	inactive := self == nil || self.record.DeletionPending || self.record.LinkCancelled || self.record.State == "cancelling" || self.record.State == "cancelled" || self.finishing || self.record.Generation != r.record.Generation || self.record.Instance == nil || self.record.Instance.Disabled || (operation != "status" && !activeAgent(self.record.State)) || (operation == "status" && !activeAgent(self.record.State) && self.record.State != "completed")
+	if inactive {
+		r.manager.mu.Unlock()
+		return nil, fmt.Errorf("Agent is no longer active for workflow access")
+	}
+	i := copyRecord(self.record).Instance
+	r.manager.mu.Unlock()
 	if i == nil || i.Workflow == nil || r.manager.packageWorkbox == nil {
 		return nil, fmt.Errorf("this Agent has no bound workflow port")
 	}
@@ -159,7 +170,7 @@ func (r packageWorkflowRunner) register(ctx context.Context, key string, stop co
 	r.manager.mu.Lock()
 	defer r.manager.mu.Unlock()
 	j := r.manager.jobs[r.actor]
-	if ctx.Err() != nil || r.manager.ctx.Err() != nil || j == nil || !activeAgent(j.record.State) || j.record.State == "cancelling" || j.finishing {
+	if ctx.Err() != nil || r.manager.ctx.Err() != nil || j == nil || j.record.DeletionPending || j.record.LinkCancelled || !activeAgent(j.record.State) || j.record.State == "cancelling" || j.finishing || j.record.Instance == nil || j.record.Instance.Disabled {
 		return fmt.Errorf("specialist stopped before workflow runner admission")
 	}
 	r.manager.workflowRuns.Store(key, workflowRunControl{actor: r.actor, cancel: stop})

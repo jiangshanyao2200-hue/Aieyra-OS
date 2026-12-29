@@ -116,16 +116,19 @@ module.exports=async function({home,extensions,moduleRuntime,folder,report,save}
    const portrait=document.querySelector('.ws-artist[data-phase=expanded]');
    return portrait&&!portrait.getAnimations().some(a=>a.pending||a.playState==='running');
   }),4000);
+  if(await evaluate(wc,()=>!!document.querySelector('.ws-tools-toggle[aria-expanded=false]')))await click(wc,'.ws-tools-toggle');
+  await waitFor('Iris 工具行展开',()=>evaluate(wc,()=>document.querySelector('.agent-sidebar-tray[data-open=true]')?.getBoundingClientRect().height>30),3000);
   const frame=await evaluate(wc,()=>{
-   const layer=document.querySelector('.iris-chat-layer[data-open=true]');
+   const dock=document.querySelector('.agent-sidebar');
    const area=document.querySelector('.workspace-viewport').getBoundingClientRect();
-   const rect=layer.getBoundingClientRect(),fold=layer.querySelector('.ws-fold').getBoundingClientRect();
-   return {width:rect.width,height:rect.height,edge:area.right-fold.right,top:fold.top-area.top,
-    diff:Math.max(...['top','bottom','left','right'].map(edge=>Math.abs(rect[edge]-area[edge])))};
+   const rect=dock.getBoundingClientRect(),fold=dock.querySelector('.ws-fold').getBoundingClientRect();
+   const editor=dock.querySelector('.ws-write').getBoundingClientRect();
+   return {width:rect.width,height:rect.height,edge:rect.right-fold.right,top:fold.top-editor.bottom,
+    diff:Math.max(...['top','bottom','left'].map(edge=>Math.abs(rect[edge]-area[edge])))};
   });
-  assert(frame.width>0&&frame.height>0&&frame.diff<=1&&Math.abs(frame.edge-16)<=1&&Math.abs(frame.top-16)<=1,JSON.stringify(frame));
+  assert(frame.width>0&&frame.height>0&&frame.diff<=1&&frame.edge>=0&&frame.top>=-1,JSON.stringify(frame));
   await point(wc,'.ws-artist-text');await point(wc,'.ws-fold');
-  note('Iris 全幅对话',{window:wc===home?'home':'detached',...frame});
+  note('Iris 侧栏对话',{window:wc===home?'home':'detached',...frame});
  }
  async function draft(wc,text){
   await iris(wc);

@@ -27,6 +27,7 @@ const TEXT_EXT = /\.(m?js|cjs|ts|go|css|html|py|md|json)$/i;
 const SKIP_DIR_NAMES = new Set(['node_modules', '.git', 'test', 'tests', 'testdata', 'fixtures', 'dist', 'artifacts', 'vendor', 'AIDEBUG', 'backups']);
 const MAX_CATALOG_FILE_BYTES = 256 * 1024;
 
+// 严格脱敏门禁：任何包含私钥、本机个人路径、内部管理地址的文件禁止进入公开基线
 // 通用隐私过滤器只做初筛。发布前请复核清单及每一处修改。
 // 拒绝驱动器绝对路径、用户目录、WSL 挂载路径及回环以外的数字主机地址。
 const FORBIDDEN_MARKERS = [
@@ -36,6 +37,57 @@ const FORBIDDEN_MARKERS = [
   ['credential_value', /(?:password|api[_-]?key|secret|access[_-]?token)["']?\s*[:=]\s*["'][^"'\r\n]{16,}/i],
   ['private_key_block', /-----BEGIN (?:[A-Z0-9-]+ )*PRIVATE KEY-----/],
 ];
+
+const REAL_PRIVATE_KEY_RE = /-----BEGIN (?:RSA |OPENSSH |EC |ENCRYPTED )?PRIVATE KEY-----(?:\r?\n|(?:\\r)?\\n)[A-Za-z0-9+/=\r\n\\]{40,}/;
+const REAL_SECRET_TOKEN_RE = /\b(?:sk-(?:live|proj|ant|or-v1)-[A-Za-z0-9_-]{16,}|sk-[A-Za-z0-9]{32,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AIzaSy[0-9A-Za-z_-]{20,}|AKIA[0-9A-Z]{16})\b/;
+const MIRROR_MARKER = '.aieyra-growth-mirror';
+const OPEN_NOFOLLOW_RDONLY = (fs.constants?.O_RDONLY ?? 0) | (fs.constants?.O_NOFOLLOW || 0);
+
+function hasSymlinkWithinBase(baseRoot, target) {
+  const normBase = path.resolve(baseRoot);
+  let cur = path.resolve(target);
+  for (;;) {
+    try {
+      const st = fs.lstatSync(cur);
+      if (st.isSymbolicLink()) return true;
+    } catch (err) {
+      if (err?.code !== 'ENOENT') return true;
+    }
+    if (cur === normBase || path.dirname(cur) === cur) break;
+    cur = path.dirname(cur);
+  }
+  return false;
+}
+
+function readRegularBoundedUtf8(file, maxBytes) {
+  const lst = fs.lstatSync(file, { bigint: true });
+  if (!lst.isFile() || lst.isSymbolicLink()) return { ok: false, reason: 'not_regular' };
+  if (lst.size === 0n) return { ok: false, reason: 'empty' };
+  if (lst.size > BigInt(maxBytes)) return { ok: false, reason: 'exceeds_256kib' };
+  const fd = fs.openSync(file, OPEN_NOFOLLOW_RDONLY);
+  try {
+    const fst = fs.fstatSync(fd, { bigint: true });
+    if (!fst.isFile() || (lst.ino !== 0n && fst.ino !== 0n && (fst.dev !== lst.dev || fst.ino !== lst.ino))) {
+      return { ok: false, reason: 'not_regular' };
+    }
+    if (fst.size === 0n) return { ok: false, reason: 'empty' };
+    if (fst.size > BigInt(maxBytes)) return { ok: false, reason: 'exceeds_256kib' };
+    const chunks = [];
+    const buf = Buffer.allocUnsafe(Math.min(65536, maxBytes + 1));
+    let total = 0;
+    for (;;) {
+      const n = fs.readSync(fd, buf, 0, Math.min(buf.length, maxBytes + 1 - total), null);
+      if (n <= 0) break;
+      total += n;
+      if (total > maxBytes) return { ok: false, reason: 'exceeds_256kib' };
+      chunks.push(Buffer.from(buf.subarray(0, n)));
+    }
+    if (total === 0) return { ok: false, reason: 'empty' };
+    return { ok: true, raw: Buffer.concat(chunks, total).toString('utf8') };
+  } finally {
+    fs.closeSync(fd);
+  }
+}
 
 function parseArgs(argv) {
   const out = { dryRun: false, catalogOut: '', gitMirror: '', message: '', push: false, remote: '', maxFiles: 0 };
@@ -63,6 +115,8 @@ function auditContent(rel, raw) {
   const bytes = Buffer.byteLength(raw, 'utf8');
   if (bytes === 0) return { ok: false, reason: 'empty' };
   if (bytes > MAX_CATALOG_FILE_BYTES) return { ok: false, reason: 'exceeds_256kib' };
+  if (REAL_PRIVATE_KEY_RE.test(raw)) return { ok: false, reason: 'private_key_block' };
+  if (REAL_SECRET_TOKEN_RE.test(raw)) return { ok: false, reason: 'secret_token' };
   for (const [reason, pattern] of FORBIDDEN_MARKERS) {
     if (pattern.test(raw)) return { ok: false, reason };
   }
@@ -73,7 +127,7 @@ function collectAllowedFiles(baseRoot = root) {
   const accepted = [];
   const skipped = [];
   function walk(dir, relPrefix) {
-    if (!fs.existsSync(dir)) return;
+    if (!fs.existsSync(dir) || hasSymlinkWithinBase(baseRoot, dir)) return;
     for (const entry of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name, 'en'))) {
       if (entry.isSymbolicLink() || entry.name.startsWith('.')) continue;
       if (entry.isDirectory()) {
@@ -83,14 +137,14 @@ function collectAllowedFiles(baseRoot = root) {
       }
       if (!entry.isFile()) continue;
       const rel = `${relPrefix}/${entry.name}`;
-      if (!cleanRelPath(rel) || /[.-](?:test|spec)\.[cm]?js$/i.test(entry.name) || entry.name === 'AGENTS.md' || entry.name === 'CODEMAP.md') continue;
+      if (!cleanRelPath(rel) || entry.name.endsWith('_test.go') || /[.-](?:test|spec)\.[cm]?js$/i.test(entry.name) || entry.name === 'AGENTS.md' || entry.name === 'CODEMAP.md') continue;
       const full = path.join(dir, entry.name);
-      const stat = fs.lstatSync(full);
-      if (!stat.isFile() || stat.nlink !== 1 || stat.size > MAX_CATALOG_FILE_BYTES) {
-        skipped.push({ path: rel, reason: stat.size > MAX_CATALOG_FILE_BYTES ? 'exceeds_256kib' : 'linked_file' });
+      const readRes = readRegularBoundedUtf8(full, MAX_CATALOG_FILE_BYTES);
+      if (!readRes.ok) {
+        skipped.push({ path: rel, reason: readRes.reason });
         continue;
       }
-      const raw = fs.readFileSync(full, 'utf8');
+      const raw = readRes.raw;
       const check = auditContent(rel, raw);
       if (!check.ok) {
         skipped.push({ path: rel, reason: check.reason });
@@ -100,16 +154,7 @@ function collectAllowedFiles(baseRoot = root) {
     }
   }
   for (const relRoot of ALLOWED_ROOTS) {
-    // 根目录的中间组件也可能是链接。
-    let dir = baseRoot;
-    for (const part of relRoot.split('/')) {
-      dir = path.join(dir, part);
-      if (!fs.lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) {
-        dir = null;
-        break;
-      }
-    }
-    if (dir) walk(dir, relRoot);
+    walk(path.join(baseRoot, ...relRoot.split('/')), relRoot);
   }
   accepted.sort((a, b) => a.path.localeCompare(b.path, 'en'));
   return { accepted, skipped };
@@ -137,6 +182,7 @@ export function exportSanitizedBaseline(options = {}) {
   for (const item of selected) {
     treeHash.update(item.path + '\0');
     treeHash.update(item.content);
+    treeHash.update('\0');
     totalBytes += item.bytes;
   }
   const treeSha256 = treeHash.digest('hex');
@@ -151,11 +197,6 @@ export function exportSanitizedBaseline(options = {}) {
   };
   if (options.dryRun) return summary;
 
-  if (options.push && (!options.gitMirror || !options.remote?.trim())) {
-    throw Error('启用 --push 时必须显式指定 --git-mirror 和 --remote');
-  }
-  if (options.gitMirror && !selected.length) throw Error('没有可导出的文件，已取消镜像同步');
-
   if (options.catalogOut) {
     const outPath = path.resolve(options.catalogOut);
     fs.mkdirSync(path.dirname(outPath), { recursive: true });
@@ -166,25 +207,57 @@ export function exportSanitizedBaseline(options = {}) {
 
   if (options.gitMirror) {
     const mirrorDir = path.resolve(options.gitMirror);
-    fs.mkdirSync(mirrorDir, { recursive: true });
-    // 只接受空目录或此工具创建且无本地改动的专用镜像。禁止清空任意目录。
-    if (!fs.readdirSync(mirrorDir).length) {
-      runGit(mirrorDir, ['init', '-b', 'main']);
-      runGit(mirrorDir, ['config', 'user.name', 'Aieyra OS Baseline']);
-      runGit(mirrorDir, ['config', 'user.email', 'baseline@example.invalid']);
-      runGit(mirrorDir, ['config', 'core.autocrlf', 'false']);
-      runGit(mirrorDir, ['config', 'aieyra.growthMirror', '1']);
-    } else {
-      const gitDir = fs.lstatSync(path.join(mirrorDir, '.git'), { throwIfNoEntry: false });
-      if (!gitDir?.isDirectory() || runGit(mirrorDir, ['config', '--local', '--default', '0', '--get', 'aieyra.growthMirror']) !== '1' ||
-          runGit(mirrorDir, ['branch', '--show-current']) !== 'main') {
-        throw Error('请使用空目录或此工具创建的 main 分支专用镜像');
+    const resolvedBase = path.resolve(baseRoot);
+    const normCase = p => (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p));
+    const contains = (parent, child) => {
+      const np = normCase(parent), nc = normCase(child);
+      if (np === nc) return true;
+      const rel = path.relative(np, nc);
+      return !path.isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + path.sep);
+    };
+    const isProtected = (candidate, base) => {
+      if (contains(candidate, base)) return true;
+      for (const rel of ['.git', '核心', '中枢']) {
+        if (contains(path.join(base, rel), candidate)) return true;
       }
-      if (runGit(mirrorDir, ['status', '--porcelain', '--ignored', '--untracked-files=all'])) {
-        throw Error('镜像中有本地改动或额外文件，已取消同步');
-      }
-      runGit(mirrorDir, ['rm', '-r', '--ignore-unmatch', '--', '.']);
+      return false;
+    };
+    if (isProtected(mirrorDir, resolvedBase)) {
+      throw Error('禁止将 --git-mirror 指向源码仓库根目录、其上级目录或受保护源码/.git 目录');
     }
+    let mirrorStat = null;
+    try { mirrorStat = fs.lstatSync(mirrorDir); } catch (e) { if (e?.code !== 'ENOENT') throw e; }
+    if (mirrorStat) {
+      if (mirrorStat.isSymbolicLink()) throw Error('禁止将 --git-mirror 指向符号链接');
+      if (!mirrorStat.isDirectory()) throw Error('--git-mirror 目标不是目录');
+      const realMirror = fs.realpathSync(mirrorDir);
+      const realBase = fs.realpathSync(resolvedBase);
+      if (isProtected(realMirror, realBase)) {
+        throw Error('禁止将 --git-mirror 指向源码仓库根目录、其上级目录或受保护源码/.git 目录');
+      }
+    }
+    fs.mkdirSync(mirrorDir, { recursive: true });
+    const postRealMirror = fs.realpathSync(mirrorDir);
+    const postRealBase = fs.realpathSync(resolvedBase);
+    if (isProtected(postRealMirror, postRealBase)) {
+      throw Error('禁止将 --git-mirror 指向源码仓库根目录、其上级目录或受保护源码/.git 目录');
+    }
+    const existingEntries = fs.readdirSync(mirrorDir).filter(e => e !== '.git');
+    const markerPath = path.join(mirrorDir, MIRROR_MARKER);
+    if (existingEntries.length > 0 && !fs.existsSync(markerPath)) {
+      throw Error(`目标镜像目录非空且缺少 ${MIRROR_MARKER} 标记，已拒绝清空以防误删工作区`);
+    }
+    if (!fs.existsSync(path.join(mirrorDir, '.git'))) {
+      runGit(mirrorDir, ['init', '-b', 'main']);
+      runGit(mirrorDir, ['config', 'user.name', 'Aieyra OS Co-Create Bot']);
+      runGit(mirrorDir, ['config', 'user.email', 'cocreate@aieyra.cn']);
+      runGit(mirrorDir, ['config', 'core.autocrlf', 'false']);
+    }
+    for (const entry of fs.readdirSync(mirrorDir)) {
+      if (entry === '.git' || entry === MIRROR_MARKER) continue;
+      fs.rmSync(path.join(mirrorDir, entry), { recursive: true, force: true });
+    }
+    fs.writeFileSync(markerPath, 'aieyra.growth-mirror/1\n', 'utf8');
     for (const item of selected) {
       const dest = path.join(mirrorDir, ...item.path.split('/'));
       fs.mkdirSync(path.dirname(dest), { recursive: true });
@@ -201,8 +274,14 @@ export function exportSanitizedBaseline(options = {}) {
     summary.committed = committed;
     summary.commit = runGit(mirrorDir, ['rev-parse', 'HEAD']);
     if (options.push) {
-      // 不持久保存远端地址。凭据交由调用者的 Git 配置管理。
-      runGit(mirrorDir, ['push', '--', options.remote, 'main']);
+      if (!options.remote) throw Error('启用 --push 时必须显式指定 --remote');
+      const remote = String(options.remote);
+      if (remote.startsWith('-') || /[\s\x00-\x1f\x7f]/.test(remote) || !/^(?:https:\/\/|ssh:\/\/|git@[A-Za-z0-9._-]+:)/i.test(remote)) {
+        throw Error('拒绝不安全的 --remote 地址，仅允许 https://、ssh:// 或 git@ 远端');
+      }
+      try { runGit(mirrorDir, ['remote', 'set-url', 'origin', '--', remote]); }
+      catch { runGit(mirrorDir, ['remote', 'add', 'origin', '--', remote]); }
+      runGit(mirrorDir, ['push', '-u', 'origin', 'main']);
       summary.pushed = true;
     }
   }

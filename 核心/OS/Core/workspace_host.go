@@ -394,8 +394,8 @@ func (w *Workspace) Call(ctx context.Context, action string, args json.RawMessag
 			return nil, fmt.Errorf("dynamic prompts require the Eyra Matrix host")
 		}
 		var dynamicArgs map[string]any
-		if err := json.Unmarshal(args, &dynamicArgs); err != nil {
-			return nil, err
+		if err := json.Unmarshal(args, &dynamicArgs); err != nil || dynamicArgs == nil {
+			return nil, fmt.Errorf("dynamic prompt arguments must be an object")
 		}
 		dynamicArgs["actor"] = "desktop"
 		return w.dynamicPromptCall(dynamicArgs)

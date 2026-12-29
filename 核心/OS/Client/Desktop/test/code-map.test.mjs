@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mapLayout,paintMap,inspectMap,receiptKey,indexState} from '../../../Program/code/project-map.mjs';
 
+import {canvasData} from '../../../Program/code/activity-flow.mjs';
+
 function mockWorld(){
   const node=()=>({dataset:{},style:{},children:[],set textContent(s){this.text=String(s);},get textContent(){return this.text;},setAttribute(){},append(...list){this.children.push(...list);},
     replaceChildren(...list){this.children=list;}});
@@ -48,7 +50,7 @@ test('the camera preserves positions across activity ranking and exposes all sev
  for(let count=1;count<=48;count++){
   const nodes=Array.from({length:count},(_,i)=>({path:'src/'+i+'.mjs',kind:'code',links:i%8}));
   const edges=nodes.slice(1).map((_,i)=>[0,i+1]);
-  const a=mapLayout(nodes,edges),b=mapLayout(nodes.reverse(),[],a.positions);
+  const a=mapLayout(nodes,edges),b=mapLayout(nodes.reverse(),[]);
   assert.equal(a.cards.length,count);
   for(const c of a.cards){
    assert.deepEqual(b.positions.get(c.path),[c.x,c.y]);
@@ -116,12 +118,98 @@ test('large portrait overviews preserve active work and every file remains acces
  assert.ok(model.portrait);
  for(const i of [42,34])assert.equal(model.elements.get(nodes[i].path).dataset.condensed,undefined);
  assert.equal(new Set(model.groups.map(g=>g.x)).size,2);
- assert.ok([...model.elements.values()].some(e=>e.dataset.condensed));
+ assert.equal(model.graph.dataset.level,'overview');
+ assert.equal(model.elements.size,48);
+ for(const n of nodes)assert.equal(model.targets.get('file:'+n.path),model.elements.get(n.path));
  const redraw=paintMap(world,{...model.data,edges:[[0,1]]},model);
- for(const g of redraw.groups)for(const f of g.files)assert.ok(Number.isFinite(f.row));
- model.detail(.32);assert.ok([...model.elements.values()].every(e=>!e.dataset.condensed));
+ for(const g of redraw.groups)for(const f of g.files)assert.ok(Number.isFinite(f.x)&&Number.isFinite(f.y));
+ model.detail(.64);assert.equal(model.graph.dataset.level,'detail');
+ assert.deepEqual(redraw.positions,model.positions);
  for(const g of model.groups){
-  assert.ok(g.height<765);
-  for(const n of g.files)assert.ok(Math.abs(n.row-g.y)<g.height/2);
+  assert.ok(g.files.length<=8);
+  for(const n of g.files){
+   assert.ok(Math.abs(n.y-g.y)<=180&&Math.abs(n.x-g.x)<=280);
+   assert.ok(Math.hypot(n.x-g.x,n.y-g.y)>160);
+   assert.ok(n.x>model.bounds.left&&n.x<model.bounds.right&&n.y>model.bounds.top&&n.y<model.bounds.bottom);
+  }
  }
+});
+
+test('setLive coordinates Mira and Aria live phase, safe avatar and target file highlight on background IDE map',()=>{
+ const attrs=new WeakMap();
+ const mk=()=>({
+  dataset:{},style:{},children:[],
+  classList:{_s:new Set(),toggle(k,on){on?this._s.add(k):this._s.delete(k);},contains(k){return this._s.has(k);}},
+  set textContent(s){this.text=String(s);},get textContent(){return this.text||'';},
+  setAttribute(k,v){const m=attrs.get(this)||new Map();m.set(k,String(v));attrs.set(this,m);},
+  toggleAttribute(k,on){const m=attrs.get(this)||new Map();if(on)m.set(k,'');else m.delete(k);attrs.set(this,m);},
+  hasAttribute(k){return (attrs.get(this)||new Map()).has(k);},
+  append(...list){this.children.push(...list);},
+  replaceChildren(...list){this.children=list;},
+ });
+ const world=mk();
+ world.ownerDocument={createDocumentFragment:mk,createElement:mk,createElementNS:mk};
+ const model=paintMap(world,{connected:true,name:'Demo',files:1,nodes:[{path:'src/pelican.html',kind:'code'}],edges:[],steps:[]});
+ model.setLive({
+  working:true,observer:true,executor:true,
+  observerName:'Mira',observerStep:'委派执行 · 鹈鹕动画',
+  executorName:'Aria',executorPhase:'thinking',executorStep:'编写 pelican.html',
+  executorAvatar:'data:image/png;base64,iVBORw0KGgo=',
+  executorFile:'src/pelican.html',
+ });
+ const execNode=model.targets.get('role:executor');
+ const fileNode=model.elements.get('src/pelican.html');
+ assert.equal(execNode.hasAttribute('data-busy'),true);
+ assert.equal(fileNode.hasAttribute('data-live-target'),true);
+ const flatten=n=>[n,...(n.children||[]).flatMap(flatten)];
+ assert.ok(flatten(execNode).some(n=>n.textContent==='思考构思中'));
+ assert.ok(flatten(execNode).some(n=>n.src==='data:image/png;base64,iVBORw0KGgo='));
+
+ // Unsafe avatar URI must be rejected and fall back cleanly to icon.
+ model.setLive({working:true,observer:false,executor:true,executorAvatar:'javascript:alert(1)',executorFile:''});
+ assert.equal(fileNode.hasAttribute('data-live-target'),false);
+ assert.ok(!flatten(execNode).some(n=>n.src==='javascript:alert(1)'));
+});
+
+test('outside targets extend the granted map without dropped files or invented index links',()=>{
+ const board={connected:true,name:'光影排期',files:2,nodes:[{path:'src/schedule.mjs'},{path:'src/address.mjs'}],
+  edges:[[0,1]],docs:['README.md'],steps:[{at:1000,role:'executor',path:'src/schedule.mjs',action:'edit_file'}]};
+ const world=mockWorld();
+ const live={working:true,executor:true,turnStartedAt:50000,steps:[
+  {role:'workspace',tool:'link',action:'dispatch',state:'completed'},
+  {role:'executor',tool:'edit_file',target:'Desktop/pelican-bike.html',state:'running'}]};
+ const first=paintMap(world,canvasData(board,null));
+ const extra=paintMap(world,canvasData(board,live),first);
+ assert.equal(extra.data.name,'光影排期');assert.equal(extra.elements.size,3);
+ assert.equal(extra.elements.get('Desktop/pelican-bike.html').dataset.activity,'true');
+ assert.deepEqual(extra.positions.get('src/address.mjs'),first.positions.get('src/address.mjs'));
+ assert.equal(extra.links.length,1);
+ for(const step of [{tool:'edit_file',target:'src/address.mjs'},{tool:'project_map',action:'note'},{tool:'terminal',target:'unrelated.py'}]){
+  const map=paintMap(world,canvasData(board,{...live,steps:[{...step,role:'executor',state:'running'}]}),extra);
+  assert.deepEqual(map.positions,first.positions);
+ }
+});
+
+test('unindexed live work uses the same graph and never renders raw titles, commands or unsafe avatars',()=>{
+ const stage=mockWorld(),unsafe='<img src=x onerror=alert(1)>';
+ const live={working:true,observer:true,executor:true,taskTitle:unsafe,
+  observerName:'Mira',observerAvatar:'data:image/png;base64,AAAA',observerStep:unsafe,
+  executorName:'Aria',executorAvatar:'javascript:alert(1)',executorPhase:'tool',executorStep:unsafe,
+  steps:[
+   {id:'1',role:'workspace',tool:'link',action:'dispatch',brief:unsafe,state:'completed'},
+   {id:'2',role:'executor',tool:'terminal',brief:unsafe,state:'completed'},
+   {id:'3',role:'executor',tool:'terminal',brief:unsafe,state:'completed'},
+   {id:'4',role:'executor',tool:'edit_file',target:'Desktop/pelican-bike.html',state:'running'},
+  ]};
+ const data=canvasData(null,live),model=paintMap(stage,data);
+ model.setLive(live,data.snapshot);
+ assert.equal(data.snapshot.callCount,4);
+ assert.equal(data.connected,false);assert.equal(model.graph.className,'map-network');
+ const flatten=n=>[n,...n.children.flatMap(flatten)];
+ const all=flatten(stage);
+ assert.ok(all.some(n=>n.src==='data:image/png;base64,AAAA'));
+ assert.ok(!all.some(n=>n.src==='javascript:alert(1)'));
+ assert.ok(all.some(n=>n.textContent?.includes('pelican-bike.html')));
+ assert.ok(!all.some(n=>n.innerHTML?.includes(unsafe)||n.textContent?.includes(unsafe)));
+ assert.equal(inspectMap(model,'role:executor').blocks.find(b=>b.title==='本轮操作').rows.length,3);
 });

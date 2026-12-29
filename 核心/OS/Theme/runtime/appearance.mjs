@@ -16,12 +16,15 @@ export const THINKING_STYLE={font_latin:'system',font_cjk:'system',size:14,weigh
 // replacing the chosen colour with a pale preset or obscuring the glyph fill.
 const effectColor=(hex,opacity)=>/^#[0-9a-f]{6}$/i.test(hex)?hex+Math.round(opacity*255).toString(16).padStart(2,'0'):hex;
 export function regionStyle(value,fields){
- const strokeWidth=value.stroke_width??0,shadowBlur=value.shadow_blur??0;
- const latin=fields.font_latin.options.find(x=>x.id===value.font_latin).css.split(',').map(x=>x.trim());
- const cjk=fields.font_cjk.options.find(x=>x.id===value.font_cjk).css.split(',').map(x=>x.trim());
+ const v=value&&typeof value==='object'?value:{};
+ const strokeWidth=v.stroke_width??0,shadowBlur=v.shadow_blur??0;
+ const latinOpt=fields?.font_latin?.options?.find(x=>x.id===v.font_latin)||fields?.font_latin?.options?.[0];
+ const cjkOpt=fields?.font_cjk?.options?.find(x=>x.id===v.font_cjk)||fields?.font_cjk?.options?.[0];
+ const latin=(latinOpt?.css||'sans-serif').split(',').map(x=>x.trim()).filter(Boolean);
+ const cjk=(cjkOpt?.css||'sans-serif').split(',').map(x=>x.trim()).filter(Boolean);
  const generic=/^(sans-serif|serif|monospace)$/;
  const font=[...new Set([...latin,...cjk].filter(x=>!generic.test(x))),latin.find(x=>generic.test(x))||'sans-serif'].join(', ');
- return {font,size:value.size+'px',weight:value.weight??400,line:value.line_height,color:value.color||'#c9ced8',letter:value.letter_spacing+'px',paragraph:value.paragraph_spacing+'px',stroke:strokeWidth+'px',strokeColor:effectColor(value.stroke_color||'#000000',.84),shadow:shadowBlur?`0 ${Math.min(3,shadowBlur*.48)}px ${shadowBlur}px ${effectColor(value.shadow_color||'#000000',.84)}, 0 0 ${shadowBlur*1.6}px ${effectColor(value.shadow_color||'#000000',.42)}`:'none'};
+ return {font,size:(v.size??16)+'px',weight:v.weight??400,line:v.line_height??1.6,color:v.color||'#c9ced8',letter:(v.letter_spacing??0)+'px',paragraph:(v.paragraph_spacing??12)+'px',stroke:strokeWidth+'px',strokeColor:effectColor(v.stroke_color||'#000000',.84),shadow:shadowBlur?`0 ${Math.min(3,shadowBlur*.48)}px ${shadowBlur}px ${effectColor(v.shadow_color||'#000000',.84)}, 0 0 ${shadowBlur*1.6}px ${effectColor(v.shadow_color||'#000000',.42)}`:'none'};
 }
 export function applyResourceTheme(doc,css){
  // 设置页始终用原样式：主题出问题时“移除主题”一定看得见、点得到。
@@ -33,9 +36,9 @@ export function applyTextOverrides(doc,settings){
  let node=doc.getElementById('aieyra-user-text');
  const mapping={font_latin:['font-family','font'],font_cjk:['font-family','font'],size:['font-size','size'],weight:['font-weight','weight'],color:['color','color'],line_height:['line-height','line'],letter_spacing:['letter-spacing','letter'],stroke_width:['-webkit-text-stroke-width','stroke'],stroke_color:['-webkit-text-stroke-color','strokeColor'],shadow_blur:['text-shadow','shadow'],shadow_color:['text-shadow','shadow']},rules=[];
  for(const [region,names]of Object.entries(settings.region_overrides||{})){
-  if(region==='thinking'||region==='interface')continue;
-  const selectors=catalog.text_regions[region];if(!selectors)continue;
-  const declarations=new Map();for(const name of names){if(region==='status'&&name==='line_height')continue;const pair=mapping[name];if(pair)declarations.set(pair[0],name==='stroke_width'?`calc(var(--os-${region}-${pair[1]}) * 2)`:`var(--os-${region}-${pair[1]})`);}
+  if(region==='thinking'||region==='interface'||!Array.isArray(names))continue;
+  const selectors=Object.hasOwn(catalog.text_regions,region)?catalog.text_regions[region]:null;if(!selectors)continue;
+  const declarations=new Map();for(const name of names){if(region==='status'&&name==='line_height')continue;const pair=Object.hasOwn(mapping,name)?mapping[name]:null;if(pair)declarations.set(pair[0],name==='stroke_width'?`calc(var(--os-${region}-${pair[1]}) * 2)`:`var(--os-${region}-${pair[1]})`);}
   if(declarations.size)rules.push(selectors.join(',')+'{'+[...declarations].map(([k,v])=>k+':'+v+'!important').join(';')+'}');
   // User spacing separates blocks, not a blank tail after the final block.
   // An important override on the last paragraph defeats the shared reader's
@@ -58,7 +61,7 @@ export function applyAppearance(root,settings,fields){
  applyLayoutTheme(doc,settings.layout_theme);
  const scaleId='standard';
  const preset=UI_SCALE_PRESETS.standard;
- for(const [region,value] of Object.entries(settings.regions)){
+ for(const [region,value] of Object.entries(settings.regions||{})){
   const eff=region==='thinking'?THINKING_STYLE:region==='status'?{...value,line_height:1.5}:region==='interface'?{...value,...OPTIMAL_INTERFACE_STYLE}:value;
   for(const [key,v] of Object.entries(regionStyle(eff,fields)))root.style.setProperty(`--os-${region}-${key}`,v);
  }
@@ -98,7 +101,17 @@ function bindNameScramble(root){
  const allowed=()=>!doc.hidden&&root.dataset.visible!=='false'&&!root.classList.contains('reduce-motion')&&!preference?.matches;
  const selector=':is([data-work=true],.chat-layer-mini[data-active=true],body[data-working=true]) :is(.presence-identity>.chat-name,.chat-layer-name,.work-name)';
  const originals=new WeakMap();
- const running=new WeakMap();
+ const running=new Map();
+ const stopNode=(node,restore=true)=>{
+  const entry=running.get(node);
+  if(!entry)return;
+  win.clearInterval(entry.timer);
+  running.delete(node);
+  if(restore&&node.isConnected&&node.textContent===entry.lastRendered&&originals.get(node)){
+   node.textContent=originals.get(node);
+  }
+ };
+ const stopAll=()=>{for(const node of [...running.keys()])stopNode(node,true);};
  const runBurst=node=>{
   if(!allowed()||node.tagName==='INPUT'||node.tagName==='TEXTAREA')return;
   const mode=node.closest('[data-name-animation]')?.dataset?.nameAnimation||root.dataset.nameAnimation;
@@ -108,26 +121,36 @@ function bindNameScramble(root){
   originals.set(node,base);
   const chars=[...base],total=Math.min(12,Math.max(7,chars.length*2));
   let step=0;
-  clearInterval(running.get(node));
-  const timer=win.setInterval(()=>{
-   if(!node.isConnected||!allowed()||(node.closest('[data-name-animation]')?.dataset?.nameAnimation||root.dataset.nameAnimation)!=='relay'){
-    win.clearInterval(timer);running.delete(node);
-    if(node.isConnected&&originals.get(node))node.textContent=originals.get(node);
+  stopNode(node,false);
+  const entry={timer:0,lastRendered:node.textContent};
+  entry.timer=win.setInterval(()=>{
+   if(!node.isConnected){win.clearInterval(entry.timer);running.delete(node);return;}
+   if(node.textContent!==entry.lastRendered){
+    // Another caller renamed or switched this element mid-burst; adopt the new text instead of reverting to stale base.
+    win.clearInterval(entry.timer);running.delete(node);
+    if(node.textContent)originals.set(node,node.textContent);else originals.delete(node);
+    return;
+   }
+   if(!allowed()||(node.closest('[data-name-animation]')?.dataset?.nameAnimation||root.dataset.nameAnimation)!=='relay'){
+    stopNode(node,true);
     return;
    }
    step++;
    const settled=Math.floor((step/total)*chars.length);
    if(step>=total){
-    win.clearInterval(timer);running.delete(node);
+    win.clearInterval(entry.timer);running.delete(node);
     node.textContent=base;
+    entry.lastRendered=base;
     return;
    }
-   node.textContent=chars.map((ch,idx)=>{
+   const rendered=chars.map((ch,idx)=>{
     if(idx<settled||/\s/.test(ch))return ch;
     return GLYPHS[(idx*7+step*3+Math.floor(Math.random()*GLYPHS.length))%GLYPHS.length];
    }).join('');
+   node.textContent=rendered;
+   entry.lastRendered=rendered;
   },42);
-  running.set(node,timer);
+  running.set(node,entry);
  };
  const pulseAll=()=>{
   if(!allowed())return;
@@ -146,25 +169,42 @@ function bindNameScramble(root){
  };
  let timer=0;
  const syncTimer=()=>{
-  const needed=allowed()&&(root.dataset.nameAnimation==='relay'||!!root.querySelector?.('[data-name-animation="relay"]'));
+  const ok=allowed();
+  if(!ok)stopAll();
+  const needed=ok&&(root.dataset.nameAnimation==='relay'||!!root.querySelector?.('[data-name-animation="relay"]'));
   if(needed&&!timer)timer=win.setInterval(pulseAll,2600);
   else if(!needed&&timer){win.clearInterval(timer);timer=0;}
  };
  syncTimer();
  const Observer=win.MutationObserver||globalThis.MutationObserver;
- let obs=null;
+ let obs=null,rootObs=null;
  if(Observer){
   obs=new Observer(records=>{
-   let changed=false;
+   let sync=false,pulse=false;
    for(const r of records){
-    if(r.type==='attributes'&&r.attributeName==='data-name-animation'){changed=true;break;}
-    if(r.type==='attributes'&&r.attributeName==='data-work'){changed=true;}
+    if(r.type==='attributes'&&r.attributeName==='data-name-animation'){sync=true;pulse=true;break;}
+    if(r.type==='attributes'&&r.attributeName==='data-work'){
+     sync=true;
+     if(r.target?.dataset?.work==='true')pulse=true;
+    }
    }
-   if(changed){syncTimer();pulseAll();}
+   if(sync)syncTimer();
+   if(pulse)pulseAll();
   });
   obs.observe(root,{attributes:true,subtree:true,attributeFilter:['data-name-animation','data-work']});
+  rootObs=new Observer(syncTimer);
+  rootObs.observe(root,{attributes:true,attributeFilter:['class','data-visible']});
  }
- win.addEventListener?.('pagehide',()=>{if(timer)win.clearInterval(timer);obs?.disconnect();nameScramblers.delete(root);},{once:true});
+ doc.addEventListener?.('visibilitychange',syncTimer);
+ preference?.addEventListener?.('change',syncTimer);
+ win.addEventListener?.('pagehide',()=>{
+  if(timer){win.clearInterval(timer);timer=0;}
+  stopAll();
+  obs?.disconnect();rootObs?.disconnect();
+  doc.removeEventListener?.('visibilitychange',syncTimer);
+  preference?.removeEventListener?.('change',syncTimer);
+  nameScramblers.delete(root);
+ },{once:true});
  nameScramblers.set(root,()=>timer);
 }
 

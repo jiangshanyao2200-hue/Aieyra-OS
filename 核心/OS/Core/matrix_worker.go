@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/aieyra/aieyra-os/api/adapter"
+	"github.com/aieyra/aieyra-os/api/codec"
 	"github.com/aieyra/aieyra-os/api/transport"
 	"io"
 	"os"
@@ -38,21 +39,29 @@ type modelWorkerRequest struct {
 	Messages      []Message           `json:"messages"`
 	Tools         []ToolDefinition    `json:"tools"`
 	NoRetry       bool                `json:"no_retry,omitempty"`
+	VisionBinding string              `json:"vision_binding,omitempty"`
 }
 type modelWorkerFrame struct {
-	Kind                string                    `json:"kind"`
-	Event               *Event                    `json:"event,omitempty"`
-	Error               string                    `json:"error,omitempty"`
-	ContextError        string                    `json:"context_error,omitempty"`
-	APIError            *modelWorkerAPIError      `json:"api_error,omitempty"`
-	LongThinkingSeconds *int                      `json:"long_thinking_seconds,omitempty"`
-	OutputLimit         *OutputLimitError         `json:"output_limit,omitempty"`
-	InvalidTool         *InvalidToolResponseError `json:"invalid_tool_response,omitempty"`
-	Retry               *RetryInfo                `json:"retry,omitempty"`
-	Answer              Message                   `json:"answer,omitempty"`
-	Finish              string                    `json:"finish,omitempty"`
-	Usage               *Usage                    `json:"usage,omitempty"`
-	TurnState           string                    `json:"turn_state,omitempty"`
+	Kind                string                           `json:"kind"`
+	Event               *Event                           `json:"event,omitempty"`
+	Error               string                           `json:"error,omitempty"`
+	ContextError        string                           `json:"context_error,omitempty"`
+	APIError            *modelWorkerAPIError             `json:"api_error,omitempty"`
+	ProtocolDialect     *modelWorkerProtocolDialectError `json:"protocol_dialect_error,omitempty"`
+	LongThinkingSeconds *int                             `json:"long_thinking_seconds,omitempty"`
+	OutputLimit         *OutputLimitError                `json:"output_limit,omitempty"`
+	InvalidTool         *InvalidToolResponseError        `json:"invalid_tool_response,omitempty"`
+	Retry               *RetryInfo                       `json:"retry,omitempty"`
+	Answer              Message                          `json:"answer,omitempty"`
+	Finish              string                           `json:"finish,omitempty"`
+	Usage               *Usage                           `json:"usage,omitempty"`
+	TurnState           string                           `json:"turn_state,omitempty"`
+}
+
+type modelWorkerProtocolDialectError struct {
+	Protocol string `json:"protocol"`
+	Code     string `json:"code,omitempty"`
+	Message  string `json:"message,omitempty"`
 }
 
 // Accounting handshakes and ordered stream events use separate goroutines.
@@ -131,6 +140,14 @@ func (f *modelWorkerFrame) setError(err error) {
 	if errors.As(err, &api) {
 		f.APIError = &modelWorkerAPIError{api.StatusCode, api.Type, api.Code, api.Message, api.RetryAfter}
 	}
+	var dialect *codec.ProtocolDialectError
+	if errors.As(err, &dialect) {
+		f.ProtocolDialect = &modelWorkerProtocolDialectError{
+			Protocol: dialect.Protocol,
+			Code:     dialect.Code,
+			Message:  dialect.Message,
+		}
+	}
 }
 
 type modelWorkerTransportedError struct {
@@ -151,6 +168,14 @@ func (f modelWorkerFrame) decodedError() error {
 	}
 	if api := f.APIError; api != nil {
 		cause = &APIError{StatusCode: api.StatusCode, Type: api.Type, Code: api.Code, Message: api.Message, RetryAfter: api.RetryAfter}
+	}
+	if d := f.ProtocolDialect; d != nil {
+		dialectErr := &codec.ProtocolDialectError{Protocol: d.Protocol, Code: d.Code, Message: d.Message}
+		if cause != nil {
+			cause = errors.Join(cause, dialectErr)
+		} else {
+			cause = dialectErr
+		}
 	}
 	var contextErr error
 	switch f.ContextError {
@@ -199,6 +224,9 @@ func RunMatrixModelWorker(in io.Reader, out io.Writer) error {
 		defer releaseProfile()
 	}
 	request.Settings.envAPIKey = request.EnvKey
+	if err := request.restoreWorkerVision(); err != nil {
+		return err
+	}
 	if (request.APIAdapter == nil) != (request.Settings.apiAdapterSelection() == nil) {
 		return fmt.Errorf("worker API adapter snapshot missing or unexpected")
 	}
@@ -307,7 +335,7 @@ func completeAgentProcess(ctx context.Context, settings *Settings, messages []Me
 	}
 	pendingUsage := modelWorkerUsageState{}
 	defer func() {
-		exited, stopErr := drainModelWorkerProcess(command, input)
+		exited, stopErr := drainModelWorkerProcess(command, input, output)
 		if resultErr == nil {
 			if ctx.Err() != nil {
 				resultErr = ctx.Err()
@@ -334,7 +362,11 @@ func completeAgentProcess(ctx context.Context, settings *Settings, messages []Me
 	turnState := transport.TurnStateFromContext(ctx)
 	enc := json.NewEncoder(input)
 	options, _ := ctx.Value(retryContextKey{}).(retryOptions)
-	if err = enc.Encode(modelWorkerRequest{ProfileConfig: settings.Path(), Settings: modelWorkerSettings(settings), APIAdapter: apiAdapter, EnvKey: settings.envAPIKey, Session: session, TurnState: turnState.Get(), Messages: messages, Tools: definitions, NoRetry: options.noRetry}); err != nil {
+	workerInput := modelWorkerRequest{ProfileConfig: settings.Path(), Settings: modelWorkerSettings(settings), APIAdapter: apiAdapter, EnvKey: settings.envAPIKey, Session: session, TurnState: turnState.Get(), Messages: messages, Tools: definitions, NoRetry: options.noRetry}
+	if settings.visionAuthorized() {
+		workerInput.VisionBinding = workerVisionBinding(&workerInput, settings.verifiedVision)
+	}
+	if err = enc.Encode(workerInput); err != nil {
 		return Message{}, nil, err
 	}
 	dec := json.NewDecoder(output)
@@ -400,26 +432,63 @@ func completeAgentProcess(ctx context.Context, settings *Settings, messages []Me
 	}
 }
 
-func drainModelWorkerProcess(command *exec.Cmd, input io.WriteCloser) (bool, error) {
+func drainModelWorkerProcess(command *exec.Cmd, input io.WriteCloser, output io.ReadCloser) (bool, error) {
 	_ = input.Close()
+	// Per os/exec.Cmd.StdoutPipe contract, finish draining stdout before calling
+	// command.Wait(), and let Wait own closing the pipe read end (no double-close).
+	drained := make(chan struct{})
+	if output != nil {
+		go func() {
+			defer close(drained)
+			_, _ = io.Copy(io.Discard, output)
+		}()
+	} else {
+		close(drained)
+	}
+	timedOut := false
+	drainTimer := time.NewTimer(3 * time.Second)
+	select {
+	case <-drained:
+		if !drainTimer.Stop() {
+			<-drainTimer.C
+		}
+	case <-drainTimer.C:
+		timedOut = true
+		if command.Process != nil {
+			_ = command.Process.Kill()
+		}
+		killTimer := time.NewTimer(1 * time.Second)
+		select {
+		case <-drained:
+			if !killTimer.Stop() {
+				<-killTimer.C
+			}
+		case <-killTimer.C:
+		}
+	}
 	done := make(chan error, 1)
 	go func() { done <- command.Wait() }()
-	timer := time.NewTimer(3 * time.Second)
-	defer timer.Stop()
+	waitTimer := time.NewTimer(3 * time.Second)
+	defer waitTimer.Stop()
 	select {
 	case err := <-done:
+		if timedOut {
+			return true, fmt.Errorf("model_worker_stop_timeout")
+		}
 		if err != nil {
 			return true, fmt.Errorf("model_worker_stop_failed")
 		}
 		return true, nil
-	case <-timer.C:
-		_ = command.Process.Kill()
+	case <-waitTimer.C:
+		if command.Process != nil {
+			_ = command.Process.Kill()
+		}
 	}
-	timer.Reset(3 * time.Second)
+	waitTimer.Reset(3 * time.Second)
 	select {
 	case <-done:
 		return true, fmt.Errorf("model_worker_stop_timeout")
-	case <-timer.C:
+	case <-waitTimer.C:
 		return false, fmt.Errorf("model_worker_stop_timeout")
 	}
 }
@@ -450,7 +519,7 @@ func modelWorkerEnvironment(environment []string) []string {
 	for _, pair := range environment {
 		key, _, _ := strings.Cut(pair, "=")
 		switch strings.ToUpper(key) {
-		case "PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "PREFIX", "LANG", "LC_ALL", "TZ", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "GOMAXPROCS", "GOMEMLIMIT", "GOGC", "AIEYRA_RESOURCE_ROOT", "AIEYRA_ROOT":
+		case "PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "PREFIX", "LANG", "LC_ALL", "TZ", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "CODEX_CA_CERTIFICATE", "AIEYRA_PROVIDER_TRACE", "GOMAXPROCS", "GOMEMLIMIT", "GOGC", "AIEYRA_RESOURCE_ROOT", "AIEYRA_ROOT":
 			clean = append(clean, pair)
 		}
 	}

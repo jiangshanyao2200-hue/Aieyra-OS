@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1] / "Program" / "official" / "link" / "
 sys.path[:0] = [str(ROOT / name) for name in ("office/service", "office/scripts", "runtime")]
 from agent_access import AgentAccess, AgentError
 from office_extensions import OfficeExtensions, Problem
+from office_wait import OfficeWait
 from shared_office import awareness, station_activity, work_status, public_presence, project_folder
 from project_board import roster
 from station_channel import channel_status, station_runtime
@@ -416,6 +417,7 @@ class Inbox(unittest.TestCase):
         self.seat=dict(id='desk',epoch=3,actor_id='worker',project='os',membership_state='active',ownership='external',
                        desired_state='registered',station_binding=dict(native_session_id='window',version=2))
         self.office=o=OfficeExtensions.__new__(OfficeExtensions)
+        o.waiters=OfficeWait()
         o.root=Path(self.tmp.name)
         (o.root/'deliveries').mkdir()
         o.app=NS(local_link=True,foreground_only=False,agent_access=access,registry=lambda:{'seats':[self.seat]})
@@ -442,6 +444,16 @@ class Inbox(unittest.TestCase):
         self.assertEqual(len(list((self.office.root/'deliveries').glob('*.json'))),2)
         with self.assertRaises(Problem):
             self.send('manual', body='different', priority='urgent')
+        self.office.invoke.assert_not_called()
+
+    def test_waiter_hint_targets_the_recipient_once_without_starting_a_window(self):
+        waiters=self.office.waiters
+        with patch.object(waiters,'notify',wraps=waiters.notify) as notify:
+            first=self.send(priority='urgent')
+            retry=self.send(priority='urgent')
+            self.assertEqual(first['id'],retry['id'])
+            notify.assert_called_once_with('worker')
+        self.office.invoke.assert_not_called()
 
     def test_expiration_does_not_allow_probes_or_wrong_channels(self):
         for mode in ('send_only',None,'realtime'):
@@ -548,6 +560,51 @@ class CodexLease(unittest.TestCase):
         st.memory_probe=lambda **kw:{'memory':{'version':1}}
         st.ensure('native-'+actor,coordination_read=False)
         return st
+
+    def test_requirement_receipt_uses_current_session_when_no_session_id_was_sent(self):
+        from email.message import Message
+        from io import BytesIO
+        from main import Handler
+        from shared_office import ProjectContext, store_quote, track_quote
+
+        app=self.office.app
+        original=app.registry
+        app.registry=lambda:{**original(),'projects':[{'id':'os'}]}
+        app.project_context=ProjectContext(app)
+        app.wake_workers=Mock()
+        peer=dict(actor_id='worker',id='c-worker',identity='worker',project='os')
+        with app.hub.client.store.db() as db:
+            db.executescript("""
+                CREATE TABLE actors(id TEXT, revoked INTEGER);
+                CREATE TABLE seats(id TEXT, actor_id TEXT);
+                INSERT INTO actors VALUES ('worker',0);
+                INSERT INTO seats VALUES ('seat-worker','worker');
+            """)
+            store_quote(db,dict(id='quote-case',project='os',message_ref='m1',text='原文保留'),'test','m1')
+            track_quote(db,'quote-case','worker','原文保留')
+        view={'user_requirements':app.project_context.requirements('seat-worker')}
+        request=cli.station_mail.classify_requirement(view,'quote-case',1,1,'receipt','验收通过')
+        def submit(value):
+            handler=object.__new__(Handler)
+            handler.server=NS(app=app)
+            handler.path='/api/agent/v1/office/requirement-review'
+            handler.guard=Mock()
+            handler.agent_guard=Mock(return_value=peer)
+            handler.send=Mock()
+            data=json.dumps(value).encode()
+            handler.headers=Message()
+            handler.headers['Content-Type']='application/json'
+            handler.headers['Content-Length']=str(len(data))
+            handler.rfile=BytesIO(data)
+            handler.do_POST()
+            return handler.send.call_args.args
+        expected=(200,dict(id='quote-case',revision=2,pending=0))
+        self.assertEqual(submit(request),expected)
+        explicit={**request,'session_id':self.worker.state()['session_id']}
+        self.assertEqual(submit(explicit),expected)
+        saved=app.project_context.requirements('seat-worker')['items'][0]
+        self.assertEqual(saved['text'],'原文保留')
+        self.assertEqual(saved['parts'][0]['state'],'done')
 
     def worker_call(self,route,**body):
         return self.worker.client.call('office/'+route,dict(session_id=self.worker.state()['session_id'],**body))

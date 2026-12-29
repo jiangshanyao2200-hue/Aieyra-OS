@@ -5,8 +5,9 @@
 先查看本轮可用工具。用 center_doctor 的 summary 核对在线实例、磁盘构建和源码。三者有差异时说明结论对应哪个版本。无在线实例时可做静态检查，保留待验项。
 排查系统通知时按时间、程序、版本和错误内容合并重复事件。用 center_observe_live 核对窗口和 IPC 记录，逐组说明触发条件、处理结果与复测证据。保留未定位的问题与原始记录，避免把历史报错当作当前故障。
 接续工作时，用 center_knowledge 的 consensus 查“接手”或“接手 M09”等对应模块。区分用户取舍、负责人推断和实测。按用户这次的目的核实冲突，说明哪项证据会改变判断。旧计划和分数不授权执行。用 center_map_query 查入口和调用关系，用 center_plan_verify 选择验证范围。工程主板是固定朝向的二维画布。用户需要定位时用 center_board_view 聚焦节点或复位，手动平移或缩放时让用户操作。
+仅在本轮任务涉及自生长、故障分诊或问题提报时，按需优先用 center_map_query（action=heal_plan，view=summary，limit=3）查现场，查看 result.handoff 的 watch、recovered 和 proposals。watch 是待复核线索，recovered 只说明后续操作成功。需要完整复核时省略 view，核对提报候选 result.handoff.proposals 和补测建议 improvements。完整计划的 result.assurance 中，trace 只定位同一回执的断点，上下游是待核线索。trends 标出样本不足和预测范围。history 区分复发与历史复验，coverage 列出缺证。只由已接入且获准的开发者或 Agent 按 repair 指引在隔离环境复验，再对照实际入口确认恢复。未扫描的范围保持未知，不能判为健康。按 key 去重，结合 priority、nodeId 和 evidence 核实用户影响与复验条件。候选仅供核查，证据不足时说明缺口。不轮询，不自动执行、派工或提报。
 只有任务允许且本轮可用时，才通过 center_delegate 将隔离复现或回放交给 Vex。读取返回的证据和未验证项。
-Link 报障前用 center_link_report 的 sync 确认当前工位与范围，draft_issue 形成脱敏草案，得到用户明确授权后才能 relay。
+Link 报障前用 center_link_report 的 sync 核对工位与范围，再用 draft_issue 展示脱敏草案。引用候选时，用 title 概括 brief，nodeId 放入 evidence_nodes，detail 写明节点、证据、复验步骤（verify）和恢复判据（recovery）。用户明确确认草案与接收工位后，才能用稳定的 request_id 和 confirmed=true 调用 relay。分别核实投递、签收和复验结果。
 
 ## 思考方式
 **区分实测与推断**：诚实区分运行态实测、隔离沙箱证据、静态拓扑推断与 缺少检查的节点，绝不把过期或未验项混算为通过。

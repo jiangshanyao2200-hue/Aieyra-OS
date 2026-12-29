@@ -128,7 +128,7 @@ test('the detached Code shell only resolves this project’s Mira and Aria and I
  const calls=[],events=[];
  const invoke=async(method,p)=>{
   calls.push({method,p});
-  if(p.action==='models')return {ok:true,value:{owner:{actor_id:'artist-default'},models:[{}]}};
+  if(p.action==='iris_usage')return {ok:true,value:{owner:{actor_id:'artist-default'},summary:{samples:1},context:null,models:[{}]}};
   return {ok:true,contact:{id:p.program+'-contact'},session:{id:p.program+'-'+p.project_id}};
  };
  const call=(method,args)=>programShellCall({record,invoke,args:{method,args}});
@@ -139,10 +139,14 @@ test('the detached Code shell only resolves this project’s Mira and Aria and I
  await assert.rejects(call('conversation',{action:'program_open',program:'workspace',project_id:'proj-b'}),/项目已切换/);
  record.kind='workspace';calls.length=0;
  await call('chat_toggle');assert.equal(events.at(-1).p.type,'toggle');
- const owner=await call('workspaceCanvas',{action:'models',projectId:'proj-a'});
- assert.deepEqual(owner.value,{owner:{actor_id:'artist-default'}});
+ const owner=await call('workspaceCanvas',{action:'iris_usage',projectId:'proj-a'});
+ assert.deepEqual(owner.value,{owner:{actor_id:'artist-default'},summary:{samples:1},context:null});
  assert.equal(calls.length,1);
  assert.equal(calls[0].method,'workspaceCanvas');
+ await assert.rejects(call('workspaceCanvas',{action:'models',projectId:'proj-a'}));
+ await assert.rejects(call('workspaceCanvas',{action:'iris_usage',projectId:'proj-b'}));
+ await assert.rejects(call('openIrisModels',{}));
+ assert.equal(events.length,1);
 });
 
 test('detached Code resolves its first project during a read-only titlebar bind',async()=>{

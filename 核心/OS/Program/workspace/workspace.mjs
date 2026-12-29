@@ -9,6 +9,33 @@ import {contactIdentity} from '../../../../中枢/UI/role-identity.mjs';
 import {artistId,artistIdentity,artistName} from './artist-identity.mjs';
 import {createBoard} from './board.mjs';
 
+// The world moves every frame. Updating its inherited scale also resizes
+// every card's tool container. Limit that extra layout while easing, then
+// commit the exact screen size on the last paint (or a cancelled gesture).
+export function cardToolScale(world,clock){
+  let applied,timer;
+  function clear(){
+    if(timer!==undefined){clock.clearTimeout(timer);timer=undefined;}
+  }
+  function paint(camera){
+    const {scale}=camera.state;
+    if(applied===scale){clear();return;}
+    if(camera.moving&&scale>applied*.85&&scale<applied*1.15){
+      if(timer===undefined)timer=clock.setTimeout(()=>{
+        timer=undefined;
+        if(!camera.moving)world.removeAttribute('data-scaling');
+        // Cancellation can remove the last animation frame after this tick.
+        // Keep one fallback while the screen size still needs a correction.
+        paint(camera);
+      },140);
+      return;
+    }
+    clear();
+    world.style.setProperty('--ws-camera',String(scale));applied=scale;
+  }
+  return {paint,clear};
+}
+
 const origin={x:0,y:0,scale:1};
 const minScale=.25,maxScale=4;
 const panKeys={ArrowLeft:[48,0],ArrowRight:[-48,0],ArrowUp:[0,48],ArrowDown:[0,-48]};
@@ -29,7 +56,7 @@ export function setupWorkspaceProgram(navigation,doc=document,api=doc.defaultVie
   const nav=el('div','ws-nav');
   nav.setAttribute('role','group');nav.setAttribute('aria-label','画布导航');
   nav.dataset.canvasInput='';
-  const goto=el('input','ws-goto');goto.placeholder='输入 A-001 或 C-001';goto.maxLength=132;
+  const goto=el('input','ws-goto');goto.placeholder='A-001、C-001 或角色库';goto.maxLength=132;
   goto.setAttribute('aria-label','按编号查找图片或容器');goto.hidden=true;
   goto.dataset.canvasInput='';overlay.append(goto,nav);
   const bar=createCanvasToolbar(nav,{setControlIcon,zoom:factor=>zoom(factor),fit:resetView,
@@ -39,14 +66,19 @@ export function setupWorkspaceProgram(navigation,doc=document,api=doc.defaultVie
   find.type='button';find.onclick=jump;nav.insertBefore(find,bar.controls.fit);
   // Take one geometry sample for both planes. Do not force a fresh layout
   // after committing a zoom transform or changing the percentage text.
-  const bounds={width:0,height:0};
+  // Only the projected camera includes the left pane. Save/history are in
+  // workspace coordinates so opening, resizing and detaching cannot pan a file.
+  const bounds={width:0,height:0,left:0};
+  const storedCamera=state=>({...state,x:state.x-bounds.left});
+  const screenCamera=state=>({...state,x:state.x+bounds.left});
   let wheelRect;
   function measure(rect){
     wheelRect=null;
     bounds.width=rect.width;bounds.height=rect.height;
-    bar.fitWidth(bounds.width-32);
+    bar.fitWidth(Math.max(0,bounds.width-bounds.left-32));
   }
-  let board,focused=null,previousScale;
+  let board,focused=null;
+  const tools=cardToolScale(world,win);
   function updateZoom(scale=camera.state.scale){
     const value=focused?.isConnected?board?.focusScale(focused):null;
     const target=value==null?'画布':focused.dataset.folder?'图片容器':'图片';
@@ -67,26 +99,24 @@ export function setupWorkspaceProgram(navigation,doc=document,api=doc.defaultVie
       const {x,y,scale}=state;
       if(world.hasAttribute('data-scaling')!==camera.moving)world.toggleAttribute('data-scaling',camera.moving);
       world.style.transform='translate('+x+'px,'+y+'px) scale('+scale+')';
-      if(previousScale!==scale){
-        world.style.setProperty('--ws-camera',String(scale));previousScale=scale;
-      }
+      tools.paint(camera);
       updateZoom(scale);
       board?.paint(state);
     }
   });
   const localPoint=({x,y})=>{const rect=viewport.getBoundingClientRect();return {x:x-rect.left,y:y-rect.top};};
   const eventPoint=e=>localPoint({x:e.clientX,y:e.clientY});
-  const middle=()=>({x:viewport.clientWidth/2,y:viewport.clientHeight/2});
-  function center(point,{scale=camera.state.scale,anchor={x:(viewport.clientWidth+(board?.chatInset()||0))/2,y:viewport.clientHeight/2},remember=true}={}){
+  const middle=()=>({x:(viewport.clientWidth+bounds.left)/2,y:viewport.clientHeight/2});
+  function center(point,{scale=camera.state.scale,anchor=middle(),remember=true}={}){
     if(!board?.scene)return;
     const h=board.scene.history;
-    if(remember){h.push({...camera.state});if(h.length>48)h.shift();}
+    if(remember){h.push(storedCamera(camera.state));if(h.length>48)h.shift();}
     camera.go({x:anchor.x-point.x*scale,y:anchor.y-point.y*scale,scale},200);
     board.mark();
   }
   function back(){
     const prev=board?.scene?.history.pop();
-    if(prev){camera.go(prev,200);board.mark();}
+    if(prev){camera.go(screenCamera(prev),200);board.mark();}
   }
   function jump(){
     board.dismiss();goto.hidden=false;goto.value='';
@@ -98,32 +128,45 @@ export function setupWorkspaceProgram(navigation,doc=document,api=doc.defaultVie
     if(e.isComposing)return;
     if(e.key==='Escape'){finishJump();viewport.focus();return;}
     if(e.key!=='Enter')return;
+    if(board.scene&&goto.value.trim()==='角色库'){board.locateLibrary();finishJump();viewport.focus();return;}
     const target=board.scene&&destination(board.scene,goto.value);
     if(!target){board.tell('没有找到这个编号，请输入 A-001 或 C-001');goto.select();return;}
     if(target.ref)board.locate(target.ref);else board.frameContainer(target.folder);
     finishJump();viewport.focus();
   };
   let readProfile=()=>({});
-  let member=artistIdentity,contactId,stopContacts,openEditor;
+  let member=artistIdentity,contactId,stopContacts,openEditor,contactModel;
+  // Keep the current draft and its project override when settings change.
+  const stopModels=api.onSettingsChanged?.(()=>{if(!released)board.refreshArtist();});
   function connectContacts(contacts,profile){
     stopContacts?.();readProfile=profile;
     const {store}=contacts;
     openEditor=contacts.openEditor;
     function refresh(){
       const c=store.people.find(c=>c.program==='iris');
+      if(contactModel!==c?.model_id){contactModel=c?.model_id;if(!released)board.refreshArtist();}
       const next=c?contactIdentity(c,store.avatar(c.id),profile()||{}):artistIdentity;
       if(contactId===c?.id&&member.name===next.name&&member.avatar===next.avatar&&
          member.ring===next.ring&&JSON.stringify(member.effects)===JSON.stringify(next.effects))return;
       member=next;contactId=c?.id;board.refreshIdentity();
     }
     stopContacts=store.subscribe(refresh);refresh();
-    doc.addEventListener('os-theme-change',refresh,{signal});
+    for(const event of ['os-theme-change','chat-profile-changed'])doc.addEventListener(event,refresh,{signal});
   }
   const irisContact={
     get profile(){return readProfile?.()||{};},get identity(){return member;},get id(){return contactId;},
     edit(){if(contactId)return openEditor?.(contactId);}
   };
   board=createBoard({api,root,artistName,irisContact,userName,jump,doc,win,world,viewport,overlay,camera,active,center,eventPoint,signal,bounds,
+    storedCamera,screenCamera,middlePoint:middle,
+    fitControls({work,pane}){
+      bar.fitWidth(Math.max(0,work-32));
+      if(pane===bounds.left)return;
+      const view=storedCamera(camera.state);
+      bounds.left=pane;
+      viewport.style.setProperty('--ws-sidebar',pane+'px');
+      camera.set(screenCamera(view));
+    },
     releaseZoom(){if(!focus.target)return false;focus.clear();return true;},
     selectProject:id=>{
       if(root.dataset.projectId!==id){
@@ -159,13 +202,23 @@ export function setupWorkspaceProgram(navigation,doc=document,api=doc.defaultVie
     onChange(node){focused=node;if(node)camera.cancel();updateZoom();},
     onZoom(node,factor){board.zoomLocal(node,factor);updateZoom();}
   });
-  function resetView(){focus.clear();board.resetLocal();camera.go(origin,180);}
-  function stopInput(){focus.clear();camera.cancel();world.removeAttribute('data-scaling');pan.reset();endDrag();board.suspend();}
+  function resetView(){focus.clear();board.resetLocal();camera.go(screenCamera(origin),180);}
+  function stopInput(){focus.clear();camera.cancel();tools.paint(camera);world.removeAttribute('data-scaling');pan.reset();endDrag();board.suspend();}
   const zoom=factor=>{if(!focus.zoom(factor))camera.zoom(factor,middle(),150);};
   entry.addEventListener('click',()=>active()?board.toggleChat():open(),{signal});
   doc.addEventListener('iris-chat-open',()=>board.openChat(),{signal});
   root.addEventListener('wheel',event=>{
-    if(event.defaultPrevented||!active()||event.target.closest('[data-canvas-modal],.ws-viewer,dialog,[popover],.iris-chat-layer,.ws-menu,.ws-cast-plane'))return;
+    if(event.defaultPrevented||!active()||event.target.closest('[data-canvas-modal],.ws-viewer,dialog,[popover],.iris-chat-layer,.ws-menu'))return;
+    if(world.querySelector('.ws-cast-shelf:is([data-moving],[data-drag])')){event.preventDefault();return;}
+    const scroll=event.target.closest('.ws-cast-grid,.ws-cast-side,.ws-cast-samples');
+    if(scroll&&!event.ctrlKey&&!event.metaKey){
+      if(scroll.scrollWidth>scroll.clientWidth&&!event.deltaX){
+        event.preventDefault();scroll.scrollLeft+=event.deltaY*(event.deltaMode?16:1);return;
+      }
+      if(scroll.scrollHeight>scroll.clientHeight||scroll.scrollWidth>scroll.clientWidth)return;
+      const grid=scroll.closest('.ws-cast-grid');
+      if(grid&&grid.scrollHeight>grid.clientHeight)return;
+    }
     event.preventDefault();
     const factor=canvasWheelFactor({deltaY:event.deltaY||event.deltaX,deltaMode:event.deltaMode},event.deltaY?bounds.height:bounds.width);
     if(factor===1||pan.active||focus.zoom(factor,event))return;
@@ -240,7 +293,7 @@ export function setupWorkspaceProgram(navigation,doc=document,api=doc.defaultVie
     },
     resumeEditor(){released=false;root.inert=false;show();},
     close(){
-    stopContacts?.();
-    events.abort();win.cancelAnimationFrame(resizeFrame);resize.disconnect();bar.destroy();nav.remove();goto.remove();pan.destroy();camera.cancel();board.close();
+    stopContacts?.();stopModels?.();
+    events.abort();tools.clear();win.cancelAnimationFrame(resizeFrame);resize.disconnect();bar.destroy();nav.remove();goto.remove();pan.destroy();camera.cancel();board.close();
   }};
 }

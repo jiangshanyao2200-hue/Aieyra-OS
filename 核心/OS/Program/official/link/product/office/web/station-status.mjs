@@ -88,17 +88,58 @@ export function stationChannel(seat){
   if(['antigravity','agy','gemini'].includes(name))
     return {client:name==='gemini'?'gemini':'agy',receive_mode:name==='gemini'?'manual':'turn_end'};
 }
+function bindingMismatch(actor) {
+  if (invalidBinding(actor)) return true;
+  const r = actor.runtime || {};
+  const bound = actor.station_binding?.native_session_id;
+  if (bound && r.native_session_id && bound !== r.native_session_id) return true;
+  if (r.seat_id && actor.id && r.seat_id !== actor.id && !actor.operator && !actor.fixed) return true;
+  return false;
+}
+
+function declaredExpectedWindow(seat, now) {
+  const r = seat.runtime || {}, report = r.work_report || seat.last_work_report || {};
+  if (seat.lifecycle?.state === 'offline' || seat.other_assignment) return null;
+  if (r.last_reported_state !== 'running') return null;
+  const reportedAt = timestamp(r.runtime_reported_at ?? seat.reported_at);
+  const workAt = timestamp(report.at);
+  const until = timestamp(seat.expected_until ?? seat.presence?.expected_until ?? report.expected_until);
+  if (!Number.isFinite(reportedAt) || !Number.isFinite(workAt) || !Number.isFinite(until)) return null;
+  if (Math.abs(workAt - reportedAt) >= 1) return null;
+  if (!(reportedAt > 0 && reportedAt <= now && until > now && until - reportedAt <= 14400000)) return null;
+  const checkpoint = timestamp(seat.checkpoint_updated ?? seat.checkpoint?.updated ?? r.task_activity?.at);
+  if (Number.isFinite(checkpoint) && checkpoint > reportedAt) return null;
+  return until;
+}
+
+// Canvas responses may omit the private receive mode. Require the exact
+// local report and binding before keeping a desk past transport expiry.
+export function awaitingLocalReport(seat,now){
+  const r=seat.runtime, binding=seat.station_binding, report=r?.work_report;
+  if(r?.session_state!=='expired'||seat.membership_state!=='active'||!report?.summary||
+     !binding?.native_session_id||r.native_session_id!==binding.native_session_id||
+     r.seat_id!==seat.id||bindingMismatch(seat)||
+     (r.binding_version!==undefined&&r.binding_version!==binding.version)||
+     ['removed','retired','archived','revoked'].includes(seat.desired_state)||
+     (seat.presence?.state&&seat.presence.state!=='deferred'))return false;
+  const until=declaredExpectedWindow(seat,now);
+  return until!==null&&until===timestamp(report.expected_until);
+}
+
 export function channelPresence(seat,channel,now){
   const r=seat.runtime||{},session=r.session_state;
   const boundMatches=Boolean(seat.station_binding?.native_session_id&&
     r.native_session_id===seat.station_binding.native_session_id&&r.seat_id===seat.id);
   const at=r.runtime_reported_at,source='station_channel';
+  if(bindingMismatch(seat))return {source,at:at||seat.presence?.at,state:'stale',binding_invalid:true};
   if(channel&&boundMatches&&seat.presence?.source==='station_channel'){
     if(['revoked','invalidated'].includes(session))return {source,at:at||seat.presence.at,state:'revoked'};
     if(['disconnected','closed'].includes(session))return {source,at:at||seat.presence.at,state:'offline'};
     if(session==='expired'){
       const explicit=seat.presence.state;
       if(['idle','waiting_user','paused'].includes(explicit)||explicit==='deferred'&&seat.presence.expected_until)return seat.presence;
+      const until=declaredExpectedWindow(seat,now);
+      if(until!==null)return {source,at:at||seat.presence.at,state:'deferred',expected_until:until};
       return {source,at:at||r.observed_at||seat.presence.at,state:'expired'};
     }
     return seat.presence;
@@ -113,7 +154,11 @@ export function channelPresence(seat,channel,now){
   if(session==='connected'&&communicationCurrent(r,now)&&fresh(at,now)&&
     ['running','idle','paused','waiting_user'].includes(r.last_reported_state))
     return {source,at,state:r.last_reported_state};
-  if(session==='expired')return {source,at:at||r.observed_at,state:'expired'};
+  if(session==='expired'){
+    const until=declaredExpectedWindow(seat,now);
+    if(until!==null)return {source,at:at||r.observed_at,state:'deferred',expected_until:until};
+    return {source,at:at||r.observed_at,state:'expired'};
+  }
   if(fresh(at,now,900000)||fresh(r.observed_at,now,900000))
     return {source,at,state:'deferred'};
   return seat.presence;
@@ -148,6 +193,9 @@ export function linkStatus(agent = {}, reachable = true, now = Date.now(), lifec
   const viaPresence = presenceStatus(agent.presence);
   if (['revoked', 'invalidated'].includes(r.session_state) || agent.presence?.state === 'revoked') {
     return { state: 'revoked', tone: 'dim', at: agent.presence?.at || r.observed_at || agent.last_seen };
+  }
+  if (bindingMismatch(agent)) {
+    return { state: 'lost', tone: 'dim', bindingInvalid: true, at: agent.presence?.at || r.observed_at || agent.last_seen };
   }
   if(agent.runtime && agent.presence?.state === 'stale' && nativeContact(agent, now, lifecycle))
     return {state:'deferred',tone:'quiet',at:r.runtime_reported_at};
@@ -238,7 +286,8 @@ export function stationStatusDetail(actor={}, {
   const until=timestamp(actor.expected_until??presence.expected_until??report.expected_until);
   // An expired transport can carry a pending inbox turn, but never borrow
   // an ETA from an older work report. Public rosters omit the private report.
-  const deferredTurn=state==='deferred'&&isOnDemand&&mode!=='realtime'&&
+  const deferredTurn=state==='deferred'&&((isOnDemand&&mode!=='realtime')||
+    (!mode&&!method&&awaitingLocalReport(actor,now)))&&
     actor.lifecycle?.state!=='offline'&&!actor.other_assignment&&
     (actor.runtime?runtime.runtime_reported_at!=null&&presence.source==='station_channel'&&presence.state==='deferred'&&
       timestamp(presence.expected_until)===until&&runtime.last_reported_state==='running'&&
@@ -257,7 +306,9 @@ export function stationStatusDetail(actor={}, {
   const taskId=report.task||actor.reported_task;
   const otherwise=taskId&&activeTaskId&&taskId!==activeTaskId;
   const separate=hasActiveTask&&!stale&&!newer&&(actor.other_assignment===true||(wasRunning&&otherwise&&!missing));
-  const idleReceipt=Number.isFinite(workAt)&&workAt>0&&workAt<=now+60000&&
+  const idleReceipt=(!runtime.last_reported_state||runtime.last_reported_state==='idle')&&
+    presence.reason!=='codex_window_listener_unavailable'&&
+    (!presence.turn_started_at||timestamp(presence.turn_started_at)<=workAt)&&Number.isFinite(workAt)&&workAt>0&&workAt<=now+60000&&
     (report.state?report.state==='idle':!!report.summary)&&
     (!Number.isFinite(reportedAt)||workAt>=reportedAt)&&!newer;
   let contactKind='unknown';

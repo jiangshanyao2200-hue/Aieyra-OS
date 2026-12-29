@@ -11,11 +11,12 @@ from coordination_core import task_policy
 from coordination_core.core import Fault, ident, overlaps, text
 from coordination_core.registry import manager, project_leaders
 from coordination_core.organization import work_project
+from os_agenda import public_title
 from service_common import Problem
 from station_channel import observed_time
 
 
-def project_folder(root, project):
+def project_folder(root, project, *, create=True):
     # Project IDs are case-sensitive and can contain Windows reserved characters.
     # Local station tools may use Python 3.11. Keep the same Windows-safe
     # directory names as the embedded interpreter for the allowed ASCII subset.
@@ -29,6 +30,8 @@ def project_folder(root, project):
     handoffs = folder / "handoffs"
     if handoffs.resolve() != handoffs:
         raise Problem("shared_directory_redirected", "共享目录位置已改变。", 409)
+    if not create:
+        return folder
     try:
         handoffs.mkdir(parents=True, exist_ok=True)
     except OSError:
@@ -98,6 +101,9 @@ def task_reference(app, peer, task_id):
 
 def work_status(seat, now):
     report = (seat.get("runtime") or {}).get("work_report")
+    if report and "public_title" in report and not public_title(report["public_title"]):
+        # Old rows predate validation. Do not change the underlying report.
+        report = {key: value for key, value in report.items() if key != "public_title"}
     current = seat.get("work_report_current")
     if current is None:
         # A fresh report may simply say "idle". Never infer work from a timestamp.
@@ -301,9 +307,10 @@ class ProjectContext:
                         peer["project"]) if peer else None)
         chosen = project or default
         if write and self.app.local_link:
-            from os_scope import accepts
-            if not accepts(chosen):
-                raise Problem("project_scope_denied", "请选择 Aieyra OS 的项目领域。", 403)
+            from os_scope import accepts, collaborates
+            if not collaborates(self.app,chosen) or (peer and peer["project"]!=chosen and
+                    not (accepts(chosen) and accepts(peer["project"]))):
+                raise Problem("project_scope_denied", "请选择本人已登记的项目。", 403)
         item = next((row for row in registry["projects"] if row["id"] == chosen), None)
         if not item:
             raise Problem("project_missing", "未登记该项目。", 404)
@@ -508,23 +515,33 @@ class ProjectContext:
                         by_id[evidence.pop("quote")].setdefault("relays",[]).append(evidence)
                 return {"project": project_id, "quotes": quotes}
         required = {"id", "project", "source_session", "message_ref", "text"}
-        if not required <= value.keys() or value.keys() - required - {"supersedes", "task"}:
+        if not required <= value.keys() or value.keys() - required - {"supersedes", "task", "owner"}:
             raise Problem("invalid_quote_fields", "填写原话编号、来源、项目及原文。")
         try:
             quote_id = ident(value["id"])
             session = text(value["source_session"], 150)
             ref = text(value["message_ref"], 240)
             task_id = ident(value["task"]) if "task" in value else None
+            requested = ident(value["owner"]) if "owner" in value else None
+            if requested and not task_id:
+                raise Problem("quote_owner_requires_task", "指定负责人须关联工单。")
         except Fault as error:
             raise Problem(error.code, "核对原话编号和来源。") from None
         validate_quote(value["text"])
-        quote = {k:v for k,v in value.items() if k != "task"}
+        quote = {k:v for k,v in value.items() if k not in ("task", "owner")}
+        actor = peer["actor_id"] if peer else "owner"
+        owner = actor
         document = json.dumps(quote, sort_keys=True, ensure_ascii=False)
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
-            if task_id and not db.execute("SELECT 1 FROM tasks WHERE id=? AND project=?",
-                                          (task_id, project_id)).fetchone():
-                raise Problem("task_missing", "项目中找不到工单。", 404)
+            if task_id:
+                task = db.execute("SELECT assignee,owner FROM tasks WHERE id=? AND project=?",
+                                  (task_id, project_id)).fetchone()
+                if not task:
+                    raise Problem("task_missing", "项目中找不到工单。", 404)
+                owner = requested or task["assignee"] or task["owner"] or actor
+                if owner != actor and not db.execute("SELECT 1 FROM actors WHERE id=? AND revoked=0", (owner,)).fetchone():
+                    raise Problem("unknown_station", "负责工位不存在。")
             if value.get("supersedes") and not db.execute("SELECT 1 FROM link_user_quotes WHERE id=?",
                                                           (value["supersedes"],)).fetchone():
                 raise Problem("quote_reference_missing", "原话修订须引用已有编号。", 404)
@@ -535,12 +552,17 @@ class ProjectContext:
                     raise Problem("quote_source_conflict", "已登记该来源，请核对原文或登记修订。", 409)
             else:
                 store_quote(db, quote, session, ref)
-            track_quote(db,quote_id,peer["actor_id"] if peer else "owner",quote["text"])
+            track_quote(db,quote_id,actor,quote["text"],owner=owner)
             if task_id:
+                # Reusing a source must never overwrite a review or a split.
+                saved = db.execute("SELECT parts FROM link_quote_progress WHERE quote=?", (quote_id,)).fetchone()
+                owners = {p["owner"] for p in json.loads(saved[0])}
+                if requested and owners != {requested}:
+                    raise Problem("quote_owner_conflict", "已有分项归属不同，请查阅原话后按版本调整。", 409)
                 db.execute("INSERT OR IGNORE INTO link_task_quotes(task,quote) VALUES(?,?)", (task_id, quote_id))
         result = {"id": quote_id, "project": project_id, "reused": bool(existing)}
         if task_id:
-            result["task"] = task_id
+            result.update(task=task_id, owners=sorted(owners))
         return result
 
     def consensus(self, project, directory=None, include_body=False):
@@ -640,10 +662,31 @@ class ProjectContext:
     def review_requirement(self,peer,value):
         if set(value)!={"id","revision","parts"} or type(value["revision"]) is not int or not isinstance(value["parts"],list):
             raise Problem("invalid_requirement","请提供原话编号、已读版本及逐项结果。")
+        try:
+            quote_id = ident(value["id"])
+        except Fault as error:
+            raise Problem(error.code, "原话编号无效。") from None
+        with self.db() as db:
+            meta = db.execute(
+                "SELECT q.document FROM link_quote_progress p JOIN link_user_quotes q ON q.id=p.quote WHERE q.id=?",
+                (quote_id,),
+            ).fetchone()
+        if not meta:
+            raise Problem("quote_missing", "未找到登记原话。", 404)
+        meta_quote = json.loads(meta["document"])
+        if self.app.local_link:
+            from os_scope import accepts, collaborates
+            target = meta_quote["project"]
+            if not collaborates(self.app,target) or (peer and peer["project"]!=target and
+                    not (accepts(target) and accepts(peer["project"]))):
+                raise Problem("project_scope_denied", "项目不在当前允许范围内。", 403)
+        # Same-project assignees can acknowledge only their own existing parts.
+        # Cross-project access still requires leadership in the target project.
+        self.project(peer, meta_quote["project"])
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
             row=db.execute("SELECT q.document,p.* FROM link_quote_progress p JOIN link_user_quotes q ON q.id=p.quote WHERE q.id=?",
-                           (ident(value["id"]),)).fetchone()
+                           (quote_id,)).fetchone()
             if not row:
                 raise Problem("quote_missing","未找到登记原话。",404)
             quote=json.loads(row["document"])
@@ -667,7 +710,7 @@ class ProjectContext:
                     raise Problem("unknown_station","负责工位不存在。")
             if "".join(p["text"] for p in parts)!=quote["text"]:
                 raise Problem("incomplete_source","拆项后须逐字覆盖完整原话。",409)
-            if actor!=row["actor"] and not leader:
+            if not leader:
                 if len(parts)!=len(original) or any(a!=b and (a["owner"]!=actor or a["owner"]!=b["owner"] or a["text"]!=b["text"])
                                                      for a,b in zip(original,parts)):
                     raise Problem("requirement_owner","只能更新自己负责的条目。",403)
@@ -744,8 +787,8 @@ def store_quote(db, value, source_session, message_ref):
     db.execute("INSERT INTO link_user_quotes(id,document,source_session,message_ref) VALUES(?,?,?,?)",
                (value["id"], json.dumps(value, ensure_ascii=False, sort_keys=True), source_session, message_ref))
 
-def track_quote(db,quote_id,actor,body):
-    parts=[{"text":body,"owner":actor,"state":"pending","result":""}]
+def track_quote(db,quote_id,actor,body,*,owner=None):
+    parts=[{"text":body,"owner":owner or actor,"state":"pending","result":""}]
     db.execute("INSERT OR IGNORE INTO link_quote_progress VALUES(?,?,1,1,?)",(quote_id,actor,json.dumps(parts,ensure_ascii=False)))
 
 

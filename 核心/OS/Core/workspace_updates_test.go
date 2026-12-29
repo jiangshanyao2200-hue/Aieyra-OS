@@ -154,3 +154,66 @@ func TestUpdateToolCanPinRoundAcrossLocalBridge(t *testing.T) {
 		}
 	}
 }
+
+func TestUpdateFreezeCoversMediaRunsAndWorkflowAdmission(t *testing.T) {
+	m, _ := matrixTestManager(t, func(http.ResponseWriter, *http.Request) { t.Error("unexpected model call") })
+	h := NewWorkspaceHost(m.config, "", "")
+	t.Cleanup(h.Close)
+
+	// 1) Active paid media/Iris run in h.programImageRuns must report idle=false (media_active).
+	h.mu.Lock()
+	if h.programImageRuns == nil {
+		h.programImageRuns = map[string]*programImageRun{}
+	}
+	h.programImageRuns["media-run-1"] = &programImageRun{}
+	h.mu.Unlock()
+
+	res, err := h.freezeForUpdate(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := res.(map[string]any)
+	if row["idle"] != false || row["reason"] != "media_active" {
+		t.Fatalf("freezeForUpdate missed active programImageRuns: %+v", row)
+	}
+	h.mu.Lock()
+	delete(h.programImageRuns, "media-run-1")
+	h.mu.Unlock()
+
+	// 2) Active workbox run in workflowRuns must report idle=false (workflow_active).
+	cm, err := h.conversationManager()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cm.workflowRuns.Store("/tmp/wf-active", workflowRunControl{actor: "u", cancel: func() {}})
+	res, err = h.freezeForUpdate(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row = res.(map[string]any)
+	if row["idle"] != false || row["reason"] != "workflow_active" {
+		t.Fatalf("freezeForUpdate missed active workflowRuns: %+v", row)
+	}
+	cm.workflowRuns.Delete("/tmp/wf-active")
+
+	// 3) Once idle, freeze succeeds and blocks new workflow create/run/resume calls.
+	res, err = h.freezeForUpdate(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row = res.(map[string]any)
+	if row["idle"] != true || row["frozen"] != true {
+		t.Fatalf("expected clean freeze when idle: %+v", row)
+	}
+	for _, action := range []string{"create", "run", "resume"} {
+		if _, err := cm.workflowCall(context.Background(), "actor-1", "mod:example.wf@"+strings.Repeat("a", 64), rawJSON(map[string]any{
+			"action":     action,
+			"request_id": "req-" + action,
+		})); err == nil || !strings.Contains(err.Error(), "更新") {
+			t.Fatalf("frozen manager admitted workflow action %q: err=%v", action, err)
+		}
+	}
+	if _, err := h.freezeForUpdate(false); err != nil {
+		t.Fatal(err)
+	}
+}

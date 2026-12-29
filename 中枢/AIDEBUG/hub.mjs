@@ -1,4 +1,6 @@
 import fs from 'node:fs';
+import {randomUUID} from 'node:crypto';
+import {currentSnapshot,reviewDigest,reviewList} from './cultivation-review.mjs';
 import {assessQuality} from './node-quality.mjs';
 import {parentPort,workerData} from 'node:worker_threads';
 import {recordWorkspace,scanWorkspace} from './live-workspace.mjs';
@@ -8,13 +10,15 @@ import {spawnSync} from 'node:child_process';
 import {createRequire} from 'node:module';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {liveSession,screenShot,watchLive,describeReload} from './live.mjs';
+import {collectDaily,dailyReference} from './daily-probe.mjs';
+import {dailyApplies,dailySummary,noDaily,safeDaily} from './daily-evidence.mjs';
 import {snapshotFile,dataDir,profileDir} from './desktop-status.mjs';
 import {coordinatedReplay,recordReplay} from './link-queue.mjs';
-import {replayScope,changeNotice,finishReplay} from './link-publication.mjs';
+import {replayScope,changeNotice,finishReplay,publishOrphanedCollected} from './link-publication.mjs';
 import {changedFiles} from './workspace-impact.mjs';
 import {readLinkSummary,linkFacts} from './link-status.mjs';
 import {readSystemErrorPage} from './system-error-records.mjs';
-import {desktopShortcut,diskBuild,hash,launchStatus,resourceStatus,sameBuild,validBuild} from './launch-status.mjs';
+import {desktopShortcut,diskBuild,hash,launchStatus,resourceStatus,sameBuild,samePath,validBuild} from './launch-status.mjs';
 import {debug,desktop,osRoot,project,projectFiles,rel,root,sameSources,sha,simulator,sourceIdentity} from './project-sources.mjs';
 import {observationVersion,verifyEvidence,snapshotEvidence} from './evidence.mjs';
 import {queryConsensus} from './knowledge-links.mjs';
@@ -41,6 +45,72 @@ const reading=file=>fs.readFileSync(file,'utf8');
 const json=file=>JSON.parse(reading(file));
 const idPattern=/^[a-z][a-z0-9.-]*$/;
 const javascript=/\.[cm]?js$/i;
+const UNSAFE_OUTPUT_PREFIX=/^(?:[\\/]{2}|[\\/]\?\?(?:[\\/]|$))/;
+
+// Match the graphical launcher. An inherited demo or workdir could select
+// another project's conversation. Windows environment names ignore case.
+export function homeResetEnvironment(source=process.env){
+ const env={};
+ for(const [key,value] of Object.entries(source)){
+  if(!['AIEYRA_ROOT','AIEYRA_WORKDIR','AIEYRA_FOREGROUND_DEMO'].includes(key.toUpperCase()))env[key]=value;
+ }
+ env.AIEYRA_ROOT=project(osRoot);
+ return env;
+}
+
+export function assertOrdinaryOutputPath(target,label='输出路径'){
+ if(typeof target!=='string'||!target.trim()||/[\x00-\x1f\x7f]/.test(target)||UNSAFE_OUTPUT_PREFIX.test(target)||target.replaceAll('\\','/').split('/').includes('..')){
+  throw Error(`${label}无效或包含越界/设备前缀`);
+ }
+ const resolved=path.resolve(target);
+ const dir=path.dirname(resolved);
+ const ancestors=[];
+ for(let cur=dir;;cur=path.dirname(cur)){
+  ancestors.push(cur);
+  if(path.dirname(cur)===cur)break;
+ }
+ for(let i=ancestors.length-1;i>=0;i--){
+  const st=fs.lstatSync(ancestors[i],{bigint:true,throwIfNoEntry:false});
+  if(!st)break;
+  if(st.isSymbolicLink()||!st.isDirectory())throw Error(`${label}父目录不能经过符号链接`);
+ }
+ const leaf=fs.lstatSync(resolved,{bigint:true,throwIfNoEntry:false});
+ if(leaf&&(leaf.isSymbolicLink()||!leaf.isFile()||leaf.nlink>1n))throw Error(`${label}不能指向符号链接、硬链接或非常规文件`);
+ return resolved;
+}
+
+export function writeAtomicOrdinaryFile(target,content){
+ const resolved=assertOrdinaryOutputPath(target,'输出文件');
+ const dir=path.dirname(resolved);
+ fs.mkdirSync(dir,{recursive:true,mode:0o700});
+ const dirStat=fs.lstatSync(dir,{bigint:true});
+ if(dirStat.isSymbolicLink()||!dirStat.isDirectory())throw Error('输出目录不能经过符号链接');
+ const tmp=`${resolved}.${randomUUID()}.tmp`;
+ let fd=null;
+ try{
+  fd=fs.openSync(tmp,'wx',0o600);
+  fs.writeFileSync(fd,content);
+  fs.fsyncSync(fd);
+  fs.closeSync(fd);fd=null;
+  const leaf=fs.lstatSync(resolved,{bigint:true,throwIfNoEntry:false});
+  if(leaf&&(leaf.isSymbolicLink()||!leaf.isFile()||leaf.nlink>1n))throw Error('输出文件不能指向符号链接、硬链接或非常规文件');
+  fs.renameSync(tmp,resolved);
+ }finally{
+  if(fd!==null)try{fs.closeSync(fd);}catch{}
+  try{fs.unlinkSync(tmp);}catch(err){if(err?.code!=='ENOENT')throw err;}
+ }
+ return resolved;
+}
+
+export function isSafeKbSpecDoc(kbRoot,resolvedDoc){
+ if(!resolvedDoc)return false;
+ try{
+  const st=fs.lstatSync(resolvedDoc,{bigint:true});
+  if(st.isSymbolicLink()||!st.isFile()||st.nlink>1n)return false;
+  const realRel=path.relative(fs.realpathSync(kbRoot),fs.realpathSync(resolvedDoc));
+  return !!realRel&&!realRel.startsWith('..')&&!path.isAbsolute(realRel);
+ }catch{return false;}
+}
 const goInputs=['GoFiles','CgoFiles','CFiles','CXXFiles','MFiles','HFiles','FFiles','SFiles','SwigFiles','SwigCXXFiles','SysoFiles','EmbedFiles'];
 const nodeRef=(file,line)=>({file,line,url:pathToFileURL(project(file)).href});
 const split=value=>value?value.split(/\s*,\s*/).filter(Boolean):[];
@@ -78,16 +148,40 @@ function graphReference(file,ref,lookup){
  return result;
 }
 
+let graphCache=null;
+function statSig(file){
+ try{
+  const st=fs.statSync(file);
+  return st.isFile()?`${st.mtimeMs}:${st.size}`:'dir';
+ }catch{return 'missing';}
+}
+function cloneGraph(graph){
+ const copy=structuredClone(graph);
+ copy.nodes=Object.assign(Object.create(null),copy.nodes);
+ copy.checks=Object.assign(Object.create(null),copy.checks);
+ return copy;
+}
+function graphFingerprint(files,routeFile,extraPaths=[]){
+ const parts=new Array(files.length+1+extraPaths.length);
+ for(let i=0;i<files.length;i++)parts[i]=files[i]+'|'+statSig(files[i]);
+ parts[files.length]=routeFile+'|'+statSig(routeFile);
+ for(let i=0;i<extraPaths.length;i++)parts[files.length+1+i]=extraPaths[i]+'|'+statSig(extraPaths[i]);
+ return parts.join('\n');
+}
+
 export function buildGraph(){
- const workspace=workspaceBindings();
- const directoryRefs=[];
- const nodes=Object.create(null),checks=Object.create(null),edges=[],specs=[],imports=[],notes=[],problems=[];
- const specIds=new Set();
- // Keep non-shipping tools traceable without expanding the release digest.
  const auxiliary=['中枢/impact.mjs','核心/eyra.cjs','核心/main.cjs','核心/prepare-runtime.cjs',
   '核心/workspace.cjs',osRoot+'/scripts/neural-load.mjs'].map(project).filter(file=>fs.existsSync(file));
  const files=[...new Set([...projectFiles(),...auxiliary])],listed=new Set(files.map(rel));
  const routeFile=project(linkAssetFile);
+ if(graphCache&&graphCache.fp===graphFingerprint(files,routeFile,graphCache.extraPaths)){
+  return cloneGraph(graphCache.graph);
+ }
+ const workspace=workspaceBindings();
+ const directoryRefs=[];
+ const nodes=Object.create(null),checks=Object.create(null),edges=[],specs=[],imports=[],notes=[],problems=[];
+ const specIds=new Set();
+ const extraPaths=new Set();
  const linkRoutes=fs.existsSync(routeFile)?json(routeFile):{};
  const lookup={
   linkRoutes,
@@ -109,9 +203,11 @@ export function buildGraph(){
    if(type==='SPEC'){
     const docRel=String(target||'').replace(/^知识库\//,'').split('#')[0].trim();
     const resolvedDoc=docRel?project('中枢/AIDEBUG/知识库/'+docRel):'';
-    const linked=resolvedDoc&&path.relative(project('中枢/AIDEBUG/知识库'),resolvedDoc);
+    if(resolvedDoc)extraPaths.add(resolvedDoc);
+    const kbDir=project('中枢/AIDEBUG/知识库');
+    const linked=resolvedDoc&&path.relative(kbDir,resolvedDoc);
     const valid=!!(idPattern.test(part)&&description&&linked&&!linked.startsWith('..'+path.sep)&&!path.isAbsolute(linked)&&
-     linked.endsWith('.md')&&!specIds.has(part)&&fs.existsSync(resolvedDoc)&&fs.statSync(resolvedDoc).isFile());
+     linked.endsWith('.md')&&!specIds.has(part)&&isSafeKbSpecDoc(kbDir,resolvedDoc));
     specIds.add(part);
     specs.push({id:part,rule:description,doc:docRel,valid,source});
     if(!valid)orphan(file,line,'AI-SPEC 路标重复、断链或格式无效：'+part+' → '+(target||'缺失文档'));
@@ -145,9 +241,11 @@ export function buildGraph(){
    }
   }
  }
- for(const [route,file] of Object.entries(linkRoutes))
+ for(const [route,file] of Object.entries(linkRoutes)){
+  extraPaths.add(project(file));
   if(!route.startsWith('/')||!fs.existsSync(project(file))||!fs.statSync(project(file)).isFile())
    orphan(rel(routeFile),1,'Link 资源映射不存在：'+route+' → '+file);
+ }
  const liveRoots=[
   desktop+'/ui/index.html',
   desktop+'/host/main.cjs',
@@ -178,7 +276,10 @@ export function buildGraph(){
  const unresolved=[...imports,...directoryRefs].filter(edge=>!edge.available&&reachable.has(edge.from));
  const {rows:workspaceRPC,problems:rpcProblems}=workspace.finish();
  for(const {file,line,message} of rpcProblems)orphan(file,line,message);
- return {schema:'aieyra.hub.map/1',root,nodes,edges,checks,specs,imports,directoryRefs,liveRoots,reachable:[...reachable],unresolved,problems,notes,workspaceRPC};
+ const result={schema:'aieyra.hub.map/1',root,nodes,edges,checks,specs,imports,directoryRefs,liveRoots,reachable:[...reachable],unresolved,problems,notes,workspaceRPC};
+ const extras=[...extraPaths].sort();
+ graphCache={fp:graphFingerprint(files,routeFile,extras),extraPaths:extras,graph:result};
+ return cloneGraph(result);
 }
 
 function groupBy(rows,key){
@@ -223,9 +324,9 @@ function readRequiredGoVersion(modFile){
   return m?parseGoVersion(m[1]):null;
  }catch{return null;}
 }
-function goBuildTags(edition='research'){
+export function goBuildTags(edition='research',dir=editionsDir()){
  try{
-  const resolved=resolveEdition(editionsDir(),edition);
+  const resolved=resolveEdition(edition,dir);
   const modules=resolved?.modules||[];
   if(Array.isArray(modules)&&!modules.includes('official-programs'))return ['-tags=aieyra_no_official_programs'];
  }catch{}
@@ -235,7 +336,8 @@ export function sanitizeGoError(raw){
  const first=String(raw||'').split(/\r?\n/).map(line=>line.trim()).find(Boolean)||'无法读取 Go 构建输入';
  const redacted=first
   .replace(/[A-Za-z]:[\\/][^\s)"'<>|]+/g,'<local-path>')
-  .replace(/\\\\[^\s)"'<>|]+/g,'<local-path>');
+  .replace(/\\\\[^\s)"'<>|]+/g,'<local-path>')
+  .replace(/\/(?:home|Users|mnt|tmp|var|opt)\/[^\s)"'<>|:]+/g,'<local-path>');
  return redacted.length>220?redacted.slice(0,217)+'...':redacted;
 }
 export function findHealthyGoToolchain({modCache,platform=process.platform,arch=process.arch,minVersion=null}={}){
@@ -294,8 +396,10 @@ export function goMap(options={}){
   }
  }
  if(result.status!==0)return {target,packages:[],error:sanitizeGoError(result.error?.message||result.stderr||'无法读取 Go 构建输入')};
+ const rawStdout=String(result.stdout||'').trim();
+ if(!rawStdout)return {target,packages:[],error:'Go 构建输入输出为空'};
  const packages=[],inputs=new Set(),inside=file=>file&&rel(file)!==''&&!rel(file).startsWith('../')&&!path.isAbsolute(rel(file));
- for(const item of result.stdout.trim().split(/\r?\n(?=\{)/).map(value=>JSON.parse(value))){
+ for(const item of rawStdout.split(/\r?\n(?=\{)/).map(value=>JSON.parse(value))){
   if(!item.Module||!inside(item.Dir))continue;
   const files=goInputs.flatMap(key=>(item[key]||[]).map(file=>rel(path.join(item.Dir,file))));
   for(const file of files)inputs.add(file);
@@ -320,13 +424,28 @@ export function readCityGraph(graph=buildGraph()){
  return buildCodeCity({graph,go:goMap()});
 }
 
+function compareFinishedTime(a,b){
+ const ta=typeof a==='string'?Date.parse(a):NaN;
+ const tb=typeof b==='string'?Date.parse(b):NaN;
+ if(Number.isFinite(ta)&&Number.isFinite(tb)&&ta!==tb)return ta-tb;
+ return String(a||'').localeCompare(String(b||''));
+}
+
 function savedEvidence(since=0){
  const folder=runsDir();
  if(!fs.existsSync(folder))return [];
  return fs.readdirSync(folder,{withFileTypes:true}).filter(e=>e.isDirectory())
-  .map(e=>path.join(folder,e.name)).filter(dir=>since?
-   fs.statSync(path.join(dir,'identity.json'),{throwIfNoEntry:false})?.mtimeMs>=since:
-   ['identity.json','observation.json'].some(file=>fs.existsSync(path.join(dir,file))));
+  .map(e=>path.join(folder,e.name)).filter(dir=>{
+   if(!since)return ['identity.json','observation.json'].some(file=>fs.existsSync(path.join(dir,file)));
+   const idStat=fs.statSync(path.join(dir,'identity.json'),{throwIfNoEntry:false});
+   const obsStat=fs.statSync(path.join(dir,'observation.json'),{throwIfNoEntry:false});
+   if(idStat?.mtimeMs>=since||obsStat?.mtimeMs>=since)return true;
+   if(obsStat||idStat){
+    const dirStat=fs.statSync(dir,{throwIfNoEntry:false});
+    if(dirStat?.mtimeMs>=since)return true;
+   }
+   return false;
+  });
 }
 const buildOf=disk=>disk.build??{build_id:'unknown',version:'',built_at:null,source_digest:null};
 function readBuild(exe){
@@ -357,7 +476,7 @@ function readReplays(graph,paths,current,disk,resources,selection){
     observation,trace,probePassed:data.passed&&(!Object.hasOwn(meta,'probeExit')||meta.probeExit===0),
    shutdownError:data.report.shutdown?.error||null,probeError:data.passed&&(!Object.hasOwn(meta,'probeExit')||meta.probeExit===0)?null:JSON.stringify(data.report.error||data.report.failures||'回放未完成')}));
  });
- runs.sort((a,b)=>a.finished.localeCompare(b.finished));
+ runs.sort((a,b)=>compareFinishedTime(a.finished,b.finished));
  const last=Object.create(null),faults=Object.create(null);
  for(const run of runs){
   const group=run.fault?faults:last,key=run.fault?run.scene+':'+run.fault:run.scene;
@@ -383,31 +502,31 @@ function readReplays(graph,paths,current,disk,resources,selection){
  });
  return {rows,evidenceErrors,last,faults};
 }
-function summarize(graph,paths,exe,{go=goMap(),disk=diskBuild(exe),current=sourceIdentity(),selection}={}){
+function summarize(graph,paths,exe,{go=goMap(),disk=diskBuild(exe),current=sourceIdentity(),selection,editionIntegrity}={}){
  const build=buildOf(disk),resources=resourceStatus(build,current.runtime,disk);
  const {rows,evidenceErrors,last,faults}=readReplays(graph,paths,current,disk,resources,selection);
  const coreMatch=go.digest===build.source_digest;
- const editionIntegrity=(()=>{
+ const edCheck=editionIntegrity??(()=>{
   try{return verifyEditionIntegrity(root);}
   catch(error){return {ok:false,issues:[error.message],editions:[]};}
  })();
  const staticChecks=[
   {id:'map.disk-build',dimension:'chain',risk:'high',status:disk.state,
    source:nodeRef('中枢/Core/build.ps1',1),detail:disk.detail},
-  {id:'map.core-build',dimension:'chain',risk:'high',status:go.error||!build.source_digest?'blocked':coreMatch?'pass':'fail',
-   source:nodeRef('中枢/Core/build.ps1',1),detail:go.error||(!build.source_digest?'没有与磁盘 EXE 匹配的构建身份':null)||(coreMatch?go.packages.length+' 个本地 Go 包、'+go.inputs+' 个构建输入与 EXE 一致':'当前 EXE 和中枢 Core 构建输入不一致')},
+  {id:'map.core-build',dimension:'chain',risk:'high',status:go.skipped?'unknown':go.error||!build.source_digest?'blocked':coreMatch?'pass':'fail',
+   source:nodeRef('中枢/Core/build.ps1',1),detail:go.skipped?'只读查询未执行 Go 工具链扫描':go.error||(!build.source_digest?'没有与磁盘 EXE 匹配的构建身份':null)||(coreMatch?go.packages.length+' 个本地 Go 包、'+go.inputs+' 个构建输入与 EXE 一致':'当前 EXE 和中枢 Core 构建输入不一致')},
   {id:'map.runtime-build',dimension:'chain',risk:'high',status:resources.state==='match'?'pass':resources.state==='mismatch'?'fail':'blocked',
    source:nodeRef('中枢/Core/build.ps1',1),detail:resources.detail},
   {id:'map.bindings',dimension:'maintenance',risk:'medium',status:graph.problems.length?'fail':'pass',
    source:nodeRef('中枢/AIDEBUG/hub.mjs',1),detail:graph.problems.length?graph.problems.length+' 条登记有问题':'已登记端点和检查编号一致；不代表未登记的代码已审查'},
-  {id:'edition.integrity',dimension:'chain',risk:'high',status:editionIntegrity.ok?'pass':'fail',
+  {id:'edition.integrity',dimension:'chain',risk:'high',status:edCheck.skipped?'unknown':edCheck.ok?'pass':'fail',
    source:nodeRef('中枢/Core/editions/modules.json',1),
-   detail:editionIntegrity.ok
-    ?`已核验 ${editionIntegrity.editions.length} 个版本配方（${editionIntegrity.editions.map(e=>`${e.id}:${e.modules}模块`).join('，')}），模块依赖与静态边界完整`
-    :editionIntegrity.issues.slice(0,3).join('；')}
+   detail:edCheck.skipped?'只读查询未重扫版本配方':edCheck.ok
+    ?`已核验 ${edCheck.editions.length} 个版本配方（${edCheck.editions.map(e=>`${e.id}:${e.modules}模块`).join('，')}），模块依赖与静态边界完整`
+    :edCheck.issues.slice(0,3).join('；')}
  ];
  rows.push(...staticChecks.map(row=>({...row,basis:'static',scene:null,captures:[],actions:[]})));
- return {...aggregate(graph,rows),build,disk,current,go,resources,editionIntegrity,evidenceErrors,
+ return {...aggregate(graph,rows),build,disk,current,go,resources,editionIntegrity:edCheck,evidenceErrors,
   runs:[...Object.values(last),...Object.values(faults)].map(runInfo)};
 }
 const runInfo=r=>({id:r.id,scene:r.scene,fault:r.fault,reasons:r.reasons,firstBreak:r.firstBreak,build:r.build,finished:r.finished,
@@ -436,7 +555,7 @@ function mergeEvidence(graph,paths,published,current,disk){
  const {rows,last,evidenceErrors}=readReplays(graph,paths,current,disk,resources);
  const updates=rows.filter(r=>last[r.scene]&&!last[r.scene].reasons.length&&
   (published.checkRows[r.id]?.state==='expired'||!published.checkRows[r.id]?.finished||
-   r.finished>published.checkRows[r.id].finished));
+   compareFinishedTime(r.finished,published.checkRows[r.id].finished)>0));
  const changed=new Map(updates.map(r=>[r.id,r]));
  const previous=Object.values(published.checkRows).map(row=>changed.get(row.id)||{
   ...row,status:row.state,basis:row.source,source:row.definedAt,
@@ -458,6 +577,17 @@ const checkIds=node=>[...node.checks,...(node.id==='core.launch'?['map.disk-buil
 const overallState=states=>['fail','blocked','expired'].find(state=>states.includes(state))||
  (states.length&&states.every(state=>state==='pass')?'pass':'unknown');
 
+const readDaily=(exe,live,disk,runtime)=>collectDaily({live,disk,runtime,
+ sense:()=>liveSession(exe,project(osRoot),{operation:'sense',expected:live})});
+function checkScope(graph,applies){
+ return Object.values(graph.nodes).filter(n=>n.checks.some(id=>applies(id,graph.checks[id]))).map(n=>n.id);
+}
+function compareDaily(data,scene,nodes=Object.keys(data.nodes)){
+ return dailyReference({buildId:data.disk?.build?.build_id,runtime:data.current?.runtime,nodes,scene,
+  stable:data.disk?.state==='pass'&&data.resources?.state==='match'});
+}
+const lastCheck=daily=>'上次核对 · '+dailySummary(daily)+'。仅对照同页操作，测试结论独立。';
+
 async function replay(scene,{exe,output,fault,allowNetwork=false,extraEnv={},ticket}){
  const graph=buildGraph();
  if(!allowNetwork&&!Object.values(graph.checks).some(row=>row.scene===scene))throw Error('场景未登记：'+scene);
@@ -474,7 +604,36 @@ async function replay(scene,{exe,output,fault,allowNetwork=false,extraEnv={},tic
  if(!allowNetwork&&integrity.state!=='match')throw Error(integrity.detail+'；请构建当前候选后再回放，未启动隔离窗口。');
  const observation=ticket?replayScope(graph,scene,build.build_id,before.scenario,filesBefore):null;
  const notice=files=>changeNotice(filesBefore,files,requested=>workingView({exe,snapshotPath:snapshotFile(),requested}),scene);
+ const collectSnapshot=async(endDiskNow=null,afterNow=null,filesNow=null)=>{
+  const currentFiles=filesNow||{};
+  const currentAfter=afterNow||sourceIdentity(currentFiles);
+  const currentDisk=endDiskNow||diskBuild(exe);
+  if(!(binarySHA===currentDisk.binarySHA&&disk.receiptSHA===currentDisk.receiptSHA&&sameSources(before,currentAfter))){
+   return {result:null,stable:false,notice:notice(currentFiles)};
+  }
+  const result=await statusSnapshot(exe,currentDisk,currentAfter,currentFiles,{publication:true});
+  const inventory={},finalSources=sourceIdentity(inventory),end=diskBuild(exe);
+  const stable=binarySHA===end.binarySHA&&disk.receiptSHA===end.receiptSHA&&sameSources(before,finalSources);
+  return {result,stable,notice:stable?null:notice(inventory)};
+ };
+ const publishSnapshot=({result})=>{
+  const checks=result.snapshot;
+  const existing=readOptionalJson(snapshotFile()).value;
+  if(existing?.launch?.online){
+   const online=existing.launch.online;
+   checks.lastLinkLaunch={build:online.build?.build_id,at:online.observedAt||existing.launchObservedAt||existing.checkedAt};
+  }else if(existing?.lastLinkLaunch)checks.lastLinkLaunch=existing.lastLinkLaunch;
+  if(existing?.buildId===checks.buildId&&existing.launch&&sameSources(existing.sources,checks.sources)){
+   checks.launch=existing.launch;
+   checks.daily=safeDaily(existing.daily,{buildId:checks.buildId,runtime:checks.sources.runtime});
+   checks.launchObservedAt=existing.launchObservedAt||existing.checkedAt;
+  }
+  checks.collection={state:'pass'};
+  writeSnapshot(result.file,result.catalog);
+  writeSnapshot(snapshotFile(),{...checks,workspaceIndex:result.workspace});
+ };
  if(ticket)recordReplay(ticket,{...observation,phase:'capturing'});
+ let finalized=false;
  const temp=fs.mkdtempSync(path.join(os.tmpdir(),'aieyra-replay-')),steps=path.join(temp,'steps.json');
  const folder=output||path.join(runsDir(),new Date().toISOString().replaceAll(':','-')+'-'+scene+(fault?'-'+fault:'')+'-'+path.basename(temp).slice(-6));
  try{
@@ -510,10 +669,12 @@ async function replay(scene,{exe,output,fault,allowNetwork=false,extraEnv={},tic
    if(disk.receiptSHA!==endDisk.receiptSHA)reasons.push('构建收据');
    console.warn('回放期间发生变化，需复验 · '+reasons.join('、'));
   }
-  fs.writeFileSync(path.join(folder,'identity.json'),JSON.stringify({schema:observationVersion,build:embedded,binarySHA,...before,
+  const daily=dailyReference({buildId:embedded.build_id,runtime:before.runtime,scene,
+   nodes:scene==='live-coding'?['code.canvas']:checkScope(graph,(_,row)=>row?.scene===scene),stable:frozen&&integrity.state==='match'});
+  fs.writeFileSync(path.join(folder,'identity.json'),JSON.stringify({schema:observationVersion,build:embedded,binarySHA,...before,daily,
    ...(!frozen?{changedDuringReplay,changedFileCount:changes.length}:{}),
    scene,fault:fault||null,frozen,probeExit:child.status,receiptSHA:hash(file),finished:new Date().toISOString()}),{flag:'wx'});
-  console.log('AIDEBUG 证据：'+folder);
+  console.log('AIDEBUG 证据：'+folder);console.log(lastCheck(daily));
   if(allowNetwork){
    const obs=json(file);
    const checks=(obs.report?.replays||[]).flatMap(r=>r.checks||[]);
@@ -532,39 +693,29 @@ async function replay(scene,{exe,output,fault,allowNetwork=false,extraEnv={},tic
    process.exitCode=child.status||(!frozen||read.evidenceErrors.length||rows.some(r=>r.status!=='pass'&&r.status!=='na')?1:0);
   }
   if(!frozen){
-   if(ticket)recordReplay(ticket,{...observation,...notice(filesAfter),phase:'expired'});
+   if(ticket){recordReplay(ticket,{...observation,...notice(filesAfter),phase:'expired'});finalized=true;}
    return 'expired';
   }
   if(ticket){
    // The last reader keeps the build queue until the snapshot is on disk.
    // Isolated replays never probe or drive the user's live desktop.
-   const phase=await finishReplay(ticket,observation,async()=>{
-    const result=await statusSnapshot(exe,endDisk,after,filesAfter,{publication:true});
-    const inventory={},finalSources=sourceIdentity(inventory),end=diskBuild(exe);
-    const stable=binarySHA===end.binarySHA&&disk.receiptSHA===end.receiptSHA&&sameSources(before,finalSources);
-    return {result,stable,notice:stable?null:notice(inventory)};
-   },({result})=>{
-    const checks=result.snapshot;
-    const existing=readOptionalJson(snapshotFile()).value;
-    if(existing?.launch?.online){
-     const online=existing.launch.online;
-     checks.lastLinkLaunch={build:online.build?.build_id,at:online.observedAt||existing.launchObservedAt||existing.checkedAt};
-    }else if(existing?.lastLinkLaunch)checks.lastLinkLaunch=existing.lastLinkLaunch;
-    if(existing?.buildId===checks.buildId&&existing.launch&&sameSources(existing.sources,checks.sources)){
-     checks.launch=existing.launch;
-     checks.launchObservedAt=existing.launchObservedAt||existing.checkedAt;
-    }
-    checks.collection={state:'pass'};
-    writeSnapshot(result.file,result.catalog);
-    writeSnapshot(snapshotFile(),{...checks,workspaceIndex:result.workspace});
-   });
+   finalized=true;
+   const phase=await finishReplay(ticket,observation,()=>collectSnapshot(endDisk,after,filesAfter),publishSnapshot);
    if(phase==='expired'){
     console.warn('回放证据已保留，发布前工程发生变化。用 link --json 查看影响。');
     process.exitCode=1;
     return 'expired';
    }
-   console.log(phase==='published'?'Link 已发布同版实窗快照。':'Link 已收录本轮证据，等并行场景完成后一并发布。');
+   console.log(phase==='published'?'Link 已收录同版隔离回放。':'Link 已收录本轮证据，等并行场景完成后一并发布。');
   }
+ }catch(error){
+  if(ticket&&!finalized){
+   try{
+    const phase=await publishOrphanedCollected(ticket,observation,()=>collectSnapshot(),publishSnapshot);
+    if(phase==='none')recordReplay(ticket,{...observation,phase:'failed'});
+   }catch{}
+  }
+  throw error;
  }finally{
   // The temporary directory can be collected between capture and
   // publication. Remove only our own steps and the empty directory.
@@ -621,6 +772,7 @@ function desktopStatus(data){
 
 // AI-NODE: hub.engine | 中枢诊断引擎 | 构建、源码与实窗证据 | center.map, center.readonly, center.module-evidence
 // AI-NODE: hub.knowledge | 开发知识库 | 中枢/AIDEBUG/知识库 | center.map, center.wheel, center.reading
+// AI-NODE: hub.functions | 功能基建素材库 | 中枢/AIDEBUG/知识库/功能素材库 | center.map, center.wheel
 // AI-NODE: hub.library | UI 基建素材库 | 中枢/AIDEBUG/知识库/素材库 | center.map, center.wheel, center.library
 // AI-NODE: hub.audit | 质量与死代码审计 | AIDEBUG audit | center.map
 // AI-NODE: hub.replays | 隔离回放测试引擎 | 中枢/AIDEBUG/replays.cjs | center.map
@@ -631,6 +783,7 @@ function desktopStatus(data){
 // AI-NODE: hub.live | 在线实窗连接探针 | 中枢/AIDEBUG/live.mjs | center.map
 // AI-CHAIN: desktop.ipc -> hub.desktop-host | 主进程转发中枢状态与文档请求 | center | center.map, center.readonly
 // AI-CHAIN: hub.desktop-host -> hub.knowledge | 读取与带修订校验写回活态知识库 | center | center.reading, center.readonly
+// AI-CHAIN: hub.desktop-host -> hub.functions | 读取功能分区的角色、工具契约和模块目录 | center | center.map
 // AI-CHAIN: hub.desktop-host -> hub.library | 读取 UI 基建登记表与元件文档 | center | center.library
 // AI-CHAIN: hub.visualizers -> hub.library-preview | 基建元件实时样件挂载与清理 | center | center.library
 // AI-CHAIN: hub.engine -> hub.live | 联机实窗巡检与前台画面采集 | center | center.map
@@ -701,6 +854,33 @@ async function statusSnapshot(exe,disk,current,inventory,{publication=false}={})
  for(const name of ['contact-lab','hub-profile'])snapshot.probes[name]=currentProbe(path.join(dir,name+'-latest.json'),build,runtime).status;
  return {snapshot,catalog,file,workspace};
 }
+export function evaluateWorkspaceEvidence({exe=project(exeName),graph=buildGraph(),profile,snapshotPath,includeGo=false,includeEditionIntegrity=false}={}){
+ let evidencePaths=[];
+ try{evidencePaths=savedEvidence();}catch{evidencePaths=[];}
+ const opts={};
+ if(!includeGo)opts.go={packages:[],inputs:0,digest:null,skipped:true,error:null};
+ if(!includeEditionIntegrity)opts.editionIntegrity={ok:false,skipped:true,issues:[],editions:[]};
+ const data=summarize(graph,evidencePaths,exe,opts);
+ const network=networkOf(data);
+ const buildId=data.disk?.state==='pass'?(data.build?.build_id||null):null;
+ const quality=assessQuality(network,data.rows,{buildId});
+ const checkRows=Object.fromEntries(data.rows.map(r=>[r.id,{id:r.id,state:r.status,finished:r.finished||null}]));
+ // Loose receipts can inform replay scheduling. Only a verified published
+ // snapshot plus newer workspace receipts may establish review readiness.
+ let file=snapshotPath;
+ if(file===undefined){
+  file=profile?path.join(profile,'desktop-network.json'):null;
+  try{if(profile===undefined||profile&&samePath(profile,profileDir()))file=snapshotFile();}catch{}
+ }
+ let reviewEvidence=!buildId?{issue:'无法确认磁盘构建'}:currentSnapshot(file,workingView,exe);
+ if(!reviewEvidence.issue){
+  if(reviewEvidence.build!==buildId)reviewEvidence={issue:'工作区复核进行中'};
+  else if(data.resources?.state!=='match')reviewEvidence={issue:'工作区与构建不一致'};
+  else if(data.evidenceErrors?.length)reviewEvidence={issue:'有新回执无法核实，请检查回放证据'};
+ }
+ return {graph,data,network,quality,checkRows,buildId,reviewEvidence};
+}
+
 export function networkOf(data){
  const dir=editionsDir();
  const matchModule=buildModuleMatcher(dir);
@@ -789,11 +969,23 @@ export function networkOf(data){
  const edges=(data.edges||[]).map(e=>({from:e.from,to:e.to,state:e.status,binding:e.binding||'',source:e.source,checks:e.checks,scenes:e.scenes}));
  return {zones:zones.filter(z=>z.nodeCount>0),editions:editionRows,modules:[...moduleStats.values()],nodes,edges};
 }
-function writeSnapshot(file,value){
+function writeAtomicTextSync(file,content){
  fs.mkdirSync(path.dirname(file),{recursive:true});
- const temp=file+'.'+process.pid+'.tmp';
- try{fs.writeFileSync(temp,JSON.stringify(value),{flag:'wx'});fs.renameSync(temp,file);}
- finally{if(fs.existsSync(temp))fs.unlinkSync(temp);}
+ const temp=`${file}.${process.pid}.${randomUUID().slice(0,8)}.tmp`;
+ let fd=null,renamed=false;
+ try{
+  fd=fs.openSync(temp,'wx');
+  fs.writeFileSync(fd,content);
+  fs.fsyncSync(fd);
+  fs.closeSync(fd);fd=null;
+  fs.renameSync(temp,file);renamed=true;
+ }finally{
+  if(fd!==null){try{fs.closeSync(fd);}catch{}}
+  if(!renamed){try{fs.unlinkSync(temp);}catch{}}
+ }
+}
+function writeSnapshot(file,value){
+ writeAtomicTextSync(file,JSON.stringify(value));
 }
 const help=`用法（从研发根执行）
   AIDEBUG.cmd                 当前研发实例 + 登记检查摘要（不开窗口）
@@ -826,7 +1018,14 @@ const help=`用法（从研发根执行）
   AIDEBUG.cmd test full [--isolated] [--out <新验收目录>]
   AIDEBUG.cmd test desktop [--isolated] [--out <新验收目录>]
   node 中枢/AIDEBUG/hub.mjs audit [--json]
-  node 中枢/AIDEBUG/hub.mjs quality [节点或模块 ID] [--json]
+  node 中枢/AIDEBUG/hub.mjs growth [--json]  只读核对供养来源、节点进展与复验缺口
+  AIDEBUG.cmd observe [--json]  只读汇总全部节点、连线、检查、版本和 Link 工位计数
+  node 中枢/AIDEBUG/hub.mjs quality [节点或模块 ID] [--json] [--live]  可按需读取同版当前观测，仅供安排复核
+  node 中枢/AIDEBUG/hub.mjs evidence-plan [--json] [--limit N]  按节点收益贪心排序最小隔离回放序列，不伪造证据
+  node 中枢/AIDEBUG/hub.mjs verification-coverage [--json]    逐节点实证矩阵与缺口
+  node 中枢/AIDEBUG/hub.mjs repair-check <节点 ID 或 check:检查编号 ...|all> [--record | --isolated] [--json]    默认只规划，登记失败或复验需显式选择
+  node 中枢/AIDEBUG/hub.mjs heal-plan [--brief] [--json] [--limit N]  --brief 快查现场，省略时核对工程、提报候选和补测建议
+  AIDEBUG.cmd review list|digest [--json]  只读核对或分诊本机供给者、候选与缺失依据，review show 编号 查看单项
   node 中枢/AIDEBUG/hub.mjs cultivation --json  从标准输入接收一条注册、自检、用量或候选 JSON
   node 中枢/AIDEBUG/hub.mjs sense [--json]  当前主窗各入口近期观测、学习进度和优先复查项
   node 中枢/AIDEBUG/hub.mjs doctor [--json]
@@ -837,6 +1036,7 @@ const help=`用法（从研发根执行）
   node 中枢/AIDEBUG/hub.mjs consensus [关键词] [--json]
   node 中枢/AIDEBUG/hub.mjs consensus 接手 [模块编号或名称] [--json]
   node 中枢/AIDEBUG/hub.mjs library [分类|关键词] [--json]
+  node 中枢/AIDEBUG/hub.mjs materials [关键词] [--gaps] [--all] [--check 或 --write] [--json]  界面、动效和功能素材
   node 中枢/AIDEBUG/hub.mjs city [节点|元件|源码路径] [--json]  从工作区读取实现、静态引用和入口
   node 中枢/AIDEBUG/hub.mjs atlas [文件|模块|方法|检查] [--json]  全工程清单、接口登记、入口和测试引用
   node 中枢/AIDEBUG/hub.mjs atlas --topology  按当前声明导出知识库的拓扑清单 Markdown
@@ -844,8 +1044,11 @@ const help=`用法（从研发根执行）
   AIDEBUG.cmd replay pages --isolated     历史、请求记录、主题的共用页码；仅用本地样本
   AIDEBUG.cmd link [--json]              只读核对工位状态、项目共享与构建队列
   AIDEBUG.cmd agent-test [peers] --isolated [--watch] [--json] [--out <新证据目录>]
+  AIDEBUG.cmd agent-test parity [--isolated --exe <候选> --out <新证据目录>] [--json]
                                        启动时接入全部程序 Agent。peers 由 Link、中枢观察席共同回信
   AIDEBUG.cmd agent-test code --isolated [--watch] 在副本中由 Aria 改文件、Mira 核验并回看地图
+  AIDEBUG.cmd agent-test interactive [html [上轮目录]] --isolated (--background [--monitor] | --watch) --out <新目录> [--exe <隔离候选>]
+                                       本机外部 Agent 实时接入，使用可见 OS 输入与 Coding 双席回执核验
                                        --watch 在当前桌面显示隔离程序。默认静默，结束后可回看
   AIDEBUG.cmd replay link --isolated      隔离办公室、Lino 同会话查询、搜索副本维修与独立验收
   AIDEBUG.cmd replay workspace --isolated  任务栏、系统多窗、环境、工具和画布入口
@@ -868,6 +1071,62 @@ const help=`用法（从研发根执行）
   --exe <研发根中的候选EXE> 可选，查询不会改写日常中枢快照。
   replay topbar --isolated --fault wrong-usage 和 replay workspace --isolated --fault hidden-workspace 验证已知故障能够被定位。`;
 
+// Keep published evidence independent from optional observations. Only known
+// categories and timestamps may influence triage. Never copy a raw UI report.
+export async function qualityObservation(data,live,now=Date.now()){
+ const empty=state=>({state,signals:[]});
+ if(!live?.online)return empty(live?.code&&live.code!=='instance-offline'?'unavailable':'offline');
+ if(!sameBuild(live.build,data.build)||data.resources?.state!=='match'||
+    !['map.disk-build','map.core-build','map.runtime-build'].every(id=>data.rows.find(r=>r.id===id)?.status==='pass'))return empty('mismatch');
+ const report=live.report;
+ if(report?.schema!=='aieyra.hub.sense/1'||!Number.isSafeInteger(report.at)||report.at>now||now-report.at>=900000)return empty('unavailable');
+ if(['paused','stale','waiting'].includes(report.state))return empty(report.state);
+ if(!['alert','watch','rising','learning','steady'].includes(report.state))return empty('unavailable');
+ const {agentSignals,shortMetric,outcomeGuide}=await import('./situation.mjs');
+ const {safeOutcomes,outcomeFailure,outcomeAge}=await import('../../核心/OS/Client/Desktop/ui/ui-outcomes.mjs');
+ const {safeOperations,operationFlow}=await import('../../核心/OS/Client/Desktop/ui/operation-evidence.mjs');
+ const {monitoredNode}=await import('../../核心/OS/Client/Desktop/ui/health-model.mjs');
+ const signals=[];
+ // AI-CHAIN: hub.sensing -> hub.cultivation | 只有同版操作的明确反证可以提高选题优先级 | center | center.sensing, center.cultivation
+ // Keep the newest break per scenario. A separate success is not a retest
+ // of that attempt. Never give an observation credit as a passed check.
+ const seenBreaks=new Set();
+ for(const row of safeOperations(report.operations,report.at,live.hostStartedAt||0)){
+  const flow=operationFlow(row,now);
+  if(flow?.state!=='failed'||!monitoredNode(flow.nodeId)||seenBreaks.has(flow.scenario))continue;
+  seenBreaks.add(flow.scenario);
+  signals.push({node:flow.nodeId,kind:flow.scenario,at:flow.at,status:'alert',label:flow.summary});
+ }
+ for(const s of agentSignals(report,now,live.hostStartedAt||0)){
+  if(!s||typeof s.node!=='string'||!monitoredNode(s.node)||typeof s.kind!=='string'||!Object.hasOwn(shortMetric,s.kind)||
+     !Number.isSafeInteger(s.at)||s.at<=0||s.at>report.at||now-s.at>=outcomeAge||
+     !['alert','watch','learning','steady'].includes(s.status))continue;
+  signals.push({node:s.node,kind:s.kind,at:s.at,status:s.rising===true&&s.status==='steady'?'watch':s.status,label:shortMetric[s.kind]});
+ }
+ // Consume the latest result per control, including a later recovery. A saved
+ // result from a different window must never become a new incident.
+ const outcomes=Array.isArray(report.outcomes)?report.outcomes.slice(0,96).filter(r=>
+  typeof r?.node==='string'&&['alert','ok','unknown'].includes(r.status)&&
+  (r.status==='alert'?outcomeFailure(r.kind,r.result):r.status===r.result)):[];
+ for(const r of safeOutcomes(outcomes,monitoredNode,report.at)){
+  if(now-r.at>=outcomeAge||!outcomeFailure(r.kind,r.result))continue;
+  signals.push({node:r.node,kind:r.kind,at:r.at,status:'alert',label:outcomeGuide[r.kind]});
+ }
+ return {state:signals.length?'current':'waiting',signals};
+}
+async function measuredQuality(data,exe){
+ const host=await liveSession(exe,project(osRoot),{lightweight:true});
+ let sample;
+ const daily=await collectDaily({live:host,disk:data.disk,runtime:data.current.runtime,sense:async()=>{
+  sample=await liveSession(exe,project(osRoot),{operation:'sense',expected:host});
+  return sample;
+ }});
+ const {state,signals}=sample?await qualityObservation(data,sample):
+  {state:daily.state==='offline'?'offline':daily.state==='mismatch'?'mismatch':'unavailable',signals:[]};
+ const quality=assessQuality(networkOf(data),data.rows,{signals,buildId:data.build.build_id});
+ return {quality,daily,observation:{state,readings:signals.length}};
+}
+
 export function parseHubOptions(command,args){
  const watchOptions={};
  let exe=project(exeName),output,isJson=false,isolated=false,fault,values=[];
@@ -875,6 +1134,15 @@ export function parseHubOptions(command,args){
   const arg=args[i];
   if(arg==='--json')isJson=true;
   else if(arg==='--isolated')isolated=true;
+  else if(command==='quality'&&arg==='--live')watchOptions.live=true;
+  else if(command==='repair-check'&&arg==='--record')watchOptions.record=true;
+  else if(command==='heal-plan'&&arg==='--brief')watchOptions.brief=true;
+  else if(command==='growth'&&arg==='--report')watchOptions.report=true;
+  else if((command==='evidence-plan'||command==='heal-plan')&&arg==='--limit'){
+   const value=args[++i];
+   if(!/^[1-9]\d*$/.test(value)||Number(value)>50)throw Error('--limit 需要 1 至 50 的整数');
+   watchOptions.limit=Number(value);
+  }
   else if(command==='live'&&['--watch','--count','--interval'].includes(arg)){
    const key=arg.slice(2);
    if(Object.hasOwn(watchOptions,key))throw Error('重复选项：'+arg);
@@ -896,16 +1164,110 @@ export function parseHubOptions(command,args){
  }
  if(path.dirname(exe).toLowerCase()!==path.resolve(root).toLowerCase()||path.extname(exe)!=='.exe')throw Error('EXE 必须位于研发根目录');
  const installed=exe.toLowerCase()===project(exeName).toLowerCase();
- if(!watchOptions.watch&&Object.keys(watchOptions).length)throw Error('--interval 和 --count 需要 live --watch');
+ if(watchOptions.live&&(isolated||fault||output||!installed))throw Error('quality --live 仅支持当前研发实例');
+ if(command==='live'&&!watchOptions.watch&&Object.keys(watchOptions).length)throw Error('--interval 和 --count 需要 live --watch');
  return {command,values,exe,output,isJson,isolated,fault,installed,...watchOptions};
 }
 
-async function officeDiagnostics({command,values,output,isJson,isolated,fault,installed}){
+async function officeDiagnostics({command,values,exe,output,isJson,isolated,fault,installed,limit,brief,report:fullReport}){
+ if(command==='growth'){
+  if(values.length||output||isolated||fault||!installed)throw Error('growth 仅支持 --json 与 --report');
+  const {openCultivation}=await import('./cultivation-store.mjs');
+  const network=readOptionalJson(new URL('./network.json',import.meta.url)).value;
+  const store=openCultivation(profileDir(),{network,readOnly:true});
+  try{
+   const data=store.owner({op:'snapshot',project:'os',view:'growth'});
+   const {readAgentGrowth}=await import('./agent-evidence.mjs');
+   const disk=diskBuild(project(exeName));
+   const buildId=disk.state==='pass'?disk.build?.build_id:null;
+   data.programs=await readAgentGrowth(path.join(dataDir(),'agent-tests'),buildId);
+   if(fullReport){
+    const {planEvidenceRefresh,readLocalRiskRanking}=await import('./evidence-plan.mjs');
+     const {buildGrowthStatus,formatGrowthStatus,readLocalGrowthPulse}=await import('./growth-report.mjs');
+    const ev=evaluateWorkspaceEvidence({exe});
+    const riskRanking=readLocalRiskRanking();
+    const reviewReport=reviewList(profileDir(),ev.network,ev.reviewEvidence);
+    const evidencePlan=planEvidenceRefresh(ev.network,ev.data.rows,ev.quality,{buildId:ev.buildId,limit:6,riskRanking,reviewReport});
+    const status=buildGrowthStatus({
+     buildId:ev.buildId||buildId,
+     growthFlow:data,
+     reviewDigest:reviewDigest(reviewReport),
+     localPulse:readLocalGrowthPulse(),
+     evidencePlan,
+     programs:data.programs,
+    });
+    if(isJson)console.log(JSON.stringify(status,null,2));
+    else console.log(formatGrowthStatus(status));
+    return;
+   }
+   if(isJson)console.log(JSON.stringify(data,null,2));
+   else{
+    const {fleet:f,sources:s,tasks:t,queue:q,next}=data;
+    const tokens=r=>r.receipts?String(r.input+r.output):'暂无';
+    console.log('Token 供养  '+f.total+' 个供给者，'+f.active+' 已启用，'+f.pending+' 待核');
+    console.log('系统实报 '+tokens(s.metered)+'  估算 '+tokens(s.estimated)+'  外部自报 '+tokens(s.claimed)+'  未计量 '+s.unknown.receipts+' 条');
+    const progress=t.completed===null?'旧版账本没有任务明细':'已完成任务 '+t.completed+'  匹配候选 '+t.linked;
+    console.log(progress+'  待复核 '+q.pending+'  已验收 '+q.accepted+'  回退 '+q.reverted);
+    if(q.unmappedPending)console.log('待核对节点的候选 '+q.unmappedPending);
+    console.log([next.node,next.reason].filter(Boolean).join('  '));
+    const p=data.programs;
+    console.log('程序联测  '+({passed:'同版通过',review:'待复核',stale:'超过 24 小时',missing:'缺少同版证据','other-build':'其他版本'}[p.state]));
+    for(const row of p.items)console.log(row.app+' · '+row.name+'  '+row.stage+(row.ms===null?'':'  '+row.ms+' ms'));
+    if(p.state==='review'&&!p.items.some(r=>!r.passed))console.log('请复查  '+p.stage);
+   }
+  }finally{store.close();}
+  return;
+ }
  if(command==='link'){
   if(values.length||output||isolated||fault||!installed)throw Error('link 仅支持 --json');
-  const data=await readLinkSummary(profileDir());
+  const live=await liveSession(project(exeName),project(osRoot),{lightweight:true}).catch(()=>null);
+  const liveBuild=live?.online&&live.state!=='fail'?live.build?.build_id||null:null;
+  const data=await readLinkSummary(profileDir(),{liveBuild});
   if(isJson)console.log(JSON.stringify(data,null,2));
   else for(const [label,value] of linkFacts(data))console.log(label+'  '+value);
+  return;
+ }
+ if(command==='evidence-plan'){
+  if(values.length||output||isolated||fault)throw Error('evidence-plan 仅支持 --json 与 --limit N');
+  const {planEvidenceRefresh,formatEvidencePlan,readLocalRiskRanking}=await import('./evidence-plan.mjs');
+  const {data,network,quality,buildId,reviewEvidence}=evaluateWorkspaceEvidence({exe});
+  const reviewReport=reviewList(profileDir(),network,reviewEvidence);
+  const riskRanking=readLocalRiskRanking();
+  const plan=planEvidenceRefresh(network,data.rows,quality,{buildId,limit:limit??12,riskRanking,reviewReport});
+  plan.daily=compareDaily(data,'evidence-plan');
+  if(!isJson)console.log(lastCheck(plan.daily));
+  if(isJson)console.log(JSON.stringify(plan,null,2));
+  else console.log(formatEvidencePlan(plan));
+  return;
+ }
+ if(command==='heal-plan'){
+  if(values.length||output||isolated||fault)throw Error('heal-plan 支持 --brief、--json 与 --limit N');
+  if(brief){
+   const {quickHealPlan,formatHealPlan}=await import('./self-heal.mjs');
+   const plan=await quickHealPlan({profile:profileDir(),exe,isLive:installed,limit});
+   console.log(isJson?JSON.stringify(plan,null,2):formatHealPlan(plan));
+   return;
+  }
+  const dir=profileDir();
+  const {planEvidenceRefresh,readLocalRiskRanking}=await import('./evidence-plan.mjs');
+  const {readLocalGrowthPulse}=await import('./growth-report.mjs');
+  const {readHandoffSignals}=await import('./agent-handoff.mjs');
+  const {synthesizeHealPlan,formatHealPlan,diagnosePlanHealth}=await import('./self-heal.mjs');
+  const {graph,data,network,quality,buildId,reviewEvidence}=evaluateWorkspaceEvidence({exe});
+  const riskRanking=readLocalRiskRanking();
+  const localPulse=readLocalGrowthPulse();
+  const {sense,link,programs,agenda}=await readHandoffSignals({profile:dir,exe,build:data.build,isLive:installed});
+  const doctor=diagnosePlanHealth({profileDir:dir,graph,build:data.build,sense});
+  const reviewReport=reviewList(dir,network,reviewEvidence);
+  const evidencePlan=planEvidenceRefresh(network,data.rows,quality,{buildId,limit:6,riskRanking,reviewReport});
+  const digest=reviewDigest(reviewReport);
+  const plan=synthesizeHealPlan({
+   evidence:{data,network,quality,profileDir:installed?dir:null},
+   doctor,sense,link,agenda,evidencePlan,reviewDigest:digest,localPulse,programs,graph,buildId,workspace:data.resources?.state||'unknown',limit:limit??16,
+  });
+  plan.daily=compareDaily(data,'heal-plan');
+  if(isJson)console.log(JSON.stringify(plan,null,2));
+  else console.log(lastCheck(plan.daily)+'\n'+formatHealPlan(plan));
   return;
  }
  if(command==='sense'){
@@ -913,19 +1275,29 @@ async function officeDiagnostics({command,values,output,isJson,isolated,fault,in
   const live=await liveSession(project(exeName),project(osRoot),{operation:'sense'});
   const data=live.report?{...live.report,online:true,build:live.build?.build_id}:
     {schema:'aieyra.hub.sense/1',online:!!live.online,state:live.code==='instance-offline'?'offline':'unavailable',code:live.code,reason:live.reason};
+  const {agentSignals,senseNotice}=await import('./situation.mjs');
+  const notice=senseNotice(data);
+  if(notice)data.next=notice.next;
   if(isJson)console.log(JSON.stringify(data));
-  else if(!live.report)console.log(data.reason||'当前没有实时观测');
+  else if(!live.report)console.log((data.reason||'当前没有实时观测')+' · '+data.next);
   else{
-   console.log('中枢感知  '+data.state+'  '+data.entries+' 个入口  '+data.trained+' / '+data.series+' 条基线  '+data.next);
+   console.log('中枢感知  '+(notice?.summary||data.state)+'  '+data.entries+' 个入口  '+data.trained+' / '+data.series+' 条基线  '+data.next);
    if(data.delivery)console.log('项目绘图  '+data.delivery.title+(data.delivery.hint?' · '+data.delivery.hint:''));
-   for(const r of data.signals)console.log(r.node+'  '+r.kind+'  '+r.value+' '+r.unit+'  '+r.status+(r.rising?'  上升':''));
+   if(data.operations?.length){
+    const {safeOperations,operationFlow}=await import('../../核心/OS/Client/Desktop/ui/operation-evidence.mjs');
+    for(const row of safeOperations(data.operations,data.at,live.hostStartedAt||0)){
+     const flow=operationFlow(row);
+     if(flow)console.log('操作链  '+flow.summary);
+    }
+   }
+   for(const r of agentSignals(data,Date.now(),live.hostStartedAt||0))console.log(r.node+'  '+r.kind+'  '+r.value+' '+r.unit+'  '+r.status+(r.rising?'  上升':''));
   }
   return;
  }
  if(command==='doctor'){
   if(values.length||output||isolated||fault)throw Error('doctor 仅支持 --json');
   const dir=profileDir(),graph=buildGraph();
-  let consoleErrors=[],coreErrors=[];
+  let consoleErrors=[],coreErrors=[],coreErrorPage;
   try{
    const registry=(await import('../../核心/OS/Client/Desktop/host/modules/registry.cjs')).default;
    const desk=await registry.connect(dir,'os');
@@ -942,10 +1314,10 @@ async function officeDiagnostics({command,values,output,isJson,isolated,fault,in
    const {discoverCore}=await import('../Agent/shell-client.mjs');
    const core=await discoverCore(dir);
    if(core?.online){
-    coreErrors=(await readSystemErrorPage((action,args)=>core.client.call(action,args))).records;
+    ({records:coreErrors,counts:coreErrorPage}=await readSystemErrorPage((action,args)=>core.client.call(action,args)));
    }
   }catch{}
-  const report=diagnoseRuntimeHealth({profileDir:dir,graph,consoleErrors,coreErrors});
+  const report=diagnoseRuntimeHealth({profileDir:dir,graph,consoleErrors,coreErrors,coreErrorPage});
   if(isJson)console.log(JSON.stringify(report,null,2));
   else{
    console.log(`=== 中枢运行态健康与漏检盲区体检 [${report.severity.toUpperCase()}] ===`);
@@ -1007,6 +1379,10 @@ async function verificationPlan({command,values,exe,output,isJson,isolated,fault
   if(output||isolated||fault)throw Error('smart-verify 仅支持文件路径/节点 ID 以及 --json');
   const requested=values.map(value=>path.isAbsolute(value)?rel(value):value.replaceAll('\\','/').replace(/^\.\//,''));
   const plan=workspaceVerification(requested,{exe});
+  const disk=diskBuild(exe);
+  plan.daily=dailyReference({buildId:disk.build?.build_id,runtime:sourceIdentity().runtime,nodes:plan.affectedNodes,
+   scene:'smart-verify',stable:disk.state==='pass'});
+  if(!isJson)console.log(lastCheck(plan.daily));
   if(isJson)console.log(JSON.stringify(plan,null,2));
   else{
    console.log(`中枢精准验证规划 · 目标 ${plan.inputs.length} 项 · 影响节点 ${plan.affectedNodes.length} 个（含邻居 ${plan.impactedNeighbors}）`);
@@ -1076,8 +1452,11 @@ async function observationReport({command,values,exe,output,isJson,isolated,faul
   if(live.state!=='pass'||!sameBuild(live.build,build)||build.runtime!==sourceIdentity().runtime)throw Error('实例或资源与当前研发构建不符，未请求。');
   const receipt=await liveSession(exe,project(osRoot),{operation:command,expected:live});
   if(!receipt.report)throw Error('未取得回执。');
-  const dir=path.join(dataDir(),'model-checks');fs.mkdirSync(dir,{recursive:true});
-  fs.writeFileSync(path.join(dir,new Date().toISOString().replaceAll(':','-')+'.json'),JSON.stringify(receipt),{flag:'wx'});
+  receipt.daily=installed?await readDaily(exe,live,disk,build.runtime):noDaily('unavailable');
+  const dir=path.join(dataDir(),'model-checks');
+  const file=assertOrdinaryOutputPath(path.join(dir,new Date().toISOString().replaceAll(':','-')+'.json'),'模型核验输出路径');
+  fs.mkdirSync(path.dirname(file),{recursive:true,mode:0o700});
+  fs.writeFileSync(file,JSON.stringify(receipt),{flag:'wx'});
   console.log(JSON.stringify(receipt.report));if(receipt.report.status!=='pass')process.exitCode=1;return;
  }
  if(['coverage','walk','inventory','hub-profile','contact-lab'].includes(command)){
@@ -1091,6 +1470,7 @@ async function observationReport({command,values,exe,output,isJson,isolated,faul
    const prior=readOptionalJson(baseline),walk=currentProbe(latest,build,runtime);
    const out=coverageStatus(catalog,walk.sample,Array.isArray(prior.value?.candidates)?prior.value.candidates:null);
    out.probe=walk.status;
+   out.daily=dailyReference({buildId:build.build_id,runtime,nodes:Object.keys(buildGraph().nodes),scene:command,stable:disk.state==='pass'});
    if(isJson)console.log(JSON.stringify(out,null,2));
    else console.log('控件/绑定候选 '+out.sources.length+' · 缺少对应断言 '+out.unasserted+' · '+(out.newCount===null?'已建立可比基线':'较上次新增 '+out.newCount)+'。详情：coverage --json');
    if(installed)writeSnapshot(baseline,catalog);
@@ -1101,11 +1481,15 @@ async function observationReport({command,values,exe,output,isJson,isolated,faul
   if(live.state!=='pass'||!sameBuild(live.build,build))throw Error(live.reason||'在线构建与磁盘收据不同，未操作。');
   const observed=await liveSession(exe,project(osRoot),{operation:command==='walk'?'navigation':command,expected:live});
   if(!observed.report)throw Error(observed.reason||'窗口没有返回检查收据。');observed.runtime=runtime;
+  observed.daily=installed?await readDaily(exe,live,disk,runtime):noDaily('unavailable');
+  if(!isJson)console.log(dailySummary(observed.daily));
   if(command!=='inventory'){
    const end=diskBuild(exe);
    if(!sameSources(sourceIdentity(),sources)||disk.binarySHA!==end.binarySHA||disk.receiptSHA!==end.receiptSHA)
     throw Error('操作期间源码或磁盘构建发生变化，不能归为本次验收。');
-   const dir=path.join(folder,command==='walk'?'walks':command);fs.mkdirSync(dir,{recursive:true});const file=path.join(dir,new Date().toISOString().replaceAll(':','-')+'.json');
+   const dir=path.join(folder,command==='walk'?'walks':command);
+   const file=assertOrdinaryOutputPath(path.join(dir,new Date().toISOString().replaceAll(':','-')+'.json'),'观测回执输出路径');
+   fs.mkdirSync(path.dirname(file),{recursive:true,mode:0o700});
    observed.scenario=command==='walk'?'walks':command;
    fs.writeFileSync(file,JSON.stringify(observed),{flag:'wx'});
    if(installed)writeSnapshot(command==='walk'?latest:path.join(folder,command+'-latest.json'),observed);
@@ -1119,7 +1503,10 @@ async function observationReport({command,values,exe,output,isJson,isolated,faul
 async function inspectDesktop({command,values,exe,output,isJson,isolated,fault,installed,watch,interval,count}){
  if(['check','live','capture','launch'].includes(command)){
   if(values.length||fault||isolated||command!=='capture'&&output)throw Error('不支持的现场检查参数');
-  if(command==='capture'&&(!output||path.extname(output).toLowerCase()!=='.png'))throw Error('截图须用 --out 指定一个新的 PNG 路径。');
+  if(command==='capture'){
+   if(!output||path.extname(output).toLowerCase()!=='.png')throw Error('截图须用 --out 指定一个新的 PNG 路径。');
+   assertOrdinaryOutputPath(output,'截图输出路径');
+  }
   if(command==='live'&&watch){
    const last=await watchLive(exe,project(osRoot),{interval,count,isJson});
    if(last&&(!last.online||last.state==='fail'||last.state==='blocked'))process.exitCode=1;
@@ -1156,15 +1543,18 @@ async function inspectDesktop({command,values,exe,output,isJson,isolated,fault,i
   const launch=launchStatus(shortcut,disk,live,resourceStatus(buildOf(disk),current.runtime,disk));
   const result=command==='check'?await statusSnapshot(exe,disk,current,inventory):null;
   const checks=result?.snapshot;
+  const sampled=installed?await readDaily(exe,live,disk,current.runtime):noDaily('unavailable');
   const end=diskBuild(exe);
   const stable=disk.binarySHA===end.binarySHA&&disk.receiptSHA===end.receiptSHA&&sameSources(current,sourceIdentity());
   launch.collection=stable?{state:'pass'}:{state:'expired',detail:'采集过程中磁盘构建或源码发生变化'};
+  const daily=stable?sampled:noDaily('unstable');
   if(checks){
+   checks.daily=daily;
    checks.launch=launch;
    checks.collection=launch.collection;
    if(installed&&stable){writeSnapshot(result.file,result.catalog);writeSnapshot(snapshotFile(),{...checks,workspaceIndex:result.workspace});}
   }
-  if(isJson)console.log(JSON.stringify({live,launch,checks},null,2));
+  if(isJson)console.log(JSON.stringify({live,launch,checks,daily},null,2));
   else{
    console.log('桌面快捷方式 · '+shortcut.detail+(shortcut.target?' · '+shortcut.target:''));
    console.log('磁盘发布 · '+disk.detail+(disk.build?' · '+disk.build.build_id:'')+' · '+launch.resources.detail);
@@ -1173,6 +1563,7 @@ async function inspectDesktop({command,values,exe,output,isJson,isolated,fault,i
    if(launch.online.matchesDisk===false)console.log('磁盘发布与在线实例的构建身份不同。');
    if(launch.online.matchesWorkspace===false)console.log('在线实例的发布资源与当前工作区不同。');
    console.log('Workspace · '+(launch.workspace.state==='pass'?'顶栏入口可见，命中正常':launch.workspace.detail||'现场入口或画布检查失败'));
+   console.log(dailySummary(daily));
    if(!stable)console.log(launch.collection.detail);
    if(live.online)for(const s of live.surfaces)console.log('  '+s.page+' · '+(s.visible?'可见':'未显示')+' · '+(s.view||'—')+(s.dialogs?.length?' · 弹窗 '+s.dialogs.join(', '):''));
    if(live.online)console.log('现场：'+(live.findings.length?live.findings.map(f=>f.level+' · '+f.page+' · '+f.label).join('；'):live.surfaces.some(s=>s.visible&&!s.loading&&!s.unavailable)?'已观察的可见页面未见这些异常。':'没有可供检查的可见页面，未作视觉判断。'));
@@ -1345,7 +1736,7 @@ function auditReport({command,values,exe,isJson,fault}){
  });
  const summary=verification(applicable);
  const auditReport={
-  buildId:data.build.build_id,
+  daily:compareDaily(data,'audit'),buildId:data.build.build_id,
   resources:data.resources,
   editionIntegrity:data.editionIntegrity||{ok:true,issues:[],editions:[]},
   editions:net.editions,
@@ -1376,6 +1767,7 @@ function auditReport({command,values,exe,isJson,fault}){
   risks:data.risks.length,
   mapIssues:data.problems.length+data.evidenceErrors.length,
  };
+ if(!isJson)console.log(lastCheck(auditReport.daily));
  if(isJson)console.log(JSON.stringify(auditReport,null,2));
  else{
   console.log(`=== AIDEBUG 全面质量审计（build=${auditReport.buildId.slice(0,12)}）===`);
@@ -1397,6 +1789,66 @@ function auditReport({command,values,exe,isJson,fault}){
  }
  if(auditReport.checks.failed||auditReport.mapIssues||auditReport.specs.broken||!auditReport.editionIntegrity.ok)process.exitCode=1;
  return;
+}
+
+async function verifyRepairs({command,values,exe,output,isJson,isolated,fault,record,installed}){
+ if(output||fault||record&&isolated)throw Error('检查不接受输出目录或演示故障，登记与隔离复验需分别执行');
+ if(command==='verification-coverage'){
+  if(isolated||values.length)throw Error('verification-coverage 只读，支持 --json 和 --exe');
+  const {verificationCoverage}=await import('./verification-coverage.mjs');
+  const {graph,data,quality,network,buildId}=evaluateWorkspaceEvidence({exe,includeGo:true,includeEditionIntegrity:true});
+  const matrix=verificationCoverage({graph,quality,network,rows:data.rows,buildId});
+  matrix.daily=compareDaily(data,'verification-coverage');
+  if(!isJson)console.log(lastCheck(matrix.daily));
+  if(isJson)console.log(JSON.stringify(matrix,null,2));
+  else{
+   for(const m of matrix.modules)console.log(m.label+' · '+m.nodes+' 个节点 · 已验证 '+m.verified+' · 失败 '+m.failed+' · 部分 '+m.partial+' · 未测 '+m.unmeasured);
+   for(const n of matrix.nodes)console.log(n.id+' · '+n.credibility+' · '+(n.next[0]?.guide||'已达当前门槛'));
+   const inv=matrix.inventory;
+   console.log('仅链路检查 '+inv.edgeOnly+' 项，失败 '+inv.edgeFailures+' 项 · 无归属 '+inv.withoutOwner+' 项，失败 '+inv.unownedFailures+' 项');
+   for(const c of matrix.unassignedChecks)console.log(c.id+' · '+c.state+' · '+(c.recheck||c.guide));
+  }
+  return;
+ }
+ const {planRepair,assessRepair}=await import('./repair-check.mjs');
+ const {recordHistory}=await import('./diagnostic-history.mjs');
+ const graph=buildGraph(),before=summarize(graph,record?savedEvidence():[],exe);
+ const plan=planRepair(graph,values,before);
+ const repairNodes=checkScope(graph,id=>plan.checks.includes(id));
+ const profile=installed?profileDir():path.join(dataDir(),'candidate-rechecks');
+ let result=plan;
+ if(!plan.blockers.length&&record){
+  if(before.evidenceErrors.length)result={...plan,state:'blocked',blockers:['receipts']};
+  else result={...plan,state:'recorded',history:recordHistory({profileDir:profile,graph,buildId:plan.buildId,
+   rows:before.rows.filter(r=>plan.checks.includes(r.id))})};
+ }else if(!plan.blockers.length&&isolated){
+  const {acceptanceSuite}=await import('./suite.mjs');
+  const {file,report}=acceptanceSuite({mode:'repair',scenes:plan.scenes,nodes:repairNodes},{hubFile,exe,
+   base:path.join(dataDir(),'acceptance'),runs:runsDir(),progress:s=>console.error(s.id+' · '+s.state)});
+  const paths=report.steps.map(s=>s.evidence);
+  const after=summarize(buildGraph(),paths,exe);
+  result={...assessRepair({plan,before,after,report}),file,daily:report.daily};
+  if(result.state!=='blocked'){
+   try{
+    result.history=recordHistory({profileDir:profile,graph,buildId:plan.buildId,
+     rows:after.rows.filter(r=>plan.checks.includes(r.id)),verified:result.verified});
+   }catch{result.history={state:'unavailable'};process.exitCode=1;}
+  }
+ }
+ result.daily??=compareDaily(before,'repair',repairNodes);
+ if(isJson)console.log(JSON.stringify(result,null,2));
+ else{
+  console.log(lastCheck(result.daily));
+  console.log('登记断言复验 · '+result.state+' · '+plan.scenes.join('、')+' · '+plan.checks.length+' 项');
+  if(result.blockers.length)console.log('受阻 · '+result.blockers.join('、'));
+  if(result.unmapped.length)console.log('缺少直接实窗绑定 · '+result.unmapped.join('、'));
+  if(result.file)console.log('本轮回执 · '+result.file);
+  if(result.failed?.length)console.log('失败 · '+result.failed.join('、'));
+  if(result.pending?.length)console.log('待确认 · '+result.pending.join('、'));
+  if(result.history)console.log('新增记录 · '+(result.history.added??'无法写入'));
+  console.log(plan.scope);
+ }
+ if(['failed','incomplete','blocked'].includes(result.state))process.exitCode=1;
 }
 
 async function testPlan({values,exe,output,isJson,isolated,fault}){
@@ -1450,14 +1902,18 @@ async function testPlan({values,exe,output,isJson,isolated,fault}){
   for(const e of plan.edges)for(const s of e.scenes)scenes.add(s);
   plan.scenes=[...scenes];
  }
- if(isJson&&!isolated){console.log(JSON.stringify({mode:plan.mode,nodes:plan.nodes,edges:plan.edges.map(e=>`${e.from}->${e.to}`),scenes:plan.scenes,goFilter:plan.goFilter,dryRun:true},null,2));return;}
+ if(!isolated){
+  const disk=diskBuild(exe);
+  plan.daily=dailyReference({buildId:disk.build?.build_id,runtime:sourceIdentity().runtime,scene:plan.mode,nodes:plan.nodes,stable:disk.state==='pass'});
+ }
+ if(isJson&&!isolated){console.log(JSON.stringify({daily:plan.daily,mode:plan.mode,nodes:plan.nodes,edges:plan.edges.map(e=>`${e.from}->${e.to}`),scenes:plan.scenes,goFilter:plan.goFilter,dryRun:true},null,2));return;}
  if(!isJson)console.log(`AIDEBUG 智能测试计划 [${plan.mode}]：覆盖节点 ${plan.nodes.length} 个、链路 ${plan.edges.length} 条、实窗场景 [${plan.scenes.join(', ')||'无'}]`);
- if(!isolated){console.log('提示：当前为 dry-run 链路规划，追加 --isolated 将实际执行对应的隔离回放与校验。');return;}
+ if(!isolated){console.log(lastCheck(plan.daily));console.log('提示：当前为 dry-run 链路规划，追加 --isolated 将实际执行对应的隔离回放与校验。');return;}
  const {acceptanceSuite}=await import('./suite.mjs');
  const {file,report}=acceptanceSuite(plan,{hubFile,exe,output,base:path.join(dataDir(),'acceptance'),runs:runsDir(),
   progress:row=>console.error(row.id+' · '+row.state)});
  if(isJson)console.log(JSON.stringify({file,...report},null,2));
- else console.log('验收报告 · '+report.state+' · '+file);
+ else{console.log('验收报告 · '+report.state+' · '+file);console.log(lastCheck(report.daily));}
  if(report.state!=='pass')process.exitCode=1;
  return;
 }
@@ -1494,6 +1950,8 @@ async function queryGraph({command,values,exe,output,isJson}){
    snapshot.launch=launchStatus(shortcut,data.disk,live,data.resources);
   }
   const record=moduleRecord(snapshot,value);
+  record.daily=compareDaily(data,'module',[value]);
+  if(!isJson)console.log(lastCheck(record.daily));
   if(isJson)emit(record);
   else{
    console.log(`${record.node.label} · ${record.node.state} · 模块 ${record.moduleTitle||record.module||'未归属'}（${record.editions?.join('/')||'—'}）· ${record.node.entry.file}:${record.node.entry.line} · ${record.node.target}`);
@@ -1504,18 +1962,20 @@ async function queryGraph({command,values,exe,output,isJson}){
   }
  }else if(['status','graph','open','desktop-status'].includes(command)){
   const data=summarize(graph,values.length?values:savedEvidence(),exe);
-  if(command==='desktop-status')emit(desktopStatus(data));
+  data.daily=compareDaily(data,'status');
+  if(command==='desktop-status')emit({...desktopStatus(data),dailyReference:data.daily});
   else if(command==='graph'||command==='open'){
    const out=command==='open'?path.join(dataDir(),'map.html'):output||path.join(fs.mkdtempSync(path.join(os.tmpdir(),'aieyra-map-')),'AIDEBUG.html');
    const template=reading(project('中枢/AIDEBUG/map.html'));
    const html=template.replace('/* AIDEBUG-CSS */',()=>reading(project('中枢/AIDEBUG/map.css')))
     .replace('<!-- AIDEBUG-DATA -->',()=>JSON.stringify(mapData(data)).replaceAll('<','\\u003c'))
     .replace('/* AIDEBUG-SCRIPT */',()=>reading(project('中枢/AIDEBUG/map-inspector.mjs')).replace(/<\/script/gi,'<\\/script'));
-   if(command==='open'){fs.mkdirSync(path.dirname(out),{recursive:true});fs.writeFileSync(out,html);}
-   else fs.writeFileSync(out,html,{flag:'wx'});
+   if(command==='open'){writeAtomicOrdinaryFile(out,html);}
+   else{const safeOut=assertOrdinaryOutputPath(out,'地图输出路径');fs.mkdirSync(path.dirname(safeOut),{recursive:true,mode:0o700});fs.writeFileSync(safeOut,html,{flag:'wx'});}
    console.log(out);
   }else if(isJson)emit(data);
   else{
+   console.log(lastCheck(data.daily));
    for(const row of data.ratings)console.log(`${row.label}：${row.score??'待评'} · 已判定 ${row.decided}/${row.applicable}`);
    for(const row of data.risks)console.log(`${row.risk} · ${row.id} · ${row.status}${row.detail?' · '+row.detail:''}`);
    for(const problem of data.problems)console.log('地图问题 · '+problem.message+' · '+problem.file+':'+problem.line);
@@ -1527,6 +1987,14 @@ async function queryGraph({command,values,exe,output,isJson}){
 
 async function main(){
  const [command='check',...args]=process.argv.slice(2);
+ if(command==='materials'){
+  const {runMaterials}=await import('./material-inventory.mjs');
+  return runMaterials(args);
+ }
+ if(command==='review'){
+  const {runReview}=await import('./cultivation-review.mjs');
+  return runReview(args,profileDir(),snapshotFile(),workingView);
+ }
  if(command==='candidate'){
   const {candidate}=await import('./joint-candidate.mjs');
   const result=candidate(args);
@@ -1536,19 +2004,30 @@ async function main(){
  }
  if(command==='windows'){
   if(process.platform!=='win32'||args.length!==1||args[0]!=='--isolated')throw Error('仅支持 Windows 上的 windows --isolated');
+  console.error('独立输入模拟不启动日用 OS，不具备日用操作证据。');
   const result=spawnSync('python',['-B','-X','utf8',project(debug+'/settings-controls/computer_audit.py'),'--isolated'],{cwd:root,stdio:'inherit',windowsHide:true});
   if(result.error)throw result.error;
   process.exitCode=result.status??1;return;
  }
  if(command==='startup'){
   if(process.platform!=='win32'||args.length!==1||args[0]!=='--isolated')throw Error('仅支持 Windows 上的 startup --isolated');
+  const disk=diskBuild(project(exeName)),runtime=sourceIdentity().runtime;
   const result=spawnSync('python',['-B','-X','utf8',project(debug+'/settings-controls/edition_smoke.py')],{cwd:root,stdio:'inherit',windowsHide:true,timeout:420000});
   if(result.error)throw result.error;
+  const end=diskBuild(project(exeName));
+  console.error('研发版启动 · '+lastCheck(dailyReference({buildId:disk.build?.build_id,runtime,nodes:['os.home'],scene:command,
+   stable:disk.state==='pass'&&end.state==='pass'&&disk.binarySHA===end.binarySHA&&disk.receiptSHA===end.receiptSHA&&sourceIdentity().runtime===runtime})));
   process.exitCode=result.status??1;return;
  }
  if(command==='home-reset'){
-  const result=spawnSync('go',['run','-mod=readonly','./cmd/aidebug-home',...args],{
-   cwd:project('中枢/Core'),env:{...process.env,GOMAXPROCS:'1',GOFLAGS:'-p=1'},stdio:'inherit',windowsHide:true,
+  const {runGoWithToolchainFallback}=await import('./evidence-plan.mjs');
+  const result=runGoWithToolchainFallback(['run','-mod=readonly','./cmd/aidebug-home',...args],{
+   cwd:project('中枢/Core'),
+   env:homeResetEnvironment(),
+   spawn:spawnSync,
+   findHealthy:findHealthyGoToolchain,
+   readMinVersion:readRequiredGoVersion,
+   stdio:'inherit',
   });
   if(result.error)throw result.error;
   process.exitCode=result.status??1;return;
@@ -1579,9 +2058,9 @@ async function main(){
    if(key==='url'&&this.file&&String(value).startsWith('file:'))return undefined;
    return value;
   })+'\n';
-  if(!fs.existsSync(file)||reading(file)!==body)fs.writeFileSync(file,body);
+  if(!fs.existsSync(file)||reading(file)!==body)writeAtomicTextSync(file,body);
   const cityFile=project('中枢/AIDEBUG/code-city.json'),cityBody=JSON.stringify(readCityGraph(graph))+'\n';
-  if(!fs.existsSync(cityFile)||reading(cityFile)!==cityBody)fs.writeFileSync(cityFile,cityBody);
+  if(!fs.existsSync(cityFile)||reading(cityFile)!==cityBody)writeAtomicTextSync(cityFile,cityBody);
   return;
  }
  // AI-CHAIN: hub.engine -> hub.local | local 命令分派本地观测 CLI
@@ -1597,8 +2076,23 @@ async function main(){
   return;
  }
  const watch=command==='agent-test'&&args.includes('--watch');
- const options=parseHubOptions(command,watch?args.filter(key=>key!=='--watch'):args);
+ const background=command==='agent-test'&&args.includes('interactive')&&args.includes('--background');
+ const monitor=background&&args.includes('--monitor');
+ const options=parseHubOptions(command,args.filter(key=>!(watch&&key==='--watch'||background&&key==='--background'||monitor&&key==='--monitor')));
  if(command==='agent-test'){
+  if(options.values[0]==='interactive'){
+   if(watch===background||!options.isolated||!options.output||options.isJson||options.fault||
+    options.values.length>3||options.values.length>=2&&options.values[1]!=='html')
+    throw Error('用法：agent-test interactive [html [上轮目录]] --isolated (--watch | --background [--monitor]) --out <新目录> [--exe <隔离候选>]');
+   const {codingSession}=await import('./coding-session.mjs');
+   return coordinatedReplay('agent-test.interactive',()=>codingSession({...options,watch,background,monitor,seed:options.values[2],html:options.values[1]==='html'}));
+  }
+  if(options.values.length===1&&options.values[0]==='parity'){
+   if(watch||options.fault||!options.isolated&&(!options.installed||options.output))
+    throw Error('只读日用用 agent-test parity，候选须加 --isolated');
+   const {testLaunchParity}=await import('./agent-test.mjs');
+   return options.isolated?coordinatedReplay('agent-test.parity',()=>testLaunchParity(options)):testLaunchParity(options);
+  }
   if(options.values.length===1&&options.values[0]==='code'){
    if(!options.isolated||!options.installed||options.output||options.isJson||options.fault)
     throw Error('用法：agent-test code --isolated');
@@ -1610,12 +2104,13 @@ async function main(){
      throw Error('联测期间源文件或构建已变更，请重测');
    });
   }
-  if(!options.isolated||!options.installed||options.fault||options.values.length>1||
+  if(!options.isolated||!options.installed&&!options.output||options.fault||options.values.length>1||
     options.values.length&&options.values[0]!=='peers')throw Error('用法：agent-test [peers] --isolated [--out 新目录] [--json]');
   const {agentTest}=await import('./agent-test.mjs');
   return coordinatedReplay('agent-test',()=>agentTest({...options,watch,peers:options.values[0]==='peers'}));
  }
- if(['link','doctor','sense'].includes(command))return officeDiagnostics(options);
+ if(['repair-check','verification-coverage'].includes(command))return verifyRepairs(options);
+ if(['link','doctor','sense','growth','evidence-plan','heal-plan'].includes(command))return officeDiagnostics(options);
  if(['contracts','subsystems','smart-verify','context'].includes(command))return verificationPlan(options);
  if(command==='edition')return editionReport(options);
  if(['sol-response','coverage','walk','inventory','hub-profile','contact-lab'].includes(command))return observationReport(options);
@@ -1632,14 +2127,7 @@ async function main(){
   const profile=profileDir();
   const result=await cultivationRequest(profile,req,async()=>{
    const data=summarize(buildGraph(),savedEvidence(),options.exe);
-   // A desktop left running across a rebuild cannot certify the new binary.
-   const {shortMetric}=await import('./situation.mjs');
-   const live=await liveSession(options.exe,project(osRoot),{operation:'sense'});
-   const same=live.online&&sameBuild(live.build,data.build)&&data.resources?.state==='match';
-   const signals=same&&Array.isArray(live.report?.signals)?live.report.signals.filter(s=>s&&Object.hasOwn(shortMetric,s.kind)).map(s=>({
-    node:s.node,kind:s.kind,at:s.at,status:s.rising&&s.status==='steady'?'watch':s.status,label:shortMetric[s.kind]
-   })):[];
-   return assessQuality(networkOf(data),data.rows,{signals,buildId:data.build.build_id});
+   return (await measuredQuality(data,options.exe)).quality;
   });
   if(req.op==='self'&&req.lookup==='swe-verified'){
    const {lookupVerified}=await import('./cultivation-bench.mjs');
@@ -1648,18 +2136,41 @@ async function main(){
   console.log(JSON.stringify(result));
   return;
  }
+ // AI-CHAIN: hub.engine -> hub.growth | 只读汇总工程证据及当前研发工位计数
+ if(command==='observe'){
+  if(options.values.length||options.output||options.isolated||options.fault||!options.installed)throw Error('observe 仅支持 --json');
+  const {collectObservation,describeObservation}=await import('./observation-audit.mjs');
+  const before=sourceIdentity(),ev=evaluateWorkspaceEvidence({exe:options.exe,includeGo:true,includeEditionIntegrity:true});
+  const live=await liveSession(options.exe,project(osRoot)).catch(()=>null);
+  const link=await readLinkSummary(profileDir(),{liveBuild:live?.online?live.build?.build_id:null}).catch(()=>null);
+  const daily=await readDaily(options.exe,live,ev.data.disk,before.runtime);
+  const end=diskBuild(options.exe);
+  const stable=end.binarySHA===ev.data.disk?.binarySHA&&end.receiptSHA===ev.data.disk?.receiptSHA&&sameSources(before,sourceIdentity());
+  const report=collectObservation({...ev,live,link,stable,daily});
+  console.log(options.isJson?JSON.stringify(report,null,2):describeObservation(report));
+  return;
+ }
  if(command==='quality'){
   const graph=buildGraph(),data=summarize(graph,savedEvidence(),options.exe);
-  const q=assessQuality(networkOf(data),data.rows,{buildId:data.build.build_id});
+  const current=options.live?await measuredQuality(data,options.exe):null;
+  const q=current?.quality??assessQuality(networkOf(data),data.rows,{buildId:data.build.build_id});
   const id=options.values[0];
   const value=id?(Object.hasOwn(q.nodes,id)?q.nodes[id]:q.modules.find(x=>x.id===id)):q;
   if(!value)throw Error('节点或模块未登记');
-  if(options.isJson||id)console.log(JSON.stringify(value,null,2));
+  const nodes=id?(q.nodes[id]?[id]:Object.keys(q.nodes).filter(k=>q.nodes[k].module===id)):Object.keys(q.nodes);
+  const daily=current?safeDaily({...current.daily,operations:current.daily.operations.filter(r=>nodes.some(id=>dailyApplies(id,r)))}):
+   compareDaily(data,'quality',nodes);
+  if(options.isJson||id)console.log(JSON.stringify({...value,...(current?{observation:current.observation}:{}),daily},null,2));
   else{
-   console.log('已实测 '+q.overview.known+' / '+q.overview.total+' 个节点，可评级 '+q.overview.verified+' 个，证据覆盖 '+q.overview.confidence+'%');
+   console.log(current?dailySummary(daily):lastCheck(daily));
+   if(current){
+    const states={current:'同版观测',offline:'实例离线',unavailable:'观测不可用',paused:'暂停中',waiting:'等待新样本',stale:'样本过期',mismatch:'工作区、构建或实例未对齐，未采用当前样本'};
+    console.log('感知  '+states[current.observation.state]+'  纳入 '+current.observation.readings+' 条');
+   }
+   console.log('有判定证据 '+q.overview.known+' / '+q.overview.total+' 个节点，可评级 '+q.overview.verified+' 个，证据覆盖 '+q.overview.confidence+'%');
    const {reviewGap}=await import('./cultivation-policy.mjs');
    const attention=q.queue.map(id=>q.nodes[id]).filter(n=>n.priority>0&&n.state!=='na'&&!reviewGap(n));
-   if(!attention.length)console.log('暂无新问题。缺少覆盖和旧版记录仍可在节点详情中查看。');
+   if(!attention.length)console.log('暂无新增复核项。缺测与过期记录请查看节点详情。');
    for(const n of attention.slice(0,12))console.log(n.id,n.grade,n.confidence+'%',n.gapReason||'已复核',n.next);
   }
   return;

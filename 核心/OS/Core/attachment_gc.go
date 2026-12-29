@@ -11,6 +11,7 @@ package CORE
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
@@ -25,14 +26,124 @@ import (
 	"strings"
 )
 
-var attachmentHashPattern = regexp.MustCompile(`[a-f0-9]{64}`)
-var attachmentHashRunPattern = regexp.MustCompile(`[a-f0-9]{64,}`)
+var (
+	attachmentHashPattern          = regexp.MustCompile(`[a-f0-9]{64}`)
+	attachmentHashRunPattern       = regexp.MustCompile(`[a-f0-9]{64,}`)
+	attachmentReferenceCensusLimit = int64(512 << 20)
+)
+
+// isOpaqueMediaFile reports whether path has a known raster image, video, or
+// audio extension AND starts with the corresponding binary media magic header.
+// Opening the file also preserves the conservative unreadable-file failure
+// invariant: an unreadable or locked media file returns an error so GC retains
+// all attachments, while a spoofed/plain-text file with a media extension
+// returns (false, nil) and falls through to the full text reference scan.
+func isOpaqueMediaFile(path string) (bool, error) {
+	ext := strings.ToLower(filepath.Ext(path))
+	switch ext {
+	case ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".ico", ".avif", ".heic", ".tif", ".tiff",
+		".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v",
+		".mp3", ".wav", ".ogg", ".flac", ".m4a", ".aac", ".opus":
+	default:
+		return false, nil
+	}
+	linfo, err := os.Lstat(path)
+	if err != nil {
+		return false, err
+	}
+	if !linfo.Mode().IsRegular() || storage.IsRedirectedEntry(path, linfo) {
+		return false, fmt.Errorf("redirected or non-regular media file")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false, err
+	}
+	finfo, statErr := f.Stat()
+	if statErr != nil || !finfo.Mode().IsRegular() || !os.SameFile(linfo, finfo) {
+		_ = f.Close()
+		return false, fmt.Errorf("media file identity changed")
+	}
+	var hdr [16]byte
+	n, readErr := io.ReadFull(f, hdr[:])
+	_ = f.Close()
+	if readErr != nil && readErr != io.EOF && readErr != io.ErrUnexpectedEOF {
+		return false, readErr
+	}
+	b := hdr[:n]
+	switch ext {
+	case ".png":
+		return len(b) >= 8 && bytes.Equal(b[:8], []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}), nil
+	case ".jpg", ".jpeg":
+		return len(b) >= 3 && b[0] == 0xff && b[1] == 0xd8 && b[2] == 0xff, nil
+	case ".webp":
+		return len(b) >= 12 && string(b[:4]) == "RIFF" && string(b[8:12]) == "WEBP", nil
+	case ".gif":
+		return len(b) >= 6 && (string(b[:6]) == "GIF87a" || string(b[:6]) == "GIF89a"), nil
+	case ".bmp":
+		return len(b) >= 2 && string(b[:2]) == "BM", nil
+	case ".ico":
+		return len(b) >= 4 && b[0] == 0 && b[1] == 0 && b[2] == 1 && b[3] == 0, nil
+	case ".tif", ".tiff":
+		return len(b) >= 4 && ((b[0] == 'I' && b[1] == 'I' && b[2] == 42 && b[3] == 0) || (b[0] == 'M' && b[1] == 'M' && b[2] == 0 && b[3] == 42)), nil
+	case ".mp4", ".mov", ".m4v", ".m4a", ".avif", ".heic":
+		return len(b) >= 8 && string(b[4:8]) == "ftyp", nil
+	case ".webm", ".mkv":
+		return len(b) >= 4 && b[0] == 0x1a && b[1] == 0x45 && b[2] == 0xdf && b[3] == 0xa3, nil
+	case ".avi":
+		return len(b) >= 12 && string(b[:4]) == "RIFF" && string(b[8:12]) == "AVI ", nil
+	case ".wav":
+		return len(b) >= 12 && string(b[:4]) == "RIFF" && string(b[8:12]) == "WAVE", nil
+	case ".ogg", ".opus":
+		return len(b) >= 4 && string(b[:4]) == "OggS", nil
+	case ".flac":
+		return len(b) >= 4 && string(b[:4]) == "fLaC", nil
+	case ".mp3":
+		return (len(b) >= 3 && string(b[:3]) == "ID3") || (len(b) >= 2 && b[0] == 0xff && (b[1]&0xe0) == 0xe0), nil
+	case ".aac":
+		return len(b) >= 2 && b[0] == 0xff && (b[1]&0xf6) == 0xf0, nil
+	default:
+		return false, nil
+	}
+}
 
 type attachmentGCResult struct {
 	Removed  int    `json:"removed"`
 	Bytes    int64  `json:"bytes"`
 	Retained int    `json:"retained"`
 	Skipped  string `json:"skipped,omitempty"`
+}
+
+func readBoundedGCFile(path string, maxBytes int64) ([]byte, error) {
+	linfo, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !linfo.Mode().IsRegular() || storage.IsRedirectedEntry(path, linfo) {
+		return nil, fmt.Errorf("redirected or non-regular file")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	finfo, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !finfo.Mode().IsRegular() || !os.SameFile(linfo, finfo) {
+		return nil, fmt.Errorf("file identity changed")
+	}
+	if finfo.Size() > maxBytes {
+		return nil, fmt.Errorf("file exceeds size limit")
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("file exceeds size limit")
+	}
+	return data, nil
 }
 
 func attachmentUsagePath(config string) (string, error) {
@@ -47,7 +158,7 @@ func attachmentUsagePath(config string) (string, error) {
 		return "", fmt.Errorf("attachment runtime is redirected")
 	}
 	p := filepath.Join(dir, "attachment-usage-v2.lock")
-	if st, err := os.Lstat(p); err == nil && !st.Mode().IsRegular() {
+	if st, err := os.Lstat(p); err == nil && (!st.Mode().IsRegular() || storage.IsRedirectedEntry(p, st)) {
 		return "", fmt.Errorf("attachment lock is redirected")
 	} else if err != nil && !os.IsNotExist(err) {
 		return "", err
@@ -141,19 +252,18 @@ func collectAttachments(config string) (result attachmentGCResult) {
 		return fail("discovery_unreadable")
 	}
 	for _, entry := range entries {
-		if !strings.HasSuffix(entry.Name(), ".json") {
+		if !strings.HasSuffix(strings.ToLower(entry.Name()), ".json") {
 			continue
 		}
 		p := filepath.Join(paths.MatrixAPI, entry.Name())
-		st, e := os.Lstat(p)
-		if e != nil || !st.Mode().IsRegular() || st.Size() > 65536 {
+		data, e := readBoundedGCFile(p, 65536)
+		if e != nil {
 			return fail("discovery_invalid")
 		}
-		data, e := os.ReadFile(p)
 		var descriptor struct {
 			PID int `json:"pid"`
 		}
-		if e != nil || json.Unmarshal(data, &descriptor) != nil || !attachmentProcessAbsent(descriptor.PID) {
+		if json.Unmarshal(data, &descriptor) != nil || !attachmentProcessAbsent(descriptor.PID) {
 			return fail("legacy_context")
 		}
 	}
@@ -175,11 +285,15 @@ func collectAttachments(config string) (result attachmentGCResult) {
 		}
 	}()
 	locked := map[string]bool{}
+	const maxAttachmentGCLocks = 512
 	takeLock := func(p string) error {
 		if locked[p] {
 			return nil
 		}
-		if st, e := os.Lstat(p); e == nil && !st.Mode().IsRegular() {
+		if len(locks) >= maxAttachmentGCLocks {
+			return fmt.Errorf("attachment gc lock limit")
+		}
+		if st, e := os.Lstat(p); e == nil && (!st.Mode().IsRegular() || storage.IsRedirectedEntry(p, st)) {
 			return fmt.Errorf("redirected legacy lock")
 		} else if e != nil && !os.IsNotExist(e) {
 			return e
@@ -233,19 +347,37 @@ func collectAttachments(config string) (result attachmentGCResult) {
 				return nil
 			}
 			st, e := os.Lstat(p)
-			if e != nil || !st.Mode().IsRegular() {
+			if e != nil || !st.Mode().IsRegular() || storage.IsRedirectedEntry(p, st) {
 				return fmt.Errorf("invalid reference file")
 			}
 			if strings.HasSuffix(p, ".lock") {
 				return takeLock(p)
 			}
+			if root != filepath.Join(paths.Attachments, "references-v2") {
+				opaque, mediaErr := isOpaqueMediaFile(p)
+				if mediaErr != nil {
+					return mediaErr
+				}
+				if opaque {
+					// Still retain any known 64-hex hash present in the path/filename,
+					// without counting multi-MB verified binary media bodies toward the
+					// text reference census budget.
+					remember(p)
+					return nil
+				}
+			}
 			if strings.HasSuffix(p, ".jsonl") {
-				if e = takeLock(strings.TrimSuffix(p, ".jsonl") + ".lock"); e != nil {
-					return e
+				lockFile := strings.TrimSuffix(p, ".jsonl") + ".lock"
+				if _, lerr := os.Lstat(lockFile); lerr == nil {
+					if e = takeLock(lockFile); e != nil {
+						return e
+					}
+				} else if !os.IsNotExist(lerr) {
+					return lerr
 				}
 			}
 			size += st.Size()
-			if size > 512<<20 || len(files) >= 20000 {
+			if size > attachmentReferenceCensusLimit || len(files) >= 20000 {
 				return fmt.Errorf("reference census limit")
 			}
 			files = append(files, p)
@@ -278,17 +410,16 @@ func collectAttachments(config string) (result attachmentGCResult) {
 			continue
 		}
 		p := filepath.Join(assets, entry.Name())
-		st, e := os.Lstat(p)
-		if e != nil || !st.Mode().IsRegular() || st.Size() > 1024 {
+		data, e := readBoundedGCFile(p, 1024)
+		if e != nil {
 			return fail("catalog_invalid")
 		}
-		data, e := os.ReadFile(p)
 		var record struct {
 			Version int    `json:"version"`
 			SHA256  string `json:"sha256"`
 			Bytes   int64  `json:"bytes"`
 		}
-		if e != nil || json.Unmarshal(data, &record) != nil || record.Version != 2 || record.SHA256 != hash || record.Bytes < 0 || record.Bytes > 32<<20 {
+		if json.Unmarshal(data, &record) != nil || record.Version != 2 || record.SHA256 != hash || record.Bytes < 0 || record.Bytes > 32<<20 {
 			return fail("catalog_invalid")
 		}
 		if refs[hash] {
@@ -309,12 +440,17 @@ func collectAttachments(config string) (result attachmentGCResult) {
 		if os.IsNotExist(e) {
 			continue
 		}
-		if e != nil || !st.Mode().IsRegular() || st.Size() != c.bytes {
+		if e != nil || !st.Mode().IsRegular() || storage.IsRedirectedEntry(filepath.Join(assets, c.hash), st) || st.Size() != c.bytes {
 			return fail("asset_changed")
 		}
 		f, e := root.Open(c.hash)
 		if e != nil {
 			return fail("asset_unreadable")
+		}
+		fst, statErr := f.Stat()
+		if statErr != nil || !fst.Mode().IsRegular() || !os.SameFile(st, fst) {
+			f.Close()
+			return fail("asset_changed")
 		}
 		h := sha256.New()
 		n, e := io.Copy(h, io.LimitReader(f, 32<<20+1))
@@ -339,7 +475,24 @@ func collectAttachments(config string) (result attachmentGCResult) {
 }
 
 func scanAttachmentReferences(path string, remember func(string)) error {
-	if strings.HasSuffix(path, ".sqlite") || strings.HasSuffix(path, ".db") {
+	low := strings.ToLower(path)
+	if strings.HasSuffix(low, ".sqlite") || strings.HasSuffix(low, ".sqlite3") || strings.HasSuffix(low, ".db") {
+		linfo, err := os.Lstat(path)
+		if err != nil {
+			return err
+		}
+		if !linfo.Mode().IsRegular() || storage.IsRedirectedEntry(path, linfo) {
+			return fmt.Errorf("redirected sqlite reference file")
+		}
+		for _, suffix := range []string{"-wal", "-shm", "-journal"} {
+			if sst, serr := os.Lstat(path + suffix); serr == nil {
+				if !sst.Mode().IsRegular() || storage.IsRedirectedEntry(path+suffix, sst) {
+					return fmt.Errorf("redirected sqlite sidecar file")
+				}
+			} else if !os.IsNotExist(serr) {
+				return serr
+			}
+		}
 		sqlitePath := filepath.ToSlash(path)
 		if filepath.VolumeName(path) != "" && !strings.HasPrefix(sqlitePath, "/") {
 			sqlitePath = "/" + sqlitePath
@@ -353,7 +506,7 @@ func scanAttachmentReferences(path string, remember func(string)) error {
 		}
 		defer db.Close()
 		db.SetMaxOpenConns(1)
-		rows, err := db.Query("SELECT name FROM sqlite_master WHERE type='table'")
+		rows, err := db.Query("SELECT name FROM sqlite_master WHERE type='table' AND (sql IS NULL OR UPPER(TRIM(sql)) NOT LIKE 'CREATE VIRTUAL TABLE%')")
 		if err != nil {
 			return err
 		}
@@ -371,6 +524,8 @@ func scanAttachmentReferences(path string, remember func(string)) error {
 		if err != nil {
 			return err
 		}
+		const maxSQLiteScanBytes = 64 << 20
+		var scannedBytes int64
 		for _, table := range tables {
 			r, err := db.Query(`SELECT * FROM "` + strings.ReplaceAll(table, `"`, `""`) + `"`)
 			if err != nil {
@@ -394,8 +549,18 @@ func scanAttachmentReferences(path string, remember func(string)) error {
 				for _, v := range values {
 					switch t := v.(type) {
 					case string:
+						scannedBytes += int64(len(t))
+						if scannedBytes > maxSQLiteScanBytes {
+							r.Close()
+							return fmt.Errorf("sqlite reference scan budget exceeded")
+						}
 						remember(t)
 					case []byte:
+						scannedBytes += int64(len(t))
+						if scannedBytes > maxSQLiteScanBytes {
+							r.Close()
+							return fmt.Errorf("sqlite reference scan budget exceeded")
+						}
 						remember(string(t))
 					}
 				}
@@ -408,12 +573,22 @@ func scanAttachmentReferences(path string, remember func(string)) error {
 		}
 		return nil
 	}
+	linfo, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !linfo.Mode().IsRegular() || storage.IsRedirectedEntry(path, linfo) {
+		return fmt.Errorf("redirected reference file")
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	if strings.HasSuffix(path, ".json") {
+	if finfo, statErr := f.Stat(); statErr != nil || !finfo.Mode().IsRegular() || !os.SameFile(linfo, finfo) {
+		return fmt.Errorf("reference file identity changed")
+	}
+	if strings.HasSuffix(low, ".json") {
 		data, err := io.ReadAll(io.LimitReader(f, 64<<20+1))
 		if err != nil || len(data) > 64<<20 {
 			return fmt.Errorf("reference size")
@@ -459,7 +634,7 @@ func scanAttachmentReferences(path string, remember func(string)) error {
 		rememberAttachmentJSON(value, remember)
 		return nil
 	}
-	if strings.HasSuffix(path, ".jsonl") {
+	if strings.HasSuffix(low, ".jsonl") {
 		s := bufio.NewScanner(f)
 		s.Buffer(make([]byte, 65536), 64<<20)
 		for s.Scan() {

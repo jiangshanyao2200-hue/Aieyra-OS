@@ -33,22 +33,24 @@ export function renderPackageDigest(doc,item,{present}={}){
  root.dataset.state=state;root.dataset.package=receipt.package;root.dataset.view=view?.kind||'text';
  const frame=resultFrame(doc,root,present);
  frame.summary.append(make('p','digest-lead',view?.title||item.description||'工具结果'));
- frame.summary.append(make('p','digest-note',states[state]||state));
+ frame.summary.append(make('p','digest-note',Object.hasOwn(states,state)?states[state]:state));
  const error=receipt.error||data.error;
  if(error)frame.summary.append(make('p','digest-error',object(error)?error.message||display(error):String(error)));
  const text=value=>frame.content.append(make('pre','digest-text',display(value)));
  const blocks=Array.isArray(data.output)?data.output:[];
- for(const block of blocks){
-  if(block.type!=='text'){text(block);continue;}
+ for(const block of blocks.slice(0,200)){
+  if(!block||typeof block!=='object'||block.type!=='text'){text(block);continue;}
   const value=parse(block.text);
   if(view?.kind==='table'&&Array.isArray(value)&&Array.isArray(view.columns)&&view.columns.length){
    frame.content.append(renderToolValue(doc,value,{columns:view.columns}));
   }else if(object(value)){
-   const list=make('dl','digest-facts package-tool-cards');
-   for(const [key,val] of Object.entries(value)){const box=make('div');box.append(make('dt','',key),make('dd','',display(val)));list.append(box);}
+   const list=make('dl','digest-facts package-tool-cards'),entries=Object.entries(value);
+   for(const [key,val] of entries.slice(0,50)){const box=make('div');box.append(make('dt','',key),make('dd','',display(val)));list.append(box);}
+   if(entries.length>50)list.append(make('p','digest-note','此处显示部分字段；完整内容见原始回执。'));
    if(view?.kind==='table'){const extra=make('details','digest-section package-tool-extra');extra.append(make('summary','','附加输出'),list);frame.content.append(extra);}else frame.content.append(list);
   }else text(block.text??block);
  }
+ if(blocks.length>200)frame.content.append(make('p','digest-note','此处显示部分输出块；完整内容见原始回执。'));
  if(!blocks.length&&receipt.output)text(receipt.output);
  if(receipt.preview_truncated)frame.content.append(make('p','digest-note','此处为部分预览；完整输出保留在历史回执。'));
  if(data.has_more)frame.content.append(make('p','digest-note','还有输出待读取。'));

@@ -103,7 +103,7 @@ func (m *AgentManager) requestConversationCompaction(ctx context.Context, id, re
 		}
 		return cloneConversationCompaction(old), nil
 	}
-	if m.updateFrozen || m.ctx.Err() != nil || j.record.Generation != generation || j.record.LinkCancelled || j.record.State == "cancelled" || j.record.State == "cancelling" || j.record.State == "waiting_user" || j.record.MotherTakeover != nil {
+	if m.updateFrozen || m.ctx.Err() != nil || j.record.Generation != generation || j.record.LinkCancelled || j.record.State == "cancelled" || j.record.State == "cancelling" || j.record.State == "waiting_user" || j.record.State == "persistence_failed" || j.record.MotherTakeover != nil {
 		return nil, fmt.Errorf("会话已停止、等待用户、交接中或代次变化")
 	}
 	for _, v := range j.record.Compactions {
@@ -137,6 +137,10 @@ func (m *AgentManager) requestConversationCompaction(ctx context.Context, id, re
 	previous := copyRecord(j.record)
 	j.record.Compactions[request] = v
 	if !busy {
+		if j.greetingCancel != nil {
+			j.greetingCancel()
+			j.greetingCancel = nil
+		}
 		v.PriorState = j.record.State
 		j.record.CompactionRun = request
 		j.record.State = "queued"
@@ -173,8 +177,10 @@ func (m *AgentManager) adoptConversationCompaction(j *agentJob, a *SessionArchiv
 		if err := a.Append("compaction_state", v.Outcome); err != nil {
 			return err
 		}
+		previous := copyRecord(j.record)
 		j.record.Compactions[v.ID] = v
 		if err := m.saveLocked(j); err != nil {
+			j.record = previous
 			return err
 		}
 		c.set(v.Outcome)
@@ -187,6 +193,7 @@ func (m *AgentManager) settleConversationCompaction(j *agentJob, c *contextCompa
 	outcome := c.snapshot()
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	previous := copyRecord(j.record)
 	changed := false
 	for id, old := range j.record.Compactions {
 		if !conversationCompactionPending(old) || old.Generation != j.record.Generation {
@@ -213,7 +220,10 @@ func (m *AgentManager) settleConversationCompaction(j *agentJob, c *contextCompa
 		changed = true
 	}
 	if changed {
-		return m.saveLocked(j)
+		if err := m.saveLocked(j); err != nil {
+			j.record = previous
+			return err
+		}
 	}
 	return nil
 }

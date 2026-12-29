@@ -10,6 +10,7 @@
 package userdata
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -120,5 +121,58 @@ func TestPortableResumesOwnInitializationAndRefusesDamagedMarker(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(root, "Data", storage.ProfileMarker), []byte("{"), 0600)
 	if _, err = PreparePortable(root); err == nil {
 		t.Fatal("damaged marker accepted")
+	}
+}
+
+func TestPortableReadonlyFallbackFollowsExplicitMigration(t *testing.T) {
+	base := t.TempDir()
+	install := filepath.Join(base, "readonly-app")
+	user := func() (string, error) { return filepath.Join(base, "roaming"), nil }
+	denied := func(string) error { return os.ErrPermission }
+
+	first, err := preparePortable(install, user, denied)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dest := filepath.Join(base, "migrated-data")
+	migrated, err := migrate(context.Background(), first.Config, dest, offlineHooks())
+	if err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := preparePortable(install, user, denied)
+	if err != nil {
+		t.Fatalf("read-only fallback profile locked out after explicit migration: %v", err)
+	}
+	if reopened.ID != first.ID || reopened.Config != migrated.Config || reopened.Root != dest {
+		t.Fatalf("fallback did not follow migrated destination: got=%+v want=%+v", reopened, migrated)
+	}
+}
+
+func TestPrepareInstalledProfileNormalizesRelativeDataRootAndPersistsAtomically(t *testing.T) {
+	base := t.TempDir()
+	stage := filepath.Join(base, "stage")
+	finalRoot := filepath.Join(base, "final")
+	dataRoot := filepath.Join(base, "external-data")
+	if err := os.MkdirAll(stage, 0700); err != nil {
+		t.Fatal(err)
+	}
+	relData, err := filepath.Rel(base, dataRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(base); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(origWD) })
+	if err := PrepareInstalledProfile(stage, finalRoot, relData); err != nil {
+		t.Fatalf("PrepareInstalledProfile(relData) failed: %v", err)
+	}
+	prof, found, err := installedProfile(stage)
+	if err != nil || !found || prof.Root != dataRoot {
+		t.Fatalf("installedProfile rejected persisted binding: found=%v prof=%+v err=%v", found, prof, err)
 	}
 }

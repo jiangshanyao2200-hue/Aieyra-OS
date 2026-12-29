@@ -40,8 +40,26 @@ body #onboarding .look-screen::after {
 }
 
 /* 正文、头像与名字：真实尺寸的一段对话。 */
-body #onboarding .look-stage:is([data-tab=text],[data-tab=people]) .look-screen { max-height:min(350px,44vh); padding:16px 24px; }
+body #onboarding .look-stage:is([data-tab=text],[data-tab=people]) .look-screen { padding:16px 24px; }
+/* Blur only the sample wallpaper. Sampling a transformed backdrop a second
+   time can leave vertical seams in the preview when zooming the canvas. */
+body #onboarding .look-stage:is([data-tab=text],[data-tab=people]) .look-screen::before {
+ filter:blur(var(--look-blur,0px)) blur(var(--look-chat-blur,12px));
+}
+body #onboarding .look-stage:is([data-tab=text],[data-tab=people]) .look-screen::after {backdrop-filter:none;}
 body #onboarding .look-column { display:flex; flex-direction:column; gap:var(--chat-gap,15px); max-width:var(--chat-max,780px); }
+
+/* Match a narrow reading column without writing its settings onto the window. */
+body #onboarding .look-stage[data-tab=sidebar] .look-screen {padding:0;scrollbar-gutter:auto}
+body #onboarding .look-stage[data-tab=sidebar] .look-screen::after {
+ background:rgb(8 9 11 / var(--look-veil,0));backdrop-filter:none;
+}
+body #onboarding .look-stage[data-tab=sidebar] .look-column {
+ --chat-veil:var(--look-chat-veil,.18);--chat-blur:var(--look-chat-blur,12px);
+ width:min(100%,400px);gap:var(--chat-safe-gap);padding:var(--chat-top) 16px 16px;
+ max-height:min(350px,42vh);overflow:auto;scrollbar-width:thin;
+ border-inline-end:1px solid color-mix(in srgb,currentColor 12%,transparent);
+}
 
 /* 版面：和当前窗口等比例的小窗口，按真实像素排好再整体缩小。 */
 body #onboarding .look-window { position:relative; width:100%; max-height:min(440px,54vh); overflow:hidden; }
@@ -151,23 +169,61 @@ body.settings-extension #onboarding #look-fields .look-group .range-recommended[
 body.settings-extension #onboarding #look-fields .look-group .range-recommended[aria-pressed=true] {position:absolute;right:8ch;}
 body.settings-extension #appearance-settings .appearance-actions { display:flex; justify-content:flex-end; align-items:center; flex-wrap:wrap; gap:8px; padding:14px 0; }
 body.settings-extension #appearance-settings #look-status { margin-inline-end:auto; }
-body.settings-extension #onboarding .background-area { margin:24px 0 10px; padding:16px 0 0; border-top:1px solid var(--ui-edge); }
-body.settings-extension #onboarding .background-area h3 { margin:0 0 12px; font-size:15px; }
-body #onboarding .background-source { display:grid; min-width:0; align-content:start; gap:8px; }
-body #onboarding .background-actions { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:6px; }
-body #onboarding .background-actions button { width:100%; min-width:0; min-height:32px; padding-inline:4px; }
-body #onboarding #background-random-time { grid-column:1 / -1; }
+/* Background choices belong to the preview, not the heading. */
+body.settings-extension #onboarding #profile-settings .settings-head{
+ display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px;
+}
+body.settings-extension #onboarding #profile-settings .profile-actions{
+ position:static;display:flex;align-items:center;gap:12px;margin:0;padding:0;border:0;min-width:0;
+}
+body.settings-extension #onboarding #profile-settings .profile-pair{
+ --profile-avatar-size:clamp(74px,13vh,110px);margin:0;padding:6px 0 10px;
+}
+body.settings-extension #onboarding .background-area {margin:14px 0 0;padding:0;border:0}
+body.settings-extension #onboarding .background-area .area-head {
+ display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;margin:0 0 14px;
+}
+body.settings-extension #onboarding .background-area h3 {margin:0 auto 0 0;font-size:15px;color:var(--ui-text);font-weight:550}
+/* The four sources and the optional timer follow the preview edges. Wrap
+   the timer as one unit, without moving any source out of its group. */
+body #onboarding .background-source {
+ display:flex;flex-direction:column;min-width:0;gap:8px;
+}
+body #onboarding .background-source .background-preview {flex:1 0 auto}
+body #onboarding .background-tools {
+ display:flex;flex-wrap:wrap;align-items:center;min-width:0;gap:8px 6px;
+}
+body #onboarding .background-actions {
+ flex:1 0 min(100%,220px);min-width:0;display:grid;gap:6px;
+ grid-template-columns:repeat(2,minmax(0,1.5fr)) repeat(2,minmax(0,1fr));
+}
+body #onboarding #profile-settings :is(.background-actions,#background-random-time)>button {
+ display:inline-flex;align-items:center;justify-content:center;text-align:center;box-sizing:border-box;
+ min-width:0;width:100%;max-width:100%;min-height:32px;padding:5px 4px;
+ font-size:13px;line-height:1.35;white-space:nowrap;border-radius:var(--ui-radius-menu,8px);
+ color:var(--ui-text,#f6f8ff);background:rgb(16 25 40 / .52);
+ box-shadow:inset 0 0 0 var(--ui-hairline,1px) #e4edff1a;
+}
+body #onboarding #profile-settings :is(.background-actions,#background-random-time)>button:hover:not(:disabled,[aria-pressed=true]){
+ background:rgb(35 48 68 / .76)
+}
+body #onboarding #profile-settings .background-actions button[aria-pressed=true] {
+ color:#fff;background:color-mix(in srgb,var(--ui-accent,#aac8ef) 22%,#16283acc);
+ box-shadow:inset 0 0 0 var(--ui-hairline,1px) color-mix(in srgb,var(--ui-accent,#aac8ef) 55%,transparent);
+}
+body #onboarding #background-random-time{display:flex;flex:1 0 max-content;min-width:0;max-width:100%}
+body #onboarding #profile-settings #background-random-time>button{padding-inline:6px}
+body #onboarding #background-random-time[hidden]{display:none}
 body.settings-extension #onboarding .background-grid {
   grid-template-columns:repeat(2,minmax(0,1fr));
-  gap:12px 24px; align-items:stretch;
+  gap:18px clamp(28px,4.5cqi,42px);align-items:stretch;
 }
-body.settings-extension #onboarding .background-preview { height:auto; min-height:0; margin:0; aspect-ratio:16 / 9; }
-body.settings-extension #onboarding .background-controls { grid-template-columns:minmax(0,1fr); gap:8px; align-content:space-between; }
-body.settings-extension #onboarding .background-controls .slider-field { min-width:0; }
-body.settings-extension #onboarding .background-controls .range-value input.range-number { width:5ch; }
+body.settings-extension #onboarding .background-preview {height:clamp(136px,26vh,238px);min-height:0;margin:0}
+body.settings-extension #onboarding .background-controls { grid-template-columns:minmax(0,1fr);min-width:0;gap:10px;align-content:space-between; }
+body.settings-extension #onboarding .background-controls .range-value input.range-number { width:6ch; }
 body.settings-extension #onboarding .background-preview[data-empty=true] .bg-chat { display:none; }
 body.settings-extension #onboarding .background-controls .slider-field {
-  grid-template-columns:minmax(0,1fr) auto minmax(58px,auto); column-gap:2px; row-gap:1px;
+  min-width:0; grid-template-columns:minmax(0,1fr) auto minmax(58px,auto); column-gap:4px; row-gap:1px;
   color:var(--ui-text); font-size:13px; letter-spacing:0;
 }
 body.settings-extension #onboarding .slider-field .range-value {
@@ -187,23 +243,39 @@ body.settings-extension #onboarding .background-area {background:transparent; bo
   body.settings-extension #onboarding #look-fields .look-motions {grid-template-columns:repeat(2,minmax(0,1fr));}
 }
 @container (max-width:610px) {
-  body.settings-extension #onboarding .background-grid { grid-template-columns:minmax(0,1fr); gap:12px; }
+  body.settings-extension #onboarding #profile-settings .profile-pair{
+    --profile-avatar-size:62px;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;
+  }
+  body.settings-extension #onboarding #profile-settings .profile-card{grid-template-columns:minmax(0,1fr);gap:8px;justify-items:center}
+  body.settings-extension #onboarding #profile-settings .identity-controls{width:100%;gap:3px}
+  body.settings-extension #onboarding #profile-settings .identity-controls input{text-align:center}
+  body.settings-extension #onboarding #profile-settings .identity-palette{justify-content:center}
+  body.settings-extension #onboarding .background-grid { grid-template-columns:minmax(0,1fr); gap:18px; }
+  body.settings-extension #onboarding .background-preview{height:clamp(94px,14vh,158px)}
+
+}
+@container (min-width:266px) and (max-width:610px) {
+  body.settings-extension #onboarding .background-controls{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 16px}
 }
 @container (max-width:330px) {
-  body.settings-extension #onboarding .background-controls { grid-template-columns:minmax(0,1fr); gap:10px; }
-  body.settings-extension #onboarding .background-actions { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  body.settings-extension #onboarding .background-preview{height:clamp(80px,11.5vh,106px)}
+  body.settings-extension #onboarding .background-controls .slider-field {column-gap:2px}
+  body.settings-extension #onboarding .background-controls .range-value input.range-number {width:4ch}
+}
+@container (max-width:246px) {
+ body #onboarding .background-actions{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 
 @container (min-width:620px) {
  body.settings-extension #onboarding #look-fields[data-tab=text] .look-ranges {
-  grid-template:repeat(4,auto) / repeat(2,minmax(0,1fr));grid-auto-flow:column;column-gap:24px;
+  grid-template:repeat(4,auto) / repeat(2,minmax(0,1fr));grid-auto-flow:column;column-gap:clamp(28px,4.5cqi,42px);
  }
  body.settings-extension #onboarding #look-fields[data-tab=text] .slider-field {grid-template-columns:4em minmax(40px,1fr) 7ch;}
 }
 
 @container (min-width:620px) {
  body.settings-extension #onboarding #look-fields[data-tab=status] .look-ranges {
-  grid-template:repeat(2,auto) / repeat(2,minmax(0,1fr));grid-auto-flow:column;column-gap:24px;
+  grid-template:repeat(2,auto) / repeat(2,minmax(0,1fr));grid-auto-flow:column;column-gap:clamp(28px,4.5cqi,42px);
  }
  body.settings-extension #onboarding #look-fields[data-tab=status] .slider-field {grid-template-columns:4em minmax(40px,1fr) 7ch;}
 }

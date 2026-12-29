@@ -15,7 +15,8 @@ import {visibleViewportBounds} from './settings-page.mjs';
 // sidebar owns session discovery; this host has no avatar rail or polling loop.
 export function setupConversationSurface(api,navigation,{doc=document,title=()=> '智能体',onError=()=>{}}={}){
  const host=doc.getElementById('conversation-surface'),win=doc.defaultView;
- const waiting=new Map();let current='',closed=false,frame=0,sending=false,signature='',label='',viewportRevision=0;
+ const waiting=new Map();let current='',closed=false,frame=0,sending=false,signature='',label='',viewportRevision=0,skippedRetries=0,retryTimer=0;
+ const clearRetry=()=>{if(retryTimer){win.clearTimeout(retryTimer);retryTimer=0;}};
  const check=value=>{if(value?.ok===false)throw Error(value.error||'会话视图不可用');return value;};
  async function send(payload){
   waiting.set(payload.key,payload);if(sending)return;sending=true;
@@ -27,8 +28,18 @@ export function setupConversationSurface(api,navigation,{doc=document,title=()=>
      const result=check(await api.extensionSurface(next));
      if(result?.skipped&&next.visible&&!closed&&next.key==='conversation:'+current&&navigation.is('conversation-view')){
       if(!waiting.has(next.key))signature='';
-      // Re-measure only if viewport state changed while this reply was in flight.
-      if(result.pendingBounds&&revision!==viewportRevision)schedule();
+      // Re-measure if viewport changed during pendingBounds, or retry boundedly
+      // if host contextPage had not yet caught up with extensionContext IPC.
+      if(result.pendingBounds){
+       if(revision!==viewportRevision)schedule();
+      }else if(skippedRetries<5){
+       skippedRetries++;
+       api.extensionContext?.({page:next.key});
+       clearRetry();
+       retryTimer=win.setTimeout(()=>{retryTimer=0;if(!closed&&current&&navigation.is('conversation-view'))schedule();},40*skippedRetries);
+      }
+     }else if(!result?.skipped&&next.visible){
+      skippedRetries=0;clearRetry();
      }
     }catch(e){signature='';if(!closed)onError(e.message);}
    }
@@ -60,7 +71,7 @@ export function setupConversationSurface(api,navigation,{doc=document,title=()=>
  const stopNav=api.onNavigate?.(({page})=>{
   if(closed||!page?.startsWith('conversation:'))return;
   const id=page.slice(13);if(current&&current!==id)void send({key:'conversation:'+current,visible:false});
-  current=id;doc.body.dataset.conversationId=id;label=title(id);navigation.open('conversation-view',label,{viewKey:'conversation:'+id});signature='';schedule();
+  current=id;skippedRetries=0;clearRetry();doc.body.dataset.conversationId=id;label=title(id);navigation.open('conversation-view',label,{viewKey:'conversation:'+id});signature='';schedule();
  });
  const stopState=api.onExtensionState?.(row=>{
   if(row.kind==='conversation'&&row.agent_id===current&&row.placement==='detached'&&navigation.is('conversation-view')){
@@ -80,7 +91,7 @@ export function setupConversationSurface(api,navigation,{doc=document,title=()=>
   // and modal events own layout. Retry a failed native attach on refresh.
   if(!signature)schedule();
  },close(){
-  if(closed)return;closed=true;win.cancelAnimationFrame(frame);resize.disconnect();stopNav?.();stopState?.();
+  if(closed)return;closed=true;clearRetry();win.cancelAnimationFrame(frame);resize.disconnect();stopNav?.();stopState?.();
   for(const event of ['workspace-view-change','workspace-modal-change'])doc.removeEventListener(event,schedule);
   doc.removeEventListener('visibilitychange',remeasure);
   win.removeEventListener('resize',remeasure);

@@ -7,7 +7,9 @@ import (
 	"errors"
 	"github.com/aieyra/aieyra-os/contracts/protocol"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -195,5 +197,105 @@ func BenchmarkPatchRepeatedContext(b *testing.B) {
 	pattern[len(pattern)-1] = "missing"
 	for b.Loop() {
 		patchContextPositions(source, pattern, 0, false, false)
+	}
+}
+
+func TestPatchRejectsSymlinkAndJunctionAncestors(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	linkDir := filepath.Join(root, "linkdir")
+	if runtime.GOOS == "windows" {
+		if out, err := exec.Command("cmd.exe", "/C", "mklink", "/J", linkDir, outside).CombinedOutput(); err != nil {
+			t.Fatalf("mklink /J failed: %v (%s)", err, out)
+		}
+	} else {
+		if err := os.Symlink(outside, linkDir); err != nil {
+			t.Skipf("symlink unavailable: %v", err)
+		}
+	}
+	r := ExecutePatch(context.Background(), root, filepath.Join(root, "log"),
+		patchCall("*** Begin Patch\n*** Add File: linkdir/escaped.txt\n+escape\n*** End Patch"), "junction-escape")
+	if r.OK || r.Error == nil || !strings.Contains(r.Error.Message, "符号链接") {
+		t.Fatalf("expected symlink/junction rejection, got %+v", r)
+	}
+	if _, err := os.Stat(filepath.Join(outside, "escaped.txt")); !os.IsNotExist(err) {
+		t.Fatalf("junction bypass wrote outside workspace: %v", err)
+	}
+	// Counterexample: legitimate nested real subdirectory succeeds.
+	ok := ExecutePatch(context.Background(), root, filepath.Join(root, "log"),
+		patchCall("*** Begin Patch\n*** Add File: realdir/ok.txt\n+inside\n*** End Patch"), "real-dir")
+	if !ok.OK {
+		t.Fatalf("real nested dir failed: %+v", ok.Error)
+	}
+}
+
+func TestPatchCreateExclusiveFallsBackWhenHardlinkUnsupported(t *testing.T) {
+	root := t.TempDir()
+	os.WriteFile(filepath.Join(root, "src.txt"), []byte("hello\n"), 0644)
+	orig := patchLink
+	patchLink = func(string, string) error { return errors.ErrUnsupported }
+	t.Cleanup(func() { patchLink = orig })
+
+	r := ExecutePatch(context.Background(), root, filepath.Join(root, "log"),
+		patchCall("*** Begin Patch\n*** Add File: added.txt\n+new\n*** Update File: src.txt\n*** Move to: sub/moved.txt\n@@\n-hello\n+world\n*** End Patch"), "no-hardlink")
+	if !r.OK {
+		t.Fatalf("fallback createExclusive failed: %+v", r.Error)
+	}
+	for name, want := range map[string]string{"added.txt": "new\n", filepath.Join("sub", "moved.txt"): "world\n"} {
+		got, err := os.ReadFile(filepath.Join(root, name))
+		if err != nil || string(got) != want {
+			t.Fatalf("%s: got %q err=%v", name, got, err)
+		}
+	}
+	// Counterexample: pre-existing destination still rejected without overwriting.
+	target := filepath.Join(root, "exists.txt")
+	os.WriteFile(target, []byte("keep"), 0644)
+	if err := patchWriteMode(target, []byte("overwrite"), true, 0644, true); err == nil || !errors.Is(err, os.ErrExist) {
+		t.Fatalf("expected conflict error on existing target, got %v", err)
+	}
+	got, _ := os.ReadFile(target)
+	if string(got) != "keep" {
+		t.Fatalf("existing file overwritten: %q", got)
+	}
+}
+
+func TestPatchRejectsSymlinkedRecoveryDirBeforeMutatingFiles(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	linkLog := filepath.Join(root, "linklog")
+	if runtime.GOOS == "windows" {
+		if out, err := exec.Command("cmd.exe", "/C", "mklink", "/J", linkLog, outside).CombinedOutput(); err != nil {
+			t.Fatalf("mklink /J failed: %v (%s)", err, out)
+		}
+	} else {
+		if err := os.Symlink(outside, linkLog); err != nil {
+			t.Skipf("symlink unavailable: %v", err)
+		}
+	}
+	target := filepath.Join(root, "a.txt")
+	if err := os.WriteFile(target, []byte("before\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	p := patchCall("*** Begin Patch\n*** Update File: a.txt\n@@\n-before\n+after\n*** End Patch")
+	r := ExecutePatch(context.Background(), root, linkLog, p, "symlink-recovery")
+	if r.OK || r.Error == nil || r.Error.Code != "recovery_unavailable" || r.RecoveryPath != "" {
+		t.Fatalf("expected upfront recovery_unavailable without journal, got %+v (err=%+v)", r, r.Error)
+	}
+	got, err := os.ReadFile(target)
+	if err != nil || string(got) != "before\n" {
+		t.Fatalf("target mutated despite rejected recoveryDir: got=%q err=%v", got, err)
+	}
+	entries, err := os.ReadDir(outside)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("journal leaked into symlinked recovery target: entries=%v err=%v", entries, err)
+	}
+	// Counterexample: retrying with the same key against a real recovery dir succeeds cleanly.
+	ok := ExecutePatch(context.Background(), root, filepath.Join(root, "real-log"), p, "symlink-recovery")
+	if !ok.OK || ok.State != "applied" {
+		t.Fatalf("real recovery dir failed: %+v (err=%+v)", ok, ok.Error)
+	}
+	got, _ = os.ReadFile(target)
+	if string(got) != "after\n" {
+		t.Fatalf("target not updated on real recovery dir: %q", got)
 	}
 }

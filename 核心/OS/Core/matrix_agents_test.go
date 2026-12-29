@@ -242,3 +242,86 @@ func TestMatrixAgentCancelDuringRequestAndRecoverUnknown(t *testing.T) {
 	default:
 	}
 }
+
+func TestLoadSnapshotSettingsTracksEnvChangesAndAvoidsFreshTickCachePoisoning(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	s := Defaults()
+	s.SetPath(cfgPath)
+	s.Adapter = "deepseek"
+	s.APIKey = "sk-disk-initial-secret-1111"
+	if err := s.Save(); err != nil {
+		t.Fatal(err)
+	}
+	// Backdate mtime past 50ms so the cache becomes eligible once loaded.
+	oldTime := time.Now().Add(-2 * time.Second)
+	if err := os.Chtimes(cfgPath, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+	_, secrets1, err := loadSnapshotSettings(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(secrets1, ","), "sk-disk-initial-secret-1111") {
+		t.Fatalf("expected initial disk key in secrets, got %v", secrets1)
+	}
+	// Updating DEEPSEEK_API_KEY without touching config.json must immediately invalidate cached secrets.
+	t.Setenv("DEEPSEEK_API_KEY", "sk-env-rotated-secret-2222")
+	loaded2, secrets2, err := loadSnapshotSettings(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded2.APIKey != "sk-env-rotated-secret-2222" || !strings.Contains(strings.Join(secrets2, ","), "sk-env-rotated-secret-2222") {
+		t.Fatalf("snapshot cache served stale env credentials: key=%q secrets=%v", loaded2.APIKey, secrets2)
+	}
+	// Fresh write within the 50ms mtime window must NOT be cached so same-tick follow-up writes are observed.
+	t.Setenv("DEEPSEEK_API_KEY", "")
+	now := time.Now()
+	s.APIKey = "sk-tick-first-secret-3333"
+	if err := os.WriteFile(cfgPath, rawJSON(s), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chtimes(cfgPath, now, now)
+	_, _, err = loadSnapshotSettings(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, cached := snapshotSettingsCache.Load(cfgPath); cached {
+		t.Fatal("freshly modified config within 50ms window must not be cached")
+	}
+}
+
+func TestAgentManagerCallOnlyForwardsIDScopedActionsAndFinishCancelsSettledChildShells(t *testing.T) {
+	if isIDScopedAgentAction("create") || isIDScopedAgentAction("list") || isIDScopedAgentAction("models") || isIDScopedAgentAction("programs") {
+		t.Fatal("non-ID-scoped actions must never forward through taskManager")
+	}
+	for _, action := range []string{"events", "activity", "status", "result", "wait", "send", "cancel", "review", "hide_window", "open_window"} {
+		if !isIDScopedAgentAction(action) {
+			t.Fatalf("expected %s to be ID-scoped", action)
+		}
+	}
+	m, dir := matrixTestManager(t, func(w http.ResponseWriter, r *http.Request) {
+		fixtureAnswer(w, "ok", "done", nil)
+	})
+	childShell, err := NewShellManager(dir, filepath.Join(dir, "child-shell"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer childShell.Close()
+	cancelledWorkflow := false
+	parentJob := &agentJob{record: AgentRecord{ID: "parent-1", Parent: testMatrixOwner, State: "running"}}
+	childJob := &agentJob{record: AgentRecord{ID: "child-1", Parent: "parent-1", State: "completed"}, shell: childShell}
+	m.mu.Lock()
+	m.jobs[parentJob.record.ID] = parentJob
+	m.jobs[childJob.record.ID] = childJob
+	m.workflowRuns.Store("wf-1", workflowRunControl{
+		actor:  childJob.record.ID,
+		cancel: func() { cancelledWorkflow = true },
+	})
+	m.mu.Unlock()
+
+	m.finish(parentJob, "failed", "", context.DeadlineExceeded)
+	if !cancelledWorkflow {
+		t.Fatal("failed parent did not cancel settled owned child's workflow run")
+	}
+}

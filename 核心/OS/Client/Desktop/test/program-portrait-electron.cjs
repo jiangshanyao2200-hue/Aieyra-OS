@@ -104,11 +104,100 @@ async function checkPage(pane,home){
   return {first,reopened,one,two,working,many,end,points,reduced:matchMedia('(prefers-reduced-motion: reduce)').matches};
  },home);
 }
+// Replay native-sized frames on both sides of an imaginary parent viewport.
+// Use the shared geometry and a shipped portrait, never a user's saved profile.
+async function checkProgramPortrait(win,{send,settle,drain,snapshot}){
+ const pane=win.webContents,avatar='data:image/png;base64,'+fs.readFileSync(path.resolve(__dirname,'../../../Theme/official/default/library/avatars/av-02.png')).toString('base64');
+ const person={...identity,name:'Mira',glyph:'M',avatar},width=960,height=640,avatarSize=120,centre=(avatarSize+48)/2;
+ const report={};
+ const frame=async (side,{full=false,open=false,state='idle',label='',attention='',details=false,configured=true}={})=>{
+  const {bounds,mini}=await evaluate(pane,async geometry=>{
+   const {chatLayerBounds,chatCompactPlacement,chatMiniPosition}=await import('./layered-chat.mjs');
+   const bounds=chatLayerBounds(geometry);
+   return {bounds,mini:chatMiniPosition(chatCompactPlacement(geometry),bounds)};
+  },{width,height,avatarSize,position:{x:side==='right'?1:0,y:1},full,details});
+  if(!full&&!details){
+   assert.deepEqual([bounds.width,bounds.height,mini.room],[avatarSize+48,avatarSize+48,0]);
+  }
+  // Pin the hidden, frameless window on integral device pixels. Resizing about
+  // a centred origin at 150% DPI otherwise grows Chromium's viewport by 2px.
+  win.setBounds({x:0,y:0,width:bounds.width,height:bounds.height});
+  await send(open,{program:'workspace',task_id:'mira',identity:person,name:person.name,configured,profile:{chatLayout:{eyraAvatar:84}},
+   active:state==='tool',chat_attention:attention,label,layout:{width,scale:1},viewportHeight:height,mini_position:mini,ringSize:avatarSize,
+   instrument:{data:{name:person.name,state,role:person.role,effect:'map'},avatar,avatarHidden:false,label:person.name}});
+  return bounds;
+ };
+ const compact=async (side,key,options={})=>{
+  const bounds=await frame(side,options);
+  const last=await settle();
+  assert.deepEqual(last.faces.map(f=>f.kind),['mini'],key);
+  const v=await evaluate(pane,async()=>{
+   const button=document.querySelector('.chat-layer-mini .chat-layer-avatar');
+   const ring=button.querySelector(':scope > .role-ring'),face=ring.querySelector('img.role-face');
+   await face?.decode();
+   await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+   const visible=node=>!!node?.checkVisibility({opacityProperty:true,visibilityProperty:true});
+   const r=ring.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;
+   return {x,y,size:r.width,viewport:[innerWidth,innerHeight],hit:button.contains(document.elementFromPoint(x,y)),
+    face:visible(face)&&face.naturalWidth>0&&face.getBoundingClientRect().width>75,
+    halo:visible(ring.querySelector('.halo'))&&ring.dataset.haloLive==='true',state:ring.dataset.state,tool:ring.dataset.toolMark,
+    description:button.getAttribute('aria-description'),attention:button.dataset.attention||'',badge:getComputedStyle(button,'::after').content,
+    caption:visible(document.querySelector('.chat-layer-details')),side:button.parentNode.dataset.captionSide,
+    background:getComputedStyle(button).backgroundColor};
+  });
+  report[key]={bounds,...v};
+  const info=key+' '+JSON.stringify(report[key]);
+  assert.deepEqual(v.viewport,[bounds.width,bounds.height],info);
+  assert.ok(v.face&&v.halo&&v.hit&&Math.abs(v.size-avatarSize)<1,info);
+  assert.equal(v.background,'rgba(0, 0, 0, 0)',info);
+  assert.ok(Math.abs(bounds.x+v.x-(side==='right'?width-centre:centre))<=1&&Math.abs(bounds.y+v.y-(height-centre))<=1,info);
+  assert.equal(v.caption,!!options.details,info);
+  if(options.details)assert.equal(v.side,side==='left'?'right':'left',info);
+  assert.equal(v.attention,options.attention||'',info);
+  if(options.attention){
+   const decision=options.attention==='decision';
+   assert.equal(v.badge,decision?'"?"':'"!"',info);
+   assert.match(v.description,decision?/回复/:/问题|失败/,info);
+  }else{
+   assert.equal(v.badge,'none',info);
+   assert.equal(v.description,options.details?null:options.label||null,info);
+  }
+  if(options.state==='tool')assert.deepEqual([v.state,v.tool],['tool','map'],info);
+  else assert.equal(v.state,options.state||'idle',info);
+  assert.equal(win.isVisible(),false);
+  await snapshot(key);
+ };
+ const tool={state:'tool',label:'正在查看项目'};
+ await compact('left','idle-left',{configured:false});
+ await compact('left','tool-left',tool);
+ await compact('left','work-left',{...tool,details:true});
+ await compact('right','work-right',{...tool,details:true});
+ await compact('right','decision-right',{state:'waiting_user',attention:'decision'});
+ await compact('right','failure-right',{state:'error',attention:'failure'});
+ await compact('right','idle-right');
+ await drain();
+ await frame('right',{full:true,open:true});
+ await wait(110);await snapshot('mira-opening');
+ const open=await settle();
+ assert.deepEqual(open.faces.map(f=>f.kind),['empty']);
+ await snapshot('mira-expanded');
+ await frame('right',{full:true});
+ await wait(110);await snapshot('mira-closing');
+ const closed=await settle();
+ assert.deepEqual(closed.faces.map(f=>f.kind),['mini']);
+ assert.ok(Math.abs(closed.faces[0].x-(width-centre))<=1);
+ await compact('right','refolded-right');
+ const frames=await drain();
+ assert.ok(frames.every(f=>f.faces.length<=1&&!f.premature),'overlapping portraits in Program transition');
+ if(output)fs.writeFileSync(path.join(output,'program-portrait.json'),JSON.stringify({report,frames}));
+ console.log('Program portraits',Object.keys(report).length,'states,',frames.length,'transition frames');
+}
 async function run(){
- const errors=[],win=new BrowserWindow({width:1060,height:740,useContentSize:true,show:false,webPreferences:{
+ const errors=[],win=new BrowserWindow({width:1060,height:740,useContentSize:true,show:false,frame:false,transparent:true,webPreferences:{
   preload:path.resolve(__dirname,'../host/folded-preload.cjs'),sandbox:true,contextIsolation:true,backgroundThrottling:false,offscreen:true
  }});
  const pane=win.webContents;
+ assert.ok(pane.isOffscreen()&&!win.isVisible());
  session.defaultSession.webRequest.onBeforeRequest((d,done)=>done({cancel:/^https?:/.test(d.url)||/\/(host\/entry|ui\/conversation)\.mjs$/.test(d.url)}));
  pane.on('console-message',e=>{if(e.level==='error')errors.push([e.message.slice(0,190),e.sourceId,e.lineNumber]);});
  let revision=0,transition=0,opened=false,ack=0,entries=[],release;
@@ -117,7 +206,10 @@ async function run(){
  ipcMain.handle('ui:tip',()=>null);
  ipcMain.handle('folded:action',()=>({ok:true}));
  ipcMain.handle('folded:painted',(_,v)=>{ack=v.revision;return {ok:true};});
- ipcMain.handle('folded:read',(_,p)=>p.action==='chat_page'&&history.has(p.task_id)?deferred():{entries});
+ ipcMain.handle('folded:read',(_,p)=>{
+  if(p.action==='chat_material')return {ok:true,values:{},defaults:{veil:.18,blur:12}};
+  return p.action==='chat_page'&&history.has(p.task_id)?deferred():{entries};
+ });
  const send=async (open,patch={})=>{
   if(opened!==open)transition++;
   const closing=opened&&!open;
@@ -199,6 +291,8 @@ async function run(){
   const switched=await record('switch');
   assert.equal(switched.entries,0);
   assert.deepEqual(switched.faces.map(f=>f.kind),['empty']);
+  entries=[];
+  await checkProgramPortrait(win,{send,settle,drain,snapshot});
   win.setContentSize(1060,740);
   for(const home of [true,false]){
    const result=await checkPage(pane,home);

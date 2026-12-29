@@ -5,7 +5,8 @@ import {join} from 'node:path';
 import {mkdtemp,readdir,rm,unlink,readFile} from 'node:fs/promises';
 import {createWorkspaceProgram} from '../Program/workspace/desktop.cjs';
 import {createScene,addImage,makeFolder,getVersion,connectCards,sceneHistory} from '../Program/workspace/scene.mjs';
-import {placeCharacter} from '../Program/workspace/characters.mjs';
+import {castRows,matchingCharacters} from '../Program/workspace/character-browser.mjs';
+import {placeCharacter,libraryAnchor,shelfPosition,drawingSlot} from '../Program/workspace/characters.mjs';
 import {previewEdge} from '../Program/workspace/gallery.mjs';
 import {cable} from '../Program/workspace/connections.mjs';
 
@@ -120,4 +121,134 @@ test('both ports survive scene undo and stay on their own side when cards cross'
     const wire=cable({x:0,y:0,w:60,h:80},{x,y:20,w:120,h:40},2,'left','right');
     assert.equal(wire.x,-30);assert.equal(wire.u,x+60);assert(!wire.path.includes('NaN'));
   }
+});
+
+test('the library keeps its world position across camera changes, yields to old images and never becomes a real folder',()=>{
+  const scene=createScene('project-shelf'),size={width:280,height:340};
+  const left=libraryAnchor(scene,size);
+  placeCharacter(scene,{name:'星',grouped:false,media:[{width:300,height:430,name:'正面'}]},
+    {x:left.x+40,y:left.y+80},{...left,...size});
+  assert(scene.placements[0].x>=left.x+size.width);
+  assert.equal(libraryAnchor(scene,size,left),left);
+  scene.camera={x:-1800,y:238,scale:.43};
+  assert.equal(libraryAnchor(scene,size,left),left);
+  Object.assign(scene.placements[0],{x:64,y:24});
+  const moved=libraryAnchor(scene,size,left);
+  assert(moved.x>left.x);assert.equal(scene.folders.length,0);assert.equal(scene.serial,1);
+});
+
+test('a thumbnail copies only the requested sample, refuses stale and unknown samples and preserves the source',async t=>{
+  const {scene,call,add,save}=await project(t);
+  const first=await add(sample,{prompt:'正面'}),second=await add(pngText('侧面'));
+  const {containerId}=makeFolder(scene,[first.placementId,second.placementId]);await save();
+  const {draft}=await call('prepare',{containerId});
+  const {items:[item],revision}=await call('archive',{containerId,revision:0,signature:draft.signature,name:'星',prompt:'短发'});
+  const fields={id:item.id,revision,sampleId:item.samples[1].id};
+  const result=await call('place',fields);
+  assert.equal(result.grouped,false);assert.equal(result.media.length,1);
+  assert.equal(result.media[0].prompt,'侧面');assert.equal(result.media[0].characterPrompt,'短发');
+  await assert.rejects(call('place',{...fields,sampleId:'no-such-sample'}),/已改变/);
+  await assert.rejects(call('place',{...fields,revision:0}),/已更新/);
+  assert.deepEqual((await call('list')).items,[item]);
+});
+
+test('moving the library uses world coordinates, survives reopening and stays local to one project',async t=>{
+  const {scene,save,open}=await project(t);
+  const size={width:320,height:400};
+  const point=shelfPosition(libraryAnchor(scene,size),{x:-25,y:17.5},.25);
+  assert.deepEqual(point,{x:-76,y:94});
+  assert.deepEqual(shelfPosition(point,{x:400,y:-280},4),{x:24,y:24});
+  scene.characterShelf={...point,expanded:true,list:true,folded:false};
+  await save();
+  const again=open(),result=await again.invoke('open');
+  assert.deepEqual(result.scene.characterShelf,scene.characterShelf);
+  assert.deepEqual(libraryAnchor(result.scene,size),point);
+  const other=await again.invoke('open',{create:true,name:'新项目'});
+  assert.equal(other.scene?.characterShelf,undefined);
+  const history=sceneHistory(scene);
+  history.edit(()=>placeCharacter(scene,{name:'测试',media:[{width:74,height:80}]},point));
+  assert.equal(libraryAnchor(scene,size,point),point);
+  history.undo();assert.equal(scene.placements.length,0);
+  assert.deepEqual(libraryAnchor(scene,size),point);
+  scene.characterShelf={x:null,y:'9'};
+  assert.deepEqual(libraryAnchor(scene,size),{x:24,y:24});
+});
+
+test('the role viewport stays bounded across ten thousand entries and a sample strip on any row',()=>{
+  for(const width of [210,312,514,704])for(const list of [false,true]){
+    for(const selected of [-1,0,5020,9999]){
+      const grid=castRows(10000,width,list,selected),rows=Math.ceil(10000/grid.columns);
+      assert.equal(grid.total,rows*grid.height+(selected>=0?80:0));
+      assert.equal(grid.rowAt(0),0);
+      assert.equal(grid.rowAt(grid.total-1),rows-1);
+      for(const y of [0,450,grid.total/2,grid.total-470]){
+        const [lo,hi]=grid.range(y,470);
+        assert(lo>=0&&hi<=rows&&hi>lo);
+        assert(grid.top(lo)<=y&&grid.top(hi)>=y+470);
+        assert(hi-lo<=Math.ceil(470/grid.height)+3);
+      }
+      if(grid.open>=0){
+        assert.equal(grid.rowAt(grid.top(grid.open+1)-1),grid.open);
+        assert.equal(grid.rowAt(grid.top(grid.open)),grid.open);
+      }
+    }
+  }
+  assert.deepEqual(castRows(0,300,true).range(0,400),[0,0]);
+});
+
+test('role search respects the active folder and matches names, groups, prompts and sample drafts',()=>{
+  const data={folders:[{id:'g',name:'未来城市'}],items:[
+    {name:'小岚',folderId:'g',prompt:'蓝眼睛',samples:[{name:'半身.jpg',promptDraft:'黄外套'}]},
+    {name:'Rin',folderId:'',samples:[{name:'侧面',prompt:'蓝眼睛'}]}
+  ]};
+  const names=(q,f='*')=>matchingCharacters(data,f,q).map(i=>i.name);
+  assert.deepEqual(names('  RIN '),['Rin']);
+  assert.deepEqual(names('城市'),['小岚']);
+  assert.deepEqual(names('蓝眼睛'),['小岚','Rin']);
+  assert.deepEqual(names('眼睛',''),['Rin']);
+  assert.deepEqual(names('.JPG','g'),['小岚']);
+  assert.deepEqual(names('外套'),['小岚']);
+  assert.deepEqual(names('Rin','g'),[]);
+  assert.deepEqual(names('  '),['小岚','Rin']);
+});
+
+test('a new Iris request clears the shelf while the right sidebar stays open',()=>{
+ const scene={folders:[],placements:[],jobs:[]},camera={x:0,scale:1},size={width:348,height:355};
+ const shelf=libraryAnchor(scene,size);
+ for(const width of [640,787,911,1160]){
+  const at=drawingSlot(scene,{x:width/2,y:360},{...shelf,...size},camera,width);
+  assert.ok(at.x>=shelf.x+size.width+16&&at.x+186<width);
+  scene.placements=[at];
+  assert.equal(libraryAnchor(scene,size,shelf),shelf);
+  scene.placements=[];
+ }
+ const moved={x:342,y:16,width:280,height:500};
+ const at=drawingSlot(scene,{x:320,y:320},moved,camera,640);
+ assert.ok(at.x>=0&&at.x+186<=moved.x-16);
+});
+
+test('drawing reservations use visible space above a folder without overlapping a pending job',()=>{
+  const camera={x:8,y:-40,scale:1.25},size={width:180,height:150};
+  const scene={placements:[],folders:[{x:-10,y:220,width:720,height:300}],jobs:[]};
+  const reserve=()=>drawingSlot(scene,{x:300,y:300},null,camera,800,size,720);
+  const first=reserve();
+  assert.ok(first.y+size.height+8<=scene.folders[0].y);
+  assert.ok(first.y*camera.scale+camera.y>=16);
+  scene.jobs.push({state:'running',id:'pending',position:first});
+  const second=reserve();
+  assert.ok(Math.abs(first.x-second.x)>=size.width+8);
+  assert.ok(second.y+size.height+8<=scene.folders[0].y);
+  assert.ok(second.x*camera.scale+camera.x>=16&&(second.x+size.width)*camera.scale+camera.x<=784);
+  assert.deepEqual(camera,{x:8,y:-40,scale:1.25});
+});
+
+test('a character group yields to an existing image without disappearing under the chat sidebar',()=>{
+ const scene=createScene('project-shelf'),library={x:24,y:24,width:330,height:355};
+ scene.fullCanvas=true; // board.start migrates the legacy split before editing.
+ const sample={width:600,height:740,name:'角色'};
+ placeCharacter(scene,{name:'一张',grouped:false,media:[sample]},{x:486,y:360},library);
+ const group=placeCharacter(scene,{name:'整组',grouped:true,media:[sample,sample]},{x:599,y:492},library,
+  {left:16,top:16,right:771,bottom:680});
+ assert.ok(group.x>=16&&group.x+group.width<=771&&group.y>=16&&group.y+group.height<=680);
+ assert.equal(group.ids.length,2);
 });

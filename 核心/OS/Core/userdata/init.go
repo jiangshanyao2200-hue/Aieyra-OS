@@ -16,9 +16,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/aieyra/aieyra-os/CORE/internal/privatefile"
 	"github.com/aieyra/aieyra-os/CORE/sessionservice"
@@ -30,13 +32,36 @@ const lockName = ".aieyra-userdata.lock"
 // ordinary checks each existing ancestor before creating or writing anything.
 func ordinary(file string) error { return storage.CheckProfilePath(file) }
 
+func hasControlChars(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+func rejectUnsafeRawPath(raw string) error {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return fmt.Errorf("path is required")
+	}
+	if hasControlChars(raw) {
+		return fmt.Errorf("path contains control characters")
+	}
+	if storage.IsUnsafeLocalPath(trimmed) || storage.IsUnsafeLocalPath(raw) {
+		return fmt.Errorf("UNC or device path is not allowed")
+	}
+	return nil
+}
+
 func Init(root string) (storage.Profile, error) { return initialize(root, nil) }
 
 // checkpoint is used by recovery tests to stop at actual durable boundaries.
 func initialize(root string, checkpoint func(string) error) (storage.Profile, error) {
 	fail := func(err error) (storage.Profile, error) { return storage.Profile{}, err }
-	if strings.TrimSpace(root) == "" {
-		return fail(fmt.Errorf("user-data root is required"))
+	if err := rejectUnsafeRawPath(root); err != nil {
+		return fail(fmt.Errorf("user-data root is required: %w", err))
 	}
 	root, err := filepath.Abs(root)
 	if err != nil {
@@ -110,16 +135,7 @@ func initialize(root string, checkpoint func(string) error) (storage.Profile, er
 	if err = ordinary(config); err != nil {
 		return fail(err)
 	}
-	f, err := os.OpenFile(config, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if err == nil {
-		_, err = f.WriteString("{}\n")
-		if err == nil {
-			err = f.Sync()
-		}
-		if e := f.Close(); err == nil {
-			err = e
-		}
-	} else if os.IsExist(err) {
+	if err = privatefile.WriteExclusive(config, []byte("{}\n")); os.IsExist(err) {
 		err = nil
 	}
 	if err != nil {
@@ -148,15 +164,24 @@ func validateConfig(file string) error {
 	if err != nil {
 		return err
 	}
-	if !st.Mode().IsRegular() || st.Size() > 4<<20 {
+	if storage.IsRedirectedEntry(file, st) || !st.Mode().IsRegular() || st.Size() > 4<<20 {
 		return fmt.Errorf("invalid configuration; original retained")
 	}
-	data, err := os.ReadFile(file)
+	f, err := os.Open(file)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	fst, err := f.Stat()
+	if err != nil || !fst.Mode().IsRegular() || !os.SameFile(st, fst) || fst.Size() > 4<<20 {
+		return fmt.Errorf("invalid configuration; original retained")
+	}
+	data, err := io.ReadAll(io.LimitReader(f, (4<<20)+1))
 	if err != nil {
 		return err
 	}
 	var value map[string]json.RawMessage
-	if len(data) > 4<<20 || json.Unmarshal(data, &value) != nil || value == nil {
+	if len(data) > 4<<20 || !utf8.Valid(data) || json.Unmarshal(data, &value) != nil || value == nil {
 		return fmt.Errorf("incomplete configuration; original retained")
 	}
 	return nil

@@ -48,3 +48,33 @@ export function setFeedback(node,value){
  rendered.set(node,text);node.classList.add('ui-feedback');
  node.replaceChildren(...(text?[feedbackContent(text)]:[]));
 }
+
+// Transient captions belong above the active composer, even after it grows.
+// No polling, and no geometry reads for hidden captions or background pages.
+export function captionClearance(height,rect){
+ if(!(height>0&&rect?.width>0&&rect.height>0&&rect.bottom>0&&rect.top<height&&rect.bottom>height*.5))return 0;
+ return Math.min(Math.round(height*.7),Math.max(0,Math.ceil(height-rect.top+14)));
+}
+export function followComposer(node,doc=node.ownerDocument){
+ const win=doc?.defaultView,bar=doc?.getElementById('composer');
+ let observer=null;
+ function refresh(){
+  if(node.hidden||doc?.hidden||!win)return;
+  const gap=captionClearance(win.innerHeight,bar?.getBoundingClientRect());
+  node.style?.setProperty?.('--caption-clearance',gap+'px');
+  node.toggleAttribute?.('data-overflow',node.scrollHeight>node.clientHeight+1);
+ }
+ if(bar&&win?.ResizeObserver){
+  observer=new win.ResizeObserver(refresh);
+  observer.observe(bar);
+ }
+ win?.addEventListener?.('resize',refresh);
+ doc?.addEventListener?.('workspace-view-change',refresh);
+ doc?.addEventListener?.('visibilitychange',refresh);
+ return {refresh,dispose(){
+  observer?.disconnect();
+  win?.removeEventListener?.('resize',refresh);
+  doc?.removeEventListener?.('workspace-view-change',refresh);
+  doc?.removeEventListener?.('visibilitychange',refresh);
+ }};
+}

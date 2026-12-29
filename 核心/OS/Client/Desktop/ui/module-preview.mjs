@@ -19,17 +19,17 @@ export function setupModulePreview(api,moduleDock,doc=document,contacts=null){
  let epoch=0,timer=0,closed=false;
  const change=()=>{epoch++;clearTimeout(timer);};doc.addEventListener('workspace-view-before-change',change);
  const entries=new Map(moduleDock?.entries?.()||[]);
- for(const [page,id] of [['home','dock-home'],['operations','dock-operations'],['hub','dock-hub'],['settings','api-bubble']]){
+ for(const [page,id] of [['home','dock-home'],['hub','dock-hub'],['settings','api-bubble']]){
   const tab=doc.getElementById(id);if(tab)entries.set(page,tab);
  }
  const location=doc.getElementById('route-title');
- const names={operations:'运营',servers:'服务器管理',onboarding:'设置',home:'主页',hub:'中枢',center:'中枢',updates:'软件更新',link:'Link',contacts:'联系人',settings:'设置',sessions:'会话',executor:'Aria'};
+ const names={servers:'服务器管理',onboarding:'设置',home:'主页',hub:'中枢',center:'中枢',updates:'软件更新',link:'Link',contacts:'联系人',settings:'设置',sessions:'会话',executor:'Aria'};
  const labelEntries=new Map(entries);
  for(const [page,id] of [['contacts','dock-contacts'],['sessions','dock-sessions']]){
   const tab=doc.getElementById(id);if(tab)labelEntries.set(page,tab);
  }
  let hovered='',focused='';
- const sharedViews={home:['home','conversation-view','group-view','growth-room-view'],code:['code-module-view'],workspace:['workspace-module-view'],operations:['operations-module-view'],hub:['hub-view']};
+ const sharedViews={home:['home','conversation-view','group-view','growth-room-view'],code:['code-module-view'],workspace:['workspace-module-view'],hub:['hub-view']};
  const route=()=>(doc.body.dataset.dockView||doc.body.dataset.view)?.replace(/(?:-module)?-view$/,'')||'home';
  const labelFor=page=>names[page]||(page.startsWith('system-')&&doc.getElementById(page+'-view')?.getAttribute('aria-label'))||labelEntries.get(page)?.getAttribute('aria-label')||'主页';
  const paintTitle=()=>setNavigationLabel(location,labelFor(hovered||focused||route()));

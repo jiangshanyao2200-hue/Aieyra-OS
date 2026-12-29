@@ -29,6 +29,49 @@ function assertCurrent(view,current){
     view.docked!==current.docked||view.detached!==current.detached)throw Error('操作期间程序页面已变化');
 }
 
+// Fixed read-only check in Link's own renderer. A Core receipt can precede
+// the next canvas refresh. Only accept the visible program seat's status.
+function linkSeatState(){
+ if(document.hidden||document.body?.dataset.visible!=='true'||document.documentElement.dataset.linkReady!=='true'||
+    document.querySelector('#surface')?.dataset.view!=='stations'||!document.querySelector('#demo-bar')?.hidden)return;
+ const seats=document.querySelectorAll('#nodes .seat[data-program="link"][data-seat="program:link"]');
+ if(seats.length!==1)return;
+ const seat=seats[0],label=seat.querySelector('.seat-state-label');
+ if(seat.closest('[inert],[hidden]')||!label?.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}))return;
+ const r=label.getBoundingClientRect();
+ if(r.width<=0||r.height<=0||r.left<0||r.right>innerWidth||r.top<0||r.bottom>innerHeight||
+    !seat.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)))return;
+ const state=seat.dataset.state,text=label.textContent.trim();
+ if(state==='working'&&text==='工作中'||state==='waiting'&&text==='等待确认'||
+    state==='idle'&&(text==='待命'||text==='已收工'))return state;
+}
+
+async function readLinkSurface({build,readOffice,getView,isVisible}){
+ const view=getView(),frame=view.contents.mainFrame;
+ function check(){
+  assertCurrent(view,getView());
+  if(view.contents.mainFrame!==frame||!isVisible()||!view.owner.isVisible()||view.owner.isMinimized())
+   throw Error('Link 页面已变化或不可见');
+ }
+ check();
+ const office=await readOffice();
+ check();
+ if(office?.service_state!=='online'||office.desktop_state!=='current'||
+    !/^http:\/\/127\.0\.0\.1:\d+$/.test(office.origin)||view.url.split('#')[0]!==office.origin+'/')
+  throw Error('未核实当前 Link 办公室页面');
+ let timer,value;
+ try{
+  value=await Promise.race([
+   view.contents.executeJavaScript('('+linkSeatState.toString()+')()'),
+   new Promise(resolve=>{timer=setTimeout(resolve,1500);}),
+  ]);
+ }catch{throw Error('Link 工位状态暂不可读');}
+ finally{clearTimeout(timer);}
+ check();
+ const visible=['working','waiting','idle'].includes(value);
+ return {ok:true,module:'link',program:'link',build,contents_id:view.contents.id,visible,state:visible?value:'unknown'};
+}
+
 function hubHealth(data,build){
  const nodes=data.network.nodes,rows=Object.values(data.checkRows||{});
  const count=state=>rows.filter(row=>row.state===state).length;
@@ -54,4 +97,4 @@ async function waitForPage(read,reason,timeout=8000){
  }while(Date.now()<until);
  throw Error(reason);
 }
-module.exports={inlineState,hubState,resolveSurface,assertCurrent,hubHealth,waitForPage};
+module.exports={inlineState,hubState,resolveSurface,assertCurrent,readLinkSurface,hubHealth,waitForPage};

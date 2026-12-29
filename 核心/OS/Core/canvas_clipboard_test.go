@@ -33,4 +33,19 @@ func TestCanvasClipboardRejectsForeignBeforeAccess(t *testing.T) {
 	if _, e := h.canvasClipboard(rawJSON(canvasClipboardRequest{Action: "copy", ProjectID: "proj-1", Paths: []string{f}})); e == nil || !strings.Contains(e.Error(), "导出副本") {
 		t.Fatal(e)
 	}
+	// Reject ADS colon in parent directory segment as well as leaf filename.
+	clipParent := filepath.Join(PrivatePaths(h.config).Programs, "workspace", "projects", "proj-1", "clipboard", "batch:ads")
+	if _, e := h.canvasClipboard(rawJSON(canvasClipboardRequest{Action: "copy", ProjectID: "proj-1", Paths: []string{filepath.Join(clipParent, "a.png")}})); e == nil || !strings.Contains(e.Error(), "导出副本") {
+		t.Fatalf("ADS parent segment accepted: %v", e)
+	}
+	// Verify capabilityReference rejects oversized or directory capabilities.json safely.
+	capPath := filepath.Join(PrivatePaths(h.config).Runtime, "capabilities.json")
+	_ = os.MkdirAll(filepath.Dir(capPath), 0700)
+	if err := os.WriteFile(capPath, make([]byte, (1<<18)+64), 0600); err != nil {
+		t.Fatal(err)
+	}
+	w := &Workspace{host: h}
+	if got := w.capabilityReference(); got != "" {
+		t.Fatalf("oversized capabilities.json leaked: %q", got)
+	}
 }

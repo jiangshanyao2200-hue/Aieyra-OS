@@ -17,6 +17,8 @@ import (
 	"image"
 	"image/png"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -83,6 +85,96 @@ func TestBuiltinContactCannotDeleteOrConfigureModelThroughSession(t *testing.T) 
 	}
 }
 
+func TestContactReopenUsesMessageTimeAfterModelChange(t *testing.T) {
+	m, _ := matrixTestManager(t, func(w http.ResponseWriter, r *http.Request) {
+		fixtureAnswer(w, "local", "done", nil)
+	})
+	h := NewWorkspaceHost(m.config, "", "")
+	defer func() { h.Close() }()
+	call := func(p map[string]any) map[string]any {
+		t.Helper()
+		return sessionExperienceCall(t, h, p)
+	}
+	person := call(map[string]any{"action": "contact_create", "request_id": "person", "name": "会话归属", "model_id": "local-model"})["id"].(string)
+	second := call(map[string]any{"action": "session_create", "contact_id": person, "request_id": "second"})["id"].(string)
+	if person == second {
+		t.Fatal("fixture needs two distinct sessions")
+	}
+	send := func(id, request string) {
+		t.Helper()
+		ack := call(map[string]any{"action": "send", "id": id, "request_id": request, "message": request})
+		if ack["id"] != id {
+			t.Fatal("send acknowledged by another session")
+		}
+		cm, err := h.conversationManager()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result, err := cm.Wait(context.Background(), cm.owner, id, 5000); err != nil || result.State != "completed" {
+			t.Fatal(result.State, err)
+		}
+	}
+	check := func(phase, want string) {
+		t.Helper()
+		rows := call(map[string]any{"action": "contact", "id": person})["sessions"].([]any)
+		if len(rows) != 2 {
+			t.Fatalf("%s: expected two sessions, got %d", phase, len(rows))
+		}
+		top := rows[0].(map[string]any)
+		got := call(map[string]any{"action": "session_create", "contact_id": person, "request_id": phase, "reuse_existing": true})
+		if top["id"] != want || got["id"] != want || got["contact_id"] != person {
+			t.Errorf("%s: latest message in %s, list head %s, reopened %s", phase, want, top["id"], got["id"])
+		}
+		last, _ := top["last"].(map[string]any)
+		if top["activity"] != last["at"] {
+			t.Errorf("%s: activity %v does not match preview time %v", phase, top["activity"], last["at"])
+		}
+	}
+	send(person, "earlier")
+	send(second, "later")
+	check("initial", second)
+	older := call(map[string]any{"action": "status", "id": person})
+	call(map[string]any{"action": "session_model", "id": person, "revision": older["revision"], "model_id": "local-model"})
+	check("settings", second)
+
+	// Existing multi-session contacts must also reopen correctly in the current shell.
+	h.Close()
+	useTestStage(t, ReleaseStage{OSFirstRing: true, ShellOnly: true, PortableToolbox: true})
+	h = NewWorkspaceHost(m.config, "", "")
+	check("reloaded", second)
+	for id, request := range map[string]string{person: "earlier", second: "later"} {
+		messages := call(map[string]any{"action": "snapshot", "id": id})["messages"].([]any)
+		if len(messages) != 2 || messages[0].(map[string]any)["id"] != request || messages[1].(map[string]any)["id"] != id+":1:reply" {
+			t.Fatal("reopening changed the original turn or its reply")
+		}
+	}
+	send(person, "new-turn")
+	check("another-turn", person)
+}
+
+func TestSessionActivityFollowsInboxPreview(t *testing.T) {
+	const created = "2026-01-01T00:00:00Z"
+	const sent = "2026-01-02T00:00:00Z"
+	const finished = "2026-01-03T00:00:00Z"
+	const saved = "2026-01-04T00:00:00Z"
+	for _, tt := range []struct {
+		name   string
+		record AgentRecord
+		want   string
+	}{
+		{"legacy", AgentRecord{Updated: saved}, saved},
+		{"empty", AgentRecord{Created: created, Updated: saved}, created},
+		{"greeting", AgentRecord{Created: created, Greeting: &conversationGreeting{At: sent}, Updated: saved}, sent},
+		{"running", AgentRecord{State: "running", SubmittedAt: sent, Updated: saved}, sent},
+		{"no reply", AgentRecord{State: "cancelled", SubmittedAt: sent, CompletedAt: finished, Updated: saved}, sent},
+		{"reply", AgentRecord{State: "completed", SubmittedAt: sent, CompletedAt: finished, Result: "done", Updated: saved}, finished},
+	} {
+		if got := sessionActivity(tt.record); got != tt.want {
+			t.Errorf("%s: got %q, want %q", tt.name, got, tt.want)
+		}
+	}
+}
+
 func TestContactReopenSkipsPendingAndConvergesAcrossWindows(t *testing.T) {
 	m, _ := matrixTestManager(t, func(http.ResponseWriter, *http.Request) { t.Error("opening a contact called a model") })
 	h := NewWorkspaceHost(m.config, "", "")
@@ -102,7 +194,10 @@ func TestContactReopenSkipsPendingAndConvergesAcrossWindows(t *testing.T) {
 	second := call(open("second", false))["id"].(string)
 	manager, _ := h.conversationManager()
 	manager.mu.Lock()
-	manager.jobs[second].record.Updated = "2099-01-01T00:00:00Z"
+	// Empty sessions use creation order, even across differently sized fractions.
+	manager.jobs[person].record.Created = "2026-01-01T00:00:00.1Z"
+	manager.jobs[second].record.Created = "2026-01-01T00:00:00.12Z"
+	manager.jobs[person].record.Updated = "2099-01-01T00:00:00Z"
 	manager.mu.Unlock()
 	if got := call(open("recent", true))["id"]; got != second {
 		t.Fatal("did not open most recent", got)
@@ -400,6 +495,14 @@ func TestConversationListTiesUsePersistentIdentity(t *testing.T) {
 	if conversationListLess(a, b) || !conversationListLess(b, a) {
 		t.Fatal("recent activity no longer sorts first")
 	}
+	a["activity"], b["activity"] = "2026-11-11T02:00:01.1Z", "2026-11-11T02:00:01.12Z"
+	if conversationListLess(a, b) || !conversationListLess(b, a) {
+		t.Fatal("fractional seconds were compared as text")
+	}
+	b["activity"] = "2026-11-11T10:00:01.100+08:00"
+	if !conversationListLess(a, b) || conversationListLess(b, a) {
+		t.Fatal("equal instants must use the persistent identity")
+	}
 }
 
 func TestInboxPreviewPreservesLongEndingAndExistingSummary(t *testing.T) {
@@ -492,5 +595,98 @@ func TestContactEffectsPersistAndValidate(t *testing.T) {
 	cRow := cleared.(map[string]any)
 	if cRow["ring"] != "" || cRow["effects"].(*contactEffects) != nil {
 		t.Fatalf("expected cleared effects, got ring=%v effects=%+v", cRow["ring"], cRow["effects"])
+	}
+}
+
+func TestUpdateContactRollbackPreservesConcurrentTurnCompletion(t *testing.T) {
+	m, _ := matrixTestManager(t, func(http.ResponseWriter, *http.Request) { t.Error("contact rollback test called model") })
+	h := NewWorkspaceHost(m.config, "", "")
+	t.Cleanup(h.Close)
+	ctx := context.Background()
+
+	// 1) Projection helper restores only contact-projected fields without clobbering concurrent turn completion fields.
+	j := &agentJob{
+		record: AgentRecord{
+			ID: "session-live",
+			Spec: AgentSpec{
+				Title:           "旧名字",
+				ModelID:         "model-a",
+				ModelParameters: json.RawMessage(`{"temperature":0.2}`),
+				Tools:           []string{"read"},
+				Workdir:         "/old",
+			},
+			ConversationModel:    "conv-a",
+			ConversationRevision: 3,
+			State:                "running",
+			Result:               "",
+			AccountedTokens:      100,
+		},
+	}
+	snap := captureContactSessionProjection(j)
+	j.record.Spec.Title = "新名字"
+	j.record.Spec.ModelID = "model-b"
+	j.record.Spec.ModelParameters = json.RawMessage(`{"temperature":0.9}`)
+	j.record.Spec.Tools = []string{"read", "write"}
+	j.record.Spec.Workdir = "/new"
+	j.record.ConversationModel = "conv-b"
+	j.record.ConversationRevision = 4
+	// Simulate concurrent turn completion while updateContact is writing contact metadata.
+	j.record.State = "completed"
+	j.record.Result = "并发回合已完成回复"
+	j.record.CompletedAt = "2026-12-26T22:00:00Z"
+	j.record.AccountedTokens = 5432
+
+	restoreContactSessionProjection(snap)
+	if j.record.Spec.Title != "旧名字" || j.record.Spec.ModelID != "model-a" || string(j.record.Spec.ModelParameters) != `{"temperature":0.2}` || j.record.Spec.Workdir != "/old" || j.record.ConversationModel != "conv-a" || j.record.ConversationRevision != 3 {
+		t.Fatalf("projected fields were not rolled back cleanly: %+v", j.record)
+	}
+	if j.record.State != "completed" || j.record.Result != "并发回合已完成回复" || j.record.CompletedAt != "2026-12-26T22:00:00Z" || j.record.AccountedTokens != 5432 {
+		t.Fatalf("rollback clobbered live turn completion fields: state=%q result=%q completed=%q tokens=%d", j.record.State, j.record.Result, j.record.CompletedAt, j.record.AccountedTokens)
+	}
+
+	// 2) End-to-end updateContact rollback when one session save fails restores the other session cleanly.
+	created, err := h.conversationCall(ctx, rawJSON(map[string]any{
+		"action":     "contact_create",
+		"request_id": "rb-create",
+		"name":       "回滚联系人",
+		"model_id":   "local-model",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := created.(map[string]any)
+	cid := row["id"].(string)
+	second, err := h.conversationCall(ctx, rawJSON(map[string]any{
+		"action":     "session_create",
+		"contact_id": cid,
+		"request_id": "rb-second",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sid2 := second.(map[string]any)["id"].(string)
+	// Replace session 2's JSON path with a directory so saveLocked fails deterministically and triggers rollback.
+	s2File := filepath.Join(h.conversations.dir, sid2+".json")
+	if err := os.Remove(s2File); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(s2File, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(s2File) })
+
+	if _, err := h.conversationCall(ctx, rawJSON(map[string]any{
+		"action": "contact_update",
+		"id":     cid,
+		"name":   "不应生效的新名",
+	})); err == nil {
+		t.Fatal("expected contact_update to fail when session save fails")
+	}
+	h.conversations.mu.Lock()
+	s1 := h.conversations.jobs[cid]
+	gotTitle := s1.record.Spec.Title
+	h.conversations.mu.Unlock()
+	if gotTitle != "回滚联系人" {
+		t.Fatalf("session 1 title was not rolled back after updateContact failure: got %q", gotTitle)
 	}
 }

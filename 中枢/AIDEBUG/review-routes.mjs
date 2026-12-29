@@ -9,7 +9,7 @@ const routes=[
  rule(/^中枢\/Agent\/(?:cli\.mjs|center-eval-cases\.json)$/,'protocol',['foundation'],'核对 Agent 命令与评测用例，复查本地协议投影'),
  rule(/^中枢\/AIDEBUG\/知识库\/素材库\/registry\.json$/,'registry',['center'],'核对元件登记、真实消费者和预览'),
  rule(/^中枢\/AIDEBUG\/local\/(?:atlas|subconscious|catalog|test_catalog|cli)\.py$/,'local',['foundation'],'使用空白临时资料，验证本地目录、训练记录与重开隔离'),
- rule(/^中枢\/AIDEBUG\/(?:live-workspace|review-routes|workspace-impact|node-quality|insights|situation|cultivation-(?:store|policy|worker))\.mjs$/,'diagnostic',['center'],'复查证据时效、续接资格、节点下钻与缺测提示'),
+ rule(/^中枢\/AIDEBUG\/(?:live-workspace|review-routes|workspace-impact|node-quality|insights|situation|cultivation-(?:store|policy|worker|review))\.mjs$/,'diagnostic',['center'],'复查证据时效、续接资格、节点下钻与缺测提示'),
  rule(/^中枢\/AIDEBUG\/foundation\.cjs$/,'fixture',['foundation'],'核对隔离样本与各项独立断言'),
  rule(/^中枢\/AIDEBUG\/(?:neural-(?:load|energy))\.cjs$/,'fixture',['center'],'核对中枢操作后的空闲、内存和渲染开销'),
  rule(/^中枢\/AIDEBUG\/browser-hints\.cjs$/,'fixture',['browser'],'复查网页提示浮层、焦点与关闭清理'),

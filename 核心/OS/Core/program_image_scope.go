@@ -84,9 +84,9 @@ type canvasImageOption struct {
 // Present the entire enabled pool without exposing endpoints or credentials.
 // A default suggests a starting point. It is not required for manual selection.
 func canvasImageOptions(config string, project string) (any, error) {
-	return canvasOptionsWithOffers(config, project, nil)
+	return canvasOptionsWithOffers(config, project, nil, nil)
 }
-func canvasOptionsWithOffers(config string, project string, cloud *canvasCloud) (any, error) {
+func canvasOptionsWithOffers(config string, project string, cloud *canvasCloud, contact *conversationContact) (any, error) {
 	owner, err := canvasOwner(project)
 	if err != nil {
 		return nil, err
@@ -116,9 +116,13 @@ func canvasOptionsWithOffers(config string, project string, cloud *canvasCloud) 
 			options = append(options, canvasImageOption{canvasImageModel: canvasModel(c), Name: c.Name, Ready: c.Ready, Reason: c.Reason, Default: primary, Edit: canvasSupportsEdit(c), Media: image, Sizes: canvasRouteSizes(c)})
 		}
 	}
+	defaultChat := ""
+	if contact != nil && settings != nil {
+		defaultChat, _ = irisBinding(settings, *contact, "")
+	}
 	options = joinCanvasOffers(options, settings, cloud)
 	expert, note := drawingExpertView(config, project)
-	return map[string]any{"ok": true, "owner": owner, "access": grant, "expert": expert, "expert_note": note, "configured": choice.Ready && grant.Enabled, "model": choice.Model, "profile_id": choice.ProfileID, "reason": choice.Reason, "revision": programImageConfiguration(choice), "models": options, "catalog_incomplete": cloud != nil && cloud.Incomplete, "iris_models": irisChoices(settings)}, nil
+	return map[string]any{"ok": true, "owner": owner, "access": grant, "expert": expert, "expert_note": note, "configured": choice.Ready && grant.Enabled, "model": choice.Model, "profile_id": choice.ProfileID, "reason": choice.Reason, "revision": programImageConfiguration(choice), "models": options, "catalog_incomplete": cloud != nil && cloud.Incomplete, "iris_default": defaultChat, "iris_models": conversationModelChoices(settings)}, nil
 }
 
 func canvasSupportsEdit(c imageGenChoice) bool {

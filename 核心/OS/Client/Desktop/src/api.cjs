@@ -55,10 +55,74 @@ function hintFor(status, message) {
   return '';
 }
 
+async function readBoundedBody(resp, maxBytes, limitMessage) {
+  if (!resp.body) return Buffer.alloc(0);
+  let size = 0;
+  const chunks = [];
+  for await (const chunk of resp.body) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    size += buf.length;
+    if (size > maxBytes) {
+      try { await resp.body.cancel?.(); } catch {}
+      throw Error(limitMessage);
+    }
+    chunks.push(buf);
+  }
+  return Buffer.concat(chunks, size);
+}
+
+function redactSecrets(text, secrets) {
+  let out = String(text ?? '');
+  for (const raw of secrets) {
+    const key = String(raw || '').trim();
+    if (!key) continue;
+    const variants = new Set([key]);
+    try { variants.add(encodeURIComponent(key)); } catch {}
+    try {
+      const jsonEsc = JSON.stringify(key).slice(1, -1);
+      variants.add(jsonEsc);
+      variants.add(jsonEsc.replaceAll('<', '\\u003c').replaceAll('>', '\\u003e').replaceAll('&', '\\u0026'));
+    } catch {}
+    variants.add(key.replaceAll('/', '\\/'));
+    for (const v of variants) {
+      if (v) out = out.replaceAll(v, '[redacted]');
+    }
+  }
+  return out;
+}
+
+function redactError(e, secrets) {
+  if (!e || !secrets.length) return;
+  if (typeof e.message === 'string') e.message = redactSecrets(e.message, secrets);
+  if (e.apiError) {
+    for (const k of ['message', 'hint', 'code', 'type']) {
+      if (typeof e.apiError[k] === 'string') e.apiError[k] = redactSecrets(e.apiError[k], secrets);
+    }
+  }
+}
+
 async function readError(resp) {
   let raw = '';
   try {
-    raw = await resp.text();
+    if (resp.body) {
+      let size = 0;
+      const chunks = [];
+      for await (const chunk of resp.body) {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        const take = Math.min(buf.length, 65536 - size);
+        if (take > 0) {
+          chunks.push(take === buf.length ? buf : buf.subarray(0, take));
+          size += take;
+        }
+        if (size >= 65536) {
+          try { await resp.body.cancel?.(); } catch {}
+          break;
+        }
+      }
+      raw = Buffer.concat(chunks, size).toString('utf8');
+    } else if (typeof resp.text === 'function') {
+      raw = String(await resp.text()).slice(0, 65536);
+    }
   } catch { /* ignore */ }
   let message = raw.trim();
   let code = '';
@@ -80,19 +144,34 @@ async function readError(resp) {
   };
 }
 
+function isLoopbackHost(hostname) {
+  const h = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+  return h === 'localhost' || h === '127.0.0.1' || h === '::1';
+}
+
 function providerSessionHeaders(url,session){
- return new URL(url).hostname==='opencode.ai'?{'x-opencode-session':session||'aieyra-check-'+crypto.randomUUID()}:{};
+ if(session!==undefined&&session!==null&&/[\x00-\x1f\x7f]/.test(String(session)))throw Error('会话标识包含非法控制字符');
+ let parsed;
+ try{parsed=new URL(url);}catch{return {};}
+ return parsed.hostname==='opencode.ai'?{'x-opencode-session':session||'aieyra-check-'+crypto.randomUUID()}:{};
 }
 
 async function postJson(url, apiKey, body, timeoutMs, protocol,session) {
+  const rawKey = apiKey === undefined || apiKey === null ? '' : String(apiKey);
+  if (/[\x00-\x1f\x7f]/.test(rawKey)) {
+    throw Error('接口密钥包含非法控制字符');
+  }
+  let parsedUrl;
+  try { parsedUrl = new URL(url); } catch { throw Error('接口地址无效'); }
+  if (parsedUrl.username || parsedUrl.password || (parsedUrl.protocol !== 'https:' && !(parsedUrl.protocol === 'http:' && isLoopbackHost(parsedUrl.hostname)))) {
+    throw Error('仅允许 HTTPS 或本机回环 HTTP 接口地址');
+  }
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  timer.unref?.();
   try {
-    const trimmedKey = String(apiKey || '').trim();
-    const isOfficialGoogle = (() => {
-      try { return new URL(url).hostname.toLowerCase() === 'generativelanguage.googleapis.com'; }
-      catch { return false; }
-    })();
+    const trimmedKey = rawKey.trim();
+    const isOfficialGoogle = parsedUrl.hostname.toLowerCase() === 'generativelanguage.googleapis.com';
     const sendBearer = !!trimmedKey && !(protocol === 'google_generate' && isOfficialGoogle && !trimmedKey.startsWith('ya29.'));
     const resp = await fetch(url, {
       method: 'POST',
@@ -114,7 +193,8 @@ async function postJson(url, apiKey, body, timeoutMs, protocol,session) {
       e.apiError = err;
       throw e;
     }
-    let size=0;const chunks=[];for await(const chunk of resp.body){size+=chunk.length;if(size>4*1024*1024)throw Error('响应超过4MiB');chunks.push(chunk);}return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    const buf = await readBoundedBody(resp, 4 * 1024 * 1024, '响应超过4MiB');
+    return JSON.parse(buf.toString('utf8'));
   } catch (err) {
     if (err.name === 'AbortError') {
       const e = new Error(`请求超时（${Math.round(timeoutMs / 1000)} 秒）`);
@@ -175,19 +255,35 @@ async function requestModel(settings,body,timeoutMs=72000){
  if(settings.api_profiles?.find(p=>p.id===settings.active_profile)?.adapter_package)return require('./model-diagnostic-worker.cjs').request(settings,body,timeoutMs);
  const protocol=settings.api_protocol,url=requestURL(settings);
  const key=require('./runtime-credential.cjs').keyFor(settings);
+ const secrets=[key,settings.api_key].filter(Boolean);
  try{return await postJson(url,key,body,timeoutMs,protocol,settings.__diagnostic_session);}catch(e){
-  if(key){e.message=String(e.message).replaceAll(key,'[redacted]');if(e.apiError)for(const k of ['message','hint','code','type'])if(typeof e.apiError[k]==='string')e.apiError[k]=e.apiError[k].replaceAll(key,'[redacted]');}throw e;
+  redactError(e,secrets);throw e;
  }
 }
 
 /** 列出模型（官方 /models 接口），用于确认 Key 有效。 */
 async function listModels(settings) {
-  const base = normalizeBaseUrl(settings.base_url);
+  const { baseURL } = require('./provider-url.cjs');
+  const base = baseURL(settings.base_url);
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 20000);
+  timer.unref?.();
+  const key = require('./runtime-credential.cjs').keyFor(settings);
+  const trimmedKey = String(key || settings.api_key || '').trim();
+  if (/[\r\n\x00-\x1f\x7f]/.test(trimmedKey)) throw new Error('API Key 格式无效');
+  const secrets = [key, settings.api_key].filter(Boolean);
+  const isOfficialGoogle = (() => {
+    try { return new URL(base).hostname.toLowerCase() === 'generativelanguage.googleapis.com'; }
+    catch { return false; }
+  })();
+  const headers = {};
+  if (trimmedKey) {
+    if (isOfficialGoogle && !trimmedKey.startsWith('ya29.')) headers['x-goog-api-key'] = trimmedKey;
+    else headers.Authorization = `Bearer ${trimmedKey}`;
+  }
   try {
     const resp = await fetch(`${base}/models`, {
-      headers: { Authorization: `Bearer ${String(settings.api_key || '').trim()}` },
+      headers,
       signal: ctrl.signal,
       redirect: 'error',
     });
@@ -197,7 +293,8 @@ async function listModels(settings) {
       e.apiError = err;
       throw e;
     }
-    const data = await resp.json();
+    const buf = await readBoundedBody(resp, 8 * 1024 * 1024, '模型列表响应超过8MiB');
+    const data = JSON.parse(buf.toString('utf8'));
     return (data && data.data) || [];
   } catch (err) {
     if (err.name === 'AbortError') {
@@ -205,6 +302,7 @@ async function listModels(settings) {
       e.apiError = { status: 0, message: '请求超时', hint: '' };
       throw e;
     }
+    redactError(err, secrets);
     throw err;
   } finally {
     clearTimeout(timer);
@@ -220,5 +318,6 @@ module.exports = {
   sample,
   requestModel,
   listModels,
+  redactSecrets,
   requestPreview: spec.requestPreview,
 };

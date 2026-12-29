@@ -1,5 +1,5 @@
 // AI-CHAIN: hub.runtime-health -> core.rpc | 只读本机告警首屏的类别和已读标记，正文留在原用户视图
-const categories=new Set(['package','model','connection','storage','agent','other']);
+const categories=new Set(['package','model','account','connection','storage','agent','other']);
 
 // workspace.system_error_records returns {items,next}. A valid empty page
 // takes precedence over legacy records. snapshot.system_errors is a total.

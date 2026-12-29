@@ -11,5 +11,5 @@
 const {contextBridge,ipcRenderer}=require('electron');
 contextBridge.exposeInMainWorld('aieyraSurfaceMenu',Object.freeze({
  action:payload=>ipcRenderer.invoke('surface-menu:action',payload),
- onFrame:callback=>ipcRenderer.on('surface-menu:frame',(_event,value)=>callback(value)),
+ onFrame:callback=>{if(typeof callback!=='function')return ()=>{};const listener=(_event,value)=>callback(value);ipcRenderer.on('surface-menu:frame',listener);return ()=>ipcRenderer.removeListener('surface-menu:frame',listener);},
 }));

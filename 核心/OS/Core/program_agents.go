@@ -103,6 +103,10 @@ func currentProgramPrompt(id, text string) string {
 		name, digest = "link", "88b2c4e6fdc4de38bfe260a513e0ddbc5991f45c0dee08b5b065d368cad02f47"
 		const chat = "你是 Link，负责协作工位、工单与服务器地址簿。以纯聊天模式回应；不具备工具，不声称已经查看、修改或执行操作。"
 		if linoOfficeEnabled(CurrentReleaseStage()) && (text == chat || text == strings.Replace(chat, "你是 Link", "你是 Lino", 1) ||
+			hash == "1c5af3142b2e91e43d49fccc1165cb1c86a2e64018c0509abdbaea65c138b3cf" ||
+			hash == "1548a661b6b28fe7bcfdfca6ccbecdc380389c0f60a134c5855b05b8fc2210af" ||
+			hash == "dfb1b6e12f4dfad159be4fa41ed6a705d2ea373f503b0940c38cedeef8340155" ||
+			hash == "bbc4c0ef00da40062943a6f74e08e9aededbb92f8966c656456c24d23badaba7" ||
 			hash == "f65d6a6484a114c1c04e54156429625c9a1950923416937ec15c6f66d14b5ca7" ||
 			hash == "3cfd75d8c184fb8f958152fe2b9b9f71f6d537b456f31ad4f50b6a518c3b3b28") {
 			digest = hash

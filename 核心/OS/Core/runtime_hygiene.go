@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -195,12 +196,18 @@ func sweepOrphanRuntimeLocks(dir, excludeLockPath string, now time.Time, grace t
 		_, dirAfter := root.Lstat(id)
 		stAfter, statErr := f.Stat()
 		eligible := os.IsNotExist(dirAfter) && statErr == nil && stAfter.Mode().IsRegular() && stAfter.Size() == 0
-		_ = f.Close()
-		if !eligible {
-			continue
-		}
-		if root.Remove(name) == nil {
-			removed++
+		if runtime.GOOS != "windows" {
+			// On Unix, unlink while still holding flock so a concurrent owner
+			// cannot acquire the lock on this inode before removal.
+			if eligible && root.Remove(name) == nil {
+				removed++
+			}
+			_ = f.Close()
+		} else {
+			_ = f.Close()
+			if eligible && root.Remove(name) == nil {
+				removed++
+			}
 		}
 	}
 	return removed
@@ -291,12 +298,40 @@ func sweepStaleSettingsObserved(dir string, now time.Time, grace time.Duration) 
 }
 
 func removeEmptyRuntimeLock(lockPath, dirPath string) {
-	if _, err := os.Lstat(dirPath); !os.IsNotExist(err) {
+	base := filepath.Dir(lockPath)
+	lockName := filepath.Base(lockPath)
+	dirName := filepath.Base(dirPath)
+	if !ordinaryRuntimeDirectory(base) {
 		return
 	}
-	st, err := os.Lstat(lockPath)
+	root, err := os.OpenRoot(base)
+	if err != nil {
+		return
+	}
+	defer root.Close()
+	if _, err := root.Lstat(dirName); !os.IsNotExist(err) {
+		return
+	}
+	st, err := root.Lstat(lockName)
 	if err != nil || !st.Mode().IsRegular() || st.Size() != 0 {
 		return
 	}
-	_ = os.Remove(lockPath)
+	f, err := sessionservice.OpenLocked(lockPath)
+	if err != nil {
+		return
+	}
+	_, dirAfter := root.Lstat(dirName)
+	stAfter, statErr := f.Stat()
+	eligible := os.IsNotExist(dirAfter) && statErr == nil && stAfter.Mode().IsRegular() && stAfter.Size() == 0
+	if runtime.GOOS != "windows" {
+		if eligible {
+			_ = root.Remove(lockName)
+		}
+		_ = f.Close()
+	} else {
+		_ = f.Close()
+		if eligible {
+			_ = root.Remove(lockName)
+		}
+	}
 }

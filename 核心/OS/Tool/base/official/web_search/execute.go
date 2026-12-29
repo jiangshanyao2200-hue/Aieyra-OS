@@ -13,6 +13,21 @@ const Timeout = 60 * time.Second
 
 type Search func(context.Context, string) (contract.Result, error)
 
+func hasUnsafeSearchControl(s string, allowMultiline bool) bool {
+	for _, r := range s {
+		if r == 0x7f {
+			return true
+		}
+		if r < 0x20 {
+			if allowMultiline && (r == '\n' || r == '\r' || r == '\t') {
+				continue
+			}
+			return true
+		}
+	}
+	return false
+}
+
 // Execute owns request validation and result lifecycle. The host supplies an
 // already authorized backend, never a settings file or conversation history.
 func Execute(ctx context.Context, req contract.Request, search Search) (r contract.Result) {
@@ -37,7 +52,7 @@ func Execute(ctx context.Context, req contract.Request, search Search) (r contra
 	default:
 		return fail("rejected", "invalid_arguments", "未知的联网操作")
 	}
-	if req.Query == "" || utf8.RuneCountInString(req.Query) > limit || utf8.RuneCountInString(req.Description) > 120 {
+	if req.Query == "" || !utf8.ValidString(req.Query) || !utf8.ValidString(req.Description) || hasUnsafeSearchControl(req.Query, true) || hasUnsafeSearchControl(req.Description, false) || utf8.RuneCountInString(req.Query) > limit || utf8.RuneCountInString(req.Description) > 120 {
 		return fail("rejected", "invalid_arguments", fmt.Sprintf("请提供 %d 字以内的查询和简短用途", limit))
 	}
 	if search == nil {

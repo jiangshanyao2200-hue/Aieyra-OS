@@ -11,9 +11,12 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/aieyra/aieyra-os/contracts/storage"
 )
+
+const staleShadowStageAge = time.Hour
 
 const (
 	envShadowLaunched = "AIEYRA_SHADOW_LAUNCHED"
@@ -26,7 +29,22 @@ var validShadowTag = regexp.MustCompile(`^[a-fA-F0-9_-]{8,64}$`)
 // The installer emits 32 hex digits. A missing build ID uses 16 digest digits.
 var cacheImageTag = regexp.MustCompile(`^(?:[a-fA-F0-9]{16}|[a-fA-F0-9]{32})$`)
 
+func sameCleanPath(a, b string) bool {
+	ca, cb := filepath.Clean(a), filepath.Clean(b)
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(ca, cb)
+	}
+	return ca == cb
+}
+
 func fileDigest(file string) (int64, string, error) {
+	linfo, err := os.Lstat(file)
+	if err != nil {
+		return 0, "", err
+	}
+	if !linfo.Mode().IsRegular() || storage.IsRedirectedEntry(file, linfo) {
+		return 0, "", fmt.Errorf("启动程序不是普通文件：%s", file)
+	}
 	f, err := os.Open(file)
 	if err != nil {
 		return 0, "", err
@@ -36,7 +54,7 @@ func fileDigest(file string) (int64, string, error) {
 	if err != nil {
 		return 0, "", err
 	}
-	if !info.Mode().IsRegular() {
+	if !info.Mode().IsRegular() || !os.SameFile(linfo, info) {
 		return 0, "", fmt.Errorf("启动程序不是普通文件：%s", file)
 	}
 	h := sha256.New()
@@ -48,12 +66,22 @@ func fileDigest(file string) (int64, string, error) {
 }
 
 func sameFileDigest(file string, wantSize int64, wantHash string) bool {
-	info, err := os.Lstat(file)
-	if err != nil || !info.Mode().IsRegular() || info.Size() != wantSize {
+	linfo, err := os.Lstat(file)
+	if err != nil || !linfo.Mode().IsRegular() || storage.IsRedirectedEntry(file, linfo) || linfo.Size() != wantSize {
 		return false
 	}
-	size, digest, err := fileDigest(file)
-	return err == nil && size == wantSize && digest == wantHash
+	f, err := os.Open(file)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || !os.SameFile(linfo, info) || info.Size() != wantSize {
+		return false
+	}
+	h := sha256.New()
+	n, err := io.Copy(h, f)
+	return err == nil && n == wantSize && hex.EncodeToString(h.Sum(nil)) == wantHash
 }
 
 // ShouldShadowLaunch reports whether the launcher should run from a versioned
@@ -70,16 +98,41 @@ func ResolveInstalledExecutable(currentExe string) (string, bool, error) {
 		return currentExe, false, nil
 	}
 	installExe := os.Getenv(envInstallExe)
-	if !filepath.IsAbs(installExe) {
+	if storage.IsUnsafeLocalPath(installExe) || !filepath.IsAbs(installExe) {
 		return "", true, fmt.Errorf("无效的安装程序路径")
 	}
+	if currentExe != "" && filepath.IsAbs(currentExe) && !storage.IsUnsafeLocalPath(currentExe) {
+		curDir := filepath.Dir(currentExe)
+		instDir := filepath.Dir(installExe)
+		if !sameCleanPath(curDir, instDir) {
+			curEntry := filepath.Join(curDir, "核心", "OS", "Client", "Desktop", "host", "main.cjs")
+			if st, err := os.Lstat(curEntry); err == nil && st.Mode().IsRegular() && !storage.IsRedirectedEntry(curEntry, st) {
+				return "", true, fmt.Errorf("禁止在已安装目录通过环境变量重定向启动主程序")
+			}
+			if curInfo, err := os.Lstat(currentExe); err == nil && curInfo.Mode().IsRegular() {
+				if !strings.HasPrefix(strings.ToLower(filepath.Base(currentExe)), "aieyra-os-") {
+					return "", true, fmt.Errorf("当前进程不是合法的影子运行副本")
+				}
+			}
+		}
+	}
+	if err := storage.CheckProfilePath(installExe); err != nil {
+		return "", true, fmt.Errorf("安装目录主程序路径经过符号链接或重解析点：%s", installExe)
+	}
 	info, err := os.Lstat(installExe)
-	if err != nil || !info.Mode().IsRegular() {
+	if err != nil || !info.Mode().IsRegular() || storage.IsRedirectedEntry(installExe, info) {
 		return "", true, fmt.Errorf("安装目录主程序不可用：%s", installExe)
 	}
 	entry := filepath.Join(filepath.Dir(installExe), "核心", "OS", "Client", "Desktop", "host", "main.cjs")
-	if _, err := os.Stat(entry); err != nil {
-		return "", true, fmt.Errorf("安装目录桌面运行文件不可用：%w", err)
+	if err := storage.CheckProfilePath(entry); err != nil {
+		return "", true, fmt.Errorf("安装目录桌面运行文件路径经过符号链接或重解析点：%s", entry)
+	}
+	entryInfo, err := os.Lstat(entry)
+	if err != nil || !entryInfo.Mode().IsRegular() || storage.IsRedirectedEntry(entry, entryInfo) {
+		if err != nil {
+			return "", true, fmt.Errorf("安装目录桌面运行文件不可用：%w", err)
+		}
+		return "", true, fmt.Errorf("安装目录桌面运行文件不是普通文件：%s", entry)
 	}
 	return installExe, true, nil
 }
@@ -101,8 +154,11 @@ func StartShadow(installExe, cacheDir, tag string, args []string, extraEnv ...st
 }
 
 func prepareShadowExecutable(sourceExe, cacheDir, tag string, start func(string) error) (string, error) {
-	if !filepath.IsAbs(sourceExe) || !filepath.IsAbs(cacheDir) {
-		return "", fmt.Errorf("运行缓存路径必须为绝对路径")
+	if storage.IsUnsafeLocalPath(sourceExe) || storage.IsUnsafeLocalPath(cacheDir) || !filepath.IsAbs(sourceExe) || !filepath.IsAbs(cacheDir) {
+		return "", fmt.Errorf("运行缓存路径必须为本机绝对路径")
+	}
+	if err := storage.CheckProfilePath(sourceExe); err != nil {
+		return "", err
 	}
 	if err := storage.CheckProfilePath(cacheDir); err != nil {
 		return "", err
@@ -146,16 +202,30 @@ func prepareShadowExecutable(sourceExe, cacheDir, tag string, start func(string)
 	}
 	tmpPath := tmp.Name()
 	defer os.Remove(tmpPath)
+	srcLinfo, err := os.Lstat(sourceExe)
+	if err != nil || !srcLinfo.Mode().IsRegular() || storage.IsRedirectedEntry(sourceExe, srcLinfo) {
+		_ = tmp.Close()
+		return "", fmt.Errorf("启动程序不是普通文件：%s", sourceExe)
+	}
 	src, err := os.Open(sourceExe)
 	if err != nil {
 		_ = tmp.Close()
 		return "", err
 	}
-	_, copyErr := io.Copy(tmp, src)
-	_ = src.Close()
-	if copyErr != nil {
+	srcInfo, statErr := src.Stat()
+	if statErr != nil || !srcInfo.Mode().IsRegular() || !os.SameFile(srcLinfo, srcInfo) || srcInfo.Size() != size {
+		_ = src.Close()
 		_ = tmp.Close()
-		return "", copyErr
+		return "", fmt.Errorf("运行副本源文件已变化，请重试")
+	}
+	copied, copyErr := io.Copy(tmp, io.LimitReader(src, size+1))
+	_ = src.Close()
+	if copyErr != nil || copied != size {
+		_ = tmp.Close()
+		if copyErr != nil {
+			return "", copyErr
+		}
+		return "", fmt.Errorf("运行副本复制大小不一致，请重试")
 	}
 	if err := tmp.Sync(); err != nil {
 		_ = tmp.Close()
@@ -193,6 +263,14 @@ func pruneShadowImages(cacheDir, keepName, ext string) {
 		if entry.IsDir() || strings.EqualFold(name, keepName) {
 			continue
 		}
+		// Clean up only abandoned stage temp files from crashed launches (> 1h old),
+		// preserving any active concurrent stage or fresh user-retained temp files.
+		if strings.HasPrefix(name, "aieyra-os-stage-") && strings.HasSuffix(strings.ToLower(name), ".tmp") {
+			if info, err := entry.Info(); err == nil && info.Mode().IsRegular() && time.Since(info.ModTime()) > staleShadowStageAge {
+				_ = os.Remove(filepath.Join(cacheDir, name))
+			}
+			continue
+		}
 		tail, prefix := strings.CutPrefix(name, "aieyra-os-")
 		if !prefix || len(tail) <= len(ext) || !strings.EqualFold(tail[len(tail)-len(ext):], ext) {
 			continue
@@ -207,22 +285,46 @@ func pruneShadowImages(cacheDir, keepName, ext string) {
 	}
 }
 
+func buildShadowEnv(baseEnv []string, installExe string, extraEnv ...string) []string {
+	override := map[string]string{
+		envShadowLaunched: envShadowLaunched + "=1",
+		envInstallExe:     envInstallExe + "=" + installExe,
+	}
+	order := []string{envShadowLaunched, envInstallExe}
+	for _, entry := range extraEnv {
+		key, _, ok := strings.Cut(entry, "=")
+		upper := strings.ToUpper(strings.TrimSpace(key))
+		if !ok || upper == "" || upper == envShadowLaunched || upper == envInstallExe {
+			continue
+		}
+		if _, exists := override[upper]; !exists {
+			order = append(order, upper)
+		}
+		override[upper] = entry
+	}
+	env := make([]string, 0, len(baseEnv)+len(order))
+	for _, entry := range baseEnv {
+		key, _, ok := strings.Cut(entry, "=")
+		if !ok {
+			continue
+		}
+		if _, blocked := override[strings.ToUpper(key)]; blocked {
+			continue
+		}
+		env = append(env, entry)
+	}
+	for _, k := range order {
+		env = append(env, override[k])
+	}
+	return env
+}
+
 // LaunchShadow starts the shadow executable detached from the stub launcher so
 // the installed Aieyra OS.exe is unlocked immediately.
 func LaunchShadow(shadowExe, installExe string, args []string, extraEnv ...string) error {
 	cmd := exec.Command(shadowExe, args...)
 	cmd.Dir = filepath.Dir(installExe)
-	var env []string
-	for _, entry := range os.Environ() {
-		key, _, _ := strings.Cut(strings.ToUpper(entry), "=")
-		if key == envShadowLaunched || key == envInstallExe {
-			continue
-		}
-		env = append(env, entry)
-	}
-	env = append(env, envShadowLaunched+"=1", envInstallExe+"="+installExe)
-	env = append(env, extraEnv...)
-	cmd.Env = env
+	cmd.Env = buildShadowEnv(os.Environ(), installExe, extraEnv...)
 	if err := cmd.Start(); err != nil {
 		return err
 	}

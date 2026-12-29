@@ -20,7 +20,7 @@ import (
 func continuePackagePreview(previous, delta json.RawMessage) json.RawMessage {
 	var saved ToolboxResult
 	var old, next map[string]json.RawMessage
-	if json.Unmarshal(previous, &saved) != nil || !tool.ValidPackageID(saved.Package) || json.Unmarshal(saved.Data, &old) != nil || json.Unmarshal(delta, &next) != nil {
+	if json.Unmarshal(previous, &saved) != nil || !tool.ValidPackageID(saved.Package) || json.Unmarshal(saved.Data, &old) != nil || old == nil || json.Unmarshal(delta, &next) != nil || next == nil {
 		return previous
 	}
 	var first, more []ExecOutput
@@ -54,16 +54,38 @@ func boundedPackagePreview(saved ToolboxResult) json.RawMessage {
 	if len(b) <= 64<<10 {
 		return b
 	}
+	saved.Description = utf8Prefix(saved.Description, 2000)
+	saved.Output = utf8Prefix(saved.Output, 8<<10)
+	if saved.Error != nil {
+		copyError := *saved.Error
+		copyError.Message = utf8Prefix(copyError.Message, 2000)
+		saved.Error = &copyError
+	}
+	if saved.Presentation != nil {
+		copyPres := *saved.Presentation
+		copyPres.Title = utf8Prefix(copyPres.Title, 256)
+		saved.Presentation = &copyPres
+	}
 	var workflow workbox.Instance
 	if json.Unmarshal(saved.Data, &workflow) == nil && workflow.Schema == workbox.StateSchema {
 		return boundedWorkflowPreview(saved, workflow)
 	}
+	var rawObj map[string]json.RawMessage
 	var result ExecResult
-	if json.Unmarshal(saved.Data, &result) != nil {
+	isExec := json.Unmarshal(saved.Data, &rawObj) == nil && rawObj != nil &&
+		(rawObj["state"] != nil || rawObj["output"] != nil || rawObj["cell_id"] != nil || rawObj["ok"] != nil) &&
+		json.Unmarshal(saved.Data, &result) == nil
+	if !isExec {
+		saved.PreviewTruncated = true
+		if len(saved.Data) > 0 {
+			saved.Data = packageValuePreview(saved.Data)
+		}
+		b, _ = json.Marshal(saved)
 		return b
 	}
 	// Live activities are bounded; original receipts remain in the archive.
 	budget := 8 << 10
+	result.Description = utf8Prefix(result.Description, 2000)
 	if result.Error != nil {
 		copyError := *result.Error
 		copyError.Message = utf8Prefix(copyError.Message, 2000)
@@ -80,12 +102,9 @@ func boundedPackagePreview(saved ToolboxResult) json.RawMessage {
 		output = append(output, part)
 	}
 	result.Output = output
+	saved.PreviewTruncated = true
 	saved.Data, _ = json.Marshal(result)
 	b, _ = json.Marshal(saved)
-	var object map[string]any
-	_ = json.Unmarshal(b, &object)
-	object["preview_truncated"] = true
-	b, _ = json.Marshal(object)
 	return b
 }
 
@@ -94,6 +113,7 @@ func boundedPackagePreview(saved ToolboxResult) json.RawMessage {
 // and the model's original receipt are never rewritten by this projection.
 func boundedWorkflowPreview(saved ToolboxResult, instance workbox.Instance) json.RawMessage {
 	instance.Input, instance.Dependencies, instance.Tools, instance.Usage = nil, nil, nil, nil
+	instance.Title = utf8Prefix(instance.Title, 256)
 	definition := workbox.Definition{Schema: instance.Definition.Schema}
 	for _, step := range instance.Definition.Steps {
 		definition.Steps = append(definition.Steps, workbox.Step{ID: step.ID, Title: utf8Prefix(step.Title, 160)})

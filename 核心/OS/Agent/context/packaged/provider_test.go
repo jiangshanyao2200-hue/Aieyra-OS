@@ -87,3 +87,55 @@ func TestPackagePolicyRetainsNamespacedStateAndRequestBytes(t *testing.T) {
 		t.Fatal("assembly lost original wire data or shared mutable state")
 	}
 }
+
+func TestPackagePolicyCutPreservesBaseTurnRetentionWhenKeepTurnsExceedsHistory(t *testing.T) {
+	p, err := New(Definition{
+		Schema:          "aieyra.context/1",
+		ID:              "example.context.deep",
+		Version:         "1.0.0",
+		Name:            "Deep continuity",
+		StateSchema:     1,
+		Engine:          "structured",
+		KeepTurns:       10,
+		SummaryGuidance: "Keep all critical project context.",
+	}, strings.Repeat("b", 64))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 6 complete user+assistant turns (12 messages); host asks to keep 4 turns, policy asks to keep 10.
+	var messages []protocol.Message
+	for i := 0; i < 6; i++ {
+		messages = append(messages,
+			protocol.Message{Role: protocol.RoleUser, Content: "user turn"},
+			protocol.Message{Role: protocol.RoleAssistant, Content: "assistant turn"},
+		)
+	}
+	// Non-emergency cut must fall back to base keep=4 (cut=4, preserving 4 turns = 8 messages),
+	// NOT fall through to single-turn emergency boundary cut=10 (preserving only 1 turn!).
+	cut := p.Cut(messages, 4, false, "")
+	if cut != 4 {
+		t.Fatalf("expected non-emergency Cut to preserve base 4 turns (cut=4), got cut=%d", cut)
+	}
+	// Emergency cut still delegates to CompactWorkCut.
+	emergencyCut := p.Cut(messages, 4, true, "")
+	if emergencyCut <= cut {
+		t.Fatalf("expected emergency cut to trim deeper than %d, got %d", cut, emergencyCut)
+	}
+}
+
+func TestPackagePolicyDecodeRejectsNullDuplicateAndCaseFoldedKeys(t *testing.T) {
+	valid := `{"schema":"aieyra.context/1","id":"example.context","version":"1.0.0","name":"Policy","state_schema":1,"engine":"structured","keep_turns":3,"summary_guidance":"Keep facts."}`
+	if _, err := Decode([]byte(valid)); err != nil {
+		t.Fatalf("valid policy rejected: %v", err)
+	}
+	for name, bad := range map[string]string{
+		"null":       `null`,
+		"case_key":   strings.Replace(valid, `"keep_turns":3`, `"Keep_Turns":3`, 1),
+		"dup_key":    strings.Replace(valid, `"keep_turns":3`, `"keep_turns":2,"keep_turns":99`, 1),
+		"trailing":   valid + ` {}`,
+	} {
+		if _, err := Decode([]byte(bad)); err == nil {
+			t.Fatalf("Decode accepted invalid %s payload", name)
+		}
+	}
+}

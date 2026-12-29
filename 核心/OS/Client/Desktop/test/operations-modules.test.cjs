@@ -267,3 +267,87 @@ test('module-editor.approve opens receipt only if panel stayed uninterrupted, ne
   assert.equal(said.length,0);
  }
 });
+
+test('operations connector blocks loopback, metadata, private, CGNAT, and mapped-IPv6 SSRF hosts and DNS lookups',async()=>{
+ const {isDisallowedIP,safeLookup}=require('../../../Program/operations/connector.cjs');
+ for(const host of [
+  'https://127.0.0.1',
+  'https://127.0.0.1:17936',
+  'https://169.254.169.254',
+  'https://10.0.0.1',
+  'https://172.16.0.1',
+  'https://192.168.1.2',
+  'https://100.64.0.1',
+  'https://[::1]',
+  'https://[::ffff:127.0.0.1]',
+  'https://[::ffff:169.254.169.254]',
+  'https://[64:ff9b::127.0.0.1]',
+  'https://[64:ff9b::169.254.169.254]',
+  'https://[64:ff9b:1::10.0.0.1]',
+  'https://[::ffff:0:127.0.0.1]',
+  'https://[::127.0.0.1]',
+  'https://[2002:7f00:1::]',
+  'https://[2001::1]',
+  'https://[fec0::1]',
+  'https://[100::1]',
+  'https://[2001:db8::1]',
+  'https://localhost',
+  'https://admin.internal',
+ ]){
+  assert.throws(()=>target(host,'/v1/stocks'),/公网 HTTPS/,`must block SSRF host ${host}`);
+ }
+ assert.equal(isDisallowedIP('8.8.8.8'),false);
+ assert.equal(isDisallowedIP('2606:4700:4700::1111'),false);
+ for(const badIp of [
+  '::ffff:7f00:1','fc00::1','fe80::1','0::1','0000::1','0:0:0:0:0:ffff:127.0.0.1',
+  '0:0:0:0:0:ffff:7f00:1','64:ff9b::127.0.0.1','64:ff9b:1::10.0.0.1',
+  '::ffff:0:127.0.0.1','::127.0.0.1','2002:7f00:1::','2001::1','fec0::1','100::1','2001:db8::1',
+ ]){
+  assert.equal(isDisallowedIP(badIp),true,`must block IPv6 SSRF address ${badIp}`);
+ }
+ await new Promise(resolve=>{
+  safeLookup('localhost',{},err=>{
+   assert.ok(err);
+   assert.match(err.message,/公网 HTTPS/);
+   resolve();
+  });
+ });
+ const {createProgramRuntime}=require('../../../Program/runtime/desktop.cjs');
+ const rt=createProgramRuntime({BrowserWindow:class{constructor(){throw Error('should reject before creating window');}}});
+ await assert.rejects(()=>rt.open({
+  id:'example.csp',digest:'d'.repeat(64),name:'CSP',entry:'index.html',
+  files:{'index.html':Buffer.from('<title>x</title>')},
+  network:['https://a.com;script-src-elem'],
+ }),/网络来源/);
+});
+
+test('operations readPortfolio validates snapshots, loops full file read, and rejects missing or oversized files',async()=>{
+ const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
+ const {readPortfolio}=require('../../../Program/operations/reader.cjs');
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'aieyra-ops-reader-'));
+ try{
+  const missing=await readPortfolio(dir);
+  assert.equal(missing.ok,false);
+  assert.match(missing.error,/尚未导入/);
+
+  const now=Math.floor(Date.now()/1000)-10;
+  const good={
+   name:'New API',service:'ops.example',at:now,quoted:now,partial:false,maxBonus:10,
+   groups:[{
+    name:'default',kind:'token',matched:2,count:2,missing:[],drift:[],
+    requests:3,buckets:[1,0,1,0,1,0,0,0],failures:0,lastFailure:0,e404:0,e502:0,
+    rate:1,base:1,cost:0.5,credits:10,input:100,output:50,cache:25
+   }]
+  };
+  fs.writeFileSync(path.join(dir,'new-api.json'),JSON.stringify(good),'utf8');
+  const ok=await readPortfolio(dir);
+  assert.equal(ok.ok,true);
+  assert.equal(ok.data.groups[0].name,'default');
+
+  fs.writeFileSync(path.join(dir,'new-api.json'),'x'.repeat(130*1024),'utf8');
+  const huge=await readPortfolio(dir);
+  assert.equal(huge.ok,false);
+ }finally{
+  fs.rmSync(dir,{recursive:true,force:true});
+ }
+});

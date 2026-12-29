@@ -2,28 +2,29 @@
 // Map: CODEMAP.md
 // Owner: Client/Desktop/ui/AGENTS.md | ring 1
 // Chains: chat, program
-// Regions: programForView; busy; tabs; check; setupProgramAgentSurface
+// Regions: programForView; surfaceTextDigest; surfaceRowsDigest; surfaceMessagesDigest; surfaceDocumentsDigest; busy; tabs; check; setupProgramAgentSurface
 // Impact: python -B scripts/code-atlas.py show Client/Desktop/ui/program-agent-surface.mjs
 // Rules: follow the linked map and nearest AGENTS; retain semantic/why comments.
 // </AI-CHAIN>
 
 import {surfaceCovered} from './usage-surface.mjs';
+import {codeOperation} from './code-operation.mjs';
 
 import {readViewportScale} from './chat-layout.mjs';
 import {createSharedDraftPersistence} from './shared-draft.mjs';
 import {validateAttachments} from './attachments.mjs';
 import {ChatLayerState,chatLayerBounds,chatLayerMovePosition,chatLayerPreferences,compactWorkRows,compactLiveRows,chatBriefPreviewHeight,chatCompactTextMetrics,chatCompactToolLineMetrics,chatCompactPlacement,chatMiniPosition} from './layered-chat.mjs';
-import {programOperations} from '../../../../../中枢/UI/chat-tool-stream.mjs';
+import {programOperations,normalizeState} from '../../../../../中枢/UI/chat-tool-stream.mjs';
 import {toolHaloEffect,haloReceipt} from './model.mjs';
 import {workPhase} from './work-selection.mjs';
-import {chatStatus,chatFailureEntry} from './chat-status.mjs';
+import {chatStatus,chatFailureEntry,problemStatus} from './chat-status.mjs';
 import {createDecisionSession} from './ask-user.mjs';
 import {loadPartner,surfaceContact,stampRuns,isWorking,partnerFrame,partnerRouteNotice,dispatchPartners,validateStop} from './partner-chat.mjs';
 import {ConversationPresentation} from './work-transcript.mjs';
 import {linkMessagePresentation,linkMessageGeneration,linkMessageAuthor} from './chat-column.mjs';
 import {memberAvatars} from './member-avatars.mjs';
 import {paintProgramStatus} from './program-icons.mjs';
-import {contactIdentity} from '../../../../../中枢/UI/role-identity.mjs';
+import {contactIdentity,safeAvatarSource} from '../../../../../中枢/UI/role-identity.mjs';
 
 // Page IDs are presentation routes. The original immutable session keys are
 // executor + workspace. Re-keying them would abandon Mira's existing rooms.
@@ -43,38 +44,162 @@ export function surfaceTextDigest(text){
  for(let i=0;i<text.length;i++){h^=text.charCodeAt(i);h=Math.imul(h,0x01000193);}
  return h>>>0;
 }
-export function surfaceMessagesDigest(messages){
- if(!Array.isArray(messages)||!messages.length)return '';
+function surfaceRowsDigest(rows,write){
+ if(!Array.isArray(rows)||!rows.length)return '';
  let h=0x811c9dc5;
  const mix=v=>{
   const s=String(v??'');
   for(let i=0;i<s.length;i++){h^=s.charCodeAt(i);h=Math.imul(h,0x01000193);}
   h^=31;h=Math.imul(h,0x01000193);
  };
- for(const m of messages){
+ for(const row of rows)write(row,mix);
+ return rows.length+':'+(h>>>0).toString(16);
+}
+export function surfaceMessagesDigest(messages){
+ return surfaceRowsDigest(messages,(m,mix)=>{
   mix(m?.id);mix(m?.role);mix(m?.member||m?.agent);mix(m?.generation);
   mix(m?.body_id);mix(m?.revision);mix(m?.streaming?1:0);mix(m?.work?.status);
+  // Live text belongs to the journal, not m.text. Its immutable revision also
+  // changes on equal-length replacements without serializing the transcript.
+  if(m?.work){mix(m.work.phase);mix(m.work.journal?.key);mix(m.work.journal?.revision);}
   mix(m?.text?.length||0);mix(surfaceTextDigest(m?.text||''));
   mix(m?.report?.id||m?.document_id);mix(m?.report?.delivery_scope);mix(m?.report?.delivery_key);mix(m?.report?.delivery_version);mix(m?.report?.revision);
- }
- return messages.length+':'+(h>>>0).toString(16);
+ });
 }
 export function surfaceDocumentsDigest(documents){
- if(!Array.isArray(documents)||!documents.length)return '';
- let h=0x811c9dc5;
- const mix=v=>{
-  const s=String(v??'');
-  for(let i=0;i<s.length;i++){h^=s.charCodeAt(i);h=Math.imul(h,0x01000193);}
-  h^=31;h=Math.imul(h,0x01000193);
- };
- for(const d of documents){
+ return surfaceRowsDigest(documents,(d,mix)=>{
   mix(d?.id);mix(d?.revision);mix(d?.delivery_scope);mix(d?.delivery_key);mix(d?.delivery_version);
   mix(d?.updated||d?.updated_at);mix(d?.title);mix(d?.kind);mix(d?.bytes||d?.size);
   mix(d?.read?1:0);mix(d?.dismissed?1:0);mix(d?.pinned?1:0);mix(d?.format);
- }
- return documents.length+':'+(h>>>0).toString(16);
+ });
 }
 const busy=s=>['queued','running','cancelling'].includes(s);
+
+// Coding receives display facts only. Tool briefs, previews and even safe_target
+// may contain user text. Project-relative locations come from Core's board.
+const codePhases=new Set(['queued','waiting','waiting_user','running','working','tool','thinking','reasoning',
+ 'body','cancelling','cancelled','idle','completed','failed','error','blocked','interrupted','done','planning','reviewing','testing']);
+const codePhase=value=>codePhases.has(value)?value:'';
+function codeTime(value){
+ // AgentActivity.started_at uses Unix microseconds. Agent timestamps are ISO.
+ const n=Number(value)||Date.parse(value||'');
+ return Number.isFinite(n)&&n>0?Math.floor(n>1e14?n/1000:n):0;
+}
+function codeStep(op,role,id,active,revision){
+ const {tool,action,brief}=codeOperation(op);
+ const result=normalizeState(op.state,op);
+ const state=op.state==='cancelled'?'cancelled':result==='failed'?'failed':result==='done'?'completed':
+  active&&['queued','running','cancelling'].includes(op.state)?op.state:'unknown';
+ const startedAt=codeTime(op.started_at)||codeTime(op.ts);
+ const finishedAt=codeTime(op.finished_at);
+ const at=startedAt||finishedAt||codeTime(op.updated_at);
+ const step={id,role,tool,action,brief,state};
+ if(at)step.at=at;
+ if(startedAt)step.startedAt=startedAt;
+ if(finishedAt)step.finishedAt=finishedAt;
+ const version=op.receipt_version??revision;
+ if(Number.isSafeInteger(version)&&version>=0)step.receiptVersion=version;
+ if(Number.isInteger(op.exit_code))step.exitCode=op.exit_code;
+ if(result==='failed')step.ok=false;
+ else if(result==='done'&&(op.command_ok===true||op.exit_code===0))step.ok=true;
+ if(op.progress){
+  const progress={};
+  for(const k of ['tool_count','requests','elapsed_s']){
+   if(Number.isSafeInteger(op.progress[k])&&op.progress[k]>=0)progress[k]=op.progress[k];
+  }
+  for(const k of ['phase','state'])if(codePhase(op.progress[k]))progress[k]=op.progress[k];
+  if(Object.keys(progress).length)step.progress=progress;
+ }
+ return step;
+}
+const codeAvatar=value=>typeof value==='string'&&/^data:image\//i.test(value)?safeAvatarSource(value):'';
+const codeName=(name,fallback)=>typeof name==='string'&&/^[\p{L}\p{N} _·.-]{1,40}$/u.test(name)?name:fallback;
+
+// All session and call identifiers stay in this window. Call identity is scoped
+// to the originating agent, not inferred from a display name or tool label.
+export function createCodeActivity(){
+ let scope='',turn=0,serial=0,calls=new Map(),last='',prior=null;
+ return function project({id,revision,snapshot,identity,executorIdentity,primaryOps,peer,peerOps,observerPhase,executorPhase,presenceOnly=false}){
+  // The directory is available before a model or task exists. Never project
+  // a previous conversation's activity into this identity-only frame.
+  if(presenceOnly&&id){
+   const observerName=codeName(identity?.name,'Mira'),executorName=codeName(executorIdentity?.name,'Aria');
+   const observerAvatar=codeAvatar(identity?.avatar),executorAvatar=codeAvatar(executorIdentity?.avatar);
+   const stamp=[id,revision,null,null,observerName,observerAvatar,executorName,executorAvatar];
+   if(scope==='presence'&&prior&&stamp.every((v,i)=>v===prior[i]))return;
+   prior=stamp;scope='presence';last='';calls.clear();
+   return {id,observerName,observerAvatar,executorName,executorAvatar,working:false,observer:false,executor:false,steps:[],writeStamp:''};
+  }
+  const agent=snapshot?.agent;
+  if(!id||!agent?.id||!Number.isSafeInteger(agent.generation))return;
+  if(peer&&(peer.scope?.project_id!==id||peer.program!=='executor'||peer.snap?.core_epoch!==snapshot.core_epoch||
+     !peer.agent?.id||peer.agent.id===agent.id||peer.snap?.agent?.id!==peer.agent.id||
+     peer.snap.agent.generation!==peer.agent.generation))peer=null;
+  const other=peer?.agent;
+  const observer=isWorking(agent),executor=isWorking(other),working=observer||executor;
+  const observerName=codeName(identity?.name,'Mira'),observerAvatar=codeAvatar(identity?.avatar);
+  // A registered identity exists before its first assignment. It does not
+  // grant a session or allow a previous project's activity onto this board.
+  const executorName=codeName(peer?.identity?.name||executorIdentity?.name,'Aria');
+  const executorAvatar=codeAvatar(peer?.identity?.avatar)||codeAvatar(executorIdentity?.avatar);
+  const stamp=[id,revision,snapshot,peer?.snap,observerName,observerAvatar,executorName,executorAvatar,observerPhase,executorPhase];
+  if(prior&&stamp.every((v,i)=>v===prior[i]))return;
+  const next=JSON.stringify([revision,id,snapshot.core_epoch,agent.id,agent.generation,other?.id,other?.generation]);
+  if(scope!==next){scope=next;turn++;serial=0;calls.clear();}
+  const turnKey='turn-'+turn;
+  const started=codeTime(agent.submitted_at),peerStarted=codeTime(other?.submitted_at);
+  const rows=[],kept=new Map();
+  function collect(role,ops,snap,active,cutoff){
+   const raw=snap.activity?.items||[];
+   const versions=new Map();
+   for(const r of raw){
+    if(r.hidden||r.generation!==snap.agent.generation||!Number.isSafeInteger(r.revision))continue;
+    const key=r.call_id||r.id;
+    if(r.revision>(versions.get(key)??-1))versions.set(key,r.revision);
+   }
+   for(const op of ops){
+    if(op.generation!==snap.agent.generation)continue;
+    const call=op.call_id||op.id;
+    if(!call)continue;
+    const key=role+':'+call,old=calls.get(key);
+    let row=codeStep(op,role,old?.id||'op-'+(++serial),active,versions.get(call));
+    if(cutoff&&(!row.at||row.at<cutoff))continue;
+    if(old&&((old.receiptVersion??0)>(row.receiptVersion??0)||
+       (['failed','cancelled','completed'].includes(old.state)&&['queued','running','cancelling','unknown'].includes(row.state))))row=old;
+    kept.set(key,row);
+   }
+  }
+  // A paired turn can finish on either side first. Retain the whole overlap,
+  // but never bring an earlier solo run back when the other side finishes.
+  const cutoff=(actor,start,otherStart)=>!isWorking(actor)&&start<otherStart&&
+   codeTime(actor.completed_at)<otherStart?otherStart:0;
+  collect('workspace',primaryOps,snapshot,observer,cutoff(agent,started,peerStarted));
+  if(other)collect('executor',peerOps,peer.snap,executor,cutoff(other,peerStarted,started));
+  calls=kept;
+  rows.push(...calls.values());
+  rows.sort((a,b)=>(a.at||0)-(b.at||0));
+  const current=role=>rows.findLast(s=>s.role===role&&['running','queued','cancelling'].includes(s.state))||rows.findLast(s=>s.role===role);
+  const main=current('workspace'),partner=current('executor');
+  // A long command can span more than 32 shorter calls on the other side.
+  const retained=new Set([main,partner].filter(Boolean));
+  for(let i=rows.length-1;i>=0&&retained.size<32;i--)retained.add(rows[i]);
+  const steps=rows.filter(s=>retained.has(s));
+  const writeStamp=steps.filter(s=>['edit_file','apply_patch','exec_command','terminal'].includes(s.tool)&&s.state==='completed')
+   .map(s=>[turnKey,s.id,s.receiptVersion??0].join(':')).join(',');
+  const detail={id,turnKey,working,observer,executor,observerName,executorName,steps,writeStamp,
+   observerPhase:codePhase(observerPhase)||codePhase(agent.state),
+   executorPhase:other?(codePhase(executorPhase)||codePhase(other.state)):'',
+   observerStep:main?.brief||'',executorStep:partner?.brief||'',
+   label:observer&&executor?'协同执行':executor?'执行中':observer?'观察中':'本轮记录'};
+  const turnStartedAt=rows.find(s=>s.at)?.at||(executor&&!observer?peerStarted:started);
+  if(turnStartedAt)detail.turnStartedAt=turnStartedAt;
+  const signature=JSON.stringify(detail),sameAvatars=prior&&observerAvatar===prior[5]&&executorAvatar===prior[7];
+  prior=stamp;
+  if(signature===last&&sameAvatars)return;
+  last=signature;
+  return {...detail,observerAvatar,executorAvatar};
+ };
+}
 const tabs={browser:'browser-bubble',settings:'api-bubble',contacts:'dock-contacts',link:'dock-link',servers:'dock-servers',center:'dock-hub',coding:'dock-coding',workspace:'dock-code',iris:'dock-workspace',operations:'dock-operations',together:'dock-together'};
 const check=r=>{if(r?.ok===false)throw Object.assign(Error(r.error||'操作未完成'),{send_rejection:r.send_rejection===true});return r;};
 
@@ -85,6 +210,7 @@ const check=r=>{if(r?.ok===false)throw Object.assign(Error(r.error||'操作未�
 // displaying or detaching this surface must not rebind their history/tasks.
 // Closing presentation releases subscriptions/readers, not persistent Agent data.
 export function setupProgramAgentSurface(api,{navigation,profile=()=>({}),epoch=()=>'',sessionFocus=null,canvasEditing=false,programs=[],onError=()=>{}},doc=document){
+ const codeActivity=createCodeActivity();
  const sessions=new Map(),contacts=new Map(),panels=new Map(),unboundLayerChoices=new Map();let store=null,stopStore=null,selected=null,revision=0,closed=false,paused=false,timer=0,loadingRevision=-1,pending=false,signature='',expanded=false,hover=false,inputHeight=72,editRevision=0,menu=false,lastError='';
  let layer=new ChatLayerState(false),layerScope='',preferenceVersion=0,dragOrigin=null,foldGeometry=null;const preferences=chatLayerPreferences(api.chatLayerPreference);
  let settingsBounds='',historyOpen=false,portrait=null,paintedAvatar='',avatarRevision=0;
@@ -146,7 +272,11 @@ export function setupProgramAgentSurface(api,{navigation,profile=()=>({}),epoch=
   return r.draft===entry.text&&JSON.stringify(r.attachments)===JSON.stringify(entry.attachments||[])&&JSON.stringify(canvasEditing?r.context:null)===JSON.stringify(entry.context||null);
  }
  function loadDraft(r,draft={}){
-  r.draft=draft.value||'';r.attachments=validateAttachments(draft.attachments||[]);r.context=draft.context||null;r.outbox=draft.outbox||[];
+  const nextAttachments=validateAttachments(draft.attachments||[]);
+  const nextDraft=draft.value||'';
+  const nextContext=draft.context||null;
+  const nextOutbox=Array.isArray(draft.outbox)?draft.outbox:[];
+  r.draft=nextDraft;r.attachments=nextAttachments;r.context=nextContext;r.outbox=nextOutbox;
   // Older records carry no proof that their acknowledgement still owns this draft.
   r.owner=r.outbox.find(e=>e.session_id===r.id&&e.preserve_draft===false&&matchesEditor(r,e))?.request_id||'';
  }
@@ -240,6 +370,13 @@ export function setupProgramAgentSurface(api,{navigation,profile=()=>({}),epoch=
    navigate();expanded=open;paint();
  }
  doc.addEventListener('code-project-change',switchProject);
+ // Code may paint the map after the native chat's initial frame. Watch only
+ // mode changes, not the repeated writes of "map" as receipts arrive.
+ const codeRoot=doc.getElementById('code-module-view');
+ const mapObserver=codeRoot&&doc.defaultView.MutationObserver?new doc.defaultView.MutationObserver(changes=>{
+  if(current()==='workspace'&&changes.some(change=>change.oldValue!==codeRoot.getAttribute('data-view-mode')))paint();
+ }):null;
+ mapObserver?.observe(codeRoot,{attributes:true,attributeFilter:['data-view-mode'],attributeOldValue:true});
  async function refresh(){
   clearTimeout(timer);timer=0;if(closed||paused||!active()||doc.hidden)return;
   // A slow read can outlive its project. Only serialize refreshes within the same navigation.
@@ -251,10 +388,15 @@ export function setupProgramAgentSurface(api,{navigation,profile=()=>({}),epoch=
    const scoped=primaryBinding(program),room=scoped.project_id?{project_id:scoped.project_id}:program==='center'?{program_pair:'center'}:null;
    const binding=await call(scoped);if(closed||paused||own!==revision)return;
    if(room?.project_id){
-    const peer=await loadPartner(call,'executor',room,selected.partner,profile(),c=>store?.avatar(c.id)||guardAvatars.get(c),false);
+    let registered;
+    const peer=await loadPartner(async request=>{
+     const result=await call(request);
+     if(request.action==='program'&&result?.contact?.program==='executor')registered=result.contact;
+     return result;
+    },'executor',room,selected.partner,profile(),c=>store?.avatar(c.id)||guardAvatars.get(c),false);
     if(closed||paused||own!==revision||canvasId()!==room.project_id)return;
     if(binding.contact?.program!=='workspace'||(peer&&peer.agent.id===binding.session?.id))throw Error('项目成员与会话不匹配');
-    selected.partner=peer;selected.room=room;
+    selected.partner=peer;selected.room=room;selected.executorContact=registered;
    }else if(room?.program_pair==='center'){
     const peer=await loadPartner(call,'center_lab',{},selected.partner,profile(),c=>store?.avatar(c.id)||guardAvatars.get(c)).catch(()=>null);
     if(closed||paused||own!==revision)return;
@@ -265,7 +407,16 @@ export function setupProgramAgentSurface(api,{navigation,profile=()=>({}),epoch=
    if(!room?.project_id&&directPrograms.has(program))rememberProgram(binding,program);
    if(binding.configured&&binding.session){
     const r=record(binding.session.id);r.scope=room;r.partner=selected.partner;await initialize(r);if(closed||paused||own!==revision)return;
-    if(!r.sending&&!r.persistence.busy){const draft=await call({action:'draft_shared_load',id:r.id});if(closed||paused||own!==revision)return;if(!r.sending&&r.persistence.accept(draft)){loadDraft(r,draft.draft);editRevision++;}}
+    if(!r.sending&&!r.persistence.busy){
+     const draft=await call({action:'draft_shared_load',id:r.id});
+     if(closed||paused||own!==revision)return;
+     if(!r.sending){
+      // Validate draft attachments before advancing persistence revision so a
+      // corrupt payload cannot wedge subsequent polls at accept(draft) === false.
+      validateAttachments(draft?.draft?.attachments||[]);
+      if(r.persistence.accept(draft)){loadDraft(r,draft.draft);editRevision++;}
+     }
+    }
     const incoming=await call({action:'snapshot',id:r.id});if(closed||paused||own!==revision)return;
     if(incoming?.agent?.id!==r.id)throw Error('程序会话与当前请求不匹配，请稍后重试。');
     // As with the partner, an older turn from this Core cannot supersede a newer one.
@@ -273,7 +424,13 @@ export function setupProgramAgentSurface(api,{navigation,profile=()=>({}),epoch=
     if(r.outbox.length){
      const ids=new Set((snap.messages||[]).filter(m=>m.from==='user').flatMap(m=>[m.request_id,m.id]));
      const peerIds=new Set((r.partner?.snap.messages||[]).filter(m=>m.from==='user').map(m=>m.id));
-     const confirmed=r.outbox.filter(e=>e.session_id===r.id&&(e.partner?.route==='single'||ids.has(e.request_id))&&(!e.partner?.peer||e.partner.peer===r.partner?.agent.id&&peerIds.has(e.request_id)));
+     const confirmed=r.outbox.filter(e=>{
+      if(e.session_id!==r.id)return false;
+      const hasPeer=typeof e.partner?.peer==='string'&&e.partner.peer.length>0;
+      const primaryOk=e.partner?.route==='single'?hasPeer:ids.has(e.request_id);
+      const peerOk=!hasPeer||(e.partner.peer===r.partner?.agent.id&&peerIds.has(e.request_id));
+      return primaryOk&&peerOk;
+     });
      if(confirmed.length){for(const entry of confirmed)acknowledge(r,entry);await saveConfirmed(r);await references(r);if(closed||paused||own!==revision)return;}
     }
     r.snapshot=snap;selected.snapshot=snap;selected.session=snap.agent;
@@ -392,11 +549,91 @@ export function setupProgramAgentSurface(api,{navigation,profile=()=>({}),epoch=
    }
   }
   const problem=chatFailureEntry(snap?.agent||s,s?.id,identity);
-  if(r)messages=r.presentation.project(messages,{scope:(snap?.core_epoch||epoch())+':'+s.id,agentId:s.id,generation:s.generation,active:primaryWorking,waiting:s.state==='waiting_user',live,briefs:receipts,status:chatStatus({state:s.state,phase:live.phase,activities:receipts,active:working}),identity,problem});
+  const codeRoom=selected.program==='workspace'&&selected.room?.project_id===canvasId()&&selected.room?.project_id&&
+   r&&snap?.agent?.id===s.id&&snap.agent.generation===s.generation;
+  const primaryOps=r&&receipts.length?programOperations({receipts,program:selected.program,generation:s?.generation}):[];
+  const compactTools=codeRoom?[...primaryOps]:primaryOps;
+  const peer=selected.partner;
+  const hasPrimaryDelegation=receipts.some(a=>!a.hidden&&(
+   (a.tool==='link'&&['dispatch','task_result','task_cancel'].includes(a.action))||
+   a.tool==='center_delegate'||
+   (['core_link','agents','delegate_task','team'].includes(a.tool)&&['program_send','program_result','link_send','link_result','create','wait'].includes(a.action))
+  ));
+  let partnerWork=null;
+  const peerVisible=peer&&(isWorking(peer.agent)||hasPrimaryDelegation);
+  let peerOps=[],peerReceipts=[];
+  if(peer&&(peerVisible||codeRoom)){
+   peerReceipts=(peer.snap?.activity?.items||[]).filter(a=>a.generation===peer.agent.generation);
+   peerOps=programOperations({receipts:peerReceipts,program:peer.program,generation:peer.agent.generation});
+  }
+  if(peerVisible){
+   if(isWorking(peer.agent)){
+    for(const op of peerOps)compactTools.push({...op,member:peer.agent.id,member_name:peer.identity.name});
+   }
+   const peerLive=peer.snap?.live&&peer.snap.live.generation===peer.agent.generation?peer.snap.live:{};
+   const peerRunningOp=peerOps.findLast(op=>op.state==='running'||op.state==='queued');
+   const peerActive=isWorking(peer.agent);
+   const peerPhase=peerRunningOp?'tool':(peerLive.phase||(peerLive.text?'body':peerLive.thought?'thinking':peer.agent.state||''));
+   const peerRoleLabel=peer.program==='executor'?'编程执行者':peer.program==='center_lab'?'沙箱专员':'协作成员';
+   const parseTime=v=>{if(typeof v==='number'&&Number.isFinite(v)&&v>0)return v;const p=Date.parse(v||'');return Number.isFinite(p)&&p>0?p:0;};
+   const opStarts=peerOps.map(op=>parseTime(op.started_at||op.ts)).filter(Boolean);
+   const opUpdates=peerOps.map(op=>parseTime(op.updated_at||op.finished_at||op.started_at||op.ts)).filter(Boolean);
+   const agentStart=parseTime(peer.agent.submitted_at||peer.agent.created)||0;
+   const agentUpdated=parseTime(peer.agent.updated)||0;
+   const peerStartedAt=opStarts.length?Math.min(...opStarts,agentStart||Infinity):(agentStart||agentUpdated||0);
+   const peerUpdatedAt=Math.max(agentUpdated,...opUpdates,0);
+   const dispatchReceipt=receipts.findLast(a=>!a.hidden&&((a.tool==='link'&&a.action==='dispatch')||a.tool==='center_delegate'||(['core_link','agents','delegate_task'].includes(a.tool)&&a.action==='program_send')));
+   const rawHandoff=dispatchReceipt?.input_preview?.handoff||dispatchReceipt?.preview?.handoff||dispatchReceipt?.preview?.data?.handoff||'';
+   const dispatchBrief=String(dispatchReceipt?.title||dispatchReceipt?.brief||'').replace(/^委派执行\s*·\s*/,'').trim();
+   const handoff=String(rawHandoff||'').trim()||(dispatchBrief?`${peer.identity?.name||'Aria'} 开工了，「${dispatchBrief.slice(0,48)}」交给你，我来同步观察。`:'');
+   const liveText=String(peerLive.text||'').split(/\r?\n/).map(x=>x.trim()).find(Boolean)?.slice(0,96)||'';
+   partnerWork={
+    id:peer.agent.id,
+    name:peer.identity?.name||peerRoleLabel,
+    leader_name:presenceIdentity.name,
+    role_label:peerRoleLabel,
+    avatar:peer.identity?.avatar||'',
+    identity:peer.identity||null,
+    program:peer.program,
+    generation:peer.agent.generation,
+    state:peer.agent.state||'idle',
+    active:peerActive,
+    phase:peerPhase,
+    tool_effect:peerRunningOp?toolHaloEffect(peerRunningOp):'generic',
+    recent:haloReceipt(peerReceipts.at(-1)),
+    handoff,
+    live_text:liveText,
+    status:chatStatus({state:peer.agent.state,phase:peerLive.phase,activities:peerReceipts,active:peerActive}),
+    started_at:peerStartedAt,
+    updated_at:peerUpdatedAt,
+    tool_count:peerOps.length,
+    operations:peerOps,
+   };
+  }
+  const isDelegationWaitReceipt=a=>!!(a&&!a.hidden&&(
+   (a.tool==='link'&&a.action==='task_result')||
+   (a.tool==='core_link'&&['program_result','link_result'].includes(a.action))||
+   (a.tool==='agents'&&['program_result','wait','result'].includes(a.action))||
+   (a.tool==='delegate_task'&&a.action==='program_result')||
+   (a.tool==='center_delegate'&&a.action==='result')
+  ));
+  const runningPrimaryReceipts=receipts.filter(a=>!a.hidden&&(a.state==='running'||a.state==='queued'));
+  const waitingOnPartner=Boolean(
+   partnerWork?.active&&!selected.error&&state!=='waiting_user'&&
+   (runningPrimaryReceipts.length===0
+    ?(!live.phase||live.phase==='waiting'||live.phase==='working')
+    :runningPrimaryReceipts.every(isDelegationWaitReceipt))
+  );
+  const primaryStatus=waitingOnPartner
+   ?`等待 ${partnerWork.name} 执行`
+   :chatStatus({state:selected.error?'error':state,phase:live.phase,activities:receipts,active:working});
+  if(r)messages=r.presentation.project(messages,{scope:(snap?.core_epoch||epoch())+':'+s.id,agentId:s.id,generation:s.generation,active:primaryWorking,waiting:s.state==='waiting_user',live,briefs:receipts,status:primaryStatus,identity,problem});
   const controls=pairInfo();
   if(selected.room&&s){
    messages=stampRuns(messages,s);
-   if(!controls||r?.decision)messages=messages.map(m=>m.stopRun?{...m,stopRun:null}:m);
+   // The composer #stop button (and .pair-menu when paired) is the single stop
+   // entry; suppress duplicate per-message stop buttons above the tool stream.
+   messages=messages.map(m=>m.stopRun?{...m,stopRun:null}:m);
   }
   const left=parseFloat(doc.body.style.getPropertyValue('--workspace-inset'))||0,available=Math.max(1,innerWidth-left);
   if(expanded||revision!==deferredReveal?.revision)deferredReveal=null;
@@ -405,14 +642,16 @@ export function setupProgramAgentSurface(api,{navigation,profile=()=>({}),epoch=
   const p=profile(),visualState=visual();
   const top=doc.getElementById('status-anchor')?.getBoundingClientRect?.().bottom||parseFloat(getComputedStyle(doc.body).getPropertyValue('--titlebar-height'))||48;
   const compactRows=r&&working?compactWorkRows(messages,s?.generation):[],compactLive=r&&working?compactLiveRows(messages,s?.generation):[];
-  const compactTools=r&&receipts.length?programOperations({receipts,program:selected.program,generation:s?.generation}):[];
-  const peer=selected.partner;
-  if(peer&&isWorking(peer.agent)){
-   const peerOps=programOperations({receipts:peer.snap?.activity?.items,program:peer.program,generation:peer.agent.generation});
-   for(const op of peerOps)compactTools.push({...op,member:peer.agent.id,member_name:peer.identity.name});
-  }
   const compactStyle=getComputedStyle(doc.body),toolLineHeight=working&&compactTools.length?chatCompactToolLineMetrics(compactStyle).total:0;
-  const geometry={width:innerWidth,height:innerHeight,left,top,...chatCompactTextMetrics(compactStyle),toolLineHeight,position:preferences.position(layerScope),previewHeight:chatBriefPreviewHeight(compactStyle,compactRows.length),details:working};
+  // The map already carries the current step and receipts. Keep the same
+  // portrait, saved anchor and flight as elsewhere, without a second feed.
+  // A detached Code canvas reports the active project through navigation,
+  // since the shared chat lives in the title bar's separate document.
+  const map=selected.program==='workspace'&&doc.getElementById('code-module-view')?.dataset;
+  const mapId=map?.viewMode==='map'?map.projectId:
+   selected.program==='workspace'&&!map?navigation.projectId:null;
+  const onMap=!!(mapId&&mapId===canvasId()&&(!selected.room||mapId===selected.room.project_id));
+  const geometry={width:innerWidth,height:innerHeight,left,top,...chatCompactTextMetrics(compactStyle),toolLineHeight,position:preferences.position(layerScope),previewHeight:chatBriefPreviewHeight(compactStyle,compactRows.length),details:working&&!onMap};
   foldGeometry=geometry;
   const ready=!!(r?.ready&&snap),input=expanded||layer.closing,bounds=chatLayerBounds({...geometry,full:layer.full||historyOpen}),placement=chatCompactPlacement(geometry);
   const miniPosition=chatMiniPosition(placement,bounds);
@@ -428,14 +667,18 @@ export function setupProgramAgentSurface(api,{navigation,profile=()=>({}),epoch=
   // Use a lightweight signature for profile/media identity while keeping the full payload intact for IPC.
   const profileDigest=p?`${p.version||''}|${p.name||''}|${p.eyraName||''}|${p.userRingColor||''}|${(p.avatar||'').length}|${(p.eyraAvatar||'').length}|${p.backgroundBlur??0}|${p.backgroundOpacity??0}|${p.chatBlur??12}|${p.chatOpacity??.18}`:'';
   if(presenceIdentity.avatar!==paintedAvatar){paintedAvatar=presenceIdentity.avatar;avatarRevision++;}
-  const value={visible:!doc.hidden&&!surfaceCovered(doc),quick:false,takesPresence:true,bounds,content:{background_bounds:{x:left,y:top,width:available,height:Math.max(1,innerHeight-top)},history_open:historyOpen,history_session:s?.id||'',layered:true,layer_transition:layer.transition,layer_closing:layer.closing,return_to_canvas:!!deferredReveal&&!layer.full,program:selected.program,task_id:s?.id||c.id,core_epoch:scope,configured,identity:presenceIdentity,profile:overlayProfile,layout:{width:available,scale:readViewportScale(doc.body)},expanded,messages,documents:snap?.documents||[],input,focusInput:expanded,active:working,ready,composerError:r?.error||'',draft:r?.decision?r.editor?.value||'':r?.draft||'',decision:r?.decision||null,pending_decisions:(snap?.human_requests||[]).some(q=>q.state==='waiting_user'),sent:!!r?.sent,edit_revision:editRevision,attachments:r?.attachments||[],context:r?.context||null,attachmentPending:!!r?.attaching,composerHeight:inputHeight,viewportHeight:innerHeight,ringSize:geometry.avatarSize,compact:true,shortWindow:false,name:c.name,description:c.description||'',label:configured?chatStatus({state:selected.error?'error':state,phase:live.phase,activities:receipts,active:working}):'尚未配置API与模型',body:'',instrument:{recent,data:{state:phase,effect:activeReceipt?toolHaloEffect(activeReceipt):'generic',role:'conversation',name:c.name},label:c.name,code:'',avatar:presenceIdentity.avatar,avatarHidden:!presenceIdentity.avatar,glyph:''},effect:identity.ring,...visualState,receipts}};
+  const value={visible:!doc.hidden&&!surfaceCovered(doc),quick:false,takesPresence:true,bounds,content:{background_bounds:{x:left,y:top,width:available,height:Math.max(1,innerHeight-top)},history_open:historyOpen,history_session:s?.id||'',layered:true,layer_transition:layer.transition,layer_closing:layer.closing,return_to_canvas:!!deferredReveal&&!layer.full,program:selected.program,task_id:s?.id||c.id,core_epoch:scope,configured,identity:presenceIdentity,profile:overlayProfile,layout:{width:available,scale:readViewportScale(doc.body)},expanded,messages,documents:snap?.documents||[],input,focusInput:expanded,active:working,ready,composerError:r?.error||'',draft:r?.decision?r.editor?.value||'':r?.draft||'',decision:r?.decision||null,pending_decisions:(snap?.human_requests||[]).some(q=>q.state==='waiting_user'),sent:!!r?.sent,edit_revision:editRevision,attachments:r?.attachments||[],context:r?.context||null,attachmentPending:!!r?.attaching,composerHeight:inputHeight,viewportHeight:innerHeight,ringSize:geometry.avatarSize,compact:true,shortWindow:false,name:c.name,description:c.description||'',label:configured?primaryStatus:'尚未配置API与模型',body:'',instrument:{recent,data:{state:phase,effect:activeReceipt?toolHaloEffect(activeReceipt):'generic',role:'conversation',name:c.name},label:c.name,code:'',avatar:presenceIdentity.avatar,avatarHidden:!presenceIdentity.avatar,glyph:''},effect:identity.ring,...visualState,receipts}};
   const work=messages.findLast(m=>m.work)?.work;
   if(work?.status)value.content.label=work.status;
   // The program displays the effect on its own page. Chat retains the author,
   // work summary and original receipts without covering that page a second time.
-  Object.assign(value.content,{project_id:selected.room?.project_id,partners:controls,generation:s?.generation,compact_rows:compactRows,compact_live:compactLive,compact_tools:working?compactTools:[],mini_position:miniPosition,content_extra:placement.contentExtra,content_rise:placement.contentRise,preview_height:placement.previewHeight,canvas_editing:canvasEditing&&selected.program==='workspace'&&!!selected.room?.project_id});
+  Object.assign(value.content,{project_id:selected.room?.project_id,partners:controls,partner_work:partnerWork,generation:s?.generation,compact_rows:compactRows,compact_live:compactLive,compact_tools:working?compactTools:[],mini_position:miniPosition,content_extra:placement.contentExtra,content_rise:placement.contentRise,preview_height:placement.previewHeight,canvas_editing:canvasEditing&&selected.program==='workspace'&&!!selected.room?.project_id});
   value.content.recoverableSends=(r?.outbox||[]).filter(e=>e.session_id===r.id&&e.request_id!==r.sending).map(e=>({id:e.request_id,...(partnerRouteNotice(e)?{retryable:false}:{}),label:(e.text.trim()||e.attachments?.[0]?.name||e.context?.references?.[0]?.title||'消息').slice(0,64)}));
   value.content.sendBusy=!!r?.sending;
+  const needsInput=value.content.pending_decisions||value.content.decision||state==='waiting_user'||partnerWork?.state==='waiting_user';
+  const hasIssue=problem||selected.error||r?.error||value.content.recoverableSends.length||primaryStatus===problemStatus||partnerWork?.status===problemStatus;
+  value.content.chat_attention=needsInput?'decision':hasIssue?'failure':'';
+  if(!layer.full&&value.content.chat_attention)value.content.instrument.data.state=needsInput?'waiting_user':'error';
   const review=r?.persistence.review;
   if(review&&value.visible&&expanded&&ready&&configured&&!historyOpen&&!r.decisions.active){
    value.content.draftConflict={...review.view,busy:!!(r.resolving||r.attaching||r.sending)};
@@ -445,27 +688,25 @@ export function setupProgramAgentSurface(api,{navigation,profile=()=>({}),epoch=
   }
   // An earlier call can finish without changing the most recent receipt or the row count.
   const activityKey=receipts.map(a=>[a.member||a.agent,a.id,a.call_id,a.tool,a.action,a.tool_round_id,a.state,a.hidden,a.command_ok,a.exit_code,a.receipt_version]);
-  const toolDigest=compactTools.map(a=>[a.member,a.member_name,a.brief,a.updated_at,a.finished_at,a.started_at,a.ts,a.command_ok,a.state]);
+  // The peer's sanitized operation is absent from primary receipts. A late
+  // process exit may change the ticker independently of the delivery state.
+  const toolDigest=compactTools.map(a=>[a.member,a.member_name,a.generation,a.call_id||a.id,a.tool,a.action,a.receipt_version,a.brief,a.updated_at,a.finished_at,a.started_at,a.ts,a.command_ok,a.exit_code,a.state]);
+  const partnerWorkDigest=partnerWork?[partnerWork.id,partnerWork.name,partnerWork.leader_name,partnerWork.generation,partnerWork.state,partnerWork.active,partnerWork.phase,partnerWork.tool_effect,partnerWork.recent,partnerWork.handoff,partnerWork.live_text,partnerWork.status,partnerWork.started_at,partnerWork.updated_at,partnerWork.identity?.ring,partnerWork.identity?.inner,partnerWork.identity?.innerColor,partnerWork.identity?.effects,(partnerWork.avatar||'').length,partnerWork.operations.map(a=>[a.call_id||a.id,a.tool,a.action,a.brief,a.state,a.command_ok,a.exit_code,a.receipt_version])]:null;
   const msgDigest=surfaceMessagesDigest(messages);
   const docDigest=surfaceDocumentsDigest(snap?.documents);
-  const key=JSON.stringify([value.visible,bounds,value.content.background_bounds,historyOpen,value.content.history_session,layer.transition,layer.closing,selected.program,value.content.task_id,scope,configured,presenceIdentity.name,presenceIdentity.ring,avatarRevision,profileDigest,value.content.layout,expanded,value.content.partners,msgDigest,docDigest,input,working,ready,value.content.composerError,value.content.draft,value.content.decision?.key,value.content.pending_decisions,value.content.sent,editRevision,value.content.attachments.length,value.content.context,value.content.attachmentPending,inputHeight,innerHeight,geometry.avatarSize,value.content.label,phase,activeReceipt?.id,recent,visualState,s?.generation,activityKey,compactRows.length,compactLive.length,toolDigest,toolLineHeight,miniPosition,placement.contentExtra,placement.contentRise,placement.previewHeight,value.content.recoverableSends,value.content.sendBusy,value.content.draftConflict?.id,value.content.draftConflict?.busy]);
-  if(key===signature)return true;signature=key;if(r)r.sent=false;
-  // A bounded wake-up signal. The map itself reads receipts from Core,
-  // never from the chat transcript or the model's unconfirmed arguments.
-  if(selected.program==='workspace'&&selected.room?.project_id&&r){
-   const executing=isWorking(selected.partner?.agent);
-   const role=primaryWorking&&executing?'Mira · Aria':executing?'Aria':'Mira';
-   const activeTool=compactTools.findLast(op=>op.state==='running');
-   const doing=({edit_file:'编辑文件',apply_patch:'应用补丁',read_file:'阅读源码',glob_files:'浏览目录',
-    grep_search:'搜索项目',project_map:'核对项目地图',exec_command:'执行命令'})[activeTool?.tool];
-   const label=role+' · '+(doing||(state==='waiting_user'?'等待确认':'工作中'));
-   const id=selected.room.project_id;
-   const stamp=JSON.stringify([id,label,working,toolDigest]);
-   if(stamp!==r.mapActivity){
-    r.mapActivity=stamp;
-    doc.dispatchEvent(new CustomEvent('code-activity',{detail:{id,label,working,observer:primaryWorking,executor:executing}}));
-   }
+  const key=JSON.stringify([value.visible,bounds,value.content.background_bounds,historyOpen,value.content.history_session,layer.transition,layer.closing,selected.program,value.content.task_id,scope,configured,presenceIdentity.name,presenceIdentity.ring,avatarRevision,profileDigest,value.content.layout,expanded,value.content.partners,partnerWorkDigest,msgDigest,docDigest,input,working,ready,value.content.composerError,value.content.draft,value.content.decision?.key,value.content.pending_decisions,value.content.sent,editRevision,value.content.attachments.length,value.content.context,value.content.attachmentPending,inputHeight,innerHeight,geometry.avatarSize,onMap,value.content.chat_attention,value.content.label,phase,activeReceipt?.id,recent,visualState,s?.generation,activityKey,compactRows.length,compactLive.length,toolDigest,toolLineHeight,miniPosition,placement.contentExtra,placement.contentRise,placement.previewHeight,value.content.recoverableSends,value.content.sendBusy,value.content.draftConflict?.id,value.content.draftConflict?.busy]);
+  // A final executor receipt and progress-only updates can arrive after the
+  // folded chat stops changing. The canvas owns an independent projection.
+  if(codeRoom||onMap&&!configured){
+   const member=selected.executorContact||contacts.get('executor');
+   const executorIdentity=member?.program==='executor'&&member.id&&!member.archived_contact?
+    contactIdentity(member,store?.avatar(member.id)||guardAvatars.get(member),profile()):null;
+   const detail=codeRoom?codeActivity({id:selected.room.project_id,revision,snapshot:snap,identity:presenceIdentity,executorIdentity,
+    primaryOps,peer,peerOps,observerPhase:waitingOnPartner?'waiting':phase,executorPhase:partnerWork?.phase}):
+    codeActivity({id:mapId,revision,presenceOnly:true,identity:presenceIdentity,executorIdentity});
+   if(detail)doc.dispatchEvent(new CustomEvent('code-activity',{detail}));
   }
+  if(key===signature)return true;signature=key;if(r)r.sent=false;
   settingsClearance(selected.program==='center'?value.visible&&expanded:value.visible&&!layer.full,bounds);
   const own=revision;
   void api.foldedSurface(value).then(check).catch(e=>{if(closed||paused||own!==revision)return;signature='';onError(e.message);});return true;
@@ -599,7 +840,10 @@ export function setupProgramAgentSurface(api,{navigation,profile=()=>({}),epoch=
    return;
   }
   if(p.action==='files'){
-   if(r){try{const value=JSON.parse(p.text);addFiles(r,value.attachments);await references(r,value.receipts||[]);if(!closed&&!paused&&own===revision)paint();}catch(e){if(!closed&&own===revision)onError(e.message);}}
+   if(r){
+    if(!r.ready||r.sending||r.resolving){onError('输入仍在准备中，请稍后再添加附件。');return;}
+    try{const value=JSON.parse(p.text);addFiles(r,value.attachments);await references(r,value.receipts||[]);if(!closed&&!paused&&own===revision)paint();}catch(e){if(!closed&&own===revision)onError(e.message);}
+   }
    return;
   }
   try{
@@ -647,9 +891,15 @@ export function setupProgramAgentSurface(api,{navigation,profile=()=>({}),epoch=
    else if(p.action==='menu')menu=p.text==='open';
    else if(r&&c.configured){
     if(p.action==='resend'){const value=JSON.parse(p.text);if(typeof value.request_id!=='string'||!value.request_id)throw Error('编辑消息格式无效');if(!r.ready||r.attaching||r.sending)throw Error('输入仍在准备，编辑内容已保留。');await send(r,value);}
-    if((p.action==='input'||p.action==='send')&&r.decisions.active){editRevision=p.edit_revision||0;r.editor={...r.editor,value:p.text||''};r.decisions.input();if(p.action==='send')await r.decisions.submit();}
+    if((p.action==='input'||p.action==='send')&&r.decisions.active){
+     const nextRev=Number.isSafeInteger(p.edit_revision)&&p.edit_revision>=0?p.edit_revision:0;
+     if(nextRev<editRevision)return;
+     editRevision=nextRev;r.editor={...r.editor,value:p.text||''};r.decisions.input();if(p.action==='send')await r.decisions.submit();
+    }
     else if(p.action==='input'||p.action==='send'){
-     editRevision=p.edit_revision||0;r.error='';const text=p.text||'';
+     const nextRev=Number.isSafeInteger(p.edit_revision)&&p.edit_revision>=0?p.edit_revision:0;
+     if(nextRev<editRevision)return;
+     editRevision=nextRev;r.error='';const text=p.text||'';
      const changed=r.draft!==text||p.action==='input';
      if(changed)r.owner='';
      r.draft=text;expanded=true;
@@ -667,7 +917,11 @@ export function setupProgramAgentSurface(api,{navigation,profile=()=>({}),epoch=
      await call({action:'cancel',id:r.id,generation:p.generation,...stopScope});await refresh();
     }
     else if(p.action==='attachment'||p.action==='attachment_media')await addAttachments(r,'chooseAttachments',{kind:p.action==='attachment_media'?'media':'file'});
-    else if(p.action==='attachment_remove'){if(r.attachments.some(a=>a.sha256===p.text))r.owner='';r.attachments=r.attachments.filter(a=>a.sha256!==p.text);save(r);await references(r);}
+    else if(p.action==='attachment_remove'){
+     if(!r.ready||r.sending||r.resolving)throw Error('当前正在发送或处理草稿，请稍后再移除附件。');
+     if(r.attachments.some(a=>a.sha256===p.text))r.owner='';
+     r.attachments=r.attachments.filter(a=>a.sha256!==p.text);save(r);await references(r);
+    }
     else if(p.action==='compact'){
      await call({action:'compact',id:r.id,generation:p.generation,...(r.scope?.project_id?{project_id:r.scope.project_id}:{}),request_id:crypto.randomUUID(),reason:'用户整理程序上下文'});await refresh();
     }
@@ -682,14 +936,19 @@ export function setupProgramAgentSurface(api,{navigation,profile=()=>({}),epoch=
    if(!active()&&store){await store.refresh?.();if(closed||paused||!active()||current()!==p.program)return;}
    if(!active())return;
    expanded=p.open!==false;hover=false;paint();
-   if(!p.text||!expanded)return;
+   if(typeof p.text!=='string'||!p.text||!expanded)return;
    const own=revision,b=await call(primaryBinding(p.program));
    if(closed||paused||own!==revision)return;
    if(!b.configured||!b.session)throw Error('请先在此程序选择模型。');
    const r=record(b.session.id);await initialize(r);
+   if(closed||paused||own!==revision)return;
+   if(r.sending||r.attaching||r.resolving||r.persistence.conflicted)throw Error('当前正在发送或存在待核对草稿，请稍后再试。');
    await r.persistence.flush();
+   if(closed||paused||own!==revision)return;
    const latest=await call({action:'draft_shared_load',id:r.id});
    if(closed||paused||own!==revision)return;
+   if(r.sending||r.attaching||r.resolving||r.persistence.conflicted)throw Error('当前正在发送或存在待核对草稿，请稍后再试。');
+   if(latest?.draft?.attachments)validateAttachments(latest.draft.attachments);
    if(r.persistence.accept(latest))loadDraft(r,latest.draft);
    if(r.decisions.active)throw Error('请先处理当前待确认事项。');
    if(r.draft!==p.text&&!r.draft.endsWith('\n'+p.text)){
@@ -742,6 +1001,6 @@ export function setupProgramAgentSurface(api,{navigation,profile=()=>({}),epoch=
  return {paint,openChat(program){if(current()!==program||!active())return false;historyOpen=false;expanded=true;paint();return true;},toggle(){if(active()){historyOpen=false;expanded=!expanded;paint();}},ownsPage,connectStore(value){store=value;stopStore?.();stopStore=store.subscribe(updateContacts);},refresh,async flush(){await Promise.all([...sessions.values()].map(r=>r.persistence.drain()));},
   showSidebar,
   suspend(){paused=true;revision++;clearTimeout(timer);},resume(){paused=false;navigate();},
-  close(){closed=true;stopReveal?.();deferredReveal=null;doc.removeEventListener('code-project-change',switchProject);portrait=null;revision++;clearTimeout(timer);avatars.close();guardAvatars.close();for(const r of sessions.values())r.decisions.close();stopStore?.();stopActions?.();stopSidebar?.();stopFocus?.();doc.removeEventListener('aieyra:model-changed',onModelChanged);doc.removeEventListener('click',topClick,true);doc.removeEventListener('workspace-view-change',navigate);doc.removeEventListener('workspace-inset-change',changed);doc.removeEventListener('workspace-theme-change',changed);doc.removeEventListener('workspace-modal-change',changed);doc.removeEventListener('visibilitychange',refresh);doc.defaultView.removeEventListener('resize',resize);}
+  close(){closed=true;mapObserver?.disconnect();stopReveal?.();deferredReveal=null;doc.removeEventListener('code-project-change',switchProject);portrait=null;revision++;clearTimeout(timer);avatars.close();guardAvatars.close();for(const r of sessions.values())r.decisions.close();stopStore?.();stopActions?.();stopSidebar?.();stopFocus?.();doc.removeEventListener('aieyra:model-changed',onModelChanged);doc.removeEventListener('click',topClick,true);doc.removeEventListener('workspace-view-change',navigate);doc.removeEventListener('workspace-inset-change',changed);doc.removeEventListener('workspace-theme-change',changed);doc.removeEventListener('workspace-modal-change',changed);doc.removeEventListener('visibilitychange',refresh);doc.defaultView.removeEventListener('resize',resize);}
  };
 }

@@ -15,10 +15,22 @@ const key=p=>process.platform==='win32'?path.resolve(p).toLowerCase():path.resol
 function readMarker(root){
  ownership.checkPath(root);
  const file=path.join(root,marker);let st;
- try{st=fs.lstatSync(file);}catch(e){if(e.code==='ENOENT')return null;throw e;}
- if(!st.isFile()||st.isSymbolicLink()||st.size>4096||key(fs.realpathSync(root))!==key(root))throw Error('Invalid or redirected user-data declaration');
- const fd=fs.openSync(file,'r');let bytes;
- try{const opened=fs.fstatSync(fd);if(opened.dev!==st.dev||opened.ino!==st.ino)throw Error('User-data declaration changed');const buffer=Buffer.alloc(4097);const count=fs.readSync(fd,buffer,0,buffer.length,0);bytes=buffer.subarray(0,count);}finally{fs.closeSync(fd);}
+ try{st=fs.lstatSync(file,{bigint:true});}catch(e){if(e.code==='ENOENT')return null;throw e;}
+ if(!st.isFile()||st.isSymbolicLink()||st.nlink>1n||st.size>4096n||key(fs.realpathSync(root))!==key(root))throw Error('Invalid or redirected user-data declaration');
+ const fd=fs.openSync(file,fs.constants.O_RDONLY|(fs.constants.O_NOFOLLOW||0)|(fs.constants.O_NONBLOCK||0));let bytes;
+ try{
+  const opened=fs.fstatSync(fd,{bigint:true});
+  if(!opened.isFile()||opened.nlink>1n||opened.dev!==st.dev||opened.ino!==st.ino||opened.size>4096n)throw Error('User-data declaration changed');
+  const chunks=[];let total=0;const buf=Buffer.allocUnsafe(4097);
+  for(;;){
+   const count=fs.readSync(fd,buf,0,buf.length,null);
+   if(count<=0)break;
+   total+=count;
+   if(total>4096)throw Error('User-data declaration exceeds limit');
+   chunks.push(Buffer.from(buf.subarray(0,count)));
+  }
+  bytes=Buffer.concat(chunks,total);
+ }finally{fs.closeSync(fd);}
  if(bytes.length>4096)throw Error('User-data declaration exceeds limit');
  const text=new TextDecoder('utf-8',{fatal:true}).decode(bytes),m=JSON.parse(text);
  if(!m||Array.isArray(m)||Object.keys(m).some(k=>!['schema','id','state','config'].includes(k))||m.schema!==schema||!/^[a-f0-9]{32}$/.test(m.id)||m.config!=='Config/config.json'||!['initializing','migrating','ready'].includes(m.state))throw Error('Damaged or unsupported user-data declaration; original retained');
@@ -26,11 +38,12 @@ function readMarker(root){
 }
 function bind(config){
  if(typeof config!=='string'||!config.trim())throw Error('Configuration identity is required');
+ ownership.checkPath(config);
  const file=path.resolve(config),id=key(file);if(configs.has(id)){const p=configs.get(id);ownership.available(p.root);return p;}
  ownership.checkPath(file);
  const dir=path.dirname(file),canonical=path.basename(dir).toLowerCase()==='config',container=canonical?path.dirname(dir):dir,m=readMarker(container);
  if(m&&(m.state!=='ready'||key(file)!==key(path.join(container,m.config))))throw Error('User-data profile is incomplete or configuration identity does not match');
- if(m){const st=fs.lstatSync(file);if(!st.isFile()||st.isSymbolicLink()||key(fs.realpathSync(file))!==id)throw Error('Declared configuration is missing or redirected');}
+ if(m){const st=fs.lstatSync(file,{bigint:true});if(!st.isFile()||st.isSymbolicLink()||st.nlink>1n||key(fs.realpathSync(file))!==id)throw Error('Declared configuration is missing or redirected');}
  const p=Object.freeze({root:m?container:canonical?path.join(container,'Data'):dir,config:file,overrides:m?path.join(container,'Overrides'):container,unified:!!m,...(m?{id:m.id}:{})});
  if(!m&&canonical)ownership.checkPath(p.root);
  const originMappings=m?origins.read(container,m.id):{mappings:[],identityConfig:''};

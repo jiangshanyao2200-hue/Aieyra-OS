@@ -83,7 +83,7 @@ func DiscoveryDeclarations(provider string, generic bool, messages []Message, de
 	}
 	q := queries(deferred)
 	for _, m := range messages {
-		if len(m.ResponseItems) == 0 || !sameOrigin(m.Provider, provider, generic) {
+		if m.Role != RoleAssistant || len(m.ResponseItems) == 0 || !sameOrigin(m.Provider, provider, generic) {
 			continue
 		}
 		for _, raw := range m.ResponseItems {

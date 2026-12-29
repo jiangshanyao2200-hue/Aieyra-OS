@@ -119,3 +119,26 @@ func TestBodyActivityDoesNotReorderBodyOrReleaseTools(t *testing.T) {
 		t.Fatal(body.String())
 	}
 }
+
+func TestResponsesMixedMessageAndReasoningItemEmitsPublicText(t *testing.T) {
+	var deltas strings.Builder
+	var resp *Message
+	wire := `data: {"type":"response.completed","response":{"id":"resp_mix","status":"completed","output":[{"type":"message","id":"msg_1","status":"completed","content":[{"type":"output_text","text":"最终公开回复"},{"type":"reasoning_text","text":"补充思考"}],"summary":[{"type":"summary_text","text":"摘要"}]}]}}` + "\n\n"
+	if err := ReadResponseStream(strings.NewReader(wire), func(e Event) error {
+		if e.Kind == EventDelta {
+			deltas.WriteString(e.Text)
+		}
+		if e.Kind == EventResponse {
+			resp = e.Message
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("mixed message/reasoning item failed: %v", err)
+	}
+	if deltas.String() != "最终公开回复" {
+		t.Fatalf("public EventDelta was dropped for mixed message/reasoning item: got %q", deltas.String())
+	}
+	if resp == nil || resp.Content != "最终公开回复" {
+		t.Fatalf("unexpected final message: %+v", resp)
+	}
+}

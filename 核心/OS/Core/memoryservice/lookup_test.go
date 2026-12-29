@@ -13,8 +13,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // 统一 lookup：三类分开返回且保留各自出处；项目边界不越；合成游标逐页取完不重不漏，
@@ -143,6 +145,184 @@ func TestMemoryLookupBoundsAndLegacyScope(t *testing.T) {
 	for _, row := range rows {
 		if row["scope"] != "legacy_global" || len([]rune(memString(row["excerpt"]))) > 600 || row["truncated"] != true {
 			t.Fatal("legacy provenance or excerpt bound lost", row)
+		}
+	}
+}
+
+func TestDeepSnippetAndDeepSearchCaseExpansionNoPanic(t *testing.T) {
+	// U+023A 'Ⱥ' expands from 2 UTF-8 bytes to 3 UTF-8 bytes ('ⱥ' U+2C65) under Go's strings.ToLower.
+	expanded := strings.Repeat("Ⱥ", 610) + "needle-alpha"
+	gotExpanded := deepSnippet(expanded, []string{"NEEDLE-ALPHA"})
+	if !utf8.ValidString(gotExpanded) || !strings.Contains(gotExpanded, "needle-alpha") {
+		t.Fatalf("expanding ToLower snippet invalid or missed match: %q", gotExpanded)
+	}
+
+	// U+212A 'K' shrinks from 3 UTF-8 bytes to 1 byte ('k') under Go's strings.ToLower; offset must still land on the match.
+	shrunk := strings.Repeat("K", 900) + "needle-kelvin"
+	gotShrunk := deepSnippet(shrunk, []string{"needle-kelvin"})
+	if !utf8.ValidString(gotShrunk) || !strings.Contains(gotShrunk, "needle-kelvin") {
+		t.Fatalf("shrinking ToLower snippet invalid or missed match: %q", gotShrunk)
+	}
+
+	// Normal mixed CJK/ASCII counterexample and non-matching fallback.
+	normal := strings.Repeat("普通日志", 200) + "青竹标记" + strings.Repeat("尾声", 200)
+	gotNormal := deepSnippet(normal, []string{"青竹标记"})
+	if !utf8.ValidString(gotNormal) || !strings.Contains(gotNormal, "青竹标记") || !strings.HasPrefix(gotNormal, "…") || !strings.HasSuffix(gotNormal, "…") {
+		t.Fatalf("normal snippet unexpected: %q", gotNormal)
+	}
+	miss := deepSnippet(normal, []string{"不存在的词"})
+	if !utf8.ValidString(miss) || strings.HasPrefix(miss, "…") || !strings.HasSuffix(miss, "…") {
+		t.Fatalf("non-matching snippet should start at 0 with trailing ellipsis: %q", miss)
+	}
+
+	// End-to-end deep_search through Store.Call over persisted transcript containing U+0130.
+	s := pacTestStore(t)
+	pacTestTranscript(t, s, "project:a", "session/unicode", []Message{
+		{Role: RoleUser, Content: expanded},
+	})
+	res := memoryCall(t, s, memoryRow{"action": "deep_search", "terms": []any{"needle-alpha"}}, "project:a", "test")
+	rows, _ := res["transcript"].([]memoryRow)
+	if len(rows) != 1 || !strings.Contains(memString(rows[0]["content"]), "needle-alpha") {
+		t.Fatalf("deep_search failed on case-expanding transcript: %+v", res)
+	}
+}
+
+func TestMemoryMatchExcerptUnicodeExpansionAndDeepSearchLikeEscaping(t *testing.T) {
+	// U+0130 (İ) expands from 1 rune to 2 runes under strings.ToLower ("i\u0307").
+	// Excerpt calculation must still map back to the real rune offset and contain the match.
+	body := strings.Repeat("İ", 120) + "target-beacon" + strings.Repeat("尾", 80)
+	row := memoryRow{}
+	memoryMatchExcerpt(row, "excerpt", body, "target-beacon", 40)
+	got := memString(row["excerpt"])
+	if !utf8.ValidString(got) || !strings.Contains(got, "target-beacon") {
+		t.Fatalf("memoryMatchExcerpt drifted on case-expanding Unicode: %q", got)
+	}
+
+	s := pacTestStore(t)
+	pacTestTranscript(t, s, "project:a", "session/like", []Message{
+		{Role: RoleUser, Content: "normal text with fooXbar and 100X value"},
+		{Role: RoleAssistant, Content: "exact literal foo_bar and 100% pass rate"},
+	})
+	// Wildcard-only terms ("__", "%%") must NOT match arbitrary rows.
+	wild := memoryCall(t, s, memoryRow{"action": "deep_search", "terms": []any{"__", "%%"}}, "project:a", "test")
+	if rows, _ := wild["transcript"].([]memoryRow); len(rows) != 0 {
+		t.Fatalf("wildcard terms matched non-literal rows: %+v", rows)
+	}
+	// Literal underscore and percent must match only the literal row, not fooXbar / 100X.
+	lit := memoryCall(t, s, memoryRow{"action": "deep_search", "terms": []any{"foo_bar", "100%"}}, "project:a", "test")
+	litRows, _ := lit["transcript"].([]memoryRow)
+	if len(litRows) != 1 || !strings.Contains(memString(litRows[0]["content"]), "foo_bar") {
+		t.Fatalf("literal ESCAPE search unexpected result: %+v", litRows)
+	}
+
+	// Dream scrubbing must strip GitHub/Google/AWS tokens and Windows/Unix home paths while retaining safe prose.
+	rawDream := "今晚梦见一座灯塔，带走了 ghp_1234567890abcdefghij 和 AIzaSyABCDEF1234567890 和 C:\\Users\\alice\\secret.txt 和 /home/bob/.ssh/id_rsa 留在云边。"
+	org := memoryCall(t, s, memoryRow{"action": "fast_organize", "dream": rawDream}, "project:a", "test")
+	if org["ok"] != true {
+		t.Fatalf("fast_organize failed: %+v", org)
+	}
+	dRes := memoryCall(t, s, memoryRow{"action": "dream", "generate": false}, "project:a", "test")
+	dObj, _ := dRes["dream"].(memoryRow)
+	dreamText := memString(dObj["content"])
+	if !strings.Contains(dreamText, "灯塔") {
+		t.Fatalf("dream lost safe prose: %q", dreamText)
+	}
+	for _, secret := range []string{"ghp_", "AIzaSy", "Users\\alice", "/home/bob"} {
+		if strings.Contains(dreamText, secret) {
+			t.Fatalf("dream leaked sensitive token/path %q: %q", secret, dreamText)
+		}
+	}
+}
+
+func TestTermsAndLookupRetainMixedCJKAndASCIITokens(t *testing.T) {
+	terms := Terms("开启WAL模式并配置SQLite数据库，代号蓝鲸42，升级到v2版")
+	has := map[string]bool{}
+	for _, term := range terms {
+		has[term] = true
+	}
+	for _, want := range []string{"wal", "sqlite", "42", "v2", "开启", "蓝鲸"} {
+		if !has[want] {
+			t.Fatalf("Terms missed %q in mixed CJK+ASCII text: %v", want, terms)
+		}
+	}
+
+	s := pacTestStore(t)
+	memoryCall(t, s, memoryRow{
+		"action": "record", "kind": "decision", "title": "存储配置",
+		"content": "开启WAL模式并配置SQLite数据库，代号蓝鲸42，升级到v2版",
+		"scope":   "project",
+	}, "project:mix", "test")
+	pacTestTranscript(t, s, "project:mix", "session/mix", []Message{
+		{Role: RoleUser, Content: "开启WAL模式并配置SQLite数据库，代号蓝鲸42，升级到v2版"},
+	})
+	pacTestSeal(t, s, "project:mix", "session/mix", "M", "开启WAL模式并配置SQLite数据库，代号蓝鲸42，升级到v2版", 0, 0)
+
+	for _, q := range []string{"WAL", "SQLite", "42", "v2版"} {
+		res := memoryCall(t, s, memoryRow{"action": "lookup", "query": q}, "project:mix", "test")
+		if len(res["records"].([]memoryRow)) != 1 || len(res["packets"].([]memoryRow)) != 1 {
+			t.Fatalf("lookup(%q) missed mixed CJK+ASCII record/packet: records=%d packets=%d", q, len(res["records"].([]memoryRow)), len(res["packets"].([]memoryRow)))
+		}
+	}
+}
+
+func TestDeepSearchAndTranscriptRangeIsolateProjectsAndEnforceStrictInts(t *testing.T) {
+	s := pacTestStore(t)
+	pacTestTranscript(t, s, "project:alpha", "session/alpha", []Message{
+		{Role: RoleUser, Content: "AlphaPrivateSecretNote"},
+		{Role: RoleAssistant, Content: "AlphaAck"},
+	})
+	pacTestTranscript(t, s, "project:beta", "session/beta", []Message{
+		{Role: RoleUser, Content: "BetaPublicNote"},
+	})
+	// Insert an archived fast_memory segment owned by session/alpha.
+	if _, err := s.Call(context.Background(), memoryRow{
+		"action": "fast_append", "key": "session/alpha", "first_pos": 0, "last_pos": 1, "content": "AlphaArchivedSegmentNote",
+	}, "project:alpha", "test"); err != nil {
+		t.Fatalf("fast_append alpha: %v", err)
+	}
+	if _, err := s.db.ExecContext(context.Background(), "UPDATE fast_memory SET status='archived' WHERE session='session/alpha'"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Cross-project deep_search from project:beta must NOT see project:alpha transcripts or segments.
+	betaDeep := memoryCall(t, s, memoryRow{"action": "deep_search", "terms": []any{"AlphaPrivateSecretNote", "AlphaArchivedSegmentNote"}}, "project:beta", "test")
+	if rows, _ := betaDeep["transcript"].([]memoryRow); len(rows) != 0 {
+		t.Fatalf("deep_search leaked project:alpha transcript to project:beta: %+v", rows)
+	}
+	if segs, _ := betaDeep["segments"].([]memoryRow); len(segs) != 0 {
+		t.Fatalf("deep_search leaked project:alpha fast_memory segment to project:beta: %+v", segs)
+	}
+	// Counterexample: project:alpha sees its own transcript and archived segment.
+	alphaDeep := memoryCall(t, s, memoryRow{"action": "deep_search", "terms": []any{"AlphaPrivateSecretNote", "AlphaArchivedSegmentNote"}}, "project:alpha", "test")
+	if rows, _ := alphaDeep["transcript"].([]memoryRow); len(rows) != 1 {
+		t.Fatalf("project:alpha deep_search missed own transcript: %+v", alphaDeep)
+	}
+	if segs, _ := alphaDeep["segments"].([]memoryRow); len(segs) != 1 {
+		t.Fatalf("project:alpha deep_search missed own segment: %+v", alphaDeep)
+	}
+
+	// Cross-project transcript_range from project:beta must be refused.
+	if _, err := s.Call(context.Background(), memoryRow{"action": "transcript_range", "key": "session/alpha", "first_pos": 0, "last_pos": 1}, "project:beta", "test"); err == nil {
+		t.Fatal("transcript_range leaked project:alpha transcript to project:beta")
+	}
+	if res, err := s.Call(context.Background(), memoryRow{"action": "transcript_range", "key": "session/alpha", "first_pos": 0, "last_pos": 1}, "project:alpha", "test"); err != nil || len(res.(memoryRow)["rows"].([]memoryRow)) != 2 {
+		t.Fatalf("project:alpha transcript_range failed: res=%+v err=%v", res, err)
+	}
+
+	// Strict integer validation rejects fractional floats, strings, and NaN instead of coercing to 0.
+	badInputs := []any{1.5, "0", math.NaN(), map[string]any{}}
+	for _, bad := range badInputs {
+		if _, err := s.Call(context.Background(), memoryRow{"action": "pac_message", "key": "session/alpha", "position": bad}, "project:alpha", "test"); err == nil {
+			t.Fatalf("pac_message accepted non-integer position %#v", bad)
+		}
+		if _, err := s.Call(context.Background(), memoryRow{"action": "transcript_range", "key": "session/alpha", "first_pos": bad, "last_pos": 1}, "project:alpha", "test"); err == nil {
+			t.Fatalf("transcript_range accepted non-integer first_pos %#v", bad)
+		}
+		if _, err := s.Call(context.Background(), memoryRow{"action": "fast_append", "key": "session/beta", "first_pos": bad, "last_pos": 0, "content": "x"}, "project:beta", "test"); err == nil {
+			t.Fatalf("fast_append accepted non-integer first_pos %#v", bad)
+		}
+		if _, err := s.Call(context.Background(), memoryRow{"action": "transcript_append", "rows": []any{map[string]any{"key": "session/beta", "role": RoleUser, "pos": bad, "content": "x"}}}, "project:beta", "test"); err == nil {
+			t.Fatalf("transcript_append accepted non-integer pos %#v", bad)
 		}
 	}
 }

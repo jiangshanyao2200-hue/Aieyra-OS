@@ -4,7 +4,7 @@
   "kind": "tool",
   "name": "持久计划",
   "summary": "计划版本、依赖、验收与完整回执",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "publisher": "aieyra",
   "license": "MIT",
   "contracts": {
@@ -63,16 +63,16 @@
       "size": 3995
     },
     "markdown.go": {
-      "sha256": "6fed925ba5e5a43339ab69e7dd14b30e2c71ab5d33bb12fcfb692b500d8c9a5f",
-      "size": 2620
+      "sha256": "df582441d1aeba75a26f33a25c8c7948b3e19c8fa12607d80b6f51a81e3ab7ef",
+      "size": 6420
     },
     "native.json": {
       "sha256": "f3010abf086648302c38b5db91cb86cba27d18708019a82c548b92afb5901153",
       "size": 102
     },
     "plan.go": {
-      "sha256": "b718ad5c68b0be0f4345a3b9667e04b2cdba4d1c7b632106cea28d309347fa1c",
-      "size": 17156
+      "sha256": "7b864f8871d818ee8dfa3bba1e8fba4f5aa295fc94244684b9a9ab4557644993",
+      "size": 19274
     },
     "presentation/card.css": {
       "sha256": "d482e3ae5d1360e0085f0a8973fc5a660ff51a42f3770d0e35dffaaf8fd64fa7",
@@ -99,8 +99,8 @@
       "size": 1157
     },
     "snapshot.go": {
-      "sha256": "f4679b7301b2f8428c8732288f931ae99975abc9e1ac2bdb22bdf33ba2758121",
-      "size": 4862
+      "sha256": "176da6fa14e87b7d7482bb4d38b0483b2a97bf7e4134cde85374c950e5faf503",
+      "size": 4893
     },
     "types.go": {
       "sha256": "963316197bf6fff80eb26b47a0c823d3e85b308083df7bc01b764098285ba7b9",

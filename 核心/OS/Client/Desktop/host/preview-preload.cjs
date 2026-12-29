@@ -12,6 +12,7 @@
 // 不暴露 Node、文件或其他宿主接口。
 const {contextBridge,ipcRenderer,webFrame,webUtils}=require('electron');
 
+if(process.isMainFrame){
 contextBridge.exposeInMainWorld('__aieyraPageDialog',(kind,message,value)=>ipcRenderer.sendSync('aieyra-page-dialog',kind,message==null?'':String(message),value==null?'':String(value)));
 const install=()=>{
   const ask=window.__aieyraPageDialog;
@@ -23,10 +24,13 @@ const install=()=>{
 };
 if(typeof contextBridge.executeInMainWorld==='function')contextBridge.executeInMainWorld({func:install});
 else void webFrame.executeJavaScript('('+install+')()');
+}
 
-// Runs only on registered application surfaces. No file API is exposed to pages.
-window.addEventListener('dragover',e=>{if(Array.from(e.dataTransfer?.types||[]).includes('Files')){e.preventDefault();e.dataTransfer.dropEffect='copy';}});
+// Runs only on registered main-frame application surfaces. Reject synthetic drops.
+if(process.isMainFrame){
+window.addEventListener('dragover',e=>{if(!e.isTrusted)return;if(Array.from(e.dataTransfer?.types||[]).includes('Files')){e.preventDefault();e.dataTransfer.dropEffect='copy';}});
 window.addEventListener('drop',async e=>{
+ if(!e.isTrusted)return;
  const input=Array.from(e.dataTransfer?.files||[]);if(!input.length)return;e.preventDefault();e.stopImmediatePropagation();
  let ticket;
  try{
@@ -51,3 +55,4 @@ window.addEventListener('drop',async e=>{
   if(ticket)void ipcRenderer.invoke('workspace:dropFiles',{ticket,cancel:true}).catch(()=>{});
   const hint=document.createElement('p');hint.textContent=error.message;hint.setAttribute('role','status');hint.style.cssText='position:fixed;top:20px;left:10%;right:10%;z-index:2147483647;padding:16px;background:#171d26;color:#eef4fa;border-radius:14px;text-align:center;pointer-events:none';document.body.append(hint);setTimeout(()=>hint.remove(),5000);}
 },true);
+}

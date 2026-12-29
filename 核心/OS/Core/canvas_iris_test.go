@@ -82,9 +82,9 @@ func TestIrisToolContract(t *testing.T) {
 func TestIrisModelIsolation(t *testing.T) {
 	disabled := false
 	s := &Settings{ActiveProfile: "other", APIProfiles: []APIProfile{{ID: "chat", Kind: "chat"}, {ID: "art", Kind: "image"}, {ID: "movie", Kind: "video"}, {ID: "off", Enabled: &disabled}}}
-	b, _ := json.Marshal(irisChoices(s))
-	if string(b) != `[{"id":"chat","model":"","name":""}]` || s.ActiveProfile != "other" {
-		t.Fatal(string(b))
+	choices := conversationModelChoices(s)
+	if len(choices) != 1 || choices[0]["id"] != "chat" || s.ActiveProfile != "other" {
+		t.Fatal(choices)
 	}
 	owner, _ := canvasOwner("proj-first")
 	wrong, _ := canvasOwner("proj-second")
@@ -431,5 +431,93 @@ func TestIrisMissingVisionStopsBeforeRequest(t *testing.T) {
 	out, err = h.programImages(context.Background(), rawJSON(q))
 	if err != nil || requests.Load() != 1 || !strings.Contains(string(rawJSON(out)), "第一版") {
 		t.Fatal(out, err, requests.Load())
+	}
+}
+
+func TestIrisCharacterChoiceIsLimitedToThisCatalogue(t *testing.T) {
+	options := []irisCharacterOption{{Index: 1, Samples: 2}}
+	if len(irisCharacterTools(options, true)) != 0 || len(irisCharacterTools(options, false)) != 1 {
+		t.Fatal("catalogue inspection offered a tool or selection lost its tool")
+	}
+	for _, row := range []struct {
+		args string
+		ok   bool
+	}{
+		{`{"index":1}`, true}, {`{"index":1,"sample":2}`, true},
+		{`{"index":2}`, false}, {`{"index":1,"sample":3}`, false},
+		{`{"index":1,"sample":-1}`, false}, {`{"index":1,"file":"sample"}`, false},
+	} {
+		m := irisCall("iris_character", row.args)
+		if _, err := irisCharacterDecision(m, options, false); (err == nil) != row.ok {
+			t.Fatalf("%s: %v", row.args, err)
+		}
+		if _, err := irisCharacterDecision(m, options, true); err == nil {
+			t.Fatal("inspection allowed a copy")
+		}
+		if _, err := irisDecision(m, true, 3); err == nil {
+			t.Fatal("ordinary turn allowed a library copy")
+		}
+	}
+	if _, err := irisCharacterDecision(irisCall("iris_image", `{"prompt":"x"}`), options, false); err == nil {
+		t.Fatal("selection accepted a drawing order")
+	}
+}
+
+func TestIrisCapabilityCountsWithoutTools(t *testing.T) {
+	var hits atomic.Int32
+	m, _ := memoryTestManager(t, func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		prompt := string(rawJSON(body))
+		if !strings.Contains(prompt, "绘图已开启") || !strings.Contains(prompt, "可用于执行") ||
+			!strings.Contains(prompt, "\"count\":5") && !strings.Contains(prompt, "\\\"count\\\":5") ||
+			strings.Contains(prompt, "本轮可生图=false") || strings.Contains(prompt, "private.txt") ||
+			strings.Contains(string(rawJSON(body["tools"])), "iris_") {
+			t.Error("capability query leaked tool scope, omitted actual state, or offered an action")
+		}
+		fixtureAnswer(w, "check", "可以，画布上有五张图。", nil)
+	})
+	h := openCanvasHost(t, m.config)
+	owner, _ := canvasOwner("proj-check")
+	grant, err := canvasGrantFor(h.config, owner.ProjectID)
+	if err != nil || !grant.Enabled {
+		t.Fatal("missing test grant", err)
+	}
+	q := map[string]any{"project_id": owner.ProjectID, "actor_id": owner.ActorID, "region_id": owner.RegionID, "session_id": owner.SessionID,
+		"request_id": "iris-01234567-1234-1234-1234-123456789abc", "action": "iris_turn", "message": "能执行任务吗？画布上有几张图？", "grant_revision": grant.Revision,
+		"board": map[string]any{"read_only": true, "capability_query": true, "workflow": "compose", "count": 5, "folders": 1,
+			"generation_ready": true, "reference_ready": true, "ignored": "private.txt"}}
+	q["can_draw"] = true
+	if _, err := h.programImages(context.Background(), rawJSON(q)); err == nil {
+		t.Fatal("action admitted as capability query")
+	}
+	q["can_draw"] = false
+	if _, err := h.programImages(context.Background(), rawJSON(q)); err != nil {
+		t.Fatal(err)
+	}
+	if hits.Load() != 1 {
+		t.Fatal("unexpected provider request count", hits.Load())
+	}
+}
+
+func TestIrisActionScopeMatchesFinalTools(t *testing.T) {
+	for _, tc := range []struct {
+		defs    []ToolDefinition
+		want    string
+		exclude string
+	}{
+		{irisTools(false, 1), "iris_canvas", "iris_image"},
+		{irisTools(true, 0), "iris_image", "iris_canvas"},
+		{[]ToolDefinition{{Name: "iris_model"}}, "iris_model", "仅需答复"},
+		{[]ToolDefinition{{Name: "iris_view_image"}}, "iris_view_image", "仅需答复"},
+		{nil, "仅需答复", "iris_canvas"},
+	} {
+		got := irisTurnScope(tc.defs)
+		if !strings.Contains(got, tc.want) || strings.Contains(got, tc.exclude) {
+			t.Fatal(got)
+		}
 	}
 }

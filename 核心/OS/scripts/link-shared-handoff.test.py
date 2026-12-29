@@ -225,7 +225,8 @@ class ArchivedRequirement(unittest.TestCase):
         db.row_factory = sqlite3.Row
         self.addCleanup(db.close)
         self.db = db
-        self.context = ProjectContext(NS(hub=NS(client=NS(store=NS(db=lambda: db))),
+        self.context = ProjectContext(NS(local_link=True, registry=lambda: {"projects":[{"id":"os"}],"seats":[]},
+                                         hub=NS(client=NS(store=NS(db=lambda: db))),
                                          agent_access=NS(is_leader=lambda peer, project: peer["actor_id"] == "lead")))
         db.executescript("""
             CREATE TABLE actors (id TEXT PRIMARY KEY, revoked INTEGER);
@@ -233,12 +234,12 @@ class ArchivedRequirement(unittest.TestCase):
             CREATE TABLE seats (id TEXT PRIMARY KEY, actor_id TEXT);
             INSERT INTO seats VALUES ('desk','peer');
         """)
-        q = {"id": "words:1", "message_ref": "original", "project": "fixture", "text": "核对文件。核对界面。"}
+        q = {"id": "words:1", "message_ref": "original", "project": "os", "text": "核对文件。核对界面。"}
         with db:
-            store_quote(db, q, "fixture", q["message_ref"])
+            store_quote(db, q, "os", q["message_ref"])
             track_quote(db, q["id"], "lead", q["text"])
-        self.lead = {"actor_id": "lead"}
-        self.peer = {"actor_id": "peer"}
+        self.lead = {"actor_id": "lead","project":"os"}
+        self.peer = {"actor_id": "peer","project":"os"}
 
     def divide(self, state="done"):
         parts = [{"owner": "retired", "state": state, "result": "回执-1" if state != "pending" else "", "text": "核对文件。"},
@@ -248,6 +249,12 @@ class ArchivedRequirement(unittest.TestCase):
             self.db.execute("UPDATE actors SET revoked=1 WHERE id='retired'")
         packet = {"user_requirements": self.context.requirements("desk")}
         return classify_requirement(packet, "words:1", 2, 2, "receipt", "已核对界面")
+
+    def test_peer_cannot_review_other_projects(self):
+        payload = self.divide()
+        with self.assertRaises(Problem) as denied:
+            self.context.review_requirement(dict(self.peer,project="aieyra-ui"),payload)
+        self.assertEqual(denied.exception.code, "project_scope_denied")
 
     def test_peer_may_finish_only_their_part_after_archive(self):
         payload = self.divide()

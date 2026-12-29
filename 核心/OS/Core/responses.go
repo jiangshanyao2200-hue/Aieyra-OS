@@ -183,6 +183,21 @@ func (c *Client) StreamResponses(ctx context.Context, s *Settings, messages []Me
 		return rejectedModelStream(err)
 	}
 	req := withPromptCacheKey(ctx, s, BuildResponsesRequest(s, messages, s.StreamEnabled(), tools))
+	features := req.Features()
+	// DeepSeek Responses supports required even with reasoning enabled. Its
+	// parallel setting is advisory, so consumers still check the whole batch.
+	// Use the request's detached, sanitized schemas for both response paths.
+	if !s.GenericAdapter() && c.baseURL == DefaultBaseURL || s.GenericAdapter() && request.IsGPTFamilyModel(s.Model) {
+		for _, tool := range req.Tools {
+			schema, _ := tool.Parameters.(map[string]any)
+			if tool.Type == "function" && schema["type"] == "object" {
+				if features.ObjectArguments == nil {
+					features.ObjectArguments = make(map[string]bool)
+				}
+				features.ObjectArguments[tool.Name] = true
+			}
+		}
+	}
 	if requiresSingleFunction(ctx, tools) && len(req.Tools) == 1 {
 		req.ToolChoice = "required"
 		parallel := false
@@ -209,7 +224,7 @@ func (c *Client) StreamResponses(ctx context.Context, s *Settings, messages []Me
 				if req.Stream {
 					// AI-NODE: core.provider | 请求响应 | StreamResponses | eyra.chat
 					// AI-CHAIN: core.provider -> core.codec | 转交 Responses 事件流
-					err = codec.ReadResponseStreamWithFeatures(resp.Body, send, req.Features())
+					err = codec.ReadResponseStreamWithFeatures(resp.Body, send, features)
 					if err == nil {
 						transport.FinishEventStream(resp)
 					}
@@ -218,7 +233,7 @@ func (c *Client) StreamResponses(ctx context.Context, s *Settings, messages []Me
 					err = codec.DecodeCompletion(resp.Body, &env)
 					if err == nil {
 						var m Message
-						m, err = env.MessageWithFeatures(req.Features())
+						m, err = env.MessageWithFeatures(features)
 						if err != nil && env.Usage != nil && (env.Status == "completed" || env.Status == "incomplete" || env.Status == "failed") {
 							// A rejected result still carries the supplier's actual cost.
 							if usageErr := send(Event{Kind: EventUsage, Usage: env.UsageValue()}); usageErr != nil {

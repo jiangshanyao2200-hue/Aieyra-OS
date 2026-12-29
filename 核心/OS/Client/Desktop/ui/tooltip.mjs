@@ -14,9 +14,9 @@ import {tooltipRows,tooltipRowsText,renderTooltipText,renderTooltipRows,topbarTi
 import {animateUI,cancelMotion} from './motion.mjs';
 const DELAY=180,PREVIEW_DELAY=450,GAP=8,EDGE=8;
 const installed=new WeakMap(),models=new WeakMap(),previews=new WeakMap(),previewCache=new WeakMap(),details=new WeakMap();let serial=0;
-// Tool visualizations are read directly or expanded by click. Their nested
-// labels must never open a page/native tooltip or start a hover preview.
-const toolVisuals='.stage-pane,.tool-digest,.tool-receipt,.desktop-terminal-view,.hx-receipt,.plan-card,[data-tool-visualization]';
+// Tool visualizations and chat reading/stream surfaces are read directly or expanded by click.
+// Never pop hover tooltips over chat messages, tool streams, delegate cards or folded previews.
+const toolVisuals='.stage-pane,.tool-digest,.tool-receipt,.desktop-terminal-view,.hx-receipt,.plan-card,[data-tool-visualization],#conversation-content,#home-recent-work,#home-current-tool,.shared-chat-messages,.program-messages,.aieyra-tool-stream,.aieyra-delegate-panel,.chat-entry,.chat-layer-feed,.chat-layer-live,.chat-layer-tool-ticker,.chat-layer-details,.brief-disclosure,.turn-tool-lines';
 export function setTooltipRows(anchor,value){
  const rows=tooltipRows(value);if(rows)details.set(anchor,rows);else details.delete(anchor);const text=tooltipRowsText(rows);
  if(text){if(anchor.dataset.tip!==text)anchor.dataset.tip=text;}else delete anchor.dataset.tip;
@@ -77,6 +77,8 @@ export function setupTooltips(doc=globalThis.document){
  function hide(immediate=false){
   // Focus restoration may run before the visibility observer. A retired
   // control must lose its bubble before the replacement takes that space.
+  // Never leave the previous account's amounts fading under an opened card.
+  if(anchor?.id==='account-status')immediate=true;
   if(!immediate&&bubble&&(!anchor?.isConnected||anchor.hidden||anchor.closest?.('[hidden]')||!anchor.dataset.tip))immediate=true;
   captureUntil=0;win.clearTimeout(blurTimer);win.clearTimeout(timer);win.clearTimeout(poll);generation++;preview=null;timer=0;describe(false);anchor=null;shownText='';
   if(remote){void Promise.resolve(remote({action:'hide',...(immediate?{immediate:true}:{})})).catch(()=>{});remote=null;}

@@ -1002,3 +1002,49 @@ for(const boundary of ['login','defer-review','reject-review','available-login']
  }
 }
 
+test('managed-updates close() preserves handoff phase on clean exit while sign-out demotes and clears evidence',t=>packageFixture(t,'clean',async({root,packages,release,publicKey})=>{
+ fs.writeFileSync(path.join(root,'Aieyra OS.exe'),'fixture only');
+ const store=path.join(root,'.aieyra-updates'),stateFile=path.join(store,'state.json');
+ const read=()=>JSON.parse(fs.readFileSync(stateFile,'utf8'));
+ let online=true,notify;
+ const open=()=>createManagedUpdates({root,publicKey,platform:'win32',signedIn:()=>online,
+  subscribe:fn=>{notify=fn;return ()=>{};},
+  fetchImpl:async url=>new Response(url.endsWith('/stable')?release:packages[path.basename(url)])});
+ let app=open();
+ t.after(()=>app.close());
+ await app.call({action:'check'});
+ await app.call({action:'review'});
+ const prepared=await app.call({action:'prepare'});
+ // Persist validated phase + sample verification evidence without launching an exe.
+ const snap=read();app.close();snap.phase='validated';snap.evidence={ok:true,probe:'fixture'};
+ fs.writeFileSync(stateFile,JSON.stringify(snap));
+ app=open();
+ await app.call({action:'decide',decision:'apply',candidate_digest:prepared.candidateDigest,reason:'explicit'});
+ await app.call({action:'handoff',session_id:'fixture',config:path.join(root,'config.json'),workdir:root});
+ assert.equal(read().phase,'handoff');
+
+ // Clean exit after arming helper must NOT overwrite handoff with bogus logout reason.
+ app.close();
+ const afterExit=read();
+ assert.equal(afterExit.phase,'handoff');
+ assert.doesNotMatch(afterExit.reason||'',/登录状态改变/);
+
+ // If helper never wrote transaction.json, next boot recovers interrupted handoff cleanly.
+ app=open();
+ assert.equal(app.status().phase,'prepared');
+ assert.equal(app.status().evidence,null);
+ assert.match(app.status().reason,/上次替换未完成/);
+
+ // Counterexample: sign-out while running (!closed) DOES demote handoff and clear evidence.
+ const prepared2=await app.call({action:'prepare'});
+ const snap2=read();app.close();snap2.phase='validated';snap2.evidence={ok:true,probe:'fixture2'};
+ fs.writeFileSync(stateFile,JSON.stringify(snap2));
+ app=open();
+ await app.call({action:'decide',decision:'apply',candidate_digest:prepared2.candidateDigest,reason:'explicit'});
+ await app.call({action:'handoff',session_id:'fixture',config:path.join(root,'config.json'),workdir:root});
+ online=false;notify();
+ assert.equal(read().phase,'prepared');
+ assert.equal(read().evidence,null);
+ assert.match(read().reason,/登录状态改变/);
+}));
+

@@ -3,7 +3,7 @@
 // IME state and request lifecycle. No DOM is copied or moved into a portal.
 export function createAgentConversation(doc,{
   label,inputLabel,maxLength,identity,transcript,headerActions=[],composeExtras=[],actions=[],
-  greeting,onCollapse,collapseLabel='收起对话'
+  greeting,onCollapse,headerless=false,collapseLabel='收起对话'
 }){
   const make=(tag,name)=>{
     const node=doc.createElement(tag);
@@ -20,7 +20,7 @@ export function createAgentConversation(doc,{
   collapse.title=collapseLabel;
   collapse.innerHTML='<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 4v12m11-11-5 5 5 5"/></svg>';
   collapse.addEventListener('click',onCollapse);
-  head.append(identity,...headerActions,collapse);
+  if(!headerless)head.append(identity,...headerActions,collapse);
   title.textContent=greeting;
   welcome.append(title);
   body.append(transcript,welcome);
@@ -32,6 +32,7 @@ export function createAgentConversation(doc,{
   composer.addEventListener('click',event=>{
     if(event.target===composer||event.target===row)input.focus({preventScroll:true});
   });
-  root.append(head,body,composer);
+  if(!headerless)root.append(head);
+  root.append(body,composer);
   return {root,head,body,collapse,welcome,composer,input,row};
 }

@@ -11,6 +11,7 @@
 // (and keyboard focus), so moving across a list reads as one continuous motion.
 // The container must be the items' offsetParent; repaints may replace items.
 import {motionAllowed} from './motion.mjs';
+// AI-NODE: lib.hover | 菜单悬停滑行 | export function hoverGlide | foundation.hover
 export function hoverGlide(container,selector,{doc=container.ownerDocument,cls=''}={}){
  const plate=doc.createElement('span');plate.className=('glide '+cls).trim();plate.setAttribute('aria-hidden','true');
  const view=()=>doc?.defaultView||globalThis;

@@ -2,9 +2,33 @@
 
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const crypto = require('node:crypto');
 const {watch} = require('node:fs');
 const { ServiceHost } = require('./service-host.cjs');
 const { readRecord, start, checkCandidate, sources, sourceRevision, startupExitCodes } = require('./office-process.cjs');
+
+const isUnsafePath = value => typeof value !== 'string' || !value || /[\x00-\x1f\x7f]/.test(value) || /^(?:\\\\|\/\/)/.test(value);
+
+async function writeSafeLog(logsDir, filename, text) {
+  await fs.mkdir(logsDir, { recursive: true });
+  const dirStat = await fs.lstat(logsDir);
+  if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) throw Error('unsafe_log_dir');
+  const target = path.join(logsDir, filename);
+  try {
+    const st = await fs.lstat(target);
+    if (st.isSymbolicLink() || !st.isFile()) throw Error('unsafe_log_target');
+  } catch (err) {
+    if (err?.code !== 'ENOENT') throw err;
+  }
+  const tmp = `${target}.${crypto.randomUUID()}.tmp`;
+  const handle = await fs.open(tmp, 'wx', 0o600);
+  try {
+    try { await handle.writeFile(text, 'utf8'); await handle.sync(); } finally { await handle.close(); }
+    await fs.rename(tmp, target);
+  } finally {
+    await fs.unlink(tmp).catch(() => {});
+  }
+}
 
 // Only the runner that owns the Python child can drain it for a source update.
 // Start the successor via a new Node process so its JS and Python imports are fresh.
@@ -48,8 +72,7 @@ async function run(dataRoot, port, crashCount) {
   async function report(error) {
     const logs=path.join(dataRoot,'logs');
     try {
-      await fs.mkdir(logs,{recursive:true});
-      await fs.writeFile(path.join(logs,'office-update.log'),new Date().toISOString()+' '+error.message);
+      await writeSafeLog(logs,'office-update.log',new Date().toISOString()+' '+error.message);
     } catch(logError) {console.error(logError.message);}
   }
   // Editors can keep saving while an isolated office opens its database. Keep
@@ -113,14 +136,15 @@ async function run(dataRoot, port, crashCount) {
 }
 
 const [, , dataRoot, port, attempts='0'] = process.argv;
-if (!dataRoot || !path.isAbsolute(dataRoot) || !Number.isInteger(Number(port)) || !/^[0-3]$/.test(attempts)) process.exit(2);
-void run(dataRoot, Number(port), Number(attempts)).catch(async error => {
+const portText = String(port ?? '').trim();
+const portNum = /^\d+$/.test(portText) ? Number(portText) : -1;
+if (isUnsafePath(dataRoot) || !path.isAbsolute(dataRoot) || !Number.isInteger(portNum) || portNum < 0 || portNum > 65535 || !/^[0-3]$/.test(attempts)) process.exit(2);
+void run(dataRoot, portNum, Number(attempts)).catch(async error => {
   // An attached starter observes this exit even if the profile log is unwritable.
   process.exitCode = startupExitCodes.get(error.message) ?? 1;
   const log = path.join(dataRoot, 'logs');
   try {
-    await fs.mkdir(log, { recursive: true });
-    await fs.writeFile(path.join(log, 'office-startup.log'), new Date().toISOString() + ' ' + error.message + '\n');
+    await writeSafeLog(log, 'office-startup.log', new Date().toISOString() + ' ' + error.message + '\n');
   } catch (logError) {
     console.error(logError.message);
   }

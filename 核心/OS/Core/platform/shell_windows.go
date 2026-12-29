@@ -2,7 +2,7 @@
 // Map: CODEMAP.md
 // Owner: Core/platform/AGENTS.md | ring 0
 // Chains: module-local; query impact before editing
-// Regions: DefaultShell; DesktopDirectory; windowsShellProcess; StartShellProcess; conPTYBridge; Write; Stop; Wait; Resize; Close
+// Regions: DefaultShell; DesktopDirectory; windowsShellProcess; StartShellProcess; Write; Stop; Wait; Resize; Close
 // Impact: python -B scripts/code-atlas.py show Core/platform/shell_windows.go
 // Rules: follow the linked map and nearest AGENTS; retain semantic/why comments.
 // </AI-CHAIN>
@@ -12,12 +12,13 @@
 package platform
 
 import (
-	"encoding/base64"
-	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -26,11 +27,57 @@ import (
 	"unicode/utf16"
 	"unsafe"
 
+	"github.com/aieyra/aieyra-os/contracts/storage"
 	"golang.org/x/sys/windows"
 )
 
+func anchoredWindowsExecutable(envVar, fallbackRoot string, rel ...string) string {
+	for _, rawRoot := range []string{os.Getenv(envVar), fallbackRoot} {
+		root := strings.TrimSpace(rawRoot)
+		if len(root) < 3 || root[1] != ':' || (root[2] != '\\' && root[2] != '/') {
+			continue
+		}
+		drive := root[0]
+		if !((drive >= 'A' && drive <= 'Z') || (drive >= 'a' && drive <= 'z')) {
+			continue
+		}
+		bad := false
+		for _, r := range root {
+			if r < 0x20 || r == 0x7f {
+				bad = true
+				break
+			}
+		}
+		if bad || strings.HasPrefix(root, `\\`) || strings.HasPrefix(root, "//") || strings.HasPrefix(root, `\??\`) || strings.HasPrefix(root, `/??/`) {
+			continue
+		}
+		parts := append([]string{filepath.Clean(root)}, rel...)
+		candidate := filepath.Join(parts...)
+		st, err := os.Lstat(candidate)
+		if err != nil || !st.Mode().IsRegular() || st.Mode()&os.ModeSymlink != 0 || storage.IsRedirectedEntry(candidate, st) {
+			continue
+		}
+		return candidate
+	}
+	return ""
+}
+
 func DefaultShell() (string, error) {
-	for _, name := range []string{"pwsh.exe", `C:\Program Files\PowerShell\7\pwsh.exe`, `C:\Program Files (x86)\PowerShell\7\pwsh.exe`, "powershell.exe", "cmd.exe"} {
+	// Prefer anchored local drive system executables over PATH lookups so a
+	// rogue pwsh.exe/powershell.exe in a writable PATH directory cannot hijack
+	// the privileged ConPTY bridge.
+	anchored := []string{
+		anchoredWindowsExecutable("ProgramFiles", `C:\Program Files`, "PowerShell", "7", "pwsh.exe"),
+		anchoredWindowsExecutable("ProgramFiles(x86)", `C:\Program Files (x86)`, "PowerShell", "7", "pwsh.exe"),
+		anchoredWindowsExecutable("SystemRoot", `C:\Windows`, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
+		anchoredWindowsExecutable("SystemRoot", `C:\Windows`, "System32", "cmd.exe"),
+	}
+	for _, candidate := range anchored {
+		if candidate != "" {
+			return candidate, nil
+		}
+	}
+	for _, name := range []string{"pwsh.exe", "powershell.exe", "cmd.exe"} {
 		if p, e := exec.LookPath(name); e == nil {
 			return p, nil
 		}
@@ -47,11 +94,60 @@ func DesktopDirectory() string {
 }
 
 type windowsShellProcess struct {
+	mu                    sync.Mutex
 	process, job, console windows.Handle
 	consoleMu             sync.Mutex
 	input, output         *os.File
 	drained               chan struct{}
 	closeOnce             sync.Once
+}
+
+func envKeyUpper(entry string) string {
+	// Windows per-drive cwd entries have the form "=C:=C:\dir"; split after index 0.
+	start := 0
+	if strings.HasPrefix(entry, "=") {
+		start = 1
+	}
+	if idx := strings.IndexByte(entry[start:], '='); idx >= 0 {
+		return strings.ToUpper(entry[:start+idx])
+	}
+	return strings.ToUpper(entry)
+}
+
+func encodeWindowsEnvBlock(environ []string) ([]uint16, error) {
+	if environ == nil {
+		return nil, nil
+	}
+	env := make([]string, 0, len(environ))
+	indexByKey := make(map[string]int, len(environ))
+	for _, item := range environ {
+		if item == "" || strings.ContainsRune(item, '\x00') {
+			return nil, fmt.Errorf("invalid environment entry")
+		}
+		start := 0
+		if strings.HasPrefix(item, "=") {
+			start = 1
+		}
+		eq := strings.IndexByte(item[start:], '=')
+		if eq <= 0 {
+			return nil, fmt.Errorf("invalid environment entry")
+		}
+		key := strings.ToUpper(item[:start+eq])
+		if pos, exists := indexByKey[key]; exists {
+			env[pos] = item
+		} else {
+			indexByKey[key] = len(env)
+			env = append(env, item)
+		}
+	}
+	sort.Slice(env, func(i, j int) bool {
+		ki, kj := envKeyUpper(env[i]), envKeyUpper(env[j])
+		if ki != kj {
+			return ki < kj
+		}
+		return env[i] < env[j]
+	})
+	return utf16.Encode([]rune(strings.Join(env, "\x00") + "\x00\x00")), nil
 }
 
 func StartShellProcess(req ProcessRequest, output io.Writer) (Process, error) {
@@ -92,9 +188,6 @@ func StartShellProcess(req ProcessRequest, output io.Writer) (Process, error) {
 		return nil, err
 	}
 	attributeCount := uint32(1)
-	if req.TTY {
-		attributeCount = 2
-	}
 	attrs, err := windows.NewProcThreadAttributeList(attributeCount)
 	if err != nil {
 		p.Close()
@@ -104,15 +197,14 @@ func StartShellProcess(req ProcessRequest, output io.Writer) (Process, error) {
 	si := windows.StartupInfoEx{ProcThreadAttributeList: attrs.List()}
 	si.Cb = uint32(unsafe.Sizeof(si))
 	flags := uint32(windows.EXTENDED_STARTUPINFO_PRESENT | windows.CREATE_UNICODE_ENVIRONMENT | windows.CREATE_SUSPENDED)
-	inherit := true
-	si.Flags = windows.STARTF_USESTDHANDLES
-	si.StdInput, si.StdOutput, si.StdErr = ir, ow, ow
-	handles := []windows.Handle{ir, ow}
-	if err = attrs.Update(windows.PROC_THREAD_ATTRIBUTE_HANDLE_LIST, unsafe.Pointer(&handles[0]), uintptr(len(handles))*unsafe.Sizeof(handles[0])); err != nil {
-		p.Close()
-		return nil, err
-	}
+	inherit := false
+	var handles []windows.Handle
 	if req.TTY {
+		// Attach the child directly to the ConPTY pseudoconsole. Setting
+		// STARTF_USESTDHANDLES with NULL handles and inherit=false prevents the
+		// child from inheriting redirected pipes from a non-console/test parent
+		// while letting ConPTY supply CONIN$/CONOUT$ natively.
+		si.Flags = windows.STARTF_USESTDHANDLES
 		if err = windows.CreatePseudoConsole(windows.Coord{X: 120, Y: 30}, ir, ow, 0, &p.console); err != nil {
 			p.Close()
 			return nil, fmt.Errorf("无法创建交互终端：%w", err)
@@ -124,26 +216,23 @@ func StartShellProcess(req ProcessRequest, output io.Writer) (Process, error) {
 			return nil, e
 		}
 	} else {
+		inherit = true
 		flags |= windows.CREATE_NO_WINDOW
-	}
-	args := append([]string{req.Shell}, req.Args...)
-	if req.TTY {
-		// 重定向父进程下，ConPTY 的控制台与继承的标准句柄可能不同。
-		// 在隐藏控制台内部重绑标准句柄后才运行真正的命令，原生子程序也能正确读写。
-		bridge, e := DefaultShell()
-		if e != nil || (ShellWordName(bridge) != "pwsh" && ShellWordName(bridge) != "powershell") {
+		si.Flags = windows.STARTF_USESTDHANDLES
+		si.StdInput, si.StdOutput, si.StdErr = ir, ow, ow
+		handles = []windows.Handle{ir, ow}
+		if err = attrs.Update(windows.PROC_THREAD_ATTRIBUTE_HANDLE_LIST, unsafe.Pointer(&handles[0]), uintptr(len(handles))*unsafe.Sizeof(handles[0])); err != nil {
 			p.Close()
-			return nil, fmt.Errorf("交互终端需要 PowerShell 的控制台桥接")
+			return nil, err
 		}
-		payload, _ := json.Marshal(map[string]any{"shell": req.Shell, "args": req.Args})
-		script := conPTYBridge + "\n$r=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('" + base64.StdEncoding.EncodeToString(payload) + "')) | ConvertFrom-Json; $a=@($r.args); & $r.shell @a; exit $LASTEXITCODE"
-		args = []string{bridge, "-NoLogo", "-NoProfile", "-Command", script}
 	}
+	defer runtime.KeepAlive(handles)
+	args := append([]string{req.Shell}, req.Args...)
 	for i, a := range args {
 		args[i] = syscall.EscapeArg(a)
 	}
 	line := strings.Join(args, " ")
-	if !req.TTY && ShellWordName(req.Shell) == "cmd" {
+	if !req.TTY && ShellWordName(req.Shell) == "cmd" && req.Command != "" {
 		line = syscall.EscapeArg(req.Shell) + ` /d /s /c "` + req.Command + `"`
 	}
 	cmd, err := windows.UTF16PtrFromString(line)
@@ -156,15 +245,27 @@ func StartShellProcess(req ProcessRequest, output io.Writer) (Process, error) {
 		p.Close()
 		return nil, err
 	}
-	env := req.Environment
-	sort.Slice(env, func(i, j int) bool { return strings.ToUpper(env[i]) < strings.ToUpper(env[j]) })
-	block := utf16.Encode([]rune(strings.Join(env, "\x00") + "\x00\x00"))
-	var pi windows.ProcessInformation
-	if err = windows.CreateProcess(nil, cmd, nil, nil, inherit, flags, &block[0], cwd, &si.StartupInfo, &pi); err != nil {
+	block, err := encodeWindowsEnvBlock(req.Environment)
+	if err != nil {
 		p.Close()
 		return nil, err
 	}
+	var envPtr *uint16
+	if len(block) > 0 {
+		envPtr = &block[0]
+	}
+	var pi windows.ProcessInformation
+	err = windows.CreateProcess(nil, cmd, nil, nil, inherit, flags, envPtr, cwd, &si.StartupInfo, &pi)
+	runtime.KeepAlive(handles)
+	runtime.KeepAlive(block)
+	runtime.KeepAlive(si)
+	if err != nil {
+		p.Close()
+		return nil, err
+	}
+	p.mu.Lock()
 	p.process = pi.Process
+	p.mu.Unlock()
 	defer windows.CloseHandle(pi.Thread)
 	// 创建时挂起，先加入 Job 再运行，消除子进程抢先逃出生命周期的窗口。
 	if err = windows.AssignProcessToJobObject(job, pi.Process); err != nil {
@@ -172,37 +273,14 @@ func StartShellProcess(req ProcessRequest, output io.Writer) (Process, error) {
 		p.Close()
 		return nil, err
 	}
-	go func() { io.Copy(output, p.output); close(p.drained) }()
 	if _, err = windows.ResumeThread(pi.Thread); err != nil {
-		p.Stop()
+		_ = p.Stop()
 		p.Close()
 		return nil, err
 	}
+	go func() { io.Copy(output, p.output); close(p.drained) }()
 	return p, nil
 }
-
-const conPTYBridge = `Add-Type -TypeDefinition @'
-using System;
-using System.Runtime.InteropServices;
-public static class AieyraShellConsole {
- [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)] static extern IntPtr CreateFile(string name,uint access,uint share,IntPtr security,uint creation,uint flags,IntPtr template);
- [DllImport("kernel32.dll", SetLastError=true)] static extern bool SetStdHandle(int id,IntPtr handle);
- [DllImport("kernel32.dll", SetLastError=true)] static extern bool SetHandleInformation(IntPtr handle,uint mask,uint flags);
- public static void Connect() {
-  IntPtr input=CreateFile("CONIN$",0xC0000000,3,IntPtr.Zero,3,0,IntPtr.Zero);
-  IntPtr output=CreateFile("CONOUT$",0xC0000000,3,IntPtr.Zero,3,0,IntPtr.Zero);
-  if(input.ToInt64()==-1 || output.ToInt64()==-1) throw new System.ComponentModel.Win32Exception();
-  SetHandleInformation(input,1,1); SetHandleInformation(output,1,1);
-  if(!SetStdHandle(-10,input)||!SetStdHandle(-11,output)||!SetStdHandle(-12,output)) throw new System.ComponentModel.Win32Exception();
- }
-}
-'@
-[AieyraShellConsole]::Connect()
-[Console]::InputEncoding=[Text.UTF8Encoding]::new($false)
-[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
-$o=[IO.StreamWriter]::new([Console]::OpenStandardOutput(),[Text.UTF8Encoding]::new($false));$o.AutoFlush=$true;[Console]::SetOut($o)
-$e=[IO.StreamWriter]::new([Console]::OpenStandardError(),[Text.UTF8Encoding]::new($false));$e.AutoFlush=$true;[Console]::SetError($e)
-[Console]::SetIn([IO.StreamReader]::new([Console]::OpenStandardInput(),[Text.UTF8Encoding]::new($false)))`
 
 func (p *windowsShellProcess) closeConsole() {
 	p.consoleMu.Lock()
@@ -214,25 +292,57 @@ func (p *windowsShellProcess) closeConsole() {
 }
 
 func (p *windowsShellProcess) Write(b []byte) (int, error) { return p.input.Write(b) }
-func (p *windowsShellProcess) Stop() error                 { return windows.TerminateJobObject(p.job, 1) }
+func (p *windowsShellProcess) Stop() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.job == 0 {
+		return nil
+	}
+	return windows.TerminateJobObject(p.job, 1)
+}
 func (p *windowsShellProcess) Wait() (int, error) {
-	_, err := windows.WaitForSingleObject(p.process, windows.INFINITE)
+	p.mu.Lock()
+	var waitProc windows.Handle
+	var dupErr error
+	if p.process != 0 {
+		cur := windows.CurrentProcess()
+		dupErr = windows.DuplicateHandle(cur, p.process, cur, &waitProc, 0, false, windows.DUPLICATE_SAME_ACCESS)
+	}
+	p.mu.Unlock()
+	if waitProc == 0 {
+		if dupErr != nil {
+			return 0, dupErr
+		}
+		return 0, fmt.Errorf("process closed")
+	}
+	defer windows.CloseHandle(waitProc)
+	_, err := windows.WaitForSingleObject(waitProc, windows.INFINITE)
 	var code uint32
 	if err == nil {
-		err = windows.GetExitCodeProcess(p.process, &code)
+		err = windows.GetExitCodeProcess(waitProc, &code)
 	}
 	// 父命令结束后不遗留脱管的子进程；持续服务应让顶层命令保持运行。
-	_ = windows.TerminateJobObject(p.job, code)
+	p.mu.Lock()
+	if p.job != 0 {
+		_ = windows.TerminateJobObject(p.job, code)
+	}
+	p.mu.Unlock()
 	p.closeConsole()
 	select {
 	case <-p.drained:
 	case <-time.After(2 * time.Second):
 		p.output.Close()
-		<-p.drained
+		select {
+		case <-p.drained:
+		case <-time.After(time.Second):
+		}
 	}
 	return int(code), err
 }
 func (p *windowsShellProcess) Resize(columns, rows int) error {
+	if columns <= 0 || rows <= 0 || columns > math.MaxInt16 || rows > math.MaxInt16 {
+		return fmt.Errorf("invalid PTY dimensions: %dx%d", columns, rows)
+	}
 	p.consoleMu.Lock()
 	defer p.consoleMu.Unlock()
 	if p.console == 0 {
@@ -243,8 +353,12 @@ func (p *windowsShellProcess) Resize(columns, rows int) error {
 
 func (p *windowsShellProcess) Close() {
 	p.closeOnce.Do(func() {
-		if p.job != 0 {
-			windows.CloseHandle(p.job)
+		p.mu.Lock()
+		job, proc := p.job, p.process
+		p.job, p.process = 0, 0
+		p.mu.Unlock()
+		if job != 0 {
+			windows.CloseHandle(job)
 		}
 		p.closeConsole()
 		if p.input != nil {
@@ -253,8 +367,8 @@ func (p *windowsShellProcess) Close() {
 		if p.output != nil {
 			p.output.Close()
 		}
-		if p.process != 0 {
-			windows.CloseHandle(p.process)
+		if proc != 0 {
+			windows.CloseHandle(proc)
 		}
 	})
 }

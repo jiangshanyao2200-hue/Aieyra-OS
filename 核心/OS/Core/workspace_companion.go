@@ -2,7 +2,7 @@
 // Map: CODEMAP.md
 // Owner: Core/AGENTS.md | ring 0
 // Chains: module-local; query impact before editing
-// Regions: startupGreetingSettings; companionContract; greet; acceptConnectionResponse; greetingAnchorLocked; shortSpeech; profileContext; publishDocumentLocked; publishMessageLocked; notice; report; documentState; readDocument
+// Regions: startupGreetingSettings; companionContract; greet; acceptConnectionResponse; greetingAnchorLocked; shortSpeech; profileContext; publishDocumentLocked; publishMessageLocked; resumeReportLocked; publishRedactedLocked; notice; report; documentState; readDocument
 // Impact: python -B scripts/code-atlas.py show Core/workspace_companion.go
 // Rules: follow the linked map and nearest AGENTS; retain semantic/why comments.
 // </AI-CHAIN>
@@ -22,6 +22,9 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/aieyra/aieyra-os/CORE/internal/privatefile"
+	"github.com/aieyra/aieyra-os/contracts/storage"
 )
 
 func startupGreetingSettings(settings *Settings) *Settings {
@@ -181,7 +184,9 @@ func (w *Workspace) greet(raw json.RawMessage) (any, error) {
 		messages = append(messages, Message{Role: RoleUser, Content: runtimePrompt("Matrix/问候/启动招呼.txt") + p.Name})
 		greetingSettings := startupGreetingSettings(settings)
 		started := time.Now()
-		answer, usage, e := completeAgentObserved(ctx, New(greetingSettings), greetingSettings, messages, nil, func(event Event) {
+		tracedCtx, trace := startModelRequestTrace(ctx, started)
+		answer, usage, e := completeAgentObserved(tracedCtx, New(greetingSettings), greetingSettings, messages, nil, func(event Event) {
+			trace.observe(event)
 			w.mu.Lock()
 			defer w.mu.Unlock()
 			if epoch != w.greetingEpoch {
@@ -198,8 +203,8 @@ func (w *Workspace) greet(raw json.RawMessage) (any, error) {
 		})
 		w.mu.Lock()
 		defer w.mu.Unlock()
-		// 取消只结束展示，已经返回的实际用量仍须记录。
-		w.recordBackgroundUsageLocked(usageScope, greetingSettings, estimateUsage(agentUsage(len(w.greetingUsage)+1, "greeting", time.Since(started), usage), messages, answer))
+		// 取消只结束展示，已经返回的实际用量仍须记录；零输出失败/取消保持用量未知，不注入虚高估算。
+		w.recordBackgroundUsageLocked(usageScope, greetingSettings, finalizeModelUsage(ctx, agentUsage(len(w.greetingUsage)+1, "greeting", time.Since(started), usage), greetingSettings, trace.snapshot(), trace.attempt(), e, trace.sawPartial(), messages, nil, answer, usage))
 		if epoch != w.greetingEpoch {
 			return
 		}
@@ -223,8 +228,8 @@ func (w *Workspace) greet(raw json.RawMessage) (any, error) {
 		} else {
 			w.greeting.State = "online"
 			w.greeting.Text = shortSpeech(w.manager.redact(answer.Content), 160)
-
 		}
+		w.greeting.Revision++
 	}()
 	return w.greeting, nil
 }
@@ -279,7 +284,16 @@ func shortSpeech(text string, limit int) string {
 }
 
 func (w *Workspace) profileContext() string {
-	data, err := os.ReadFile(filepath.Join(filepath.Dir(w.config), "companion-profile.json"))
+	profilePath := filepath.Join(filepath.Dir(w.config), "companion-profile.json")
+	if err := storage.CheckProfilePath(profilePath); err != nil {
+		return ""
+	}
+	f, err := privatefile.OpenSnapshot(profilePath)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, 3200000+1))
 	if err != nil || len(data) > 3200000 {
 		return ""
 	}
@@ -307,6 +321,62 @@ func (w *Workspace) publishMessageLocked(id, kind, title, format, content string
 	return w.publishRedactedLocked(id, kind, redactSecretEncodings(title, keys), format, redactSecretEncodings(content, keys), "", 0)
 }
 
+// A keyed delivery can stop after installing the immutable body but before
+// saving its metadata. The caller holds the publisher/key lock and has checked
+// the version against the refreshed list. Only that exact delivery can resume.
+func (w *Workspace) resumeReportLocked(doc WorkspaceDocument, content string) (bool, error) {
+	dir := w.reportDirectory()
+	base := filepath.Join(dir, "documents", doc.ID)
+	file := base + "." + doc.Format
+	if err := storage.CheckProfilePath(file); err != nil {
+		return false, fmt.Errorf("报告正文路径异常，原文件已保留")
+	}
+	// The delivery ID excludes the format. A retry must not publish a second
+	// body with a different extension for the same owner, key and version.
+	other := ".html"
+	if doc.Format == "html" {
+		other = ".md"
+	}
+	if _, err := os.Lstat(base + other); err == nil {
+		return false, fmt.Errorf("此版本已有另一种格式的正文，请核对原格式或递增交付版本")
+	} else if !os.IsNotExist(err) {
+		return false, fmt.Errorf("无法核对原报告格式，请稍后重试")
+	}
+	before, err := os.Lstat(file)
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil || !before.Mode().IsRegular() || !sessionIDPattern.MatchString(w.state.ID) {
+		return false, fmt.Errorf("无法核对原报告和所属会话，原文件已保留")
+	}
+	unlock, err := lockSession(filepath.Join(dir, doc.ID+".lock"))
+	if err != nil {
+		return false, fmt.Errorf("另一窗口正在更新报告，请重读后重试")
+	}
+	defer unlock()
+	if _, err := os.Lstat(filepath.Join(dir, doc.ID+".json")); !os.IsNotExist(err) {
+		return false, fmt.Errorf("报告记录已变化，请重读后重试")
+	}
+	body, err := w.readReportBody(doc)
+	if err != nil {
+		return false, fmt.Errorf("无法读取原报告正文，原文件已保留")
+	}
+	if string(body) != content {
+		return false, fmt.Errorf("此版本的报告正文与原文件不同，请核对差异或递增交付版本")
+	}
+	after, err := os.Lstat(file)
+	if err != nil || !os.SameFile(before, after) || after.Size() != int64(len(content)) || !before.ModTime().Equal(after.ModTime()) {
+		return false, fmt.Errorf("报告正文已变化，请核对后重试")
+	}
+	// This body predates the retry. Even if committing metadata fails, it
+	// must never reach the new-file rollback below.
+	if err := w.saveReportLocked(doc); err != nil {
+		return false, err
+	}
+	w.state.Documents = append(w.state.Documents, doc)
+	return true, nil
+}
+
 // Callers redact body and title against one configuration snapshot and
 // use those same bytes for idempotence and readback checks.
 func (w *Workspace) publishRedactedLocked(id, kind, title, format, content, deliveryKey string, deliveryVersion int) (WorkspaceDocument, error) {
@@ -326,6 +396,11 @@ func (w *Workspace) publishRedactedLocked(id, kind, title, format, content, deli
 	doc := WorkspaceDocument{DeliveryKey: deliveryKey, DeliveryVersion: deliveryVersion, ID: id, Kind: kind, Title: title, Format: format, At: time.Now().UTC().Format(time.RFC3339Nano)}
 	if deliveryKey != "" {
 		doc.DeliveryScope = deliveryDigest(w.state.ID + "/" + deliveryKey)
+		if w.Mode().unified() || w.privateAgentScope {
+			if resumed, err := w.resumeReportLocked(doc, content); resumed || err != nil {
+				return doc, err
+			}
+		}
 	}
 	if kind == "system" && title == "需要留意" {
 		doc.ErrorCategory = classifyNoticeError(content)
@@ -335,66 +410,124 @@ func (w *Workspace) publishRedactedLocked(id, kind, title, format, content, deli
 		return doc, err
 	}
 	file := filepath.Join(dir, doc.ID+"."+doc.Format)
-	f, err := os.OpenFile(file, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	tmp, err := os.CreateTemp(dir, ".doc-*")
 	if err != nil {
 		return doc, err
 	}
-	_, writeErr := f.WriteString(content)
-	closeErr := f.Close()
-	if writeErr != nil || closeErr != nil {
-		_ = os.Remove(file)
-		if writeErr != nil {
-			return doc, writeErr
-		}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	_, writeErr := tmp.WriteString(content)
+	if writeErr == nil {
+		writeErr = tmp.Chmod(0600)
+	}
+	if writeErr == nil {
+		writeErr = tmp.Sync()
+	}
+	closeErr := tmp.Close()
+	if writeErr != nil {
+		return doc, writeErr
+	}
+	if closeErr != nil {
 		return doc, closeErr
+	}
+	if linkErr := os.Link(tmpName, file); linkErr != nil {
+		if os.IsExist(linkErr) {
+			return doc, linkErr
+		}
+		// Fallback for filesystems without hardlinks: exclusive create + fsync.
+		f, openErr := os.OpenFile(file, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if openErr != nil {
+			return doc, openErr
+		}
+		_, wErr := f.WriteString(content)
+		if wErr == nil {
+			wErr = f.Sync()
+		}
+		cErr := f.Close()
+		if wErr != nil || cErr != nil {
+			_ = os.Remove(file)
+			if wErr != nil {
+				return doc, wErr
+			}
+			return doc, cErr
+		}
+	}
+	// Persist the new report metadata BEFORE evicting older notices so a save
+	// failure never destroys existing notices.
+	w.state.Documents = append(w.state.Documents, doc)
+	if err := w.saveReportLocked(doc); err != nil {
+		w.state.Documents = w.state.Documents[:len(w.state.Documents)-1]
+		_ = os.Remove(file)
+		return doc, err
 	}
 	// Keep unified-mode system notice store bounded so dismissed/stale notices do not pile up forever.
 	if kind == "system" && (w.Mode().unified() || w.privateAgentScope) {
+		newIdx := len(w.state.Documents) - 1
 		var sysDocs []int
 		for i, d := range w.state.Documents {
 			if d.Kind == "system" && !d.Pinned {
 				sysDocs = append(sysDocs, i)
 			}
 		}
-		if len(sysDocs) >= 60 {
-			dropCount := len(sysDocs) - 59
-			dropSet := make(map[int]bool, dropCount)
+		if len(sysDocs) > 60 {
+			needDrop := len(sysDocs) - 60
+			candidates := make([]int, 0, len(sysDocs))
 			for _, idx := range sysDocs {
-				if dropCount <= 0 {
-					break
-				}
-				if w.state.Documents[idx].Dismissed {
-					dropSet[idx] = true
-					dropCount--
+				if idx != newIdx && w.state.Documents[idx].Dismissed {
+					candidates = append(candidates, idx)
 				}
 			}
 			for _, idx := range sysDocs {
-				if dropCount <= 0 {
-					break
-				}
-				if !dropSet[idx] {
-					dropSet[idx] = true
-					dropCount--
+				if idx != newIdx && !w.state.Documents[idx].Dismissed {
+					candidates = append(candidates, idx)
 				}
 			}
-			kept := w.state.Documents[:0]
-			for i, d := range w.state.Documents {
-				if dropSet[i] {
-					_ = os.Remove(filepath.Join(w.reportDirectory(), d.ID+".json"))
-					_ = os.Remove(filepath.Join(w.reportDirectory(), d.ID+".lock"))
-					_ = os.Remove(filepath.Join(w.reportDirectory(), "documents", d.ID+"."+d.Format))
+			dropped := make(map[int]bool, needDrop)
+			for _, idx := range candidates {
+				if needDrop <= 0 {
+					break
+				}
+				d := w.state.Documents[idx]
+				if !sessionIDPattern.MatchString(d.ID) || (d.Format != "md" && d.Format != "html") {
 					continue
 				}
-				kept = append(kept, d)
+				reportDir := w.reportDirectory()
+				unlock, lockErr := lockSession(filepath.Join(reportDir, d.ID+".lock"))
+				if lockErr != nil {
+					// Another window holds this notice's lock; skip instead of racing.
+					continue
+				}
+				metaPath := filepath.Join(reportDir, d.ID+".json")
+				if storage.CheckProfilePath(metaPath) == nil {
+					if mf, openErr := privatefile.OpenSnapshot(metaPath); openErr == nil {
+						rawMeta, readErr := io.ReadAll(io.LimitReader(mf, (64<<10)+1))
+						_ = mf.Close()
+						if readErr == nil && len(rawMeta) <= 64<<10 {
+							var latest WorkspaceDocument
+							if json.Unmarshal(rawMeta, &latest) == nil && latest.Pinned {
+								w.state.Documents[idx] = latest
+								unlock()
+								continue
+							}
+						}
+					}
+				}
+				_ = os.Remove(metaPath)
+				_ = os.Remove(filepath.Join(reportDir, "documents", d.ID+"."+d.Format))
+				unlock()
+				dropped[idx] = true
+				needDrop--
 			}
-			w.state.Documents = kept
+			if len(dropped) > 0 {
+				kept := make([]WorkspaceDocument, 0, len(w.state.Documents)-len(dropped))
+				for i, d := range w.state.Documents {
+					if !dropped[i] {
+						kept = append(kept, d)
+					}
+				}
+				w.state.Documents = kept
+			}
 		}
-	}
-	w.state.Documents = append(w.state.Documents, doc)
-	if err := w.saveReportLocked(doc); err != nil {
-		w.state.Documents = w.state.Documents[:len(w.state.Documents)-1]
-		_ = os.Remove(file)
-		return doc, err
 	}
 	return doc, nil
 }
@@ -628,6 +761,11 @@ func (w *Workspace) documentState(raw json.RawMessage) (any, error) {
 		if p.Action != "reports" {
 			if !sessionIDPattern.MatchString(p.ID) {
 				return nil, fmt.Errorf("文档编号无效")
+			}
+			if _, err := os.Stat(w.reportDirectory()); os.IsNotExist(err) {
+				return nil, fmt.Errorf("这份文档不在当前会话中")
+			} else if err != nil {
+				return nil, err
 			}
 			unlock, err := lockSession(filepath.Join(w.reportDirectory(), p.ID+".lock"))
 			if err != nil {

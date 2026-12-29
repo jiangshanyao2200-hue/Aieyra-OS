@@ -1,19 +1,24 @@
-import {attachInsights,hubMoments,programMoments} from './insights.mjs';
+import {attachInsights,buildCenterDirectReadout,buildNodeDirectReadout,hubMoments,programMoments,readLocalSenseSnapshot} from './insights.mjs';
+import {materialNodes,appendCoverage,materialLinks,shelfReadout,mountShelfSamples} from './material-shelf.mjs';
+import {renderFunctionCard} from './function-cards.mjs';
+import {motionSamples,renderMotionSample} from './motion-samples.mjs';
 import {createChip,readingBounds} from './neural-chip.mjs';
 import {outcomeText,hubConnection} from './situation.mjs';
+import {outcomeAge} from '../../核心/OS/Client/Desktop/ui/ui-outcomes.mjs';
 import {renderMarkdown} from '../../核心/OS/Theme/runtime/markdown.mjs';
 import {chatCompactPlacement,chatCompactTextMetrics} from '../../核心/OS/Client/Desktop/ui/layered-chat.mjs';
 import {setControlIcon} from '../../核心/OS/Client/Desktop/ui/interaction.mjs';
-import {bindBoardHover,bindInspectionDrag,createBoardReadout,createCircuitLayer,examineBoard,verificationDisplay} from './board-observer.mjs';
+import {bindBoardHover,bindInspectionDrag,createBoardReadout,createCircuitLayer,examineBoard,verificationDisplay,checkSources} from './board-observer.mjs';
+import {dailyNodeLabel} from './daily-evidence.mjs';
 import {bindCanvasPan, createCanvasCamera, createCanvasToolbar, frameBounds, project, wheelPixels}
  from '../UI/infinite-canvas.mjs';
 import {createSpatialDomain,keepInside,attachPanelResize} from '../UI/spatial-domain.mjs';
-import {createNeuralOrbit,imagePath,traceMembers} from './neural-scene.mjs';
+import {createNeuralOrbit,imagePath,reframeViews,traceMembers} from './neural-scene.mjs';
 import {cityIndex} from './city-index.mjs';
 import {mountGrowth} from './growth.mjs';
 import {createCityGuide,cityRelations} from './city-guide.mjs';
 import {componentForm,componentSymbol} from './city-architecture.mjs';
-import {board,boardForSize,fitTerritories,heartId,growthId,cornerRatio,signalTiming,layoutSpace,layoutCodeCity,fibrePath,createFibreRouter,measureRoute,networkSignature,detailProgress} from './neural-space.mjs';
+import {board,boardForSize,fitTerritories,heartId,growthId,cornerRatio,signalTiming,layoutSpace,layoutCodeCity,fibrePath,createFibreRouter,layoutRouter,measureRoute,networkSignature,detailProgress} from './neural-space.mjs';
 import {createNeuralRenderer} from './neural-renderer.mjs';
 import {createOrderFeed,deliveryView,orderBadge} from './order-telemetry.mjs';
 import {diagnoseBoard} from './cockpit-board.mjs';
@@ -143,11 +148,34 @@ function fitTitle(title,measure,maxWidth){
  return best[cuts.length-1]?.lines||[title];
 }
 
-// AI-NODE: hub.map | 中枢运行态势 | #hub-view | center.map, center.wheel, center.readonly, center.domains, center.library, center.reading, center.city, center.module-evidence
+const recentOperation=(at,now)=>Number.isSafeInteger(at)&&at>0&&at<=now&&now-at<outcomeAge;
+const currentDaily=(daily,now)=>daily?.state==='matched'&&recentOperation(daily.at,now);
+
+// The monitor merges renderer samples. A trusted input identifies the
+// foreground at operation time, without identifying which window or user.
+export function monitorLabel(nodeId,row,daily,now=Date.now()){
+ if(!row||!['ok','alert'].includes(row.status)||!recentOperation(row.at,now))return '';
+ const text=outcomeText(row);
+ if(!text)return '';
+ if(row.node!==nodeId)return '关联页面监测 · '+text;
+ const foreground=row.origin==='foreground-input'&&currentDaily(daily,now);
+ return (foreground?'前台监测 · ':'运行监测 · ')+text;
+}
+
+// A page may have a separate navigation alias or a shared renderer. Only
+// the exact node can report its foreground operations.
+export function withDailyReadout(node,info,daily,now=Date.now()){
+ if(info.scope!=='node'||!node?.id||node.kind==='kb-doc'||node.kind==='lib-comp'||node.kind==='zone')return info;
+ const label=dailyNodeLabel(daily,node.id,now);
+ return {...info,dailyLabel:currentDaily(daily,now)?'上次核对 · '+label:label};
+}
+
+// AI-NODE: hub.map | 中枢运行态势 | #hub-view | center.map, center.wheel, center.readonly, center.domains, center.library, center.reading, center.city, center.module-evidence, hubreturn.reading, center.narrow
 // AI-CHAIN: hub.map -> lib.domain | 二维拓扑、线路、平移和调用链 | center | center.neural
-// AI-CHAIN: hub.map -> lib.canvas | 拓扑、指针锚点和世界展板共用相机 | center | center.map
+// AI-CHAIN: hub.map -> lib.canvas | 拓扑、指针锚点和世界展板共用相机 | center, hubreturn | center.map, hubreturn.reading
 // AI-CHAIN: hub.map -> ui.chat-stream | 光圈星芒与统一交互反馈 | center, eyra | center.map
 // AI-CHAIN: hub.map -> hub.knowledge | 中枢画布只读浏览活态知识库 | center | center.map, center.reading
+// AI-CHAIN: hub.map -> hub.functions | 独立展示功能模板、角色和工具 | center | center.map
 // AI-CHAIN: hub.map -> hub.library | 中枢画布展开与实时预览 UI 基建素材库 | center | center.map, center.library
 // AI-CHAIN: hub.map -> hub.visualizers | 节点详情动态可视化引擎 | center | center.map
 // AI-CHAIN: hub.map -> hub.desktop-host | 只读中枢桌面宿主桥接 | center | center.map, center.readonly
@@ -221,23 +249,24 @@ export function setupHubProgram(api,navigation,doc=document){
  const ZONE_META={
   ...HUB_ZONES,
   'runtime.immune':{...HUB_ZONES['runtime.immune'],label:captions['runtime.immune']},
-  'dev.library':{...HUB_ZONES['dev.library'],label:'UI 基建素材库'},
  };
  const ZONE_DOCS={
   'dev.aidebug':'共识/模块/M08-中枢双区与AIDEBUG治理.md',
   'dev.knowledge':'00-开发区总纲.md',
   'dev.library':'素材库/UI基建索引.md',
+  'dev.functions':'功能素材库/功能基建索引.md',
   'runtime.core':'共识/模块/M01-核心内核与存储持久化.md',
   'runtime.shell':'共识/模块/M02-桌面外壳与顶栏导航.md',
   'runtime.chat':'共识/模块/M04-联系人通讯录与群聊.md',
   'runtime.settings':'共识/模块/M05-设置外观与光圈动效.md',
   'runtime.immune':'共识/模块/M07-运行期免疫与系统通知中心.md',
  };
- const REGION_ROOTS={'dev.knowledge':'hub.knowledge','dev.library':'hub.library','runtime.immune':'runtime.immune'};
- const CORE_RADIUS={'hub.library':11,'hub.knowledge':7,'hub.map':6,'hub.engine':6,'core.rpc':5,'desktop.ipc':5,'os.home':5,'runtime.immune':4};
+ const REGION_ROOTS={'dev.knowledge':'hub.knowledge','dev.library':'hub.library','dev.functions':'hub.functions','runtime.immune':'runtime.immune'};
+ const CORE_RADIUS={'hub.functions':10,'hub.library':11,'hub.knowledge':7,'hub.map':6,'hub.engine':6,'core.rpc':5,'desktop.ipc':5,'os.home':5,'runtime.immune':4};
  const ZONE_GLYPHS={
   'dev.aidebug':'<circle cx="0" cy="0" r="3.4"/><path d="M0 -6.4V-4.6M0 4.6V6.4M-6.4 0H-4.6M4.6 0H6.4"/>',
   'dev.knowledge':'<path d="M-4.6 -4.6H1.2L4.6 -1.2V4.8H-4.6Z"/><path d="M-2.4 -0.4H2.2M-2.4 2.1H1.4"/>',
+  'dev.functions':'<rect x="-6" y="-2" width="4" height="4" rx="1"/><rect x="2" y="-6" width="4" height="4" rx="1"/><rect x="2" y="2" width="4" height="4" rx="1"/><path d="M-2 0H0V-4H2M0 0V4H2"/>',
   'dev.library':'<rect x="-5.2" y="-5.2" width="4.2" height="4.2" rx="1"/><rect x="1" y="-5.2" width="4.2" height="4.2" rx="1"/><rect x="-5.2" y="1" width="4.2" height="4.2" rx="1"/><rect x="1" y="1" width="4.2" height="4.2" rx="1"/>',
   'runtime.core':'<polygon points="0,-6 5.2,-3 5.2,3 0,6 -5.2,3 -5.2,-3"/><circle cx="0" cy="0" r="1.8"/>',
   'runtime.shell':'<rect x="-5.5" y="-4.5" width="11" height="9" rx="1.8"/><path d="M-5.5 -1.4H5.5"/>',
@@ -346,6 +375,7 @@ export function setupHubProgram(api,navigation,doc=document){
  };
  const registeredForms={
   'ui.chat-stream':'ui.chat-stream','ui.crop':'id.image-crop','ui.halo':'id.role-ring',
+  'lib.agent-sidebar':'box.agent-sidebar',
   'lib.canvas':'box.infinite-canvas','lib.os-window':'box.os-window','lib.pagination':'ctrl.pagination',
   'lib.domain':'box.spatial-domain','ui.surface-menu':'box.menu','eyra.chat-column':'id.chat-column',
   'lib.select':'ctrl.glass-select','topbar.notices':'fb.immune-notices','lib.thought':'id.thought-view',
@@ -362,6 +392,9 @@ export function setupHubProgram(api,navigation,doc=document){
   if(NODE_GLYPHS[node.id])return `<path d="${NODE_GLYPHS[node.id]}"/>`;
   if(node.id===growthId)return '<path d="M0 6V1C0-4 2.5-5.5 6-6C6-2 4 0 0 0M0 3C-4 3-6 1-6-3C-2.5-3 0-1 0 3Z"/>';
   if(node.id===heartId)return '<path d="M-6 0H-3L-1.5 -3.7 .6 3.8 2.4 -1.5 3.2 0H6"/>';
+  if(node.kind==='motion-sample')return '<path d="M-3 -5L5 0L-3 5Z"/>';
+  if(node.kind==='function-card')return node.card.type==='role'?'<circle cy="-2" r="2.6"/><path d="M-5 5Q-5 1 0 1Q5 1 5 5"/>':
+   node.card.type==='tool'?'<path d="M-2 -5L-5 0L-2 5M2 -5L5 0L2 5"/>':'<path d="M-5 -4H-1V0H-5ZM1 0H5V4H1ZM-1 -2H3V0"/>';
   if(node.form)return '<path d="'+componentSymbol(node)+'"/>';
   if(node.kind==='kb-doc')return '<path d="M-4.4 -5H1L4.4 -1.6V5H-4.4Z"/><path d="M-2.2 0H2.2M-2.2 2.4H1.2"/>';
   if(node.kind==='lib-comp')return '<rect x="-4.8" y="-4.8" width="9.6" height="9.6" rx="2"/><circle cx="0" cy="0" r="2"/>';
@@ -372,7 +405,7 @@ export function setupHubProgram(api,navigation,doc=document){
   return zoneOfNode(node?.id||'');
  }
 
- let generation=0,timer=0,last=null,revision='',pinnedNodeId='';
+ let generation=0,timer=0,last=null,daily=null,revision='',pinnedNodeId='';
  let nodeEls=new Map(),edgeEls=[],edgeIndex=new Map(),nodeAdj=new Map(),nodePos=new Map(),nodesMap=new Map();
  let focusedNodes=new Set(),focusedEdges=new Set();
  let signalPulses=[],signalRipples=[],signalRaf=0,pendingSignals=[],lastLinkSeatSig='';
@@ -385,8 +418,8 @@ export function setupHubProgram(api,navigation,doc=document){
  const emptyState=find('.hub-empty-state');
  const motionPref=win.matchMedia('(prefers-reduced-motion: reduce)');
  const reduced=()=>motionPref.matches||doc.body.classList.contains('reduce-motion');
- const noActivity=()=>({running:null,tasks:null,orders:null,link:null,ledger:null,service:null});
- let hubActivity=noActivity(),lastSense=null,updateActivityVisualizer=null,updateBrief=null;
+ const noActivity=()=>({running:null,tasks:null,orders:null,link:null,ledger:null,service:null,linkObservedAt:null,taskSampledAt:null,ledgerObservedAt:null});
+ let hubActivity=noActivity(),lastSense=null,updateActivityVisualizer=null,updateTelemetryVisualizer=null,updateBrief=null;
  const chip=createChip({win,active:()=>!page.hidden&&!doc.hidden,reduced,observe:sense=>{lastSense=sense;updateBrief?.();},
   moments:sense=>hubMoments(hubActivity,sense)});
  function syncActivity(patch){
@@ -395,9 +428,15 @@ export function setupHubProgram(api,navigation,doc=document){
   insightsHandle?.updateActivity?.(hubActivity);
   updateBrief?.();
   updateActivityVisualizer?.(hubActivity);
-  if(inspection?.moments){
-   inspection.moments=activityAt(inspection.id);
-   readout.show(inspection);
+  if(inspection){
+   if(inspection.moments)inspection.moments=activityAt(inspection.id);
+   if(inspection.directReadout&&inspection.type==='zone'){
+    const reg=districts.get(inspection.id);
+    if(reg)inspection.directReadout=directReadoutFor({...reg.root,region:true,zone:inspection.id},reg.list);
+   }else if(inspection.directReadout&&nodesMap.has(inspection.id)){
+    inspection.directReadout=directReadoutFor(nodesMap.get(inspection.id));
+   }
+   if(inspection.moments||inspection.directReadout)readout.show(inspection);
   }
   chip.activity();
  }
@@ -429,7 +468,7 @@ export function setupHubProgram(api,navigation,doc=document){
   if(metrics&&!page.hidden&&!doc.hidden){
    const keyboard=doc.activeElement?.matches('.hub-neuron:focus-visible')?doc.activeElement.dataset.node:'';
    const cam=camera.state,unit=metrics.scale*cam.scale;
-   const cores=[],keep=keyboard?[...growth.badges]:[];
+   const cores=[...growth.badges],keep=[];
    if(lens)for(const {block} of codeDistrictEls){
     const q=lens.point(block.center),k=unit*lens.zoom;
     const x=metrics.x+cam.x*metrics.scale+unit*q.x,y=metrics.y+cam.y*metrics.scale+unit*q.y;
@@ -445,7 +484,7 @@ export function setupHubProgram(api,navigation,doc=document){
   labels.update({metrics,cam:camera.state,route,points:nodePos,order:orderSummary,occupied,
    active:!pinnedNodeId&&!page.hidden&&!doc.hidden&&(!trace||!!route)});
  }
- let physical=new Map(),districts=new Map(),lens=null,focusId='',traced=null;
+ let activityRouter,physical=new Map(),districts=new Map(),lens=null,focusId='',traced=null;
  let traceTags,tagKey='',directory=cityIndex(null),codeCityData=null,codeCityLayout=null,codeFocusId='',codeTraced=null,codeDistrictEls=[];
  const orbit=createNeuralOrbit({stage:stageEl,world:worldEl,svg,reset:resetCam,
   active:()=>!!metrics&&!!lens&&!page.hidden&&!doc.hidden&&!guide.expanded&&!stageEl.dataset.dragging&&!panelDrag.busy,
@@ -460,7 +499,18 @@ export function setupHubProgram(api,navigation,doc=document){
   finish(){stageEl.focus({preventScroll:true});},back:backFromTrace});
  const guide=createCityGuide({stage:stageEl,select:selectCity,back:leaveArea,prepare(){
   hover?.cancel();orbit.stop();stopCamAnim();
- },onClose(){hover?.cancel();}});
+ },onClose(){hover?.cancel();},liveStatus:rows=>{
+  const out=new Map();
+  const senseState=readLocalSenseSnapshot(win);
+  const shared={checkRows:last?.checkRows||null,buildId:last?.buildId||null,senseState,activity:hubActivity,telemetry:wireSignal||last?.telemetry||null,requestTelemetry:last?.requestTelemetry||null,hostTelemetry:last?.hostTelemetry||null,checkedAt:last?.checkedAt||null};
+  for(const row of rows||[]){
+   if(row.type!=='节点'||!row.data||row.data.kind)continue;
+   const info=buildNodeDirectReadout({node:row.data,...shared});
+   if(info.targetId!==row.id&&nodesMap.has(info.targetId)&&info.basis==='live')continue;
+   if(['alert','watch','rising','stale'].includes(info.status))out.set(row.id,info.status);
+  }
+  return out;
+ }});
  let growth;
  const volume=find('.hub-volume');
  const renderer=createNeuralRenderer(volume,enabled=>{
@@ -481,14 +531,27 @@ export function setupHubProgram(api,navigation,doc=document){
     if(!pos)return null;
     const q=lens.point(pos);
     const px=x+(cam.x+q.x*cam.scale)*scale,py=y+(cam.y+q.y*cam.scale)*scale;
-    return px< -margin||px>width+margin||py< -margin||py>height+margin?null:{x:px,y:py,k:scale*cam.scale*lens.zoom};
+    return px< -margin||px>width+margin||py< -margin||py>height+margin?null:{x:px,y:py,k:scale*cam.scale*lens.zoom,world:pos};
    }
    const lot=cityLot(id);
    if(!lot)return null;
    const point=lens.point(lot);
    const px=x+(cam.x+point.x*cam.scale)*scale,py=y+(cam.y+point.y*cam.scale)*scale;
-   return px<0||px>width||py<0||py>height?null:{x:px,y:py};
-  },width,height,metrics.toolsBox,cam.scale>=range.max-.001);
+   return px<0||px>width||py<0||py>height?null:{x:px,y:py,world:lot};
+  },width,height,metrics.toolsBox,cam.scale>=range.max-.001,activityRouter,(left,top,w,h)=>{
+   // File badges are optional. Keep the dock, source cores and the two
+   // live readings clear, without measuring the DOM during a pan.
+   if(left<metrics.dock.width&&top+h>metrics.dock.y)return true;
+   const unit=scale*cam.scale*lens.zoom;
+   const dx=x+scale*(cam.x+cam.scale*lens.tx),dy=y+scale*(cam.y+cam.scale*lens.ty);
+   const intersects=(cx,cy,rx,ry)=>Math.abs(left+w/2-cx)<w/2+rx&&Math.abs(top+h/2-cy)<h/2+ry;
+   for(const {block} of codeDistrictEls){
+    const r=block.radius*unit+3;
+    if(intersects(dx+block.center.x*unit,dy+block.center.y*unit,r,r))return true;
+   }
+   const heart=plane.sensing;
+   return intersects(dx+heart.x*unit,dy+(heart.y+108)*unit,225*unit,320*unit);
+  });
   if(!renderer.available)return;
   renderer.paint(lens,{width,height,x:x+cam.x*scale,y:y+cam.y*scale,
    scale:scale*cam.scale,relative:cam.scale,ratio:win.devicePixelRatio||1},{
@@ -512,10 +575,13 @@ export function setupHubProgram(api,navigation,doc=document){
   // Write individual positions only when travel ends (or on SVG recovery).
   if(!settled&&settledLens&&nodesLayer&&renderer.available){
    const k=lens.zoom/settledLens.zoom;
-   nodesLayer.setAttribute('transform','translate('+(lens.tx-k*settledLens.tx)+' '+(lens.ty-k*settledLens.ty)+') scale('+k+')');
+   const transform='translate('+(lens.tx-k*settledLens.tx)+' '+(lens.ty-k*settledLens.ty)+') scale('+k+')';
+   nodesLayer.setAttribute('transform',transform);
+   circuits.layer.setAttribute('transform',transform);
    syncDetail(camera.state.scale*lens.zoom);paintPlane();return;
   }
   nodesLayer?.removeAttribute('transform');
+  circuits.layer.removeAttribute('transform');
   settledLens=lens;
   const projected=lens.project(physical,projectionCache);
   for(const {core,block} of codeDistrictEls){
@@ -677,6 +743,7 @@ export function setupHubProgram(api,navigation,doc=document){
      const qx=lz*b.x+ltx,qy=lz*b.y+lty;
      const x0=tx+qx*zoom,y0=ty+qy*zoom;
      if(x0<0||x0>width||y0<0||y0>height)continue;
+     b.shortName??=compactLabel(b.name,24);
      const dy=b.y>block.center.y?offset:-offset,previous=n;
      show(qx,qy,b.shortName,b,12,dy);
      if(n===previous)show(qx,qy,b.shortName,b,12,-dy);
@@ -778,7 +845,8 @@ export function setupHubProgram(api,navigation,doc=document){
  const panelSizes=new Map();
  function panelLimits(){
   const {width,height}=metrics.panelArea;
-  const maxWidth=Math.max(1,width-24),maxHeight=Math.max(1,height-24);
+  const padX=width<=280?8:24,padY=height<=220?8:24;
+  const maxWidth=Math.max(1,width-padX),maxHeight=Math.max(1,height-padY);
   return {minWidth:Math.min(330,maxWidth),maxWidth,minHeight:Math.min(205,maxHeight),maxHeight};
  }
  const panelResize=attachPanelResize(card,{label:'调整节点详情大小',limits:panelLimits,
@@ -800,7 +868,7 @@ export function setupHubProgram(api,navigation,doc=document){
   const saved=panelSizes.get(pinnedNodeId);
   const room=Math.max(width-cx,cx)-gap-12;
   const side=room>=Math.max(330,Math.min(438,width*.64));
-  const expanded=pinnedNodeId===growthId||inspected.node.isCode||inspected.node.bank||inspected.node.kind==='kb-doc'||!!inspected.node.component;
+  const expanded=pinnedNodeId===growthId||inspected.node.isCode||inspected.node.bank||inspected.node.kind==='kb-doc'||!!inspected.node.component||inspected.node.material||isShelf(inspected.node);
   const sensing=pinnedNodeId===heartId;
   const emptyGrowth=pinnedNodeId===growthId&&growth.empty;
   if(pinnedNodeId===growthId)inspected.emptyGrowth=emptyGrowth;
@@ -842,7 +910,8 @@ export function setupHubProgram(api,navigation,doc=document){
 
  const pulseCadence=new Map();
  const domainCache=new Map();
- const catalogs={kb:null,lib:null};
+ const catalogs={kb:null,lib:null,functions:null,motion:motionSamples()};
+ const isShelf=node=>node.region&&['dev.library','dev.functions'].includes(zoneOf(node));
  let currentDoc=null;
  const backFabBtn=find('#hub-back-fab');
  const scoreRing=find('#hub-score-ring'),scoreArcEl=find('#hub-score-arc');
@@ -856,7 +925,7 @@ export function setupHubProgram(api,navigation,doc=document){
  function fitBrief(box){
   briefFrame=0;
   if(!inspected||card.hidden||page.hidden||doc.hidden||pinnedNodeId===heartId||pinnedNodeId===growthId)return;
-  if(inspected.node.isCode||inspected.node.kind==='kb-doc'||inspected.node.component)return;
+  if(inspected.node.isCode||inspected.node.kind==='kb-doc'||inspected.node.component||isShelf(inspected.node))return;
   if(panelSizes.has(pinnedNodeId)||panelDrag.busy||docViewEl.scrollTop)return;
   if(box?.parentNode!==docViewEl||!box.isConnected||!box.offsetHeight||!docViewEl.clientHeight)return;
   const fit=Math.max(panelLimits().minHeight,Math.min(532,card.offsetHeight-docViewEl.clientHeight+box.offsetHeight+10));
@@ -885,7 +954,7 @@ export function setupHubProgram(api,navigation,doc=document){
  const catalogEl=find('#hub-catalog');
  function catalogStats(node,registered,links){
   const component=node.kind==='lib-comp'?node.component:null;
-  const guide=component||node.kind==='kb-doc'||node.bank;
+  const guide=component||node.material||node.kind==='kb-doc'||node.bank;
   scoreRing.hidden=!!guide&&!registered;
   ioEl.hidden=!!guide&&!links;
   catalogEl.hidden=!component&&!node.bank;
@@ -997,6 +1066,7 @@ export function setupHubProgram(api,navigation,doc=document){
   const facts=add(box,'div','','hub-inline-facts');
   const fill=()=>{
    const e=inspected.node.evidence,items=[];
+   items.push(...checkSources(inspected.node).filter(([,count])=>count>0));
    if(e?.failed)items.push(['未通过',e.failed,'bad']);
    if(!teamEl.hidden)items.push(['工作中的工位',teamEl.querySelector('b').textContent]);
    facts.hidden=!items.length;
@@ -1026,13 +1096,12 @@ export function setupHubProgram(api,navigation,doc=document){
   function add(n){
    if(!placed.has(n.id)){placed.add(n.id);nodes.push({...n,state:'declared'});}
   }
-  for(const doc of catalogs.kb?.docs||[]){
-   add({id:doc.id||'kb:'+doc.rel,label:doc.title,zone:'dev.knowledge',summary:doc.rel,docPath:doc.rel,kind:'kb-doc'});
-  }
+  for(const node of materialNodes(catalogs))add(node);
+  for(const sample of catalogs.motion)add(sample);
   const cats=new Map((catalogs.lib?.categories||[]).map(c=>[c.id,c.label]));
   for(const c of catalogs.lib?.components||[]){
    const catId=c.category||'controls';
-   add({id:'lib:comp:'+c.id,label:c.name,zone:'dev.library',catId,component:c,kind:'lib-comp',
+   add({id:'lib:comp:'+c.id,label:c.name,zone:'dev.library',catId,categoryLabel:cats.get(catId),component:c,kind:'lib-comp',
     docPath:componentGuide(c.id),summary:(cats.get(catId)||'基建')+'登记 '+(c.consumers?.length||0)+' 份使用文件'});
   }
   // The source index can finish before the component guide. Both refer to
@@ -1040,7 +1109,7 @@ export function setupHubProgram(api,navigation,doc=document){
   for(const file of codeCityData?.components||[]){
    if(placed.has(file.id))continue;
    const catId=file.category||'controls',component={...file,id:file.key,consumers:file.registered||[]};
-   add({id:file.id,label:file.name,zone:'dev.library',catId,component,kind:'lib-comp',
+   add({id:file.id,label:file.name,zone:'dev.library',catId,categoryLabel:cats.get(catId),component,kind:'lib-comp',
     docPath:componentGuide(file.key),summary:(cats.get(catId)||'基建')+'登记 '+component.consumers.length+' 份使用文件'});
   }
   return {...snapshot,network:{...snapshot.network,nodes}};
@@ -1055,6 +1124,27 @@ export function setupHubProgram(api,navigation,doc=document){
  // AI-SPEC: knowledge.read-owner | 异步文档响应只允许更新仍处于阅读焦点的节点 | 知识库/03-无限画布基建与Link融合执行计划.md
  // Use the same indexed sites and de-duplicated external pairs as the hover
  // readout. The overview never reads file bodies or creates a second pane.
+ function paintDirectReadout(direct,info,add){
+  const sig=JSON.stringify([info.scope,info.systemId,info.centerLabel,info.status,info.summary,info.source,info.freshness,info.staleDetail,info.dailyLabel]);
+  if(direct.dataset.sig===sig)return;
+  direct.dataset.sig=sig;
+  direct.dataset.scope=info.scope||'node';
+  direct.dataset.system=info.systemId;
+  direct.dataset.status=info.status;
+  direct.dataset.tone=info.tone;
+  direct.replaceChildren();
+  const head=add(direct,'div','','hub-direct-head');
+  const scopeTag=info.scope==='center'?'中心 · '+info.centerLabel:
+   info.scope==='macro'?'总览 · '+info.centerLabel:
+   info.scope==='bank'?'源码归属 · '+info.centerLabel:
+   info.scope==='source'?'归属运行 · '+(info.centerLabel||info.systemName):info.systemName;
+  add(head,'span',scopeTag,'hub-direct-sys');
+  add(head,'strong',info.shape+' '+info.statusLabel,'hub-direct-badge');
+  add(direct,'p',info.summary,'hub-direct-summary');
+  if(info.staleDetail)add(direct,'small',info.staleDetail,'hub-direct-stale');
+  add(direct,'small','来源：'+info.source+' · 时效：'+info.freshness,'hub-direct-meta');
+  if(info.dailyLabel)add(direct,'small',info.dailyLabel,'hub-direct-meta');
+ }
  function showBank(node,box,add,symbol){
   const {block,sites}=node.bank;
   const owner=districts.get(block.hubZone)?.root;
@@ -1071,6 +1161,10 @@ export function setupHubProgram(api,navigation,doc=document){
   add(cover,'span',[formatZh(sites.length)+' 个文件',lines!==null&&formatZh(lines)+' 行',
    symbols!==null&&formatZh(symbols)+' 处声明'].filter(Boolean).join('  ·  '));
   setFacts(headingEl,block.label,[['源码文件',sites.length],['权限','只读']]);
+  const direct=add(box,'section','','hub-direct-readout');
+  direct.setAttribute('aria-label','源码区归属中心直读');
+  updateBrief=()=>{paintDirectReadout(direct,directReadoutFor(node),add);};
+  updateBrief();
   const links=inspected.bankLinks;
   if(links?.size){
    const peers=new Map();
@@ -1098,7 +1192,7 @@ export function setupHubProgram(api,navigation,doc=document){
   files.append(cached.list);
  }
  function showBrief(node,rapid){
-  const zone=zoneOf(node),guide=zone==='dev.knowledge',catalog=node.region&&(guide||zone==='dev.library');
+  const zone=zoneOf(node),guide=zone==='dev.knowledge',catalog=node.region&&(guide||zone==='dev.library'||zone==='dev.functions');
   const box=doc.createElement('section');
   box.className='hub-brief';
   const add=(parent,tag,text,cls)=>{
@@ -1121,17 +1215,19 @@ export function setupHubProgram(api,navigation,doc=document){
   if(reader){
    scene.classList.add('hub-page-cover');symbol(scene,node);
    const f=node.codeBuilding;
-   add(scene,'strong',f?f.blockLabel:'知识库');
+   add(scene,'strong',f?f.blockLabel:node.material||'知识库');
    if(f)add(scene,'span',[Number.isFinite(f.lines)&&formatZh(f.lines)+' 行',Number.isFinite(f.symbols)&&f.symbols+' 处声明'].filter(Boolean).join('  ·  '));
   }
   const candidates=node.isMacro?node.zoneStats.map(z=>nodesMap.get(REGION_ROOTS[z.id]||z.id)):
-   catalog?[...nodesMap.values()].filter(n=>guide?n.kind==='kb-doc':n.kind==='lib-comp'):
+   catalog?[...nodesMap.values()].filter(n=>zoneOf(n)===zone&&(n.kind==='kb-doc'||n.kind==='lib-comp')):
    node.region?[...nodesMap.values()].filter(n=>zoneOf(n)===zone&&n.entry?.file):
    [...new Set((nodeAdj.get(node.id)||[]).filter(e=>!e.membership)
     .map(e=>e.from===node.id?e.to:e.from))].map(id=>nodesMap.get(id));
   const score=n=>n.state==='fail'?3:n.issues?2:n.state==='blocked'?1:0;
   const children=candidates.filter(n=>n&&n.id!==node.id&&nodePos.has(n.id)).sort((a,b)=>score(b)-score(a));
   const fact=add(box,'div','','hub-brief-fact');
+  const direct=add(box,'section','','hub-direct-readout');
+  direct.setAttribute('aria-label','节点直读状态');
   // Keep the original evidence in place when the user is reading a node.
   // A sibling's receipt does not verify this program.
   const target=({'code.entry':'code.canvas','workspace.entry':'workspace.canvas',
@@ -1144,13 +1240,20 @@ export function setupHubProgram(api,navigation,doc=document){
    const drawing=node.id.startsWith('workspace.')||node.id==='core.image-service';
    const signal=drawing?null:activityAt(node.id)?.find(item=>item.tone==='bad'||item.tone==='watch');
    const ok=records.find(r=>r.status==='ok');
-   const text=issue?outcomeText(issue):signal?.value||(ok?outcomeText(ok):'');
+   const text=monitorLabel(node.id,issue,daily)||signal?.value||monitorLabel(node.id,ok,daily);
    if(fact.textContent!==text)fact.textContent=text;
    fact.hidden=!text;
    fact.dataset.tone=issue?'bad':signal?.tone||'good';
+
+   if(node.material||isShelf(node)){
+    // Index chapters describe sources. They have no runtime check of their own.
+    direct.remove();
+   }else paintDirectReadout(direct,directReadoutFor(node),add);
   };
   updateBrief();
-  if(!reader)evidence(box,node,add);
+  if(node.region&&zone==='dev.library')appendCoverage(box,add,catalogs.lib,catalogs.motion);
+  if(node.region&&zone==='dev.functions')appendCoverage(box,add,catalogs.functions);
+  if(!reader&&!isShelf(node))evidence(box,node,add);
   if(!reader&&!catalog&&!node.component&&children.length){
    const related=add(box,'section','','hub-linked');
    add(related,'h3',node.region?'模块':'关联');
@@ -1190,6 +1293,13 @@ export function setupHubProgram(api,navigation,doc=document){
    showBrief(node,rapid);return;
   }
   delete card.dataset.bankId;
+  if(node.kind==='function-card'){
+   card.dataset.kind=node.kind;renderFunctionCard(doc,docViewEl,node);return;
+  }
+  if(node.kind==='motion-sample'){
+   card.dataset.kind=node.kind;
+   disposeVisualizer=renderMotionSample(doc,docViewEl,node);return;
+  }
   card.dataset.kind=node.isCode?'source':node.component?'component':node.kind==='kb-doc'?'document':node.id===heartId?'sense':'node';
   if(node.id===growthId){
    card.dataset.kind='growth';growth.mount(docViewEl,headingEl);
@@ -1199,7 +1309,7 @@ export function setupHubProgram(api,navigation,doc=document){
    const pane=doc.createElement('div');
    pane.id='hub-module-details';pane.className='hub-module-details';
    docViewEl.append(pane);
-   insightsHandle=attachInsights({root:pane,api,data:{...last,hubActivity},node});
+   insightsHandle=attachInsights({root:pane,api,data:{...last,telemetry:wireSignal||last?.telemetry||null,requestTelemetry:last?.requestTelemetry||null,hostTelemetry:last?.hostTelemetry||null,hubActivity},node});
    return;
   }
   showBrief(node,rapid);
@@ -1232,7 +1342,8 @@ export function setupHubProgram(api,navigation,doc=document){
   // owns a body of text. Engineering manuals remain available through AIDEBUG.
   if(node.kind!=='kb-doc'&&!node.component)return;
   const body=doc.createElement('article');
-  body.className='hub-reading markdown';body.textContent='正在读取…';docViewEl.append(body);
+  body.className='hub-reading markdown';if(node.material)body.dataset.material=node.material;
+  body.textContent='正在读取…';docViewEl.append(body);
   const record=node.docPath===recordPath||node.id==='kb:'+recordPath;
   const read=async()=>{
    pendingMarkdown=0;
@@ -1245,12 +1356,15 @@ export function setupHubProgram(api,navigation,doc=document){
      if(currentDoc!==opened)return;
      if(!res?.ok||typeof res.data?.content!=='string')throw Error('unavailable');
      data=res.data;
-     if(!record)docCache.set(key,data);
+     if(!record){
+      if(docCache.size>=24)docCache.delete(docCache.keys().next().value);
+      docCache.set(key,data);
+     }
     }
     setFacts(headingEl,node.label,[['文档',data.path],['权限','只读']]);
     documentStats(data.content);
     body.replaceChildren();
-    renderReading(body,data.content);
+    renderReading(body,node.material?data.content.replace(/^# [^\r\n]+\r?\n/,''):data.content);
     body.dataset.loaded='true';
    }catch{if(currentDoc===opened)body.textContent='暂时无法读取正文';}
   };
@@ -1363,17 +1477,21 @@ export function setupHubProgram(api,navigation,doc=document){
  function finishMotion(dragged=false){
   if((moveSettleTimer||dragged)&&!camera.moving&&!stageEl.dataset.dragging&&!page.hidden&&!doc.hidden)camera.repaint();
  }
+ let wheelCommit=false;
  function markMoving(){
   if(!stageEl.dataset.moving){
    hover?.cancel();stageEl.dataset.moving='true';chip.hold(true);
   }
   bankLabels.length=0;
-  if(moveSettleTimer)win.clearTimeout(moveSettleTimer);
-  const settle=()=>{
-   if(camera.moving||stageEl.dataset.dragging==='true'){moveSettleTimer=win.setTimeout(settle,48);return;}
-   finishMotion();
-  };
-  moveSettleTimer=win.setTimeout(settle,48);
+  if(!moveSettleTimer)moveSettleTimer=win.setTimeout(settleMotion,72);
+ }
+ function settleMotion(){
+  const remaining=72-(win.performance.now()-lastWheelAt);
+  if(camera.moving||stageEl.dataset.dragging==='true'||remaining>0){
+   moveSettleTimer=win.setTimeout(settleMotion,Math.max(24,remaining));
+   return;
+  }
+  finishMotion();
  }
  // Stroke alpha is inherited by the glyphs alone. Avoid an opacity
  // compositing group for every terminal and a full SVG restyle per frame.
@@ -1392,7 +1510,8 @@ export function setupHubProgram(api,navigation,doc=document){
   const tx=metrics.x+cam.x*metrics.scale,ty=metrics.y+cam.y*metrics.scale,s=cam.scale*metrics.scale;
   const transform=`translate3d(${tx.toFixed(2)}px,${ty.toFixed(2)}px,0) scale(${s.toFixed(5)})`;
   if(transform!==worldTransform){worldTransform=transform;worldEl.style.transform=transform;}
-  if((!camera.moving||focusId||inspection)&&circuits.layer.style.getPropertyValue('--hub-wire-unit')!==1/s+'px'){
+  const inMotion=wheelCommit||camera.moving||stageEl.dataset.dragging==='true';
+  if((!inMotion||focusId||inspection||circuits.layer.lastElementChild?.childElementCount)&&circuits.layer.style.getPropertyValue('--hub-wire-unit')!==1/s+'px'){
    circuits.layer.style.setProperty('--hub-wire-unit',1/s+'px');
    circuits.layer.style.setProperty('--hub-arrow-scale',String(1/s));
   }
@@ -1402,7 +1521,7 @@ export function setupHubProgram(api,navigation,doc=document){
    if(zStr!==lastZoomAttr){lastZoomAttr=zStr;svg.dataset.zoom=zStr;}
    if(pStr!==lastPanAttr){lastPanAttr=pStr;svg.dataset.pan=pStr;}
   }
-  if(camera.moving||stageEl.dataset.dragging==='true'){
+  if(inMotion){
    markMoving();
    paintPlane(cam);
    return;
@@ -1491,10 +1610,12 @@ export function setupHubProgram(api,navigation,doc=document){
   // Reserve the actual toolbar row for both automatic placement and drag.
   // Its height changes with UI scale. Never read layout on pointermove.
   const tools=zoomBar.getBoundingClientRect();
-  const panelArea={width,height:tools.height?Math.max(1,tools.top-cachedStageRect.top-8):height};
+  const compactShort=height<=220;
+  const panelArea={width,height:compactShort?Math.max(1,height-8):(tools.height?Math.max(1,tools.top-cachedStageRect.top-8):height)};
   const dock=chatCompactPlacement({width,height,details:false,...chatCompactTextMetrics(win.getComputedStyle(doc.body))}).anchor;
   const toolsBox={x:tools.left-cachedStageRect.left-3,y:tools.top-cachedStageRect.top-3,w:tools.width+6,h:tools.height+6};
-  metrics={plane:boardForSize(width,height),...fitTerritories(plane,width,height,dock,toolsBox),width,height,panelArea,dock,toolsBox};
+  const nextPlane=boardForSize(width,height);
+  metrics={plane:nextPlane,...fitTerritories(nextPlane,width,height,dock,toolsBox),width,height,panelArea,dock,toolsBox};
  }
  const svgPoint=({x,y})=>{
   const rect=cachedStageRect||stageEl.getBoundingClientRect();
@@ -1502,13 +1623,19 @@ export function setupHubProgram(api,navigation,doc=document){
     y:(y-rect.top-(metrics?.y??0))/(metrics?.scale??1)};
  };
  function zoomCanvas(delta, point){
-  if(!delta||panelDrag.busy||page.hidden||stageEl.dataset.dragging||stageEl.dataset.orbiting)return;
+  // The pan owns its starting camera as soon as the button goes down,
+  // including the few pixels before a press becomes a drag.
+  if(!delta||panelDrag.busy||page.hidden||pan.active||stageEl.dataset.orbiting)return;
   hover?.cancel();
-  if(!reduced())markMoving();
+  markMoving();
   // Trackpad micro-steps settle quickly. Keep enough easing for a wheel
   // detent while preserving the shared anchored, reversible zoom curve.
   const duration=Math.min(146,78+Math.abs(delta)*.37);
-  camera.zoom(Math.exp(-delta*.0016),point,duration);
+  // Reduced motion commits synchronously. Keep that exact pointer position,
+  // then resolve the expensive labels and full-resolution plane once per burst.
+  wheelCommit=true;
+  try{camera.zoom(Math.exp(-delta*.0016),point,duration);}
+  finally{wheelCommit=false;}
  }
  let lastWheelAt=-Infinity,wheelTranslate='';
  stageEl.addEventListener('wheel',ev=>{
@@ -1520,7 +1647,7 @@ export function setupHubProgram(api,navigation,doc=document){
   // each burst and after translation, avoiding a forced SVG layout on
   // every tick while only the inner camera is moving.
   const now=win.performance.now(),translation=stageEl.style.translate;
-  if(!camera.moving||now-lastWheelAt>90||translation!==wheelTranslate||!cachedStageRect)
+  if(!stageEl.dataset.moving||now-lastWheelAt>90||translation!==wheelTranslate||!cachedStageRect)
    cachedStageRect=stageEl.getBoundingClientRect();
   lastWheelAt=lastUserCameraAt=now;wheelTranslate=translation;
   ev.preventDefault();
@@ -1561,7 +1688,9 @@ export function setupHubProgram(api,navigation,doc=document){
   return null;
  }
  function pickBuilding(ev){
-  if(!lens||!metrics)return null;
+  // The recovery SVG still owns its labels and terminals, but there are
+  // no painted file pads until the canvas context returns.
+  if(!renderer.available||!lens||!metrics)return null;
   const s=svgPoint({x:ev.clientX,y:ev.clientY}),cam=camera.state;
   return renderer.pick(lens.inverse((s.x-cam.x)/cam.scale,(s.y-cam.y)/cam.scale));
  }
@@ -1571,6 +1700,53 @@ export function setupHubProgram(api,navigation,doc=document){
   return {x:center.x,y:center.y,radius:lot.radius,magnification:center.scale};
  }
  const readout=createBoardReadout(stageEl);
+ function directReadoutFor(node,membersOverride=null){
+  const senseState=readLocalSenseSnapshot(win);
+  const shared={checkRows:last?.checkRows||null,buildId:last?.buildId||null,senseState,activity:hubActivity,telemetry:wireSignal||last?.telemetry||null,requestTelemetry:last?.requestTelemetry||null,hostTelemetry:last?.hostTelemetry||null,checkedAt:last?.checkedAt||null};
+  const isRealNode=item=>item&&typeof item==='object'&&item.id&&!item.material&&item.kind!=='zone'&&item.kind!=='kb-doc'&&item.kind!=='lib-comp'&&!item.isMacro&&!item.bank;
+  if(node?.isMacro){
+   const domainFilter=node.id==='domain.runtime'?'runtime':node.id==='domain.dev'?'dev':null;
+   const members=[];
+   for(const [zId,reg] of districts){
+    if(domainFilter&&ZONE_META[zId]?.domain!==domainFilter)continue;
+    for(const item of reg.list)if(isRealNode(item))members.push(item);
+   }
+   return buildCenterDirectReadout({center:{...node,label:node.label||'Aieyra OS'},members,...shared});
+  }
+  if(node?.bank){
+   const zId=node.bank.block?.hubZone,meta=ZONE_META[zId],reg=districts.get(zId);
+   const members=(reg?.list||[]).filter(isRealNode);
+   const res=buildCenterDirectReadout({center:{id:'bank:'+node.bank.block.id,label:meta?.label||node.bank.block.label,region:true},members,...shared});
+   return {...res,scope:'bank'};
+  }
+  if(node?.isCode){
+   const facts=directory?.describe?.(node.id);
+   const ownerNodes=(facts?.owners||[]).map(oid=>nodesMap.get(oid)).filter(isRealNode);
+   if(ownerNodes.length===1){
+    const own=ownerNodes[0];
+    const res=buildNodeDirectReadout({node:own,...shared});
+    return {...res,scope:'source',centerLabel:captions[own.id]||own.label||own.id,source:(captions[own.id]||own.label||own.id)+' · '+res.source};
+   }
+   if(ownerNodes.length>1){
+    const res=buildCenterDirectReadout({center:{id:node.id,label:'归属 '+ownerNodes.length+' 节点',region:true},members:ownerNodes,...shared});
+    return {...res,scope:'source'};
+   }
+   return {
+    scope:'source',nodeId:node.id,centerLabel:node.codeBuilding?.blockLabel||'源码',
+    systemId:'programs',systemName:node.codeBuilding?.blockLabel||'源码',
+    status:'insufficient',statusLabel:'缺测',shape:'○',tone:'quiet',
+    summary:'该源码文件未绑定运行节点，暂无对应运行采样',source:'静态源码索引',
+    observedAt:null,freshness:'暂无有效采样',basis:'none',staleDetail:null
+   };
+  }
+  if(node?.region){
+   const zId=zoneOf(node),meta=ZONE_META[zId];
+   const raw=membersOverride||districts.get(zId)?.list||[];
+   const members=raw.filter(isRealNode);
+   return buildCenterDirectReadout({center:{...node,label:meta?.label||node.label||zId},members,...shared});
+  }
+  return withDailyReadout(node,buildNodeDirectReadout({node,...shared}),daily);
+ }
  function activityAt(id){
   const program=programMoments(id,hubActivity);
   if(program.length)return program;
@@ -1597,6 +1773,18 @@ export function setupHubProgram(api,navigation,doc=document){
    const key=sampleFor(target.id);
    if(key)info.component={key};
    else if(!info.component)info.moments=activityAt(target.id);
+   const material=shelfReadout(target.id,catalogs,nodesMap.get(target.id));
+   if(material){
+    info.material=material;
+   }else if(target.type==='zone'&&info.district?.root){
+    info.directReadout=directReadoutFor({...info.district.root,region:true,zone:target.id},info.district.list);
+   }else if(target.type==='bank'&&info.district){
+    info.directReadout=directReadoutFor({id:'bank:'+info.district.id,bank:{block:info.district,sites:[]}});
+   }else if(target.type==='file'&&info.file){
+    info.directReadout=directReadoutFor({id:info.file.id,isCode:true,codeBuilding:info.file});
+   }else if(target.type==='node'&&target.id!==heartId&&target.id!==growthId&&nodesMap.has(target.id)){
+    info.directReadout=directReadoutFor(nodesMap.get(target.id));
+   }
   }
   if(info&&target.id===heartId){
    info.accent=nodeEls.get(heartId)?.style.getPropertyValue('--node-accent')||info.accent;
@@ -1609,6 +1797,7 @@ export function setupHubProgram(api,navigation,doc=document){
   const ui=el.closest('[data-city-id]')?.dataset.cityId;
   const hit=(type,id)=>({key:type+':'+id,type,id});
   if(ui&&codeCityLayout?.components.has(ui))return hit('component',ui);
+  if(ui&&nodesMap.get(ui)?.material)return hit('node',ui);
   if(pinnedNodeId||orbit.tracing||guide.expanded||el.closest('.hub-workbench,[data-orbit-control],button'))return;
   const ev={x,y,clientX:x,clientY:y},node=el.closest('.hub-neuron');
   if(node){
@@ -1756,15 +1945,20 @@ export function setupHubProgram(api,navigation,doc=document){
   // flush layout, nor can an obsolete completion hide a reopened panel.
   if(immediate||reduced())finishCardClose();
   else{
-   let timer;
-   const cancel=()=>{win.clearTimeout(timer);card.removeEventListener('transitionend',end);};
+   let timer,frame;
+   const cancel=()=>{
+    win.cancelAnimationFrame(frame);win.clearTimeout(timer);
+    card.removeEventListener('transitionend',end);
+   };
    const ticket=closingCard={cancel};
    function end(e){
     if(e&&(e.target!==card||e.propertyName!=='opacity'))return;
     if(closingCard===ticket)finishCardClose();
    }
    card.addEventListener('transitionend',end);
-   timer=win.setTimeout(end,155);
+   // A busy first frame can arrive after the entire fade duration. Start
+   // the missing-transition fallback only when the browser can paint it.
+   frame=win.requestAnimationFrame(()=>{timer=win.setTimeout(end,155);});
   }
   delete page.dataset.inspected;
   codeFocusId='';
@@ -1772,7 +1966,7 @@ export function setupHubProgram(api,navigation,doc=document){
  }
  function unmountVisualizer(){
   win.clearTimeout(pendingPreview);pendingPreview=0;
-  updateVisualizer=null;updateActivityVisualizer=null;
+  updateVisualizer=null;updateActivityVisualizer=null;updateTelemetryVisualizer=null;
   docViewEl.querySelector('.hub-scene:not(.hub-page-cover)')?.replaceChildren();
   disposeVisualizer?.();disposeVisualizer=null;
  }
@@ -1797,6 +1991,8 @@ export function setupHubProgram(api,navigation,doc=document){
   wireSignal=signal||null;
   for(const id of signal?.nodeIds||[])nodeEls.get(id)?.setAttribute('data-protocol',signal.state);
   if(inspected)paintWireStatus(inspected.node.id);
+  insightsHandle?.updateTelemetry?.(wireSignal);
+  updateBrief?.();
   if(changed&&signal&&!pinnedNodeId&&!orbit.tracing&&Date.now()-signal.latest.at<15000){
    const kind=signal.state==='fail'?'error':'signal';
    fireRealSignal('core.provider','core.codec',kind);
@@ -1821,14 +2017,14 @@ export function setupHubProgram(api,navigation,doc=document){
   healthEl.hidden=!['broken','fail','blocked'].includes(check.state);
   healthEl.querySelector('b').textContent=healthEl.hidden?'':check.label;
   setFacts(healthEl,'节点状态',[['状态',check.label],...(check.detail?[['说明',check.detail]]:[]),['检查提醒',issues],...(node.moduleTitle?[['模块',node.moduleTitle]]:[])]);
-  setFacts(scoreRing,'检查通过率',measured?[['已通过',passed+' / '+total],['通过率',scoreVal+'%']]:
+  setFacts(scoreRing,'登记检查通过率',measured?[['已通过',passed+' / '+total],['通过率',scoreVal+'%']]:
    [['样本',total||node.checkIds?.length?'等待本构建验证':'暂无适用检查']]);
   const evidence=node.evidence;
   const registered=total||node.checkIds?.length||0;
   proofEl.hidden=!evidence||!registered;
   if(!proofEl.hidden){
    proofEl.querySelector('b').textContent=String(registered);
-   setFacts(proofEl,'检查证据',[['实窗通过',evidence.windows],['静态通过',evidence.static],['待验证或复验',total?evidence.pending:registered],['失败',evidence.failed]]);
+   setFacts(proofEl,'登记检查证据',[...checkSources(node),['待验证或复验',total?evidence.pending:registered],['失败',evidence.failed]]);
   }
   catalogStats(node,registered,inN+outN);
   teamStats(id);orderStats(id);
@@ -1905,11 +2101,25 @@ export function setupHubProgram(api,navigation,doc=document){
      const lib=await fetchDomainData('dev.library');
      context={...context,categories:node.catId?lib.categories.filter(c=>c.id===node.catId):lib.categories,
       components:node.catId?lib.components.filter(c=>c.category===node.catId):lib.components};
+    }else if(id==='hub.functions'||id==='dev.functions'){
+     const fn=await fetchDomainData('dev.functions');
+     context={...context,templates:fn.templates,categories:fn.categories};
     }else if(id==='hub.knowledge'||id==='dev.knowledge')context={...context,...await fetchDomainData('dev.knowledge')};
     if(!current())return;
-    const {view,cleanup,update,updateActivity}=renderNodeVisualizer(doc,selection.node,{...context,hubActivity});
+    const {view,cleanup,update,updateActivity,updateRuntimeTelemetry}=renderNodeVisualizer(doc,selection.node,{
+     ...context,
+     hubActivity,
+     requestTelemetry:last?.requestTelemetry||null,
+     hostTelemetry:last?.hostTelemetry||null,
+    });
     if(compact&&context.component){view.inert=true;view.dataset.compact='true';}
-    target.replaceChildren(view);disposeVisualizer=cleanup;updateVisualizer=update;updateActivityVisualizer=updateActivity;
+    target.replaceChildren(view);disposeVisualizer=cleanup;updateVisualizer=update;updateActivityVisualizer=updateActivity;updateTelemetryVisualizer=updateRuntimeTelemetry||null;
+    if(id==='hub.library'){
+     const {mountLibraryPreview}=await import('./library-preview.mjs');
+     if(!current())return;
+     const unmount=mountShelfSamples(doc,docViewEl,mountLibraryPreview);
+     disposeVisualizer=()=>{unmount();cleanup?.()};
+    }
     update?.(win[Symbol.for('aieyra.runtime.immune')]?.snapshot?.());
    }catch{
     if(current())target.textContent='暂时无法加载预览';
@@ -1957,7 +2167,7 @@ export function setupHubProgram(api,navigation,doc=document){
   const sig=networkSignature(nodes,edges,zones);
   return [d.buildId||'',d.historical?1:0,d.failed||0,d.passed||0,d.pending||0,
    d.workspace?.revision??'',d.workspace?.cityKey||'',d.snapshot?.state||'',d.snapshot?.detail||'',
-   nodes.length,edges.length,zones.length,sig,kb,lib,codeCityData?.shownBuildings||0].join('|');
+   nodes.length,edges.length,zones.length,sig,kb,lib,catalogs.lib?.revision,catalogs.functions?.revision,catalogs.functions?.docs?.length,codeCityData?.shownBuildings||0].join('|');
  }
  function draw(d,sample){
   const nextPlane=metrics?.plane||board;
@@ -1972,7 +2182,7 @@ export function setupHubProgram(api,navigation,doc=document){
   const snapZoneMap=new Map(snapZones.map(z=>[z.id,z]));
   const zoneInfo=(zId,list)=>{
    if(snapZoneMap.has(zId))return snapZoneMap.get(zId);
-   const members=list.filter(n=>n.kind!=='zone'&&!n.kind?.startsWith('kb-')&&!n.kind?.startsWith('lib-'));
+   const members=list.filter(n=>!n.material&&n.kind!=='zone'&&!n.kind?.startsWith('kb-')&&!n.kind?.startsWith('lib-'));
    const passed=members.reduce((sum,n)=>sum+(n.passed||0),0);
    const total=members.reduce((sum,n)=>sum+(n.total||0),0);
    const issues=members.reduce((sum,n)=>sum+(n.issues||0),0);
@@ -1999,12 +2209,13 @@ export function setupHubProgram(api,navigation,doc=document){
      summary:`${meta.domainLabel}内有 ${list.length} 个节点`,docPath:ZONE_DOCS[zId],zone:zId,kind:'zone'};
     nodes.push(root);list.unshift(root);
    }
+   // A previous observation can still carry the former combined library title.
+   if(zId==='dev.library'||zId==='dev.functions')root.label=meta.label;
    root.region=true;
    roots.set(zId,root);
   }
   nodesMap=new Map(nodes.map(n=>[n.id,n]));
   directory=cityIndex(codeCityData,nodes);
-  growth?.indexed(directory,plane.growth);
   guide.update(directory,d);
   for(const node of nodes)node.form=componentForm(node,directory);
   const ns='http://www.w3.org/2000/svg';
@@ -2042,7 +2253,9 @@ export function setupHubProgram(api,navigation,doc=document){
 
   const space=layoutSpace(byZone,roots,deg,CORE_RADIUS,uniqueEdges,plane,physical);
   const {regions,viewW,viewH}=space;
+  const routeFibre=layoutRouter(space.physical,physical,edgeIndex);
   physical=space.physical;projectionCache.clear();
+  activityRouter=createFibreRouter([...physical.values()].filter(p=>p.region||p.heart||p.growth));
   const pos=new Map([...physical].map(([id,p])=>[id,{...p}]));
   sample?.('layoutMs');
   nodePos=pos;
@@ -2066,6 +2279,7 @@ export function setupHubProgram(api,navigation,doc=document){
   viewport.append(regionLayer,edgeLayer,circuits.layer,codeDistrictLayer,nodeLayer,traceTags);
   fragment.append(viewport);
   codeCityLayout=layoutCodeCity(codeCityData,physical,plane);
+  codeCityLayout.materialLinks=materialLinks(nodes,codeCityLayout.buildings);
   for(const b of codeCityLayout.buildings.values())b.form=componentForm(b,directory);
   codeDistrictEls=[];
   bankLabels.length=0;
@@ -2073,7 +2287,6 @@ export function setupHubProgram(api,navigation,doc=document){
    const el=make('g',{class:'hub-code-district-label','data-bank':block.id,style:'--bank-accent:'+(block.color||'#7fe8f2')});
    codeDistrictLayer.append(el);
    sites.sort((a,b)=>b.degree-a.degree||a.path.localeCompare(b.path,'en'));
-   for(const s of sites)s.shortName??=compactLabel(s.name,24);
    const core=make('g',{class:'hub-bank-core','data-bank-core':block.id,tabindex:0,role:'button',
     'aria-label':block.label+'，'+block.count+' 个源码文件','aria-controls':card.id,
     'aria-expanded':String(pinnedNodeId==='bank:'+block.id),'aria-keyshortcuts':'Enter Space Shift+Enter',
@@ -2149,7 +2362,6 @@ export function setupHubProgram(api,navigation,doc=document){
   nodeAdj=new Map();
   focusedNodes.clear();
   focusedEdges.clear();
-  const routeFibre=createFibreRouter(physical.values());
   uniqueEdges.forEach(edge=>{
    const a=pos.get(edge.from),b=pos.get(edge.to);
    if(!a||!b)return;
@@ -2183,6 +2395,14 @@ export function setupHubProgram(api,navigation,doc=document){
   const css=win.getComputedStyle(page);
   const labelFont=`600 15px ${css.fontFamily||'system-ui, "Microsoft YaHei", sans-serif'}`;
   const measureText=measureWithFont(labelFont);
+  // Keep the accessible button and label on every node. Fit the text in
+  // the same update that first considers this caption for display.
+  function prepareTitle(title){
+   const lines=fitTitle(title.captionText,measureText,title.district?152:98);
+   lines.forEach((line,i)=>title.el.append(make('tspan',{x:'0',dy:i?(title.district?22:18):0},line)));
+   title.lines=lines.length;title.width=Math.max(...lines.map(measureText),1);
+   title.prepare=null;
+  }
   const active=svg.contains(doc.activeElement)?doc.activeElement?.dataset:null;
   const returnNode=active?.bankCore?'bank:'+active.bankCore:active?.node;
   nodeEls=new Map();
@@ -2225,12 +2445,9 @@ export function setupHubProgram(api,navigation,doc=document){
    if(single)glyph.append(make('path',{d:single[1]}));
    else glyph.innerHTML=icon;
    glyph.setAttribute('transform',heart?'scale(7.1)':n.id===growthId?'scale(6.2)':('scale('+(ringR*(n.region?.087:.104)).toFixed(4)+')'));
-   const lines=fitTitle(captions[n.id]??branchSymbol(n)?.[0]??n.label,measureText,n.region?152:98);
    const labelEl=make('text',{class:'hub-node-label',x:'0',y:'0','text-anchor':'middle'});
-   lines.forEach((line,i)=>labelEl.append(make('tspan',{x:'0',dy:i?(n.region?22:18):0},line)));
-   const textW=Math.max(0,...lines.map(measureText))*(n.region||heart?1.28:1);
-   p.titleBounds={width:textW,height:ringR+7+lines.length*(n.region||heart?22:18)};
-   p.neuralTitle={el:labelEl,region:!!n.region||heart,lines:lines.length,width:Math.max(...lines.map(measureText),1),
+   p.neuralTitle={el:labelEl,region:!!n.region||heart,district:!!n.region,prepare:prepareTitle,
+    captionText:captions[n.id]??branchSymbol(n)?.[0]??n.label,
     priority:(heart?14000:n.region?9000:0)+(['broken','fail'].includes(st)?4000:0)+(imagePath.includes(n.id)?4:0)+degree};
 
    g.setAttribute('role','button');
@@ -2283,8 +2500,11 @@ export function setupHubProgram(api,navigation,doc=document){
   svg.replaceChildren(fragment);
   const interrupted=signalPulses.map(ev=>({from:ev.reverse?ev.target.to:ev.target.from,to:ev.reverse?ev.target.from:ev.target.to,kind:ev.kind||'signal',ts:ev.start}));
   stopSignalLoop();pulseCadence.clear();lens=null;renderer.load(physical,edgeEls,{regions,codeCity:codeCityLayout});
+  // Publish the directory with its new source positions only once the
+  // old lens is detached. A centered origin can stay fixed across resizes.
+  growth?.indexed(directory,plane.growth);
   if(interrupted.length)pendingSignals.unshift(...interrupted.slice(0,6));
-  projectNeurons(true,true);paintOrderStatus();
+  projectNeurons(true,true);paintOrderStatus(false);
   replayRecent();
   if(returnNode)inspectionSource(returnNode)?.focus({preventScroll:true});
   camera.repaint();
@@ -2315,29 +2535,20 @@ export function setupHubProgram(api,navigation,doc=document){
  // focus and scroll position through the layout change.
  function reflow(){
   if(!last||!metrics||metrics.plane===plane)return;
-  const {x,y,scale}=camera.state;
-  let anchor,distance=Infinity;
-  if(lens&&(x||y||scale!==1)){
-   const remember=(id,p)=>{
-    const dx=x+p.x*scale-graphWidth/2,dy=y+p.y*scale-graphHeight/2;
-    const d=dx*dx+dy*dy;
-    if(d<distance){distance=d;anchor={id,dx,dy};}
-   };
-   for(const [id,p] of nodePos)remember(id,p);
-   for(const [id,p] of codeCityLayout?.buildings||[])remember(id,lens.point(p));
-  }
+  const before={plane,physical,files:codeCityLayout?.buildings};
+  const current=rememberView();
+  const views=[current,areaOrigin,inspectionOrigin,orbit.tracing?.from];
+  if(pan.active)pan.reset();
   stopCamAnim();
   draw(last);
-  if(anchor){
-   const p=nodePos.get(anchor.id)||lotPoint(cityLot(anchor.id));
-   camera.set({scale,x:graphWidth/2+anchor.dx-p.x*scale,y:graphHeight/2+anchor.dy-p.y*scale});
-  }
+  reframeViews(views,before,{plane,physical,files:codeCityLayout?.buildings});
+  camera.set({x:current.x,y:current.y,scale:current.scale});
  }
  const reframe=()=>{
   if(page.hidden||doc.hidden)return;
   hover?.cancel();panelDrag.end();
   measureCanvas();reflow();
-  if(inspected)placePanel(inspected.p);else paintOrderStatus();
+  if(inspected)placePanel(inspected.p);else paintOrderStatus(false);
   camera.repaint();
  };
  let reframeId=0;
@@ -2353,9 +2564,10 @@ export function setupHubProgram(api,navigation,doc=document){
  function showWork(sample){
   const fresh=sample&&sample.seq>=workSeq&&Date.now()-sample.sampled<=5000;
   const running=fresh?!!sample.running:null,tasks=fresh?sample.tasks||null:null;
+  const taskSampledAt=fresh&&Number.isSafeInteger(sample.sampled)?sample.sampled:null;
   const old=hubActivity.tasks;
-  if(running!==hubActivity.running||tasks?.queued!==old?.queued||tasks?.running!==old?.running||tasks?.cancelling!==old?.cancelling)
-   syncActivity({running,tasks});
+  if(running!==hubActivity.running||tasks?.queued!==old?.queued||tasks?.running!==old?.running||tasks?.cancelling!==old?.cancelling||taskSampledAt!==hubActivity.taskSampledAt)
+   syncActivity({running,tasks,taskSampledAt});
   if(!fresh)return;
   if(sample.seq===workSeq)return;
   workSeq=sample.seq;
@@ -2369,7 +2581,21 @@ export function setupHubProgram(api,navigation,doc=document){
   const probe=await api.hub({action:'revision'}).catch(()=>null);
   if(ticket!==generation||doc.hidden||page.hidden)return;
   connection('revision',!!(probe?.ok&&probe.data));
+  const previous=daily;
+  daily=probe?.ok&&!last?.workspace?.isolated&&probe.data?.revision===last?.workspace?.revision?probe.data?.daily??null:null;
+  if(daily?.state!==previous?.state||daily?.at!==previous?.at||daily?.operations?.length!==previous?.operations?.length){
+   updateBrief?.();
+   const info=inspection?.directReadout;
+   if(info?.dailyLabel){
+    const next=withDailyReadout(nodesMap.get(inspection.id),info,daily);
+    if(next.dailyLabel!==info.dailyLabel){inspection.directReadout=next;readout.show(inspection);}
+   }
+  }
   showWork(probe?.data?.activity);
+  // Refresh this readout even if no project files changed. Revision reads
+  // already run while visible and carry no identities or conversation text.
+  hubActivity.growthObservation=probe?.ok?probe.data?.growthObservation??null:null;
+  if(inspected?.node?.id==='contacts.groups')updateActivityVisualizer?.(hubActivity);
   if(probe?.ok&&probe.data&&probe.data.revision!==last?.workspace?.revision){
    if(!pinnedNodeId&&!orbit.tracing&&!reduced()){
     pendingSignals.push({from:'hub.engine',to:'hub.map',kind:'sync',ts:win.performance.now()});
@@ -2384,12 +2610,18 @@ export function setupHubProgram(api,navigation,doc=document){
   const serial=++readSerial;
   const current=()=>ticket===generation&&serial===readSerial;
   const opening=!codeCityData;
+  // Only the first paint blocks navigation. A background refresh keeps the
+  // already interactive map available even if a data source is slow.
+  if(opening){domainCache.clear();docCache.clear();}
+  const firstPaint=!svg.querySelector('.hub-node-ring');
+  if(firstPaint)page.setAttribute('aria-busy','true');
   try{
    const meter=win[Symbol.for('aieyra.diagnostic.frames')],start=meter?win.performance.now():0;
-   const [r,kbRes,libRes,immuneRes,cityRes]=await Promise.all([
+   const [r,kbRes,libRes,functionsRes,immuneRes,cityRes]=await Promise.all([
     api.hub({action:'status',opening}).catch(()=>null),
     fetchDomainData('dev.knowledge').catch(()=>null),
     fetchDomainData('dev.library').catch(()=>null),
+    fetchDomainData('dev.functions').catch(()=>null),
     api.hub({action:'immune_ledger'}).catch(()=>null),
     opening?api.hub({action:'code_city',opening}).catch(()=>null):null,
    ]);
@@ -2404,10 +2636,14 @@ export function setupHubProgram(api,navigation,doc=document){
    if(last?.workspace?.revision!==d.workspace?.revision)docCache.clear();
    if(kbRes)catalogs.kb=kbRes;
    if(libRes)catalogs.lib=libRes;
+   if(functionsRes)catalogs.functions=functionsRes;
    if(city?.ok&&city.data){codeCityData=city.data;bankFileListCache.clear();}
    // A retained notice is history. Keep it out of the run's check totals.
+   daily=d.workspace?.isolated?null:d.daily??null;
    const officeState=({online:'pass',offline:'fail'})[d.link?.office];
-   syncActivity({link:d.link||null,ledger:immuneRes?.ok?immuneRes.data:null,
+   syncActivity({growthObservation:d.growthObservation||null,link:d.link||null,linkObservedAt:d.link?.observedAt||null,
+    ledger:immuneRes?.ok?immuneRes.data:null,
+    ledgerObservedAt:immuneRes?.ok?(immuneRes.data?.clusters?.[0]?.lastAt||null):null,
     service:officeState?{label:'办公室',state:officeState}:null});
    const received=meter?win.performance.now():0,previous=revision;
    const nextLinkSig=(d.link?.seats||[]).map(s=>`${s.id}:${s.state||''}`).join('|');
@@ -2424,6 +2660,8 @@ export function setupHubProgram(api,navigation,doc=document){
    }:null);
    showWork(d.activity);
    updateWire(d.telemetry,revision!==previous);
+   insightsHandle?.updateRuntimeTelemetry?.({requestTelemetry:d.requestTelemetry||null,hostTelemetry:d.hostTelemetry||null});
+   updateTelemetryVisualizer?.({requestTelemetry:d.requestTelemetry||null,hostTelemetry:d.hostTelemetry||null});
    if(linkChanged&&!pinnedNodeId&&!orbit.tracing){
     fireRealSignal('link.presence','link.canvas','link');
     fireRealSignal('link.canvas','hub.map','link');
@@ -2433,11 +2671,16 @@ export function setupHubProgram(api,navigation,doc=document){
    emptyState.hidden=!!d.network.nodes.length;
   }catch(err){
    if(!current())return;
-   syncActivity({running:null,tasks:null,link:null,service:null,ledger:null});
+   daily=null;
+   syncActivity({growthObservation:null,running:null,tasks:null,link:null,service:null,ledger:null,linkObservedAt:null,taskSampledAt:null,ledgerObservedAt:null});
    if(last?.network?.nodes?.length&&svg.firstElementChild)return;
    emptyState.textContent='暂时无法读取运行状态，稍后自动重试。';
    emptyState.hidden=false;
   }finally{if(current()&&!doc.hidden){
+   if(firstPaint){
+    page.removeAttribute('aria-busy');
+    doc.dispatchEvent(new win.Event('hub-map-settled'));
+   }
    nextFullRead=win.performance.now()+60000;
    timer=last?.workspace?win.setTimeout(()=>void probeWorkspace(ticket),1250):win.setTimeout(()=>void refresh(ticket),60000);
   }}
@@ -2456,7 +2699,7 @@ export function setupHubProgram(api,navigation,doc=document){
   const proof=deliveryView(orderSummary);
   setFacts(orderMetric,'当前项目的绘图回执',[['服务',state],...(proof?[['画布',proof.title]]:[]),['待核对',waiting],['执行中',active]]);
  }
- function paintOrderStatus(){
+ function paintOrderStatus(repaint=true){
   const {state,waiting,active}=orderSummary;
   const g=nodeEls.get('core.image-service');
   if(g){
@@ -2469,7 +2712,7 @@ export function setupHubProgram(api,navigation,doc=document){
   }
   orderStats(pinnedNodeId);
   circuits.jobs(active);
-  paintLabels();paintPlane();
+  if(repaint){paintLabels();paintPlane();}
  }
  const orderFeed=createOrderFeed(async()=>{
   if(!api.workspaceCanvas)return {projectId:null,jobs:[]};
@@ -2524,9 +2767,10 @@ export function setupHubProgram(api,navigation,doc=document){
   }):null;
  };
  const stop=()=>{
+  page.removeAttribute('aria-busy');
   growth?.stop();
   hover?.cancel();panelDrag.end();guide.close();generation++;stopCamAnim();stopSignalLoop();pendingSignals.length=0;pan.reset();orbit.stop();domain.finish();
-  hubActivity=noActivity();lastSense=null;renderer.suspend();
+  hubActivity=noActivity();lastSense=null;daily=null;renderer.suspend();
   chip.stop();orderFeed.stop();labels.hide();circuits.clear();pulseCadence.clear();
   if(closingCard)finishCardClose();
   if(moveSettleTimer){win.clearTimeout(moveSettleTimer);moveSettleTimer=0;}
@@ -2536,10 +2780,18 @@ export function setupHubProgram(api,navigation,doc=document){
  };
  function startMap(){
   if(doc.hidden||!navigation.is(page.id))return;
-  measureCanvas();reflow();camera.repaint();resize.observe(page);attachTelemetry();void refresh(generation);void inspected?.mount();
+  const previous=revision;
+  measureCanvas();reflow();
+  // stop() clears the circuit layer. A layout rebuild rebinds the selected
+  // node itself, but an unchanged board otherwise keeps an empty overlay.
+  if(inspected&&focusId&&previous===revision)applyFocusGraph(focusId);
+  camera.repaint();resize.observe(page);attachTelemetry();void refresh(generation);void inspected?.mount();
   growth.start();
  }
- growth=mountGrowth({api,page,stage:stageEl,repaint:()=>paintPlane(),
+ growth=mountGrowth({api,page,stage:stageEl,repaint(){
+  paintPlane();
+  if(lens&&!page.hidden){names.invalidate();paintLabels();}
+ },
   onRoster(team){
    if(pinnedNodeId!==growthId)return;
    teamStats(growthId,team);

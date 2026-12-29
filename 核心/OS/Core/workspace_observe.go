@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -14,11 +16,8 @@ import (
 // Only describe methods mounted on this owner. The existing Workspace.Call
 // dispatch and its per-method authorization remain authoritative.
 func workspaceDescribe(base map[string]any, w *Workspace) map[string]any {
-	if w == nil {
-		return base
-	}
 	catalog := map[string]any{}
-	add := func(names string, required string, args map[string]string, types ...any) {
+	schema := func(required string, args map[string]string, types ...any) map[string]any {
 		properties := map[string]any{}
 		for _, arg := range types {
 			t := reflect.TypeOf(arg)
@@ -52,8 +51,28 @@ func workspaceDescribe(base map[string]any, w *Workspace) map[string]any {
 				properties[key] = map[string]any{"type": kind}
 			}
 		}
+		return map[string]any{"type": "object", "properties": properties, "required": strings.Fields(required)}
+	}
+	// Matrix can serve activity without a Workspace. Only describe mounted actions.
+	actions, _ := base["actions"].([]string)
+	if slices.Contains(actions, "agents.activity") {
+		activity := schema("id", nil, agentActivityRequest{})
+		fields := activity["properties"].(map[string]any)
+		for _, name := range []string{"since", "before", "limit"} {
+			fields[name].(map[string]any)["minimum"] = 0
+		}
+		fields["limit"].(map[string]any)["maximum"] = 400
+		fields["limit"].(map[string]any)["default"] = 120
+		catalog["agents.activity"] = activity
+		base["schemas"] = catalog
+	}
+	if w == nil {
+		return base
+	}
+	add := func(names string, required string, args map[string]string, types ...any) {
+		spec := schema(required, args, types...)
 		for _, name := range strings.Fields(names) {
-			catalog["workspace."+name] = map[string]any{"type": "object", "properties": properties, "required": strings.Fields(required)}
+			catalog["workspace."+name] = spec
 		}
 	}
 	type params = map[string]string
@@ -106,10 +125,12 @@ func workspaceDescribe(base map[string]any, w *Workspace) map[string]any {
 	}
 	names := make([]string, 0, len(catalog))
 	for name := range catalog {
-		names = append(names, name)
+		if strings.HasPrefix(name, "workspace.") {
+			names = append(names, name)
+		}
 	}
 	sort.Strings(names)
-	base["actions"] = append(base["actions"].([]string), names...)
+	base["actions"] = append(actions, names...)
 	base["schemas"] = catalog
 	return base
 }
@@ -256,7 +277,112 @@ func (w *Workspace) turnUsage(raw json.RawMessage) (any, error) {
 	return turnUsagePage(rows, p.Before, p.Limit), nil
 }
 
+func safeTurnErrorCategory(raw string) string {
+	s := strings.TrimSpace(raw)
+	if len(s) == 0 || len(s) > 48 {
+		return ""
+	}
+	lower := strings.ToLower(s)
+	if strings.Contains(lower, "://") || strings.Contains(lower, "sk-") || strings.Contains(lower, "bearer") {
+		return ""
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == ':' || c == '-'
+		if !ok {
+			return ""
+		}
+	}
+	return s
+}
+
+func normalizeTurnOutcome(u AgentUsage) string {
+	switch u.Outcome {
+	case "succeeded", "retried", "stream_error", "cancelled", "failed", "unknown":
+		return u.Outcome
+	}
+	if strings.Contains(u.Kind, ":retry:") {
+		return "retried"
+	}
+	return "unknown"
+}
+
+func normalizeTurnUsageStatus(u AgentUsage) string {
+	if u.Input < 0 || u.Output < 0 {
+		return "unknown"
+	}
+	if u.Reported {
+		return "reported"
+	}
+	if u.Estimated {
+		return "estimated"
+	}
+	return "unknown"
+}
+
+func normalizeTurnErrorAndHTTP(u AgentUsage) (string, int) {
+	cat := safeTurnErrorCategory(u.ErrorCategory)
+	if cat == "" {
+		if _, suffix, ok := strings.Cut(u.Kind, ":retry:"); ok {
+			cat = safeTurnErrorCategory(suffix)
+		}
+	}
+	status := u.HTTPStatus
+	if status < 100 || status > 599 {
+		status = 0
+	}
+	if status == 0 && len(cat) == 8 && strings.HasPrefix(cat, "http_") {
+		if code, err := strconv.Atoi(cat[5:]); err == nil && code >= 100 && code <= 599 {
+			status = code
+		}
+	}
+	return cat, status
+}
+
+func cloneInt64Ptr(p *int64) *int64 {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
+func cloneTurnTiming(t *AgentRequestTiming) *AgentRequestTiming {
+	if t == nil {
+		return nil
+	}
+	return &AgentRequestTiming{
+		QueueMS:      t.QueueMS,
+		PrepareMS:    t.PrepareMS,
+		ConnectionMS: cloneInt64Ptr(t.ConnectionMS),
+		FirstByteMS:  cloneInt64Ptr(t.FirstByteMS),
+		FirstEventMS: cloneInt64Ptr(t.FirstEventMS),
+		ReasoningMS:  cloneInt64Ptr(t.ReasoningMS),
+		TextMS:       cloneInt64Ptr(t.TextMS),
+	}
+}
+
 func turnUsagePage(rows []AgentUsage, before, limit int) map[string]any {
+	outcomes := map[string]int{
+		"succeeded":    0,
+		"retried":      0,
+		"stream_error": 0,
+		"cancelled":    0,
+		"failed":       0,
+		"unknown":      0,
+	}
+	usageStatusCounts := map[string]int{
+		"reported":  0,
+		"estimated": 0,
+		"unknown":   0,
+	}
+	for _, u := range rows {
+		if u.ServiceRequests > 0 {
+			continue
+		}
+		outcomes[normalizeTurnOutcome(u)]++
+		usageStatusCounts[normalizeTurnUsageStatus(u)]++
+	}
 	end := len(rows)
 	if before > 0 && before < end {
 		end = before
@@ -265,7 +391,51 @@ func turnUsagePage(rows []AgentUsage, before, limit int) map[string]any {
 	turns := make([]map[string]any, 0, end-start)
 	for i := start; i < end; i++ {
 		u := rows[i]
-		turns = append(turns, map[string]any{"index": i, "request": u.Request, "kind": u.Kind, "at": u.At, "input_tokens": u.Input, "output_tokens": u.Output, "cached_tokens": u.Cached, "reasoning_tokens": u.Reasoning, "usage_reported": u.Reported, "usage_estimated": u.Estimated, "duration_ms": u.DurationMS, "cache_prefix": u.CachePrefix})
+		outcome := normalizeTurnOutcome(u)
+		usageStatus := normalizeTurnUsageStatus(u)
+		errCat, httpStatus := normalizeTurnErrorAndHTTP(u)
+		var inputTokens, outputTokens, cachedTokens, reasoningTokens any
+		if usageStatus != "unknown" {
+			inputTokens = u.Input
+			outputTokens = u.Output
+		}
+		if u.Reported && u.Cached != nil && *u.Cached >= 0 && *u.Cached <= u.Input {
+			cachedTokens = *u.Cached
+		}
+		if u.Reported && u.Reasoning != nil && *u.Reasoning >= 0 {
+			reasoningTokens = *u.Reasoning
+		}
+		turns = append(turns, map[string]any{
+			"index":            i,
+			"request":          u.Request,
+			"kind":             u.Kind,
+			"at":               u.At,
+			"outcome":          outcome,
+			"error_category":   errCat,
+			"http_status":      httpStatus,
+			"attempt":          u.Attempt,
+			"partial_output":   u.PartialOutput,
+			"usage_status":     usageStatus,
+			"input_tokens":     inputTokens,
+			"output_tokens":    outputTokens,
+			"cached_tokens":    cachedTokens,
+			"reasoning_tokens": reasoningTokens,
+			"usage_reported":   u.Reported,
+			"usage_estimated":  u.Estimated,
+			"duration_ms":      u.DurationMS,
+			"timing":           cloneTurnTiming(u.Timing),
+			"cache_prefix":     u.CachePrefix,
+		})
 	}
-	return map[string]any{"schema": "aieyra.workspace.turn-usage/1", "scope": "current-launch", "total": len(rows), "before": start, "has_more": start > 0, "usage": workspaceUsage(rows), "turns": turns}
+	return map[string]any{
+		"schema":              "aieyra.workspace.turn-usage/1",
+		"scope":               "current-launch",
+		"total":               len(rows),
+		"before":              start,
+		"has_more":            start > 0,
+		"usage":               workspaceUsage(rows),
+		"outcomes":            outcomes,
+		"usage_status_counts": usageStatusCounts,
+		"turns":               turns,
+	}
 }

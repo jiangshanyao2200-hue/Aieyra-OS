@@ -248,6 +248,40 @@ class Followups(LocalStore):
         actor = "worker" if action in ("request", "recall") else "leader"
         return station_flow.advance(self.store.db, actor, "MSG-1", action, proof)
 
+    def test_canvas_clearance_checks_mail_and_reservations_without_disclosing_them(self):
+        from project_board import transaction
+        from shared_office import project_folder
+        with TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            def check():
+                people = [{"actor_id": actor, "project": "os", "runtime": {"session_state": "expired"}}
+                          for actor in ("worker", "leader", "quiet", "live")]
+                people[-1]["connected"] = True
+                station_flow.canvas_clearance(self.store.db, people, root)
+                for row in people:
+                    self.assertFalse(set(row) - {"actor_id","project","runtime","connected","canvas_clear"})
+                return [row.get("canvas_clear") for row in people]
+
+            self.assertEqual(check(), [None]*4)
+            self.assertFalse((root / "projects").exists())
+            project = project_folder(root, "os")
+            with transaction(project) as db:
+                db.execute("INSERT INTO events VALUES (1,'worker','r1','f','begin',NULL,'{}')")
+            self.assertEqual(check(), [False, False, True, None])
+            self.advance("request")
+            with self.store.db() as db:
+                db.execute("INSERT INTO receipts VALUES ('m','leader',?)", (time.time(),))
+                db.execute("INSERT INTO office_delivery_index VALUES ('d','worker','quiet',1,NULL,0,NULL,NULL,'direct')")
+            self.assertEqual(check(), [False, False, False, None])
+            self.advance("take")
+            self.assertEqual(check(), [False, False, False, None])
+            self.advance("complete", "verified")
+            with self.store.db() as db:
+                db.execute("UPDATE office_delivery_index SET acknowledged_at=2 WHERE delivery_id='d'")
+            with transaction(project) as db:
+                db.execute("INSERT INTO events VALUES (2,'worker','r2','f','finish',1,'{}')")
+            self.assertEqual(check(), [True, True, True, None])
+
     def test_completed_request_is_not_actionable_in_detail_or_updates(self):
         self.assertTrue(self.advance("request")["action_required"])
         with self.assertRaises(Problem):

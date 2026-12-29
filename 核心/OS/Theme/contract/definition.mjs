@@ -14,7 +14,8 @@ const own=(o,k)=>Object.hasOwn(o,k);
 const byteLength=value=>new TextEncoder().encode(value).byteLength;
 function object(value,label){if(!value||typeof value!=='object'||Array.isArray(value))throw Error(label+' must be an object');}
 function keys(value,allowed,label){object(value,label);for(const key of Object.keys(value))if(!allowed.includes(key))throw Error(label+': unknown field '+key);}
-function css(value){return typeof value==='string'&&byteLength(value)<=512&&!/[\\;{}<>@\x00-\x1f]/.test(value)&&!/(?:url|image-set|expression|attr|src)\s*\(|javascript:|https?:/i.test(value);}
+function balancedQuotes(value){let q='';for(let i=0;i<value.length;i++){const c=value[i];if(q){if(c===q)q='';}else if(c==='"'||c==="'")q=c;}return q==='';}
+function css(value){return typeof value==='string'&&byteLength(value)<=512&&!/[\\;{}<>@\x00-\x1f\x7f]|\/\*|\*\//.test(value)&&!/(?:url|-webkit-image-set|image-set|image|cross-fade|element|paint|expression|attr|src)\s*\(|(?:javascript|vbscript|data|blob|file):|https?:/i.test(value)&&balancedQuotes(value);}
 function properties(value={},assets){object(value,'style');for(const [key,v]of Object.entries(value))if(!catalog.properties.includes(key)||!css(v)||!assetProperty(key,v,assets))throw Error('Unsupported theme property: '+key);}
 export function validateTheme(value){
  keys(value,['schema','elements','tokens','styles','layouts','renderers','assets','presets','sounds'],'theme');
@@ -22,7 +23,7 @@ export function validateTheme(value){
  if(byteLength(JSON.stringify(value))>65536)throw Error('Theme definition exceeds 64 KiB');
  validateAssets(value.assets);validateSounds(value.sounds,value.assets);
  if(value.tokens!==undefined){object(value.tokens,'tokens');for(const [k,v]of Object.entries(value.tokens))if(!/^--ui-[a-z0-9-]{1,64}$/.test(k)||!css(v)||/asset\s*\(/i.test(v))throw Error('Invalid theme token: '+k);}
- if(value.styles!==undefined){if(!Array.isArray(value.styles)||value.styles.length>256)throw Error('Theme styles must be an array of at most 256 rules');for(const rule of value.styles){keys(rule,['element','state','properties'],'style');if(!own(catalog.elements,rule.element)||!own(catalog.states,rule.state||'default'))throw Error('Unknown theme element or state');properties(rule.properties,value.assets);}}
+ if(value.styles!==undefined){if(!Array.isArray(value.styles)||value.styles.length>256)throw Error('Theme styles must be an array of at most 256 rules');for(const rule of value.styles){keys(rule,['element','state','properties'],'style');if(!own(catalog.elements,rule.element))throw Error('Unknown theme element or state');if(rule.state!==undefined&&(typeof rule.state!=='string'||!own(catalog.states,rule.state)))throw Error('Unknown theme element or state');properties(rule.properties,value.assets);}}
  for(const [kind,specs]of [['layouts',catalog.surfaces],['renderers',catalog.renderers]])if(value[kind]!==undefined){object(value[kind],kind);for(const [surface,tree]of Object.entries(value[kind])){
   const spec=specs?.[surface];if(!spec)throw Error('Unknown theme surface or content schema: '+surface);
   const seen=new Set();let count=0;
@@ -30,9 +31,9 @@ export function validateTheme(value){
    if(++count>128||depth>12)throw Error('Theme layout is too complex');
    keys(n,['slot','tag','label','style','children'],'layout node');properties(n.style,value.assets);
    if(n.slot!==undefined){if(!own(spec.slots,n.slot)||seen.has(n.slot)||n.children!==undefined||n.tag!==undefined||n.label!==undefined)throw Error('Invalid or duplicate theme slot: '+n.slot);seen.add(n.slot);return;}
-   if(!['div','section','article','header','footer','nav','aside','main','span'].includes(n.tag||'div'))throw Error('Unsupported theme container');
+   if(n.tag!==undefined&&(typeof n.tag!=='string'||!['div','section','article','header','footer','nav','aside','main','span'].includes(n.tag)))throw Error('Unsupported theme container');
    if(spec.inline&&n.tag!=='span')throw Error('Theme attachment containers must be spans');
-   if(n.label!==undefined&&(typeof n.label!=='string'||byteLength(n.label)>160||n.label.includes('\0')))throw Error('Invalid theme container label');
+   if(n.label!==undefined&&(typeof n.label!=='string'||byteLength(n.label)>160||/[\x00-\x1f\x7f]/.test(n.label)))throw Error('Invalid theme container label');
    if(!Array.isArray(n.children)||!n.children.length)throw Error('A theme container needs children');
    for(const child of n.children)walk(child,depth+1);
   }
@@ -42,7 +43,7 @@ export function validateTheme(value){
   object(value.presets,'presets');if(Object.keys(value.presets).length>16)throw Error('Theme supports at most 16 presets');
   for(const [id,preset]of Object.entries(value.presets)){
    if(!/^[a-z][a-z0-9_-]{0,63}$/.test(id))throw Error('Invalid theme preset ID');
-   keys(preset,['name','extends','values'],'preset');if(typeof preset.name!=='string'||!preset.name.trim()||byteLength(preset.name)>160||/[\x00-\x1f]/.test(preset.name))throw Error('Invalid theme preset name');
+   keys(preset,['name','extends','values'],'preset');if(typeof preset.name!=='string'||!preset.name.trim()||byteLength(preset.name)>160||/[\x00-\x1f\x7f]/.test(preset.name))throw Error('Invalid theme preset name');
    if(preset.extends!==undefined&&(typeof preset.extends!=='string'||!own(value.presets,preset.extends)))throw Error('Unknown parent theme preset');
    const resolved=resolvePreset(value,id);if(byteLength(JSON.stringify({...resolved,presets:value.presets}))>65536)throw Error('Resolved theme definition exceeds 64 KiB');validateTheme(resolved);
   }

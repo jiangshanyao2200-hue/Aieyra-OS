@@ -45,7 +45,8 @@ remote message. It runs outside Control, against an immutable source revision.
 
 from __future__ import annotations
 
-from contextlib import nullcontext
+from collections import OrderedDict, deque
+from contextlib import contextmanager, nullcontext
 import hashlib
 import json
 import os
@@ -63,6 +64,101 @@ from urllib.parse import urlsplit
 from urllib.request import Request, build_opener, ProxyHandler, HTTPRedirectHandler
 
 from service_common import ID, Problem
+
+
+class StationWrites:
+    """One rolling window per verified actor and operation, local to this office."""
+
+    WINDOW = 10
+    MAX_KEYS = 4096
+    # Units and total UTF-8 request bytes. Count each direct recipient separately.
+    LIMITS = {"report": (30, 128 * 1024), "message": (64, 1024 * 1024), "board": (30, 256 * 1024)}
+
+    def __init__(self, clock=time.monotonic):
+        self.clock = clock
+        self.lock = threading.Lock()
+        self.windows = OrderedDict()
+
+    def charge(self, actor, kind, size, units=1):
+        key = (actor, kind)
+        max_units, max_bytes = self.LIMITS[kind]
+        with self.lock:
+            now = self.clock()
+            cutoff = now - self.WINDOW
+            while self.windows and next(iter(self.windows.values()))[-1][0] <= cutoff:
+                self.windows.popitem(last=False)
+            items = self.windows.get(key)
+            if items is None:
+                if len(self.windows) >= self.MAX_KEYS:
+                    raise Problem("station_write_busy", "写入繁忙，请稍后再试。", 429)
+                items = deque()
+            while items and items[0][0] <= cutoff:
+                items.popleft()
+            if (units + sum(row[1] for row in items) > max_units or
+                    size * units + sum(row[2] for row in items) > max_bytes):
+                raise Problem("station_write_rate_limit",
+                              f"{kind} 每工位 {self.WINDOW} 秒内最多 {max_units} 次、{max_bytes} 字节。", 429)
+            items.append((now, units, size * units))
+            self.windows[key] = items
+            self.windows.move_to_end(key)
+
+    def admit(self, actor, action, value, size):
+        from os_agenda import PUBLIC_TITLE_LIMIT, public_title
+        from project_board import WRITES
+
+        if action == "heartbeat" and "work_report" in value:
+            self.charge(actor, "report", size)
+            report = value["work_report"]
+            if isinstance(report, dict) and "public_title" in report:
+                title = report["public_title"]
+                if not public_title(title):
+                    actual = f"{len(title)} 字" if isinstance(title, str) else "非文本"
+                    raise Problem("invalid_public_title",
+                                  f"public_title 当前为 {actual}，限 1 至 {PUBLIC_TITLE_LIMIT} 字的单行文本，不能含控制字符。")
+        elif action in ("office/task-report", "office/task-checkpoint", "center/task-report"):
+            self.charge(actor, "report", size)
+        elif action in ("office/send", "office/send-many", "center/message"):
+            targets = value.get("targets") if action == "office/send-many" else None
+            units = len(targets) if isinstance(targets, list) and 1 <= len(targets) <= 32 else 1
+            self.charge(actor, "message", size, units)
+        elif action == "office/task-publish":
+            self.charge(actor, "board", size)
+            if "scope" in value:
+                self.check_paths([value["scope"]], field="scope")
+            self.check_paths(value.get("write_paths", []), field="write_paths")
+        elif action == "office/board":
+            op = value.get("action")
+            if op in WRITES or op == "participation" or (op == "follow" and value.get("step") != "show"):
+                self.charge(actor, "board", size)
+            if op == "begin":
+                self.check_paths(value.get("paths"))
+
+    @staticmethod
+    def check_paths(paths, *, field="paths"):
+        from os_agenda import safe_label
+        from project_board import normalize
+
+        task = field != "paths"
+        count, limit = (64, 240) if task else (32, 500)
+        if not isinstance(paths, list) or len(paths) > count or (not task and not paths):
+            raise Problem("invalid_task_write_paths" if task else "board_paths_required",
+                          f"{field} 须为路径列表，最多 {count} 条。")
+        total = 0
+        for index, path in enumerate(paths):
+            label = field if field == "scope" else f"{field}[{index}]"
+            if not safe_label(path, limit) or path.startswith(("/", "\\")):
+                length = f"{len(path)} 字" if isinstance(path, str) else "非文本"
+                raise Problem("invalid_scope" if task else "board_path_invalid",
+                              f"{label} 当前为 {length}，须为单行相对路径，最多 {limit} 字。")
+            if not (task and path == "*"):
+                try:
+                    normalize(path)
+                except Problem:
+                    raise Problem("invalid_scope" if task else "board_path_invalid",
+                                  f"{label} 含非法字符或无效目录段。") from None
+            total += len(path.encode("utf-8"))
+        if total > 16384:
+            raise Problem("station_paths_limit", f"{field} 共 {total} 字节，最多 16384 字节。", 413)
 
 
 # @chain-region require | calls: Problem
@@ -119,7 +215,7 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-# @chain-region OfficeExtensions | calls: (cached / name).read_bytes, (cached / name).resolve, (cached / name).write_bytes, (self.root / 'adapters').resolve, (self.root / 'deliveries').glob, ID.fullmatch, NoRedirect, Path …
+# @chain-region OfficeExtensions | calls: (cached / name).read_bytes, (cached / name).resolve, (staged / name).write_bytes, (self.root / 'adapters').resolve, (self.root / 'deliveries').glob, ID.fullmatch, NoRedirect, Path …
 class OfficeExtensions:
     # @chain-region OfficeExtensions.__init__ | calls: Path, self.read, threading.RLock
     def __init__(self, app, directory):
@@ -132,9 +228,12 @@ class OfficeExtensions:
         self.cloud_config = self.read("cloud.json", {})
         self.origin = ""
         if app.local_link:
+            self.writes = StationWrites()
             self.shared_root = Path(os.environ.get("AIEYRA_LINK_SHARED_DIR") or self.root.parent.parent / "Link Shared")
             from local_switch import LocalSwitch
+            from office_wait import OfficeWait
             self.switch = LocalSwitch(self)
+            self.waiters = OfficeWait()
 
     # @chain-region OfficeExtensions.guide | calls: Path, Path(__file__).resolve, configured.get, dict, isinstance, item.get, projects.items, self.app.config.get …
     def guide(self, origin=""):
@@ -162,6 +261,7 @@ class OfficeExtensions:
             **({"join_command": str(app_root.parents[1] / "aieyra-link.cmd"),
                 **({"office_profile": str(self.shared_root.parent)}
                    if os.environ.get("AIEYRA_RESEARCH_LINK_PROJECT") else {}),
+                "participation":"接入时由 Agent 本人在当前对话欢迎。自行判断当前任务，明确开发 Aieyra OS 才表态并按 ask_user 邀请一次。其他任务不问、不报。",
                 "work_reporting":"开工前运行 aieyra-link.cmd status 核对相关工位。派工用 scope 或 write_paths 指明预计影响的代码。对话任务用 work-report --summary，正式报交用 task-report --brief，各写一句工作及影响的文件或模块。",
                 "aidebug": bool(getattr(self.app, "debug_instance", ""))} if self.app.local_link else {}),
             "projects": [
@@ -176,8 +276,12 @@ class OfficeExtensions:
                 "instruction":"开工前 sync 看共享区和占用范围，begin 登记项目相对路径。修改结束用 finish 交接，断开后原认领保留。issue 附公开排查信息，诊断用 diagnose。私聊、凭据、日志原文不得放入共享区。"},
                 "station_channels":{
                 "window_protocol":"aieyra-office-adapter/1",
+                "silent_join":True,
+                "compact":"默认返回本人、待办、未读与回执摘要。用 --full 查看原始详情。send、relay、quote-add 支持 --text-file 文件名或 -，publish 可用同一选项补入 request。",
+                "quote_task_owner":True,
+                "task_flow":"task-start --task <编号> --receipt-file - 同步在办。task-report --task <编号> --version <版本> --brief <结果> --evidence <依据> --request-id <编号> 可追加 --finish SCOPE-序号。原话默认由执行人归类，派单人可用 quote-add --owner 指定。",
                 "running_ttl_seconds":[60,14400],
-                "test":"join 发送本人首件。用 check-channel --request-id 新编号复测。只有当前窗口适配器的本人自收回执通过，才开启实时沟通。其余工位可随时 inbox 按需查收。",
+                "test":"接入只登记工位。默认按需查收。如需主动测试当前会话，使用 check-channel --request-id 新编号。",
                 "commands":{"direct":"send --to <actor> --text <正文> --request-id <编号>","mentions":"relay --to <actor> --brief <摘要> --text <正文> --request-id <编号>","receive":"inbox --read-next 5","ack":"inbox --ack-file -","report":"work-report --state running --summary <任务> --ttl 1800"},
                 "clients":{"agy":"turn_end","gemini":"manual","api":"manual","generic":"manual"},
                 "modes":["auto","manual","turn_end","send_only"],
@@ -219,15 +323,17 @@ class OfficeExtensions:
                                     "use":"join 和 status 的任务列表返回交接版本和状态。用原工单读回正文，写入使用已读取的版本，初版为 0。"}}
                if self.app.local_link else {}),
             **({"station_inbox":{"route":"office/receive", "cli":"aieyra-link.cmd inbox [--id <投递编号> | --read-next 5]",
-                                "use":"status 查看待收数量。inbox 显示本人队列，按编号或批量阅读后，inbox --ack-file - 接收原回执 JSON 或其数组。呈现和本人确认分别记账。",
-                                "priority":{"urgent":"用户指令、换岗、阻塞及紧急交接立即投递。宿主限制子会话直投时优先进入本人收件箱。",
-                                            "normal":"普通待办进入本人收件箱，在当前工作间隙读取。", "silent":"回执、重复状态只留原账，无需阅读或签收。"},
-                                "send":"office/send、office/send-many 接受可选 priority。CLI send/send-many 支持 --priority；旧客户端未标记的消息维持原投递方式。"}}
+                                "file_checkpoints":True,
+                                "wait":"office/wait 只返回未读、待办、计划和文件范围计数，不签收或续约。默认等 30 秒，最长 60 秒。wait --events files 等本席工单和认领范围变化，可重复用 --watch-path 指定相对路径。--hook 或 0 秒查当前计划交集、占用和上次确认同步后的释放，写入前须重新核对。",
+                                "use":"按编号或批量阅读后用 inbox --ack-all 签收当前本人已读原件。未读原件保留。原生推送须用 inbox --ack - 提交随附回执。",
+                                "priority":{"urgent":"显式选择紧急提醒时尝试实时投递，窗口不可用时转入本人收件箱。",
+                                            "normal":"默认进入本人收件箱，在当前工作间隙读取。", "silent":"回执、重复状态只留原账，无需阅读或签收。"},
+                                "send":"office/send、office/send-many 默认按 normal 入箱。CLI send/send-many 可用 --priority urgent 主动请求实时提醒。"}}
                if self.app.local_link else {}),
             **({"routing_lookup":"office/routing?request_id=<own outgoing request id> for send-many, share, send or check; use items[].delivery_id for direct lookup"} if self.app.local_link else {}),
             "python_executable": sys.executable,
             "station_profile_dir": str(self.root.parent.parent / "agents" / "stations"),
-            "join": "已有本人私有profile，用join --native-session-id <真实native> --resume恢复。首次用create --help查看参数，只登记本人工位；未知宿主用generic。先读项目记忆和收件箱再确认。",
+            "join": "首次接入和恢复都用 aieyra-link.cmd join --project <项目>，使用本人当前会话。Codex 自动探测并安装适配器，读到自收消息后以随附回执签收，用 status 核对 self.communication 为 realtime。普通收件箱签收仅证明按需收件。未知宿主用 --host generic 并提供本人原生会话编号。",
             "adapter_directory": str(self.root / "adapters" / "<own actor_id>"),
             "manifest": {
                 "protocol": "aieyra-office-adapter/1",
@@ -241,7 +347,7 @@ class OfficeExtensions:
             "client": "从本人profile读取config_file，用agent-client.py --config <file> call <route> --body-file <JSON file>。不复制他人凭据。写入均包含当前transport session_id。",
             "actions": {
                 **({"office/center":["session_id","duty","action","request_id"]} if self.app.local_link else {}),
-                **({"office/self-test":["session_id","engineer","host","client","receive_mode"],
+                **({"office/self-test":["session_id","engineer","host","client","receive_mode","register_only"],
                     "office/send-many":["session_id","request_id","targets","body"]} if self.app.local_link else {}),
                 "station/avatar": {"required":["request_id","session_id"],"appearance":["symbol","drawing","palette","icon","color","template","leader"],"legacy":["name","pixels"]},
                 "office/reload": [],
@@ -296,7 +402,7 @@ class OfficeExtensions:
         )
         return {**binding, "version": native["version"]}
 
-    # @chain-region OfficeExtensions.module | calls: (cached / name).read_bytes, (cached / name).resolve, (cached / name).write_bytes, (self.root / 'adapters').resolve, ID.fullmatch, Path, all, cached.exists …
+    # @chain-region OfficeExtensions.module | calls: (cached / name).read_bytes, (cached / name).resolve, (staged / name).write_bytes, (self.root / 'adapters').resolve, ID.fullmatch, Path, all, cached.exists …
     def module(self, actor):
         """Re-read on use: changed code never inherits an old verified result."""
         require(isinstance(actor, str) and ID.fullmatch(actor), "office_actor_invalid")
@@ -363,9 +469,22 @@ class OfficeExtensions:
                 "adapter_revision_path_invalid",
             )
             if not cached.exists():
-                cached.mkdir(parents=True)
-                for name, code in sources.items():
-                    (cached / name).write_bytes(code)
+                # Status and activation can race. Publish only a complete directory
+                # and verify the winning revision below, even if another reader won.
+                cached.parent.mkdir(parents=True, exist_ok=True)
+                with tempfile.TemporaryDirectory(dir=cached.parent, prefix=".revision-") as tmp:
+                    staged = Path(tmp)
+                    for name, code in sources.items():
+                        require((staged / name).write_bytes(code) == len(code), "adapter_revision_changed")
+                    try:
+                        staged.rename(cached)
+                    except OSError:
+                        if not cached.is_dir():
+                            raise
+                    require(
+                        cached.resolve() == self.root.resolve() / "revisions" / actor / revision,
+                        "adapter_revision_path_invalid",
+                    )
             require(
                 all(
                     (cached / name).resolve().parent == cached.resolve()
@@ -538,7 +657,7 @@ class OfficeExtensions:
         }
 
     # @chain-region OfficeExtensions.agent | calls: Problem, require, row.items, self.ack, self.app.agent_access.session, self.app.agent_access.validate_center, self.archive, self.binding …
-    def agent(self, peer, action, value):
+    def agent(self, peer, action, value, *, disconnected=None):
         actor = peer["actor_id"]
         if action in ("archive", "verify-archive", "organize") and not value.get("session_id"):
             raise Problem("office_session_id_required", "归档操作须提供本工位当前连接的 session_id。")
@@ -546,6 +665,8 @@ class OfficeExtensions:
         seat = self.app.agent_access.validate_center(peer, session)
         binding = self.binding(actor)
         if self.app.local_link:
+            if action == "wait":
+                return self.waiters.wait(self, peer, value, session, seat, binding, disconnected)
             peer = {**peer, "project":seat.get("work_project", peer["project"])}
             if action == "receive":
                 require(set(value) <= {"session_id", "native_session_id", "id"} and
@@ -574,7 +695,7 @@ class OfficeExtensions:
             if self.app.local_link:
                 host = row["host"]
                 identity={"host":host} if host in ("codex","claude","cursor","os") else {"host":"generic","receive_mode":"auto"}
-                result["link_test"] = self.switch.self_test(peer,binding,identity)
+                result["link_test"] = self.switch.self_test(peer,binding,{**identity,"register_only":True})
             return result
         if action == "ack":
             return self.ack(actor, binding, value)
@@ -593,6 +714,18 @@ class OfficeExtensions:
         save(path,row)
         if self.app.local_link:
             self.switch.index_delivery(row,path.stat().st_mtime_ns,db)
+            if db is None and row.get("state") == "awaiting_read":
+                self.waiters.notify(row["target"])
+
+    @contextmanager
+    def _delivery_transaction(self, target):
+        # Assignment and task notices share the caller's transaction.
+        # Wake the recipient only after a successful commit, including
+        # when send() returns directly from within the context.
+        with self.switch.db() as db:
+            yield db
+        if self.app.local_link:
+            self.waiters.notify(target)
 
     def delivery_destination(self, peer, target, task, expected_target, registered_only, leader, *, allow_mail=False):
         deferred = False
@@ -628,8 +761,9 @@ class OfficeExtensions:
                     and binding_stamp(seat.get("station_binding") or {}) == binding_stamp(binding),
                     "office_target_binding_changed")
         if self.app.local_link:
-            from os_scope import accepts
-            if not accepts(project) or not accepts(seat["project"]):
+            from os_scope import accepts, collaborates
+            if not ((accepts(project) and accepts(seat["project"])) or
+                    project==seat["project"] and collaborates(self.app,project)):
                 raise Problem("project_scope_denied", "请选择本项目的工位。", 403)
         if task:
             require(seat.get("desired_state") not in ("removed","retired","archived"), "office_target_outside_project")
@@ -656,11 +790,15 @@ class OfficeExtensions:
         priority = message_priority(value) or default_priority
         require(priority is None or self.app.local_link, "office_priority_not_supported")
         require(not check or priority in (None, "urgent"), "office_check_requires_delivery")
+        # Only explicit urgency may interrupt a local conversation. Connectivity
+        # checks still need to exercise the adapter, including on an empty inbox.
+        inbox_default = "normal" if self.app.local_link and not check else None
+        priority = priority or inbox_default
         require(isinstance(body, str) and 0 < len(body) <= 8000, "office_message_invalid")
         key = digest(encode([actor, rid]))
         path = self.root / "deliveries" / (key + ".json")
         intent = digest(encode([actor, target, body, check] + (["status"] if status_check else [])))
-        with self.lock, (self.switch.db() if task or assignment or status_check else nullcontext()) as db:
+        with self.lock, (self._delivery_transaction(target) if task or assignment or status_check else nullcontext()) as db:
             if path.exists():
                 row = self.read("deliveries/" + key + ".json", {})
                 require(row["intent"] == intent, "office_request_conflict")
@@ -672,7 +810,8 @@ class OfficeExtensions:
                 require(row.get("task") == task, "office_request_conflict")
                 # Handoff can change an outstanding item's default urgency; its existing receipt stays authoritative.
                 if default_priority is None or "priority" in value:
-                    require(row.get("priority") == priority, "office_request_conflict")
+                    # Older deliveries with no priority retain their original receipt.
+                    require(row.get("priority", inbox_default) == priority, "office_request_conflict")
                 # Pending leader notifications written before brief forwarding reuse the original receipt.
                 if (leader and expected_target and rid.startswith("notice-") and brief and not row.get("brief")
                         and row["native_session_id"] == expected_target["native_session_id"]
@@ -711,7 +850,9 @@ class OfficeExtensions:
                         "office_native_binding_required")
             if status_check:
                 require(not channel, "office_no_realtime_probe")
-            wake = (self_probe=="window" or not channel and self_probe!="inbox") and priority not in ("normal", "silent") and not self.app.foreground_only
+            request_window = not self.app.local_link or check or priority == "urgent"
+            wake = (request_window and not self.app.foreground_only
+                    and (self_probe=="window" or not channel and self_probe!="inbox"))
             module = self.module(target) if wake or check else None
             fallback = "awaiting_next_turn" if deferred else None
             if self.app.local_link and wake and not self_probe and not status_check:

@@ -48,7 +48,12 @@ func legacyInventory(source storage.Profile, destinationID string) (inventory, e
 		result.Origins.Mappings = append(result.Origins.Mappings, storage.Origin{From: from, To: to, Directory: directory, Windows: windows})
 	}
 	if source.Unified {
-		result.Origins.Mappings = source.Origins()
+		for _, m := range source.Origins() {
+			if samePath(m.From, source.Root) || samePath(m.From, source.Config) {
+				continue
+			}
+			result.Origins.Mappings = append(result.Origins.Mappings, m)
+		}
 		add(source.Root, ".", true)
 		add(source.Config, "Config/config.json", false)
 	} else {
@@ -146,9 +151,18 @@ func legacyInventory(source storage.Profile, destinationID string) (inventory, e
 			if len(result.Files) >= 100000 {
 				return fmt.Errorf("migration inventory exceeds 100000 files; original retained")
 			}
-			target, err := mapTarget(file, result.Origins.Mappings)
-			if err != nil {
-				return err
+			var target string
+			if source.Unified {
+				rel, relErr := filepath.Rel(source.Root, file)
+				if relErr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+					return fmt.Errorf("migration source has no ownership mapping: %s", file)
+				}
+				target = filepath.ToSlash(rel)
+			} else {
+				target, err = mapTarget(file, result.Origins.Mappings)
+				if err != nil {
+					return err
+				}
 			}
 			sourceKey := filepath.Clean(file)
 			if windows {
@@ -182,16 +196,32 @@ func legacyInventory(source storage.Profile, destinationID string) (inventory, e
 }
 
 func mapTarget(file string, mappings []storage.Origin) (string, error) {
+	cleanFile := filepath.Clean(file)
 	for _, m := range mappings {
-		match := file == m.From
+		cleanFrom := filepath.Clean(m.From)
+		match := cleanFile == cleanFrom
 		if m.Windows {
-			match = strings.EqualFold(file, m.From)
+			match = strings.EqualFold(cleanFile, cleanFrom)
 		}
 		if match {
 			return m.To, nil
 		}
 		if m.Directory {
-			rel, err := filepath.Rel(m.From, file)
+			if m.Windows {
+				lowerFrom := strings.ToLower(cleanFrom)
+				prefix := lowerFrom
+				if !strings.HasSuffix(prefix, string(filepath.Separator)) {
+					prefix += string(filepath.Separator)
+				}
+				if strings.HasPrefix(strings.ToLower(cleanFile), prefix) {
+					rel := cleanFile[len(prefix):]
+					if rel != "" && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
+						return filepath.ToSlash(filepath.Join(m.To, rel)), nil
+					}
+				}
+				continue
+			}
+			rel, err := filepath.Rel(cleanFrom, cleanFile)
 			if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
 				return filepath.ToSlash(filepath.Join(m.To, rel)), nil
 			}

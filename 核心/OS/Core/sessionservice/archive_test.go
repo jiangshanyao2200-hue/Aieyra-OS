@@ -86,3 +86,48 @@ func TestAppendRejectsInvalidRecordWithoutOpeningOrChangingArchive(t *testing.T)
 		t.Fatal("invalid append changed archive")
 	}
 }
+
+func TestAppendRejectsMultilineNewlineInjectionAndSymlinks(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "archive.jsonl")
+	for _, bad := range [][]byte{
+		[]byte("{\n  \"kind\": \"meta\",\n  \"value\": 1\n}"),
+		[]byte("{\"kind\":\"meta\",\"value\":1}\n"),
+		[]byte("{\"kind\":\"meta\",\"value\":1}\r\n"),
+	} {
+		if err := Append(file, bad); err == nil {
+			t.Fatalf("accepted newline-bearing JSONL payload %q", bad)
+		}
+	}
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Fatal("rejected newline payload created archive")
+	}
+	// Counterexample: escaped \n inside JSON string succeeds and replays cleanly.
+	good, err := Encode("meta", "line1\nline2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Append(file, good); err != nil {
+		t.Fatalf("valid single-line JSON with escaped newline failed: %v", err)
+	}
+	out, err := Replay(file, func(r Record) error { return nil })
+	if err != nil || out.Records != 1 {
+		t.Fatalf("replay failed: out=%+v err=%v", out, err)
+	}
+	// Symlink target must be rejected if OS supports file symlinks.
+	target := filepath.Join(dir, "real.txt")
+	_ = os.WriteFile(target, []byte("keep"), 0600)
+	link := filepath.Join(dir, "sym.jsonl")
+	if os.Symlink(target, link) == nil {
+		if err := Append(link, good); err == nil {
+			t.Fatal("Append followed symlink")
+		}
+		if _, err := Replay(link, func(r Record) error { return nil }); err == nil {
+			t.Fatal("Replay followed symlink")
+		}
+		got, _ := os.ReadFile(target)
+		if string(got) != "keep" {
+			t.Fatalf("symlink target mutated: %q", got)
+		}
+	}
+}

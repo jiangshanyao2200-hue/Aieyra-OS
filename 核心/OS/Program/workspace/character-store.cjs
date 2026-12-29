@@ -2,6 +2,7 @@
 'use strict';
 const path=require('node:path');
 const fs=require('node:fs/promises');
+const {constants:fsc}=require('node:fs');
 const {createHash,randomUUID}=require('node:crypto');
 const {plainDirectory,readJSON,atomic}=require('../../Client/Desktop/host/project-index.cjs');
 const hash=value=>createHash('sha256').update(value).digest('hex');
@@ -10,7 +11,7 @@ const required=(value,max,label)=>{
   return value.trim();
 };
 function find(rows,id){
-  const row=rows.find(r=>r.id===id);
+  const row=Array.isArray(rows)?rows.find(r=>r&&r.id===id):null;
   if(!row)throw Error('角色库已改变，请重新打开');
   return row;
 }
@@ -44,11 +45,31 @@ function createCharacterStore({store,dataRoot,decodeImage}){
     return path.join(dir,id+'.sample');
   };
   async function bytes(sample){
+    const maxSample=64*1024*1024;
+    if(!sample||typeof sample.file!=='string'||!sample.file.includes('.')||!Number.isSafeInteger(sample.bytes)||sample.bytes<0||sample.bytes>maxSample)throw Error('样图不可用');
+    await plainDirectory(dir,true);
     const file=filename(sample.id);
-    const stat=await fs.lstat(file);
-    if(!stat.isFile()||stat.isSymbolicLink()||stat.size!==sample.bytes||stat.size>64*1024*1024)throw Error('样图不可用');
-    const data=await fs.readFile(file);
-    if(hash(data)!==sample.file.split('.')[0])throw Error('样图已改变');
+    const expectedSize=BigInt(sample.bytes);
+    const stat=await fs.lstat(file,{bigint:true});
+    if(!stat.isFile()||stat.isSymbolicLink()||stat.nlink!==1n||stat.size!==expectedSize||stat.size>BigInt(maxSample))throw Error('样图不可用');
+    const fh=await fs.open(file,fsc.O_RDONLY|(fsc.O_NOFOLLOW||0));
+    let data;
+    try{
+      const fst=await fh.stat({bigint:true});
+      if(!fst.isFile()||fst.nlink!==1n||fst.dev!==stat.dev||fst.ino!==stat.ino||fst.size!==expectedSize||fst.size>BigInt(maxSample))throw Error('样图不可用');
+      const chunks=[];let total=0;const buf=Buffer.allocUnsafe(65536);
+      for(;;){
+        const {bytesRead}=await fh.read(buf,0,Math.min(buf.length,maxSample+1-total),null);
+        if(!bytesRead)break;
+        total+=bytesRead;
+        if(total>maxSample)throw Error('样图不可用');
+        chunks.push(Buffer.from(buf.subarray(0,bytesRead)));
+      }
+      data=Buffer.concat(chunks,total);
+      const post=await fs.lstat(file,{bigint:true});
+      if(!post.isFile()||post.isSymbolicLink()||post.dev!==fst.dev||post.ino!==fst.ino)throw Error('样图不可用');
+    }finally{await fh.close().catch(()=>{});}
+    if(data.length!==sample.bytes||hash(data)!==sample.file.split('.')[0])throw Error('样图已改变');
     return data;
   }
   const discard=files=>Promise.allSettled(files.map(file=>fs.unlink(file)));
@@ -69,11 +90,12 @@ function createCharacterStore({store,dataRoot,decodeImage}){
     if(data.revision!==p.revision)throw Error('角色库已更新，请重新打开再试');
     if(p.op==='place'){
       const item=find(items,p.id),media=[];
-      for(const sample of item.samples){
+      const samples=p.sampleId===undefined?item.samples:[find(item.samples,p.sampleId)];
+      for(const sample of samples){
         const image=await store.importBytes(p.projectId,await bytes(sample),sample.name);
         media.push({...image,prompt:sample.prompt,promptDraft:sample.promptDraft,characterPrompt:item.prompt});
       }
-      return {name:item.name,grouped:item.grouped,media};
+      return {name:item.name,grouped:p.sampleId===undefined&&item.grouped,media};
     }
     const staged=[],retired=[];
     try{
@@ -97,7 +119,8 @@ function createCharacterStore({store,dataRoot,decodeImage}){
             await atomic(target,raw);staged.push(target);
             samples.push({...sample,id,bytes:raw.length});
           }
-          const cover=samples[p.coverIndex]||samples[0];
+          const coverIdx=Number.isInteger(p.coverIndex)&&p.coverIndex>=0&&p.coverIndex<samples.length?p.coverIndex:0;
+          const cover=samples[coverIdx];
           items.unshift({id:randomUUID(),...fields,grouped:draft.grouped,coverId:cover.id,samples});
           break;
         }

@@ -204,7 +204,9 @@ export function setupHistory(api,check,notice,openDocument,getProfile=()=>({})){
   }
   paintedGroups=new Set(groups.map(g=>g.id));
   const ids=new Set(pager.rows.map(r=>r.id));for(const [id,cached]of nodes)if(!ids.has(id)){disposeNode(cached.node);nodes.delete(id);}
-  for(const id of openGroups)if(!ids.has(id))openGroups.delete(id);
+  const batchKeys=new Set();
+  for(const r of pager.rows)if(r.kind==='tool'&&r.batch_id)batchKeys.add('batch:'+JSON.stringify([r.agent_id,r.generation,r.tool_round_id,r.batch_id]));
+  for(const id of openGroups)if(!ids.has(id)&&!batchKeys.has(id))openGroups.delete(id);
   list.replaceChildren(...children);status();restore(saved,mode);follow();
   if(mode!=='older')for(const node of newNodes.slice(-4))animateUI(node,[{opacity:0,transform:'translateY(6px)'},{opacity:1,transform:'translateY(0)'}],{key:'history-enter'});
  }

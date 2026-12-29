@@ -15,9 +15,13 @@ import (
 	"errors"
 	"fmt"
 	"github.com/aieyra/aieyra-os/contracts/protocol"
+	"io"
+	"mime"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -168,5 +172,50 @@ func TestImageUsageRequiresBothReportedSides(t *testing.T) {
 		if u == nil || u.Input != 0 || u.Output != 0 {
 			t.Fatal(raw, u)
 		}
+	}
+}
+
+func TestImageEditMultipartContentTypeAndFilename(t *testing.T) {
+	pngBytes := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 13}
+	jpegBytes := []byte{0xff, 0xd8, 0xff, 0xe0, 0, 16, 'J', 'F', 'I', 'F', 0}
+	raw, ct, err := requestBody(protocol.ImageRequest{
+		Operation: "edit",
+		Model:     "gpt-image-1",
+		Prompt:    "recolor",
+		Images: []protocol.ImageEditInput{
+			{Path: "", Data: pngBytes},
+			{Path: "/store/deadbeef", Data: jpegBytes},
+		},
+		Mask: &protocol.ImageEditInput{Path: "", Data: pngBytes},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, params, err := mime.ParseMediaType(ct)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mr := multipart.NewReader(strings.NewReader(string(raw)), params["boundary"])
+	type partInfo struct{ field, filename, contentType string }
+	var files []partInfo
+	for {
+		p, err := mr.NextPart()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.FileName() != "" {
+			files = append(files, partInfo{p.FormName(), p.FileName(), p.Header.Get("Content-Type")})
+		}
+	}
+	want := []partInfo{
+		{"image[]", "image.png", "image/png"},
+		{"image[]", "deadbeef.jpg", "image/jpeg"},
+		{"mask", "image.png", "image/png"},
+	}
+	if !reflect.DeepEqual(files, want) {
+		t.Fatalf("multipart file headers=%+v, want %+v", files, want)
 	}
 }

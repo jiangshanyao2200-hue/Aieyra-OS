@@ -107,12 +107,23 @@ func (c *Client) StreamNative(ctx context.Context, s *Settings, messages []Messa
 						}
 					}
 				}
-				if err == nil {
-					m.Provider = snapshot.ProviderIdentity()
-					for _, ev := range []Event{{Kind: EventUsage, Usage: usage}, {Kind: EventResponse, Message: &m}, {Kind: EventFinish, Finish: m.FinishReason}, {Kind: EventDone}} {
-						if err = send(ev); err != nil {
-							break
+				if err != nil {
+					if usage != nil {
+						if sendErr := send(Event{Kind: EventUsage, Usage: usage}); sendErr != nil {
+							return sendErr
 						}
+					}
+					if m.FinishReason != "" {
+						if sendErr := send(Event{Kind: EventFinish, Finish: m.FinishReason}); sendErr != nil {
+							return sendErr
+						}
+					}
+					return err
+				}
+				m.Provider = snapshot.ProviderIdentity()
+				for _, ev := range []Event{{Kind: EventUsage, Usage: usage}, {Kind: EventResponse, Message: &m}, {Kind: EventFinish, Finish: m.FinishReason}, {Kind: EventDone}} {
+					if err = send(ev); err != nil {
+						break
 					}
 				}
 			}

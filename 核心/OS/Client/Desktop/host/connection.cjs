@@ -52,7 +52,7 @@ function createConnection(file,read,save,recovery) {
    if(base!==prior.base_url)throw Error('新地址需要填写对应的密钥');
   }
   if(!key)key=savedConnection(s,p,base)?.api_key||'';
-  if((!key&&!isLoopbackURL(base))||key.length>4096||/[\r\n]/.test(key))throw Error('请输入有效密钥');
+  if((!key&&!isLoopbackURL(base))||key.length>4096||/[\x00-\x1f\x7f]/.test(key))throw Error('请输入有效密钥');
   if(p.user_slot==='bailian')require('../src/bailian.cjs').assertEndpoint(base);
   return {...p,base_url:base,model,api_key:key,api_protocol:p.api_protocol||addressProtocol(p.base_url)||prior?.api_protocol||connection?.api_protocol};
  }
@@ -84,6 +84,8 @@ function createConnection(file,read,save,recovery) {
    if(profile.adapter_package&&Number(settings.model_options?.reasoning_budget)>3840)throw Error('当前思考预算超过短测试上限');
    const prompt=require('../src/resources.cjs').prompt(settings.response_format==='json_object'?'Matrix/连接检测/JSON响应.txt':'Matrix/连接检测/简短问候.txt');
    const body=spec.buildRequest(settings,[{role:'user',content:prompt}],false),started=performance.now();
+   const runtimeKey=require('../src/runtime-credential.cjs').keyFor(settings);
+   const redact=value=>{let out=String(value??'');for(const secret of [runtimeKey,v.api_key])if(secret)out=out.replaceAll(secret,'[redacted]');return out;};
    try{
     const reply=await api.requestModel(settings,body);let text='';
     if(v.api_protocol==='responses'&&reply.status==='completed')text=(reply.output||[]).filter(i=>i.type==='message').flatMap(i=>i.content||[]).filter(i=>i.type==='output_text').map(i=>i.text||'').join('');
@@ -91,19 +93,18 @@ function createConnection(file,read,save,recovery) {
     if(v.api_protocol==='anthropic_messages'&&reply.stop_reason==='end_turn')text=(reply.content||[]).filter(i=>i.type==='text').map(i=>i.text||'').join('');
     if(v.api_protocol==='google_generate'&&reply.candidates?.[0]?.finishReason==='STOP')text=(reply.candidates[0].content?.parts||[]).filter(i=>!i.thought).map(i=>i.text||'').join('');
     if(typeof text!=='string'||!text.trim())throw Error('模型没有返回完整文字回复');
-    text=text.replaceAll(require('../src/runtime-credential.cjs').keyFor(settings)||'\0','[redacted]');
+    const cleanReply=redact(text);
     const elapsed_ms=Math.round(performance.now()-started),id=crypto.randomUUID();
     profile.response_verified=true;
     const observation=require('../src/model-observation.cjs').observe(v.api_protocol,reply);
     profile.response_observation={...observation,at:new Date().toISOString(),source:'response_test'};
-    const cleanReply=v.api_key?text.replaceAll(v.api_key,'[redacted]'):text;
     if(p.receipt!==false)receipts.set(id,{profile,user_slot:p.user_slot,api_key:v.api_key,version,session,reply:cleanReply.slice(0,160),expires:Date.now()+600000});
     return {ok:true,test_id:id,version,elapsed_ms,prompt,api_protocol:v.api_protocol,model:v.model,response_received:true,tool_roundtrip:false,observation,...profileInfo(profile),parameters:visibleParameters(profile),parameter_specs:caps.forProfile(profile),reply:cleanReply.slice(0,160)};
    }catch(e){
     // 提示之后附上供应商自己的原话（截短、去掉 Key）：只写“稍后重试”看不出到底哪里出了问题。
     const a=e.apiError||{},hint=String(a.hint||'模型测试失败'),said=String(a.message||e.message||'').replace(/\s+/g,' ').trim().slice(0,140);
     const text=(a.status?'HTTP '+a.status+' · ':'')+hint+(said&&!hint.includes(said)?'（'+said+'）':'');
-    return {ok:false,status:a.status||0,code:a.code||undefined,elapsed_ms:Math.round(performance.now()-started),prompt,errors:[v.api_key?text.replaceAll(v.api_key,'[redacted]'):text]};
+    return {ok:false,status:a.status||0,code:a.code||undefined,elapsed_ms:Math.round(performance.now()-started),prompt,errors:[redact(text)]};
    }
   }
   if(action==='response_save'){

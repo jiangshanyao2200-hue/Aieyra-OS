@@ -43,14 +43,43 @@ export function plan(changes){
  return {direct:[...direct].sort(),affected:[...affected].sort(),assembly,
   entry:assembly?'中枢/Core/build.ps1':direct.has('settings')?'Aieyra OS.exe -module settings':'settings.adapters'};
 }
+const MAX_MODULE_INPUT_BYTES=4*1024*1024;
+const MAX_CACHE_COMPRESSED_BYTES=16*1024*1024;
+const MAX_CACHE_DECOMPRESSED_BYTES=32*1024*1024;
+
+function readRegularBounded(location,maxBytes,label){
+ const st=fs.lstatSync(location,{bigint:true});
+ if(!st.isFile()||st.isSymbolicLink()||st.size>BigInt(maxBytes))throw Error(label);
+ const flags=(fs.constants?.O_RDONLY??0)|(fs.constants?.O_NOFOLLOW||0);
+ const fd=fs.openSync(location,flags);
+ try{
+  const fst=fs.fstatSync(fd,{bigint:true});
+  if(!fst.isFile()||fst.dev!==st.dev||fst.ino!==st.ino||fst.size>BigInt(maxBytes))throw Error(label);
+  const buf=fs.readFileSync(fd);
+  if(buf.length>maxBytes)throw Error(label);
+  return buf;
+ }finally{fs.closeSync(fd);}
+}
+
+function assertNoSymlinkSegments(baseDir,relPosix){
+ let cur=path.resolve(baseDir);
+ for(const seg of relPosix.split('/')){
+  if(!seg)continue;
+  cur=path.join(cur,seg);
+  const st=fs.lstatSync(cur);
+  if(st.isSymbolicLink())throw Error('模块输入不能经过符号链接 '+relPosix);
+ }
+ return cur;
+}
+
 export function candidate(id,base=root){
  const started=performance.now(),files={},imports={};
  function checked(file){
-  const location=path.resolve(base,relative(file)),r=path.relative(fs.realpathSync(base),fs.realpathSync(location));
+  const rel=relative(file);
+  const location=assertNoSymlinkSegments(base,rel);
+  const r=path.relative(fs.realpathSync(base),fs.realpathSync(location));
   if(r==='..'||r.startsWith('..'+path.sep)||path.isAbsolute(r))throw Error('文件超出模块');
-  const st=fs.lstatSync(location);
-  if(!st.isFile()||st.isSymbolicLink()||st.size>4*1024*1024)throw Error('模块输入无效 '+file);
-  return fs.readFileSync(location);
+  return readRegularBounded(location,MAX_MODULE_INPUT_BYTES,'模块输入无效 '+file);
  }
  let names;
  if(id==='settings'){
@@ -59,7 +88,7 @@ export function candidate(id,base=root){
  }else if(/^api\/[a-z0-9-]+$/.test(id)){
   const dir=apiRoot+id.slice(4)+'/';
   const m=JSON.parse(checked(dir+'manifest.json'));
-  if(m.kind!=='api'||m.entrypoints?.adapter!=='adapter.json')throw Error('仅支持已声明的 API 适配包');
+  if(!m||typeof m!=='object'||Array.isArray(m)||m.kind!=='api'||m.entrypoints?.adapter!=='adapter.json')throw Error('仅支持已声明的 API 适配包');
   names=[dir+'manifest.json',dir+'adapter.json'];
  }else throw Error('需要整体装配');
  for(const file of names.sort()){
@@ -80,11 +109,37 @@ export function candidate(id,base=root){
 export function emit(bundle,out){
  const {bytes,...summary}=bundle;
  fs.mkdirSync(out,{recursive:true});
- const file=path.join(out,bundle.id.replace('/','-')+'-'+bundle.digest+'.json.gz');
- const cached=fs.existsSync(file);
- if(!cached)fs.writeFileSync(file,bytes,{flag:'wx',mode:0o600});
- const check=fs.readFileSync(file);
- if(sha(check)!==bundle.digest||JSON.parse(gunzipSync(check)).id!==bundle.id)throw Error('构建缓存校验失败');
+ const file=path.join(out,bundle.id.replaceAll('/','-')+'-'+bundle.digest+'.json.gz');
+ let cached=false;
+ if(fs.existsSync(file)){
+  cached=true;
+ }else{
+  const temp=file+'.'+crypto.randomUUID()+'.tmp';
+  try{
+   const fd=fs.openSync(temp,fs.constants.O_WRONLY|fs.constants.O_CREAT|fs.constants.O_EXCL,0o600);
+   try{
+    fs.writeFileSync(fd,bytes);
+    fs.fsyncSync(fd);
+   }finally{fs.closeSync(fd);}
+   try{
+    fs.linkSync(temp,file);
+   }catch(error){
+    if(error?.code==='EEXIST'){cached=true;}
+    else{fs.renameSync(temp,file);}
+   }
+  }finally{
+   if(fs.existsSync(temp))try{fs.unlinkSync(temp);}catch{}
+  }
+ }
+ const check=readRegularBounded(file,MAX_CACHE_COMPRESSED_BYTES,'构建缓存校验失败');
+ if(sha(check)!==bundle.digest)throw Error('构建缓存校验失败');
+ let decoded;
+ try{
+  decoded=JSON.parse(gunzipSync(check,{maxOutputLength:MAX_CACHE_DECOMPRESSED_BYTES}));
+ }catch{
+  throw Error('构建缓存校验失败');
+ }
+ if(!decoded||typeof decoded!=='object'||Array.isArray(decoded)||decoded.id!==bundle.id)throw Error('构建缓存校验失败');
  return {...summary,cached};
 }
 if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url)){

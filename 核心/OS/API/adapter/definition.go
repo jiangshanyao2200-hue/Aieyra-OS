@@ -20,6 +20,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/aieyra/aieyra-os/api/parameters"
 	"github.com/aieyra/aieyra-os/contracts/protocol"
@@ -57,10 +58,108 @@ func (s Selection) Validate() error {
 	return nil
 }
 
+func hasASCIIControl(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+func validModelIdentifier(v string) bool {
+	if v == "" || len(v) > 256 || hasASCIIControl(v) || strings.ContainsAny(v, "\\?#%") {
+		return false
+	}
+	for _, seg := range strings.Split(v, "/") {
+		if seg == "." || seg == ".." {
+			return false
+		}
+	}
+	return true
+}
+
+func rejectDuplicateAdapterKeys(raw []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := checkAdapterJSONNoDup(dec, 0); err != nil {
+		return err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return fmt.Errorf("API adapter has trailing data")
+	}
+	return nil
+}
+
+func checkAdapterJSONNoDup(dec *json.Decoder, depth int) error {
+	if depth > 64 {
+		return fmt.Errorf("API adapter JSON exceeds maximum nesting depth")
+	}
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok {
+		return nil
+	}
+	switch delim {
+	case '{':
+		seen := map[string]bool{}
+		for dec.More() {
+			kTok, err := dec.Token()
+			if err != nil {
+				return err
+			}
+			key, ok := kTok.(string)
+			if !ok {
+				return fmt.Errorf("API adapter JSON key must be a string")
+			}
+			if seen[key] {
+				return fmt.Errorf("duplicate API adapter JSON key: %s", key)
+			}
+			seen[key] = true
+			if err := checkAdapterJSONNoDup(dec, depth+1); err != nil {
+				return err
+			}
+		}
+		end, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		if end != json.Delim('}') {
+			return fmt.Errorf("unterminated API adapter JSON object")
+		}
+		return nil
+	case '[':
+		for dec.More() {
+			if err := checkAdapterJSONNoDup(dec, depth+1); err != nil {
+				return err
+			}
+		}
+		end, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		if end != json.Delim(']') {
+			return fmt.Errorf("unterminated API adapter JSON array")
+		}
+		return nil
+	default:
+		return fmt.Errorf("unexpected JSON delimiter")
+	}
+}
+
 func Decode(raw []byte) (Definition, error) {
 	var d Definition
 	if len(raw) > 64<<10 {
 		return d, fmt.Errorf("API adapter definition exceeds limit")
+	}
+	if !utf8.Valid(raw) {
+		return d, fmt.Errorf("API adapter definition must be valid UTF-8")
+	}
+	if err := rejectDuplicateAdapterKeys(raw); err != nil {
+		return d, err
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
@@ -112,7 +211,10 @@ func (d Definition) Validate() error {
 			return fmt.Errorf("invalid API adapter header")
 		}
 		switch key {
-		case "x-api-key", "x-goog-api-key", "x-opencode-session", "x-forwarded-host", "x-forwarded-proto", "x-forwarded-for", "x-original-url", "x-rewrite-url":
+		case "x-api-key", "x-goog-api-key", "x-auth-token", "x-authorization", "x-access-token", "x-opencode-session",
+			"x-forwarded", "x-forwarded-host", "x-forwarded-proto", "x-forwarded-for",
+			"x-real-ip", "x-client-ip", "x-custom-ip-authorization",
+			"x-original-url", "x-rewrite-url":
 			return fmt.Errorf("API adapter cannot override credential, routing or session headers")
 		}
 		for _, r := range value {
@@ -122,7 +224,7 @@ func (d Definition) Validate() error {
 		}
 	}
 	for key, value := range d.ModelAliases {
-		if key == "" || value == "" || len(key) > 256 || len(value) > 256 || strings.ContainsAny(key+value, "\r\n\x00") {
+		if key == "" || len(key) > 256 || hasASCIIControl(key) || key == "." || key == ".." || !validModelIdentifier(value) {
 			return fmt.Errorf("invalid API adapter model alias")
 		}
 	}
@@ -131,7 +233,7 @@ func (d Definition) Validate() error {
 		if !parameters.ValidPath(field.Spec) || !parameters.ValidValue(field.Spec, field.Value) {
 			return fmt.Errorf("invalid API adapter parameter default")
 		}
-		p := strings.Join(field.Spec.WirePath, ".")
+		p := strings.ToLower(strings.Join(field.Spec.WirePath, "."))
 		for _, old := range paths {
 			if p == old || strings.HasPrefix(p, old+".") || strings.HasPrefix(old, p+".") {
 				return fmt.Errorf("overlapping API adapter parameter defaults")
@@ -152,8 +254,14 @@ func (d Definition) Prepare(base, kind, model string, stream bool, body any) (st
 		return "", nil, nil, fmt.Errorf("API adapter protocol does not match the selected model")
 	}
 	u, err := url.Parse(base)
-	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.Opaque != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.ContainsAny(base, "#\\") || hasASCIIControl(base) {
 		return "", nil, nil, fmt.Errorf("invalid model base URL")
+	}
+	if u.Scheme == "http" {
+		host := strings.ToLower(u.Hostname())
+		if host != "localhost" && host != "127.0.0.1" && host != "::1" {
+			return "", nil, nil, fmt.Errorf("plaintext HTTP model base URL is restricted to loopback")
+		}
 	}
 	raw, err := json.Marshal(body)
 	if err != nil {
@@ -216,9 +324,20 @@ func (d Definition) Prepare(base, kind, model string, stream bool, body any) (st
 			}
 		}
 	}
+	if strings.Contains(path, "{model}") {
+		if !validModelIdentifier(wireModel) {
+			return "", nil, nil, fmt.Errorf("invalid model identifier for API adapter route")
+		}
+	}
+	resolved := strings.ReplaceAll(path, "{model}", url.PathEscape(wireModel))
+	for _, segment := range strings.Split(strings.SplitN(resolved, "?", 2)[0], "/") {
+		if segment == "." || segment == ".." {
+			return "", nil, nil, fmt.Errorf("API adapter route escapes configured base URL")
+		}
+	}
 	headers := http.Header{}
 	for key, value := range d.Headers {
 		headers.Set(key, value)
 	}
-	return strings.TrimRight(base, "/") + strings.ReplaceAll(path, "{model}", url.PathEscape(wireModel)), raw, headers, nil
+	return strings.TrimRight(base, "/") + resolved, raw, headers, nil
 }

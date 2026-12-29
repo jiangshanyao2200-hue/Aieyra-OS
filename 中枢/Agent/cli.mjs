@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { BrainGateway, BrainGatewayClient } from './brain-gateway.mjs';
+import { BrainGateway, BrainGatewayClient, defaultGatewayStateFile } from './brain-gateway.mjs';
 import {
   bindExternalBrain,
   connectDesktop,
@@ -17,12 +17,27 @@ import {
   unbindExternalBrain,
 } from './shell-client.mjs';
 import { launchIsolatedShell } from './sandbox-runner.mjs';
-import { ecosystemDoctor, ecosystemManifest, ecosystemPulse, ecosystemStatus, ecosystemVerify } from './ecosystem.mjs';
+import {
+  ecosystemDoctor,
+  ecosystemEvidencePlan,
+  ecosystemGrowthStatus,
+  ecosystemHealPlan,
+  ecosystemManifest,
+  ecosystemPulse,
+  ecosystemReviewDigest,
+  ecosystemStatus,
+  ecosystemVerify,
+} from './ecosystem.mjs';
 import { runStdioMcpServer } from './mcp-server.mjs';
 
-const DEFAULT_STATE_FILE = path.join(os.tmpdir(), 'aieyra-external-brain-gateway.json');
+const DEFAULT_STATE_FILE = defaultGatewayStateFile();
 
-function parseFlags(argv) {
+export const BOOLEAN_FLAGS = new Set([
+  'run', 'help', 'allow-live-write', 'pending', 'raw', 'no-risk', 'no-local',
+  'enable-sandbox', 'realistic-models', 'no-stream', 'visible', 'replace',
+]);
+
+export function parseFlags(argv) {
   const positional = [];
   const flags = {};
   for (let i = 0; i < argv.length; i++) {
@@ -30,11 +45,20 @@ function parseFlags(argv) {
     if (token.startsWith('--')) {
       const eq = token.indexOf('=');
       if (eq > 0) {
-        flags[token.slice(2, eq)] = token.slice(eq + 1);
+        const key = token.slice(2, eq);
+        const rawVal = token.slice(eq + 1);
+        if (BOOLEAN_FLAGS.has(key)) {
+          const lower = rawVal.toLowerCase();
+          if (lower === 'true' || lower === '1') flags[key] = true;
+          else if (lower === 'false' || lower === '0') flags[key] = false;
+          else throw new Error(`布尔参数 --${key} 仅支持 true/false，收到：${rawVal}`);
+        } else {
+          flags[key] = rawVal;
+        }
       } else {
         const key = token.slice(2);
         const next = argv[i + 1];
-        if (key === 'run' || next === undefined || next.startsWith('--')) {
+        if (BOOLEAN_FLAGS.has(key) || next === undefined || next.startsWith('--')) {
           flags[key] = true;
         } else {
           flags[key] = next;
@@ -307,9 +331,29 @@ async function handleEco(args, flags) {
     printOut(await ecosystemDoctor({ profileDir, gatewayStateFile: stateFile }));
     return;
   }
+  if (sub === 'evidence') {
+    const rawLimit = flags.limit !== undefined ? Number(flags.limit) : 12;
+    const limit = Number.isFinite(rawLimit) && rawLimit >= 1 ? Math.min(50, Math.floor(rawLimit)) : 12;
+    printOut(ecosystemEvidencePlan({ profileDir, limit, withRisk: flags['no-risk'] !== true }));
+    return;
+  }
+  if (sub === 'review') {
+    printOut(ecosystemReviewDigest({ profileDir }));
+    return;
+  }
+  if (sub === 'growth') {
+    printOut(await ecosystemGrowthStatus({ profileDir, withLocal: flags['no-local'] !== true }));
+    return;
+  }
+  if (sub === 'heal') {
+    const rawLimit = flags.limit !== undefined ? Number(flags.limit) : 16;
+    const limit = Number.isFinite(rawLimit) && rawLimit >= 1 ? Math.min(50, Math.floor(rawLimit)) : 16;
+    printOut(await ecosystemHealPlan({ profileDir, gatewayStateFile: stateFile, limit, brief: flags.brief === true, withRisk: flags['no-risk'] !== true }));
+    return;
+  }
   if (sub === 'verify') {
     const targets = args.slice(1);
-    if (![undefined, true, 'true', 'false'].includes(flags.run)) throw new Error('请使用 --run、--run=true 或 --run=false');
+    if (![undefined, true, false, 'true', 'false'].includes(flags.run)) throw new Error('请使用 --run、--run=true 或 --run=false');
     const result = ecosystemVerify(targets, { run: flags.run === true || flags.run === 'true' });
     printOut(result);
     if (result.ok === false) process.exitCode = 1;
@@ -319,7 +363,7 @@ async function handleEco(args, flags) {
     printOut(await ecosystemPulse({ profileDir, gatewayStateFile: stateFile }));
     return;
   }
-  throw new Error(`未知 eco 子命令: ${sub}（可选 manifest | status | doctor | verify | pulse）`);
+  throw new Error(`未知 eco 子命令: ${sub}（可选 manifest | status | doctor | evidence | heal | review | growth | verify | pulse）`);
 }
 
 async function main() {
@@ -332,6 +376,10 @@ async function main() {
       '  eco manifest                                      输出 <2KB 极简 OS-中枢-Agent-Link 入驻清单',
       '  eco status [--profile-dir <dir>]                  单次汇聚 Core、Desktop、中枢、网关与 Link 全端态势',
       '  eco doctor [--profile-dir <dir>]                  扫描运行日志、失败转储、配置完整性与成熟区0检查盲区',
+      '  eco evidence [--limit N]                          按节点覆盖与跨构建风险输出同版最小隔离回放规划',
+      '  eco heal [--brief] [--limit N] [--profile-dir <dir>]        按需读取诊断、提报候选、待复验项目与补测建议，不自动派工',
+      '  eco review [--profile-dir <dir>]                  只读汇总供养复核积压与阻塞原因（绝不自动批复）',
+      '  eco growth [--profile-dir <dir>] [--no-local]     输出 OS 成长全景（供养计量/复核/潜意识模型/同版证据/程序联测）',
       '  eco verify [targets...] [--run]                   默认只规划，--run 执行本地静态检查和单测，构建与实窗单列',
       '  eco pulse [--profile-dir <dir>]                   采样脱敏协议/用量/Link 活跃脉动路由',
       '  shell inspect [--profile-dir <dir>]               读取在线/目标壳子的 Core、桌面与模型池状态',

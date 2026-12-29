@@ -4,36 +4,42 @@ import {setupChatColumn} from '../../Client/Desktop/ui/chat-column.mjs';
 import {bindChatSurface} from '../../Client/Desktop/ui/chat-layout.mjs';
 import {captureChatReading,restoreChatReading,createChatReadingIntent} from '../../Client/Desktop/ui/chat-reading.mjs';
 import {animateUI} from '../../Client/Desktop/ui/motion.mjs';
-import {peopleDirectory} from './growth-people.mjs';
+import {peopleDirectory,memberName,roomName} from './growth-people.mjs';
 
 const SVG={
- back:'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14.5 6-6 6 6 6"/></svg>',
  members:'<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.1"/><path d="M2.8 19v-1a6.2 5 0 0 1 12.4 0v1M15 5a3 3 0 0 1 0 6m2 2.3c3 .6 4.2 2.5 4.2 5.7"/></svg>',
  send:'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>',
  close:'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>',
 };
 
-export function createGrowthRoom(api,doc,{navigation=null,profile=()=>({}),onBack=null,onPeople=()=>{},onRoomState=()=>{}}={}){
+export function resolveMessageAuthor(people,msg,viewer){
+ const existing=people?.get?.(msg?.seat);
+ if(existing)return existing;
+ // A message id is not a member id. Only the signed-in seat can see its own card.
+ const id=msg?.seat||0,mine=Number.isSafeInteger(viewer)&&viewer>0&&id===viewer;
+ return {id,name:memberName({...msg,id},'',viewer),updated:msg?.updated||0,appearance:msg?.appearance||null,
+  hasAvatar:!!msg?.hasAvatar&&(mine||msg?.accountCard===true),...(msg?.accountCard===true?{accountCard:true}:{})};
+}
+
+export function createGrowthRoom(api,doc,{navigation=null,profile=()=>({}),onBack=null,onPerson=null,onPeople=()=>{},onRoomState=()=>{}}={}){
  const win=doc.defaultView;
  const embedded=Boolean(navigation&&doc.getElementById('view-content'));
  let dead=false,epoch=0,timer=0,opened=false;
  let seat=0,busy=false,reading=false,again=false,queuedHistory=false,last=0,first=0,failures=0;
- let messages=[],account=0,personId=0;
+ let messages=[],account=0;
  let revision=0,dirty=false,saving=null,conflict=null,elsewhere=false;
  let draftSession='',waitingDraft=null,waitingSelection=null;
 
  const page=doc.createElement('section');
  page.id='growth-room-view';
  page.className='gr-room group-page embedded-panel'+(embedded?'':' gr-standalone');
- page.setAttribute('aria-label','Eyra 共创群');
+ page.setAttribute('aria-label',roomName);
  page.hidden=true;
 
  page.innerHTML=`
-  <header class="gv-head gr-head">
-   <button type="button" class="gv-icon gr-back" data-close aria-label="返回群聊列表" title="返回">${SVG.back}</button>
-   <div class="gv-title"><h2>Eyra 共创群</h2></div>
-   <button type="button" class="gv-icon" data-members aria-expanded="false" aria-controls="growth-members" aria-label="群成员" title="群成员">${SVG.members}</button>
-  </header>
+  <div class="gv-head gr-head">
+   <button type="button" class="gv-icon" data-members aria-haspopup="dialog" aria-expanded="false" aria-controls="growth-members" aria-label="群成员" title="群成员">${SVG.members}</button>
+  </div>
   <div class="gr-stage">
    <div class="gr-main">
     <div class="gr-empty" role="status">
@@ -58,13 +64,13 @@ export function createGrowthRoom(api,doc,{navigation=null,profile=()=>({}),onBac
    </div>
    <div class="gr-dismiss" aria-hidden="true" hidden></div>
    <aside id="growth-members" class="gv-station gr-drawer" role="dialog" aria-label="群成员" hidden>
-    <header>
+    <div class="gv-menu-tools">
      <h3 class="gr-drawer-title">群成员</h3>
      <small class="gr-drawer-sub"></small>
      <button type="button" class="gv-icon" data-drawer-close aria-label="收起群成员">${SVG.close}</button>
-    </header>
+    </div>
     <div class="gv-station-body soft-scroll gr-directory" tabindex="0">
-     <div class="gr-members" role="list"></div>
+     <div class="gr-members" role="group" aria-label="共创成员"></div>
      <button type="button" class="gr-history quiet" data-more hidden>更多成员</button>
     </div>
    </aside>
@@ -72,7 +78,7 @@ export function createGrowthRoom(api,doc,{navigation=null,profile=()=>({}),onBac
 
  if(embedded){
   doc.getElementById('view-content').append(page);
-  navigation.register('growth-room-view');
+  navigation.register('growth-room-view',{onBack});
  }else{
   doc.body.append(page);
  }
@@ -95,11 +101,12 @@ export function createGrowthRoom(api,doc,{navigation=null,profile=()=>({}),onBac
   if(!result||result.state==='disabled'||result.state==='signedOut'){
    throw Object.assign(Error('共创群暂不可用'),{roomState:result?.state||'disabled'});
   }
-  if(!result?.ok)throw Object.assign(Error(result?.error||'登录状态已变化，请重新打开共创群'),{code:result.code,draft:result.draft});
+  if(!result?.ok)throw Object.assign(Error(result?.error||'登录状态已变化，请重新打开共创群'),
+   {code:result.code,draft:result.draft,connectionNotice:result.connectionNotice,retryMs:result.retryMs});
   return result;
  };
 
- const directory=peopleDirectory({doc,profile,call,onUpdate(appearanceChanged){
+ const directory=peopleDirectory({doc,profile,call,onPerson,onUpdate(appearanceChanged){
   if(appearanceChanged&&messages.length&&isActive())refreshMessages();
   else if(isActive()&&!drawer.hidden)paintMembers();
   onPeople();
@@ -228,7 +235,7 @@ export function createGrowthRoom(api,doc,{navigation=null,profile=()=>({}),onBac
   const draft=conflict;conflict=null;dirty=false;receiveDraft(draft);clearConflictNotice();input.focus();
  };
 
- function present(state){
+ function present(state,connectionNotice=''){
   const ready=state==='live';
   if(ready&&page.dataset.roomState===state)return;
   page.dataset.roomState=state;
@@ -240,25 +247,23 @@ export function createGrowthRoom(api,doc,{navigation=null,profile=()=>({}),onBac
    if(state!=='loading')setDrawer(false);
    seat=0;send.disabled=true;paintStatus('');
    empty.querySelector('span').textContent=({
-    loading:'正在连接…',signedOut:'登录后可参与群聊',disabled:'共创服务尚未开放',offline:'连接中断，正在重试'
+    loading:'正在连接…',signedOut:'登录后可参与群聊',disabled:'共创服务尚未开放',offline:connectionNotice||'连接中断，正在重试'
    })[state]||'暂时无法连接';
    loginBtn.hidden=state!=='signedOut'||typeof api.account!=='function';
    retry.hidden=state!=='offline';
   }else syncControls();
  }
 
- // A name collision only needs a local self hint. Never expose account
- // details or assign numbers that could mean different people in two windows.
+ // Keep the stable seat key across name and avatar changes. A display name
+ // can belong to more than one person and never determines who "我" is.
  function publicNames(){
   const people=new Map(speakers);
   for(const m of directory.members){
    if((m.updated||0)>=(people.get(m.id)?.updated||0))people.set(m.id,m);
   }
-  const mine=people.get(seat)?.name;
-  const ambiguous=!!mine&&[...people.values()].some(m=>m.id!==seat&&m.name===mine);
-  return {people,ambiguous};
+  return people;
  }
- function paintMembers({ambiguous}=publicNames()){
+ function paintMembers(){
   const users=directory.members,ids=new Set(users.map(m=>m.id));
   drawerSub.textContent=directory.hint||(directory.more?'':users.length+' 人');
   for(const [id,item] of memberNodes)if(!ids.has(id)){
@@ -268,8 +273,12 @@ export function createGrowthRoom(api,doc,{navigation=null,profile=()=>({}),onBac
   for(const member of users){
    let item=memberNodes.get(member.id);
    if(!item){
-    const node=row('div',roster,'gr-member');
-    node.setAttribute('role','listitem');
+    const node=row('button',roster,'gr-member');
+    node.type='button';
+    node.setAttribute('aria-haspopup','dialog');
+    node.setAttribute('aria-expanded','false');
+    const id=member.id;
+    node.onclick=()=>directory.openPerson(id,node);
     const face=directory.face(member);
     node.append(face);
     item={node,face,name:row('span',node,'chat-name'),status:row('small',node,'')};
@@ -277,33 +286,23 @@ export function createGrowthRoom(api,doc,{navigation=null,profile=()=>({}),onBac
    }else directory.face(member,item.face);
    directory.decorate(item.node,member);
    if(item.name.textContent!==member.name)item.name.textContent=item.name.title=member.name;
-   const label=directory.label(member)+(ambiguous&&member.id===seat?' · 我':'');
+   const label=directory.label(member);
    if(item.status.textContent!==label)item.status.textContent=label;
    if(item.node!==before)roster.insertBefore(item.node,before);
    before=item.node.nextSibling;
   }
   more.hidden=!directory.more;
-  const target=memberNodes.get(personId);
-  if(target){
-   target.node.scrollIntoView({block:'nearest'});target.node.tabIndex=-1;
-   target.node.focus({preventScroll:true});personId=0;
-  }
  }
  function setDrawer(show){
-  if(show===!drawer.hidden&&!personId)return;
+  if(show===!drawer.hidden)return;
   main.inert=show;
   drawer.hidden=dismiss.hidden=!show;
   memberBtn.setAttribute('aria-expanded',String(show));
   if(show){
-   const target=personId;
    paintMembers();void directory.refresh();
-   if(!target)$('[data-drawer-close]').focus({preventScroll:true});
+   $('[data-drawer-close]').focus({preventScroll:true});
    animateUI(drawer,[{opacity:0,translate:'0 -8px'},{opacity:1,translate:'0 0'}],{key:'members'});
-  }else personId=0;
- }
- function openPerson(id){
-  if(!directory.members.some(m=>m.id===id))return;
-  open();personId=id;setDrawer(true);
+  }
  }
  memberBtn.onclick=()=>setDrawer(drawer.hidden);
  more.onclick=()=>directory.expand();
@@ -311,7 +310,6 @@ export function createGrowthRoom(api,doc,{navigation=null,profile=()=>({}),onBac
  loginBtn.onclick=()=>{const stamp=account;void api.account?.({action:'login'}).catch(e=>{if(!dead&&stamp===account)paintStatus(e.message);});};
  retry.onclick=()=>void load();
  historyBtn.onclick=()=>{intent.reset(false);void load(true);};
- $('[data-close]').onclick=()=>close();
 
  page.onkeydown=e=>{
   if(e.isComposing||e.keyCode===229)return;
@@ -329,12 +327,12 @@ export function createGrowthRoom(api,doc,{navigation=null,profile=()=>({}),onBac
  // Public messages use the same identity on either side of a delivery receipt.
  // Authorship, time and issue are metadata, never a second visual message type.
  function paintMessages(prepend=false){
-  const names=publicNames(),{people,ambiguous}=names,identities=new Map();
+  const people=publicNames(),identities=new Map();
   const identityFor=m=>{
    if(!identities.has(m.id))identities.set(m.id,directory.identityFor(m));
    return identities.get(m.id);
   };
-  const authors=messages.map(msg=>people.get(msg.seat));
+  const authors=messages.map(msg=>resolveMessageAuthor(people,msg,seat));
   const rows=messages.map((msg,i)=>({
    id:'public:'+msg.id,from:'eyra',role:'conversation',live:false,at:msg.at,
    identity:identityFor(authors[i]),text:msg.content
@@ -344,11 +342,12 @@ export function createGrowthRoom(api,doc,{navigation=null,profile=()=>({}),onBac
    const entry=list.children[i],msg=messages[i],person=authors[i];
    const portrait=entry._growthFace??=entry.querySelector('.role-ring');
    directory.face(person,portrait,{chat:true});
-   const self=ambiguous&&msg.seat===seat&&msg.voice==='owner';
+   const self=msg.seat===seat&&msg.voice==='owner';
+   // The directory can finish after the first message with the same revision.
+   directory.decorate(entry,person);
    if(entry._growthMessage===msg&&entry._growthRevision===person.updated&&entry._growthSelf===self)continue;
    entry._growthSelf=self;
    entry._growthMessage=msg;entry._growthRevision=person.updated;
-   directory.decorate(entry,person);
    entry.dataset.voice=msg.voice;
    entry.dataset.kind=msg.kind;
    const source=({announce:'公告',release:'官方更新'})[msg.kind]||
@@ -364,13 +363,14 @@ export function createGrowthRoom(api,doc,{navigation=null,profile=()=>({}),onBac
    }else tag?.remove();
    entry.setAttribute('aria-description',meta);
   }
-  if(!drawer.hidden)paintMembers(names);
+  if(!drawer.hidden)paintMembers();
  }
 
  async function load(earlier=false){
   if(!visible())return;
   const stamp=epoch;
   if(reading){again=true;queuedHistory||=earlier;return;}
+  let retryMs=0;
   reading=true;win.clearTimeout(timer);
   try{
    const data=await call({action:'room',...(earlier?{before:first}:{last})});
@@ -394,14 +394,15 @@ export function createGrowthRoom(api,doc,{navigation=null,profile=()=>({}),onBac
     if(firstLoad)intent.reset();
     const items=data.messages||[];
     if(!earlier&&last&&items[0]?.id>last+1){messages=[];first=last=0;speakers.clear();}
-    // A message includes its current Eyra even when that author is outside
+    // A message includes its public account card even when the author is outside
     // the loaded directory page. Share the latest portrait across their rows.
     let appearanceChanged=false;
-    for(const {seat:id,name,updated,appearance,hasAvatar} of items){
+    for(const item of items){
+     const {seat:id,updated}=item;
      const previous=speakers.get(id);
      if(previous&&(updated||0)<=(previous.updated||0))continue;
      if(previous)appearanceChanged=true;
-     speakers.set(id,{id,name:name||'Aieyra OS',updated,appearance,hasAvatar});
+     speakers.set(id,resolveMessageAuthor(null,item,seat));
     }
     // An updated speaker can resize old rows on both sides of the reader.
     // Pin the paragraph before painting or hiding the history button.
@@ -421,15 +422,16 @@ export function createGrowthRoom(api,doc,{navigation=null,profile=()=>({}),onBac
   }catch(e){
    if(isActive()&&stamp===epoch){
     failures++;
+    retryMs=Number.isFinite(e.retryMs)?Math.max(1000,e.retryMs):0;
     if(e.roomState){resetData();present(e.roomState);}
-    else if(!seat)present('offline');
+    else if(!seat)present('offline',e.connectionNotice);
     else paintStatus();
    }
   }finally{
    if(stamp===epoch)reading=false;
    if(visible()&&stamp===epoch&&!['signedOut','disabled'].includes(page.dataset.roomState)){
     const history=queuedHistory;queuedHistory=false;
-    timer=win.setTimeout(()=>void load(history),again?10:Math.min(45000,2000*2**failures));
+    timer=win.setTimeout(()=>void load(history),again?10:retryMs||Math.min(45000,2000*2**failures));
     again=false;
    }
   }
@@ -495,7 +497,7 @@ export function createGrowthRoom(api,doc,{navigation=null,profile=()=>({}),onBac
   if(dead)return;
   opened=true;
   if(embedded){
-   navigation.open('growth-room-view','Eyra 共创群',{viewKey:'public:eyra-growth'});
+   navigation.open('growth-room-view',roomName,{viewKey:'public:eyra-growth'});
   }else{
    page.hidden=false;
   }
@@ -539,7 +541,7 @@ export function createGrowthRoom(api,doc,{navigation=null,profile=()=>({}),onBac
  return {
   open,
   close,
-  directory,openPerson,
+  directory,openPerson:directory.openPerson,
   trackDraftNotice(error,dismiss){
    if(error?.code!=='ROOM_DRAFT_CONFLICT'||typeof dismiss!=='function')return;
    if(dirty||conflict||waitingDraft)dismissConflict=dismiss;

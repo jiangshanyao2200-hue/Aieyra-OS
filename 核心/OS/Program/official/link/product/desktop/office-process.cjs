@@ -1,6 +1,7 @@
 'use strict';
 
 const fs = require('node:fs/promises');
+const fsSync = require('node:fs');
 const path = require('node:path');
 const { spawn, execFile } = require('node:child_process');
 const runFile = require('node:util').promisify(execFile);
@@ -37,12 +38,47 @@ async function sourceRevision() {
   return hash.digest('hex');
 }
 
+function sameRealPath(a, b) {
+  const normA = process.platform === 'win32' ? path.resolve(a).toLowerCase() : path.resolve(a);
+  const normB = process.platform === 'win32' ? path.resolve(b).toLowerCase() : path.resolve(b);
+  return path.relative(normA, normB) === '';
+}
+
+async function readBoundedText(file, maxBytes = 65536) {
+  if (typeof file !== 'string' || !file || /[\x00-\x1f\x7f]/.test(file) || /^[\\/]{2}/.test(file)) {
+    throw new Error('invalid_record_path');
+  }
+  const lstat = await fs.lstat(file);
+  if (lstat.isSymbolicLink() || !lstat.isFile() || lstat.size > maxBytes) {
+    throw new Error('invalid_record_file');
+  }
+  const flags = fsSync.constants.O_RDONLY | (fsSync.constants.O_NOFOLLOW || 0);
+  const handle = await fs.open(file, flags);
+  try {
+    const fstat = await handle.stat();
+    if (!fstat.isFile() || fstat.size > maxBytes || (lstat.ino && fstat.ino && (fstat.dev !== lstat.dev || fstat.ino !== lstat.ino))) {
+      throw new Error('invalid_record_file');
+    }
+    const buf = Buffer.allocUnsafe(Math.min(maxBytes + 1, fstat.size + 1));
+    let total = 0;
+    while (total < buf.length) {
+      const { bytesRead } = await handle.read(buf, total, buf.length - total, null);
+      if (!bytesRead) break;
+      total += bytesRead;
+    }
+    if (total > maxBytes) throw new Error('invalid_record_file');
+    return buf.subarray(0, total).toString('utf8');
+  } finally {
+    await handle.close();
+  }
+}
+
 async function readRecord(file) {
   // On Windows the departing runtime can have its record pending deletion
   // while a new opener is checking the same path.
   for (let attempt = 0; ; attempt++) {
     try {
-      return JSON.parse(await fs.readFile(file, 'utf8'));
+      return JSON.parse(await readBoundedText(file, 65536));
     } catch (error) {
       if (error.code === 'ENOENT') return null;
       if (process.platform !== 'win32' || !['EPERM', 'EBUSY', 'EACCES'].includes(error.code) || attempt >= 5) throw error;
@@ -72,7 +108,7 @@ async function health(dataRoot) {
       reply.runtime_id !== current.runtime_id || reply.aidebug) {
     throw new Error('office_identity_unconfirmed');
   }
-  if (!path.isAbsolute(reply.source_root || '') || path.relative(await fs.realpath(path.dirname(product)), reply.source_root)) {
+  if (!path.isAbsolute(reply.source_root || '') || !sameRealPath(await fs.realpath(path.dirname(product)), await fs.realpath(reply.source_root))) {
     throw new Error('office_development_source_mismatch');
   }
   return { ...reply, origin };
@@ -236,7 +272,7 @@ async function restart(electron,dataRoot,port,expected) {
   const [running, candidate] = await Promise.all([
     fs.realpath(guide.join_command), fs.realpath(path.resolve(__dirname, '../../aieyra-link.cmd')),
   ]);
-  if (path.relative(running, candidate)) throw new Error('office_development_source_mismatch');
+  if (!sameRealPath(running, candidate)) throw new Error('office_development_source_mismatch');
   await checkCandidate(electron);
   await stop(dataRoot,before.runtime_id);
   const next=await start(electron,dataRoot,Number(new URL(before.origin).port));

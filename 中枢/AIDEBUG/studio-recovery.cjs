@@ -98,9 +98,11 @@ module.exports=async tools=>{
    assert(!(await fs.lstat(folder)).isSymbolicLink());
    await fs.mkdir(target);
    try{
-     await once('第一幅，保留暖色',1);respond();
+     await once('画一张暖色山景',1);respond();
      await expect(state('persistence_failed'));
+     await click('.ws-fold');
      await expect('.ws-artist[data-issue=persistence_failed] .ws-badge');
+     await click('.ws-artist');await expect(state('persistence_failed'));
      await expect('.ws-queue .ws-order-badge');
      const [row]=await summary();
      assert.deepEqual(row.actions,['重试保存','另选目录保存','⋯']);
@@ -122,7 +124,7 @@ module.exports=async tools=>{
    assert.equal(ready.jobs[0].output.sha256,hash);
    phase('任务返回前移动已有作品占用目标位置，待放置入口与手动放置');
    mode='inbox';
-   await once('第二幅，冷色山谷',2);await expect('.ws-queue');await delay(280);
+   await once('画一张冷色山谷',2);await expect('.ws-queue');await delay(280);
    const offset=await moveToQueue();
    assert(offset<96,'拖入预约格后偏移过大 '+offset);
    const before=await wire.waitFor('作品拖动已保存',async()=>{
@@ -163,7 +165,7 @@ module.exports=async tools=>{
    phase('回执中断，默认仅查询原单，忽略后相同要求仍不重复提交');
    await returnToIris();
    mode='disconnect';
-   const prompt='第三幅，收到请求后中断响应';
+   const prompt='画一张雨中的松林';
    await once(prompt,3);await expect(state('unknown'));
    const unresolved=(await summary()).find(j=>j.state==='unknown');
    assert.deepEqual(unresolved.actions,['查询原任务','⋯']);
@@ -190,7 +192,7 @@ module.exports=async tools=>{
    assert.match(duplicate,/原任务|核对/);
    phase('提交后申请停止，记录过渡和终态，不复投原图');
    mode='stop';
-   await once('第四幅，发出停止请求',4);
+   await once('画一张海边的日落',4);
    await view(()=>{
     const row=Array.from(document.querySelectorAll('.ws-receipt')).at(-1);
     const id=row.dataset.job,steps=[];

@@ -78,8 +78,10 @@ export function renderDigest(doc,item,{expanded=new Set(),present=bindThemeRende
    const format=activityData(item).document?.format||item.input_preview?.format||'md',content=make('div','chat-text');let text=section.text;
    if(format==='html'){
     const parsed=new doc.defaultView.DOMParser().parseFromString(text,'text/html');for(const node of parsed.querySelectorAll('script,style,iframe,object,embed'))node.remove();
-    for(const node of parsed.body.querySelectorAll('p,h1,h2,h3,h4,tr,li,br'))node.append(parsed.createTextNode('\n'));
-    text=parsed.body.textContent;
+    if(parsed.body){
+     for(const node of parsed.body.querySelectorAll('p,h1,h2,h3,h4,tr,li,br'))node.append(parsed.createTextNode('\n'));
+     text=parsed.body.textContent||'';
+    }else text='';
    }
    const paint=full=>{const shown=full?text:text.slice(0,900);if(format==='html')content.textContent=shown;else renderMarkdown(content,shown);};
    paint(expanded.has(section.label));box.append(content);

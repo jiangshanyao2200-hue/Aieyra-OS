@@ -14,6 +14,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"time"
 	"unicode/utf8"
 
 	"github.com/aieyra/aieyra-os/CORE/platform"
@@ -39,6 +40,7 @@ type workspaceTerminalRequest struct {
 	InputClient       string `json:"input_client"`
 	InputSequence     int    `json:"input_sequence"`
 	ImageID           string `json:"image_id"`
+	WaitMS            int    `json:"wait_ms,omitempty"`
 }
 
 func (w *Workspace) terminalCall(ctx context.Context, action string, raw json.RawMessage) (any, error) {
@@ -134,6 +136,9 @@ func (w *Workspace) terminalCall(ctx context.Context, action string, raw json.Ra
 		switch action {
 		case "workspace.terminal_read":
 			if p.Terminal {
+				if p.WaitMS > 0 {
+					session.waitTerminalOutput(ctx, p.Offset, time.Duration(p.WaitMS)*time.Millisecond)
+				}
 				secrets, err := w.manager.redactionSecrets()
 				if err != nil {
 					return nil, fmt.Errorf("terminal credential filter is unavailable")
@@ -143,19 +148,19 @@ func (w *Workspace) terminalCall(ctx context.Context, action string, raw json.Ra
 				result = shell.read(ShellRead{SessionID: p.SessionID, Offset: p.Offset, MaxOutputTokens: 4096})
 			}
 		case "workspace.terminal_input", "workspace.terminal_resize":
-			// Bind the mutation at its acceptance boundary, not only before the
-			// log/session lookup. A new model turn may have begun in between.
+			// Bind the mutation at its acceptance boundary, then release global
+			// AgentManager.mu before performing blocking PTY syscalls or fsync I/O.
 			w.manager.mu.Lock()
 			if j.record.Generation != p.Generation || j.shell != shell || w.manager.ctx.Err() != nil {
 				w.manager.mu.Unlock()
 				return nil, fmt.Errorf("terminal task changed before input was accepted")
 			}
+			w.manager.mu.Unlock()
 			if action == "workspace.terminal_resize" {
 				result = session.resize(p.Columns, p.Rows)
 			} else {
 				result = session.userInput(ctx, p)
 			}
-			w.manager.mu.Unlock()
 		default:
 			return nil, fmt.Errorf("unknown terminal action")
 		}
@@ -189,7 +194,7 @@ func (j *shellJob) terminalRead(offset int64, secrets ...string) ShellResult {
 		overlap = max(overlap, len(secret)-1)
 	}
 	start := max(int64(0), offset-int64(overlap))
-	end := min(r.LoggedBytes, offset+32768)
+	end := min(r.LoggedBytes, offset+65536)
 	b, err := readShellRange(r.OutputRef, start, int(min(r.LoggedBytes, end+int64(overlap))-start))
 	if err != nil {
 		return shellFailure("log_unavailable", err.Error())
@@ -231,7 +236,15 @@ func (j *shellJob) terminalRead(offset int64, secrets ...string) ShellResult {
 		}
 	}
 	end = max(offset, min(end, start+int64(safeEnd)))
-	chunk := masked[offset-start : end-start]
+	startIdx := offset - start
+	endIdx := min(int64(len(masked)), end-start)
+	if startIdx < 0 || startIdx >= int64(len(masked)) || endIdx <= startIdx {
+		r.TerminalOutput = ""
+		r.NextOffset = offset
+		r.Truncated = offset < r.LoggedBytes || r.LogIncomplete
+		return r
+	}
+	chunk := masked[startIdx:endIdx]
 	// A read boundary must not split Chinese or other multibyte characters.
 	if len(chunk) > 0 {
 		last := len(chunk) - 1

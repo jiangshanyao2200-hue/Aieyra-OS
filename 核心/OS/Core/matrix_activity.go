@@ -265,12 +265,80 @@ func activityText(args map[string]json.RawMessage, name string) string {
 // 模型配置、窗口这类内部编号（matrix-8b39…）用户看不懂，不进显示。
 var internalActivityID = regexp.MustCompile(`^(?:[a-z][a-z0-9]*[-_])?[0-9a-f]{12,}$`)
 
+var rawActivityToolNames = map[string]bool{
+	"exec_command": true, "terminal": true, "use_terminal": true, "write_stdin": true, "read_shell_output": true,
+	"read_file": true, "edit_file": true, "apply_patch": true, "grep_search": true, "glob_files": true,
+	"web_search": true, "view_image": true, "update_plan": true, "link": true, "core_link": true,
+	"agents": true, "delegate_task": true, "team": true, "toolbox": true, "settings": true,
+	"browser": true, "operations_canvas": true, "project_map": true, "ask_user": true, "human": true,
+}
+
+func activityBriefText(args map[string]json.RawMessage) string {
+	for _, key := range []string{"brief", "description", "summary", "reason"} {
+		raw := strings.Join(strings.Fields(activityText(args, key)), " ")
+		if raw == "" || internalActivityID.MatchString(raw) || rawActivityToolNames[strings.ToLower(raw)] {
+			continue
+		}
+		return utf8Prefix(raw, 160)
+	}
+	return ""
+}
+
+func linkActionTitle(action, brief string) string {
+	brief = strings.Join(strings.Fields(brief), " ")
+	switch action {
+	case "dispatch":
+		if brief != "" {
+			return "委派执行 · " + utf8Prefix(brief, 72)
+		}
+		return "委派执行者"
+	case "task_result":
+		return "等待执行结果"
+	case "task_cancel":
+		return "取消委派任务"
+	case "projects":
+		return "核对项目与执行状态"
+	case "inbox":
+		return "查看协作消息"
+	case "send":
+		if brief != "" {
+			return "发送协作 · " + utf8Prefix(brief, 72)
+		}
+		return "发送协作消息"
+	case "plan":
+		return "核对共享计划"
+	case "status":
+		return "查看工位状态"
+	case "registry":
+		return "查看工位花名册"
+	case "knowledge":
+		return "查阅项目共识与地图"
+	case "post":
+		return "在协作频道发言"
+	case "join":
+		return "加入协作工位"
+	case "begin":
+		return "申领工位范围"
+	case "finish":
+		return "释放工位范围"
+	case "list":
+		return "查看工位列表"
+	}
+	return ""
+}
+
 func activityPreview(call ToolCall, id, parent string) AgentActivity {
 	if canonical, err := canonicalTerminalCall(call); err == nil {
 		call = canonical
 	}
 	a := activityArgs(call)
-	v := AgentActivity{ID: id, Parent: parent, Tool: call.Function.Name, Title: activityText(a, "description"), State: "queued"}
+	v := AgentActivity{ID: id, Parent: parent, Tool: call.Function.Name, Title: activityBriefText(a), State: "queued"}
+	if v.Tool == "settings" {
+		// Settings receipts must never echo raw input parameters or credentials.
+		v.Title = ""
+		v.Action = activityText(a, "action")
+		return v
+	}
 	if v.Tool == "operations_canvas" {
 		// Publish the verb, never the input spec, business data or identifiers.
 		v.Title = ""
@@ -289,6 +357,22 @@ func activityPreview(call ToolCall, id, parent string) AgentActivity {
 		if action := activityText(a, "action"); action != "" {
 			if _, ok := browserFields[action]; ok {
 				v.Action = action
+			}
+		}
+		return v
+	}
+	if v.Tool == "link" {
+		v.Action = activityText(a, "action")
+		if v.Action == "dispatch" {
+			if say := utf8Prefix(strings.Join(strings.Fields(activityText(a, "say")), " "), 120); say != "" {
+				v.InputPreview = rawJSON(map[string]string{"handoff": say})
+			}
+		}
+		if v.Action == "dispatch" || v.Action == "send" {
+			v.Title = linkActionTitle(v.Action, v.Title)
+		} else if v.Title == "" || strings.EqualFold(v.Title, v.Action) {
+			if titled := linkActionTitle(v.Action, ""); titled != "" {
+				v.Title = titled
 			}
 		}
 		return v
@@ -339,6 +423,11 @@ func activityPreview(call ToolCall, id, parent string) AgentActivity {
 	}
 	if programDelegationAction(v.Tool, v.Action) {
 		v.Title = map[string]string{"program_send": "派工给程序专员", "program_result": "查看程序专员结果", "program_cancel": "停止程序委派"}[v.Action]
+		if v.Action == "program_send" {
+			if brief := activityBriefText(a); brief != "" {
+				v.Title = "派工 · " + utf8Prefix(brief, 72)
+			}
+		}
 		v.Targets = nil
 		v.InputPreview = programReceiptInput(v.Action, a)
 		return v
@@ -441,6 +530,26 @@ func activityPreview(call ToolCall, id, parent string) AgentActivity {
 		for _, key := range []string{"title", "model_id", "url", "query", "tab_id", "id", "path", "workdir", "connection_id", "window_id"} {
 			if value := activityText(nested, key); value != "" && !internalActivityID.MatchString(value) {
 				v.Targets = append(v.Targets, value)
+			}
+		}
+		if v.Tool == "settings" || v.Tool == "browser" || v.Tool == "operations_canvas" {
+			v.Title = ""
+		} else if v.Tool == "link" {
+			if v.Action == "dispatch" {
+				if say := utf8Prefix(strings.Join(strings.Fields(activityText(nested, "say")), " "), 120); say != "" {
+					v.InputPreview = rawJSON(map[string]string{"handoff": say})
+				}
+			}
+			nestedBrief := activityBriefText(nested)
+			if v.Title == "" {
+				v.Title = nestedBrief
+			}
+			if titled := linkActionTitle(v.Action, v.Title); titled != "" && (v.Action == "dispatch" || v.Action == "send" || v.Title == "" || strings.EqualFold(v.Title, v.Action)) {
+				v.Title = titled
+			}
+		} else if v.Title == "" {
+			if nestedBrief := activityBriefText(nested); nestedBrief != "" {
+				v.Title = nestedBrief
 			}
 		}
 		if v.Title == "" {

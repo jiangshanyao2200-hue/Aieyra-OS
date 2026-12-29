@@ -9,11 +9,11 @@ test('detach is a capped, reversible function of distance outside the dock',asyn
  }
 });
 test('same square preview coalesces identical frames, does not steal input and ignores late work',async()=>{
- const win=new EventEmitter(),windows=[],frames=[],ready=[];
+ const win=Object.assign(new EventEmitter(),{isDestroyed:()=>false}),windows=[],frames=[],ready=[];
  class Preview{
   constructor(options){
    this.options=options;windows.push(this);
-   this.webContents=Object.assign(new EventEmitter(),{setWindowOpenHandler(){},send:(_name,frame)=>frames.push(frame)});
+   this.webContents=Object.assign(new EventEmitter(),{isDestroyed:()=>this.gone,setWindowOpenHandler(){},send:(_name,frame)=>frames.push(frame)});
   }
   setIgnoreMouseEvents(v){this.ignores=v;}setPosition(x,y){this.position=[x,y];}isVisible(){return this.shown;}
   showInactive(){this.shown=true;}destroy(){this.gone=true;}isDestroyed(){return this.gone;}
@@ -217,19 +217,19 @@ test('a new press supersedes a missing release, but a different pointer cannot s
  assert.deepEqual(detached,['hub']);
 });
 
-test('a legacy bar gains Operations in its old visual position and keeps a moved Home after restart',t=>{
+test('a legacy bar ignores retired Operations and keeps a moved Home after restart',t=>{
  const fs=require('node:fs'),path=require('node:path'),os=require('node:os');
  const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'dock-order-'));
  t.after(()=>fs.rmSync(tmp,{recursive:true,force:true}));
  const file=path.join(tmp,'order.json');
  const {createModuleOrder}=require('../host/module-order.cjs');
  const original=createModuleOrder().read();
- assert.equal(original[0],'home');assert.equal(original[1],'operations');
- const legacy=original.filter(id=>id!=='operations');
+ assert.equal(original[0],'home');assert(!original.includes('operations'));
+ const legacy=['home','operations',...original.slice(1)];
  fs.writeFileSync(file,JSON.stringify({order:legacy}));
  const open=()=>createModuleOrder(null,file);
  assert.deepEqual(open().read(),original);
- const moved=[...original.slice(2),'operations','home'];
+ const moved=[...original.slice(1),'home'];
  open().write(moved);
  assert.deepEqual(open().read(),moved);
  assert.throws(()=>open().write([...moved.slice(1),'home']));
@@ -238,7 +238,7 @@ test('a legacy bar gains Operations in its old visual position and keeps a moved
 
 test('all pairs accept an exact center from either direction and leave hidden entries in place',async()=>{
  const {placedOrder}=await load();
- const ids=['home','operations','code','workspace','browser','contacts','link','hub','settings'];
+ const ids=['home','code','workspace','browser','contacts','link','hub','settings'];
  const visible=ids.filter(x=>x!=='contacts');
  const slots=visible.map((id,i)=>({id,center:36.4+i*38.25}));
  for(const {id} of slots)for(const {center,id:to} of slots){
@@ -250,8 +250,9 @@ test('all pairs accept an exact center from either direction and leave hidden en
  }
 });
 
-test('Home and Operations can move in the bar, never detach or turn a drop into a click',async t=>{
- for(const id of ['operations','home']){
+test('Home reorders without detaching or turning a drop into a click',async t=>{
+ {
+  const id='home';
   const {a,win,actions,saved,detached,emit}=await dockFixture(t,320,[id,'link']);
   emit('pointerdown');emit('pointermove',a,67);emit('pointerup',a,67);
   assert.deepEqual(saved,[['link',id]]);

@@ -13,6 +13,7 @@ package host
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -132,5 +133,89 @@ func TestElectronDirReportsMissingConfig(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), ConfigDirName) {
 		t.Errorf("错误信息应指明期望的目录名 %q，实际：%v", ConfigDirName, err)
+	}
+}
+
+func TestFilterStartupErrorEnvCaseInsensitive(t *testing.T) {
+	in := []string{
+		"SystemRoot=C:\\Windows",
+		"electron_run_as_node=1",
+		"Electron_Run_As_Node=true",
+		"aieyra_startup_error=stale",
+	}
+	got := filterStartupErrorEnv(in, "启动失败：test")
+	joined := strings.Join(got, "\n")
+	if strings.Contains(strings.ToLower(joined), "electron_run_as_node=") {
+		t.Fatalf("failed to scrub case-variant ELECTRON_RUN_AS_NODE: %v", got)
+	}
+	if strings.Contains(joined, "stale") {
+		t.Fatalf("failed to scrub case-variant AIEYRA_STARTUP_ERROR: %v", got)
+	}
+	if !strings.Contains(joined, "SystemRoot=C:\\Windows") || got[len(got)-1] != "AIEYRA_STARTUP_ERROR=启动失败：test" {
+		t.Fatalf("unexpected startup error env: %v", got)
+	}
+}
+
+func TestInstallDirectoryAndArchivePathRejectUNCControlCharsAndRedirected(t *testing.T) {
+	for _, bad := range []string{
+		"",
+		"relative\\dir",
+		`\\127.0.0.1\share\install`,
+		`//127.0.0.1/share/install`,
+		filepath.Join(t.TempDir(), "bad\nline"),
+	} {
+		if _, err := installDirectory(bad); err == nil {
+			t.Fatalf("installDirectory accepted unsafe path %q", bad)
+		}
+		if _, err := validateArchivePath(bad); err == nil {
+			t.Fatalf("validateArchivePath accepted unsafe path %q", bad)
+		}
+	}
+	root := t.TempDir()
+	realDir := filepath.Join(root, "real")
+	if err := os.MkdirAll(realDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	realZip := filepath.Join(realDir, "setup.zip")
+	if err := os.WriteFile(realZip, []byte("PK"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	linkDir := filepath.Join(root, "link")
+	if out, err := exec.Command("cmd.exe", "/C", "mklink", "/J", linkDir, realDir).CombinedOutput(); err != nil {
+		t.Fatalf("mklink /J failed: %v (%s)", err, out)
+	}
+	if _, err := installDirectory(linkDir); err == nil {
+		t.Fatal("installDirectory accepted NTFS junction")
+	}
+	if _, err := validateArchivePath(filepath.Join(linkDir, "setup.zip")); err == nil {
+		t.Fatal("validateArchivePath followed NTFS junction")
+	}
+	// Counterexample: real local dir and archive file succeed.
+	if _, err := installDirectory(realDir); err != nil {
+		t.Fatalf("real installDirectory failed: %v", err)
+	}
+	if _, err := validateArchivePath(realZip); err != nil {
+		t.Fatalf("real validateArchivePath failed: %v", err)
+	}
+}
+
+func TestFindElectronIgnoresOversizedPathTxt(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	cfgDir := t.TempDir()
+	modDir := filepath.Join(cfgDir, "node_modules", "electron")
+	if err := os.MkdirAll(filepath.Join(modDir, "dist"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Oversized path.txt (> 1 KiB) must be ignored safely rather than read unboundedly.
+	if err := os.WriteFile(filepath.Join(modDir, "path.txt"), []byte(strings.Repeat("a", 2048)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(modDir, "dist", "electron.exe")
+	if err := os.WriteFile(want, []byte("stub"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := findElectron(cfgDir)
+	if err != nil || got != want {
+		t.Fatalf("expected fallback to dist/electron.exe, got=%q err=%v", got, err)
 	}
 }

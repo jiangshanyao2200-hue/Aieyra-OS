@@ -22,7 +22,9 @@ package host
 
 import (
 	"fmt"
+	"github.com/aieyra/aieyra-os/contracts/storage"
 	"golang.org/x/sys/windows"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -57,14 +59,35 @@ func ElectronDir() (string, error) {
 // 优先用 electron 包自己记录的 path.txt，再退回约定路径，最后才是 PATH 上的全局
 // 安装。找不到时返回的错误要能直接指导用户修复——这条路径错了，用户看到的现象
 // 就是「双击了但什么都没发生」。
+func readBoundedSmallRegularFile(path string, maxBytes int64) ([]byte, error) {
+	linfo, err := os.Lstat(path)
+	if err != nil || !linfo.Mode().IsRegular() || storage.IsRedirectedEntry(path, linfo) || linfo.Size() > maxBytes {
+		return nil, fmt.Errorf("invalid regular file")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() || !os.SameFile(linfo, st) || st.Size() > maxBytes {
+		return nil, fmt.Errorf("invalid regular file")
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil || int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("invalid regular file")
+	}
+	return data, nil
+}
+
 func findElectron(cfgDir string) (string, error) {
 	modDir := filepath.Join(cfgDir, "node_modules", "electron")
 
 	var cands []string
 	// path.txt 是 electron 包自己记录的二进制相对路径，优先照它找。
-	// 但它是包内文本文件、不可信：必须做白名单校验，否则
-	// name=../../evil.exe 会经 Join 转义出 dist 目录导致任意执行（F5）。
-	if b, err := os.ReadFile(filepath.Join(modDir, "path.txt")); err == nil {
+	// 但它是包内文本文件、不可信：必须做有界读取与白名单校验，否则
+	// name=../../evil.exe 或超大/符号链接文件会导致任意执行或内存放大（F5）。
+	if b, err := readBoundedSmallRegularFile(filepath.Join(modDir, "path.txt"), 1024); err == nil {
 		if name := strings.TrimSpace(string(b)); isSafeElectronName(name) {
 			cands = append(cands, filepath.Join(modDir, "dist", name))
 		}
@@ -76,7 +99,10 @@ func findElectron(cfgDir string) (string, error) {
 	}
 
 	for _, c := range cands {
-		if st, err := os.Stat(c); err == nil && !st.IsDir() {
+		if isUNCInstallPath(c) {
+			continue
+		}
+		if st, err := os.Lstat(c); err == nil && st.Mode().IsRegular() && !storage.IsRedirectedEntry(c, st) {
 			return c, nil
 		}
 	}
@@ -121,10 +147,16 @@ func LaunchConfigGUI(configPath string) error {
 	// 透传的 --config 先做存在性校验：否则 Electron 侧报错难定位，
 	// 用户看到的只是“双击了但什么都没发生”。
 	if configPath != "" {
+		if strings.ContainsAny(configPath, "\x00\r\n") || isUNCInstallPath(configPath) {
+			return fmt.Errorf("指定的配置文件路径无效：%s", configPath)
+		}
 		if abs, aerr := filepath.Abs(configPath); aerr == nil {
 			configPath = abs
 		}
-		if _, serr := os.Stat(configPath); serr != nil {
+		if isUNCInstallPath(configPath) {
+			return fmt.Errorf("指定的配置文件路径无效：%s", configPath)
+		}
+		if st, serr := os.Lstat(configPath); serr != nil || !st.Mode().IsRegular() || storage.IsRedirectedEntry(configPath, st) {
 			return fmt.Errorf("指定的配置文件不存在：%s", configPath)
 		}
 	}
@@ -136,6 +168,7 @@ func LaunchConfigGUI(configPath string) error {
 
 	cmd := exec.Command(electron, args...)
 	cmd.Dir = cfgDir
+	cmd.Env = filterConfigGUIEnv(os.Environ())
 	// CREATE_NEW_PROCESS_GROUP：让配置中心彻底独立于本进程所在的进程组，
 	// 启动器退出不会连带结束它。
 	//
@@ -214,6 +247,33 @@ func EnsureChatConsole() error {
 	return nil
 }
 
+func filterConfigGUIEnv(environ []string) []string {
+	out := make([]string, 0, len(environ))
+	for _, value := range environ {
+		k, _, ok := strings.Cut(value, "=")
+		if ok && strings.EqualFold(k, "ELECTRON_RUN_AS_NODE") {
+			continue
+		}
+		out = append(out, value)
+	}
+	return out
+}
+
+func filterStartupErrorEnv(environ []string, message string) []string {
+	out := make([]string, 0, len(environ)+1)
+	for _, value := range environ {
+		k, _, ok := strings.Cut(value, "=")
+		if ok {
+			upper := strings.ToUpper(k)
+			if upper == "ELECTRON_RUN_AS_NODE" || upper == "AIEYRA_STARTUP_ERROR" {
+				continue
+			}
+		}
+		out = append(out, value)
+	}
+	return append(out, "AIEYRA_STARTUP_ERROR="+message)
+}
+
 // 双击时没有 stderr，启动故障仍须可见；命令行/重定向继续输出原有错误流。
 func ReportStartupError(err error) {
 	if handleUsable(os.Stderr) {
@@ -224,15 +284,10 @@ func ReportStartupError(err error) {
 	if dir, e := ElectronDir(); e == nil {
 		runtime := filepath.Join(dir, "node_modules", "electron", "dist", "electron.exe")
 		script := filepath.Join(dir, "src", "startup-error.cjs")
-		if _, e = os.Stat(runtime); e == nil {
-			if _, e = os.Stat(script); e == nil {
+		if rst, e1 := os.Lstat(runtime); e1 == nil && rst.Mode().IsRegular() && !storage.IsRedirectedEntry(runtime, rst) {
+			if sst, e2 := os.Lstat(script); e2 == nil && sst.Mode().IsRegular() && !storage.IsRedirectedEntry(script, sst) {
 				cmd := exec.Command(runtime, script)
-				for _, value := range os.Environ() {
-					if !strings.HasPrefix(value, "ELECTRON_RUN_AS_NODE=") && !strings.HasPrefix(value, "AIEYRA_STARTUP_ERROR=") {
-						cmd.Env = append(cmd.Env, value)
-					}
-				}
-				cmd.Env = append(cmd.Env, "AIEYRA_STARTUP_ERROR=启动失败："+err.Error())
+				cmd.Env = filterStartupErrorEnv(os.Environ(), "启动失败："+err.Error())
 				if cmd.Run() == nil {
 					return
 				}

@@ -2,7 +2,7 @@
 // Map: CODEMAP.md
 // Owner: Core/extensionhost/AGENTS.md | ring 0
 // Chains: module-local; query impact before editing
-// Regions: TestOfficialBrowserUpgradeFrom1156; TestOfficialServersUpgradePreLifecycleFixBindings; TestOfficialServersUpgradeSharedShellBindings; TestOfficialWorkspaceRejoinsCoding; verifyOfficialProgramUpgrade; TestOfficialWorkspacePreviousInstalledPayloadUpgrade
+// Regions: TestOfficialBrowserUpgradeFrom1156; TestOfficialBrowserUpgradeFrom1165; TestOfficialServersUpgradePreLifecycleFixBindings; TestOfficialServersUpgradeSharedShellBindings; TestOfficialWorkspaceRejoinsCoding; verifyOfficialProgramUpgrade; TestOfficialWorkspacePreviousInstalledPayloadUpgrade
 // Impact: python -B scripts/code-atlas.py show Core/extensionhost/official_programs_upgrade_test.go
 // Rules: follow the linked map and nearest AGENTS; retain semantic/why comments.
 // </AI-CHAIN>
@@ -61,8 +61,31 @@ func TestOfficialBrowserUpgradeFrom1156(t *testing.T) {
 	verifyOfficialProgramUpgrade(t, prior, "ui/browser-shell.css")
 }
 
+// The original 1.1.65 launcher and later source snapshots carried different
+// browser bytes under the same version. Exercise only the shipped package.
+func TestOfficialBrowserUpgradeFrom1165(t *testing.T) {
+	if assertRetiredProgramUnavailable(t, "aieyra.browser") {
+		return
+	}
+	dir := os.Getenv("AIEYRA_PREVIOUS_BROWSER_1165")
+	if dir == "" {
+		t.Skip("previous public browser 1.1.65 package supplied by acceptance")
+	}
+	prior, err := modules.Load(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prior.Manifest.ID != "aieyra.browser" || prior.Manifest.Version != "1.1.65" || prior.Digest != "bee9048d6f0daa12612a2896c44605fb986d440428ee176616e086c942a27df7" {
+		t.Fatal("unexpected browser 1.1.65 payload")
+	}
+	verifyOfficialProgramUpgrade(t, prior, "service/browser-runtime.cjs")
+}
+
 func TestOfficialServersUpgradePreLifecycleFixBindings(t *testing.T) {
 	raw, err := os.ReadFile("testdata/servers-before-lifecycle-cleanup.json")
+	if os.IsNotExist(err) {
+		t.Skip("Historical package snapshot excluded from the public source distribution")
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,6 +105,9 @@ func TestOfficialServersUpgradePreLifecycleFixBindings(t *testing.T) {
 
 func TestOfficialServersUpgradeSharedShellBindings(t *testing.T) {
 	raw, err := os.ReadFile("testdata/servers-before-shared-shell114.json")
+	if os.IsNotExist(err) {
+		t.Skip("Historical package snapshot excluded from the public source distribution")
+	}
 	if err != nil {
 		t.Fatal(err)
 	}

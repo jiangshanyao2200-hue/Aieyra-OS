@@ -20,7 +20,7 @@ function measure(){
   return {x,y,w,h,ink:style.color,background:style.backgroundColor,ring:style.boxShadow,size:style.fontSize,weight:style.fontWeight,font:style.fontFamily,stroke:style.strokeWidth,region:style.webkitAppRegion||style.appRegion,hit:el.contains(hit),clip:el.scrollWidth>w+1,overflow:style.textOverflow};
  };
  const q=s=>document.querySelector(s),mark=q('.module-mark,#dock-code'),title=q('.module-brand strong,#route-title');
- return {width:innerWidth,visible:!document.hidden,bar:box(q('#status-anchor')),mark:box(mark),glyph:box(mark?.querySelector('svg')),title:box(title),text:title.textContent,window:document.title,spacer:box(q('.module-spacer')),controls:[...document.querySelectorAll('.window-controls button')].map(el=>({id:el.id,...box(el)})),status:box(q('#session-indicators')),brand:box(q('.module-brand'))};
+ return {width:innerWidth,visible:!document.hidden,bar:box(q('#status-anchor')),mark:box(mark),glyph:box(mark?.querySelector('svg')),title:box(title),text:title.textContent,window:document.title,spacer:box(q('.module-spacer')),actions:[...document.querySelectorAll('#model-display,#usage-anchor,#module-bell,#account-status')].map(box).filter(Boolean),controls:[...document.querySelectorAll('.window-controls button')].map(el=>({id:el.id,...box(el)})),status:box(q('#session-indicators')),brand:box(q('.module-brand'))};
 }
 async function run(){
  fs.mkdirSync(out,{recursive:true});
@@ -46,6 +46,42 @@ async function run(){
   document.body.dataset.land='ring';document.querySelector('#status-anchor').dataset.ready='true';
  });
  const reference=await capture('os');
+ // Exercise the loaded theme on the real titlebar. A selector in the shared
+ // stylesheet once reintroduced a ring only while tabbing past an unread alert.
+ await evaluate(async()=>{
+  const {paintAccountAvatar}=await import('./account-avatar.mjs');
+  const button=document.querySelector('#account-status');
+  button.hidden=false;
+  paintAccountAvatar(button.querySelector('.account-status-avatar'),'测试','invalid');
+  document.querySelector('#system-slot').hidden=false;
+  document.querySelector('#system-bubble').classList.add('unread');
+ });
+ const statusSkin=()=>evaluate(()=>{
+  const find=id=>document.querySelector(id),user=find('#account-status'),face=user.querySelector('.account-status-avatar');
+  const clear=['#session-indicators','#model-display','#usage-anchor','#system-bubble','#account-status','.account-status-avatar'].every(id=>{
+   const s=getComputedStyle(find(id));
+   return s.backgroundColor==='rgba(0, 0, 0, 0)'&&s.backgroundImage==='none'&&s.boxShadow==='none'&&s.borderTopWidth==='0px'&&s.outlineStyle==='none';
+  });
+  const b=user.getBoundingClientRect(),a=face.getBoundingClientRect();
+  return {clear,hit:user.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2)),
+   compact:a.width===a.height&&a.width<b.width&&Math.abs(a.x+a.width/2-b.x-b.width/2)<.6,
+   fallback:getComputedStyle(face,'::before').content!=='none',photo:!!face.querySelector('img'),
+   alert:getComputedStyle(find('#system-bubble'),'::after').width,position:[b.x,b.width,b.height]};
+ });
+ const fallback=await statusSkin();
+ assert(fallback.clear&&fallback.hit&&fallback.compact&&fallback.fallback&&!fallback.photo);
+ await evaluate(async()=>{
+  const {paintAccountAvatar}=await import('./account-avatar.mjs');
+  const canvas=document.createElement('canvas');canvas.width=60;canvas.height=30;
+  const g=canvas.getContext('2d');g.fillStyle='#8297a9';g.fillRect(0,0,60,30);
+  paintAccountAvatar(document.querySelector('.account-status-avatar'),'测试',canvas.toDataURL());
+  document.querySelector('#system-bubble').focus();
+ });
+ await capture('os-account');
+ const photo=await statusSkin();
+ assert(photo.clear&&photo.hit&&photo.compact&&photo.photo&&!photo.fallback);
+ assert.deepEqual(photo.position,fallback.position);
+ assert.equal(photo.alert,'7px');
  await win.loadFile(path.join(root,'settings-window.html'));
  await evaluate(async()=>{
   const {createModuleTitlebar}=await import('./module-titlebar.mjs');
@@ -72,7 +108,16 @@ async function run(){
   assert.equal(row.mark.region,passive?'drag':'no-drag');
   assert.equal(row.mark.hit,!passive);
   assert(row.title.x>=row.mark.x+row.mark.w);
-  assert(row.spacer.x>=row.title.x+row.title.w-.2);
+  // At <=369 px the last 18px of the title double as a transparent
+  // drag region. Only that region may overlap text, never a button.
+  const titleEnd=row.title.x+row.title.w,shared=row.width<=369?18:0;
+  assert(row.spacer.x>=Math.max(row.mark.x+row.mark.w,titleEnd-shared)-.2,row.label);
+  assert(row.spacer.region==='drag'&&row.spacer.hit&&row.spacer.w>=25.9,row.label);
+  let right=Math.max(titleEnd,row.spacer.x+row.spacer.w);
+  for(const action of [...row.actions,row.controls[0]]){
+   assert(action.hit&&action.region==='no-drag'&&center(action)&&action.x>=right-.2,row.label+' action '+JSON.stringify(action));
+   right=action.x+action.w;
+  }
   assert(row.controls.length===4);
   for(const b of [row.mark,row.glyph,row.title,...row.controls])assert(center(b),'unaligned '+JSON.stringify(b));
   for(const b of row.controls)assert(b.hit&&b.region==='no-drag'&&b.x+b.w<=row.width,b.id+' clipped');
@@ -119,7 +164,7 @@ async function run(){
  });
  const title='Aieyra 设计共创交流小组 · '+ '跨语言长名称演示 '.repeat(6);
  await update({kind:'contacts',title,chatTarget:{kind:'group'},session_scope:{kind:'group'}});
- for(const width of [900,680,520,420,360]){
+ for(const width of [900,680,520,420,360,320]){
   win.setContentSize(width,520);await wait(150);
   const row=await capture('group-'+width);
   assert.equal(row.text,title);assert(row.title.clip&&row.title.overflow==='ellipsis');checks.push([row,true]);
@@ -129,6 +174,8 @@ async function run(){
  await update({session_scope:null,title:'Aieyra 联系人'});
  assert.equal(await evaluate(()=>document.querySelector('.module-mark').disabled),true);
  await update({kind:'code',title:'Aieyra 编程'});
+ checks.push([await capture('code-320'),false]);
+ win.setContentSize(360,520);await wait(150);
  checks.push([await capture('code-narrow'),false]);
  await update({desk:true,barHeight:52});
  assert.equal(await evaluate(()=>document.querySelector('#module-dock').hidden),true);

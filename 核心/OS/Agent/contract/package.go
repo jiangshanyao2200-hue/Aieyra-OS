@@ -182,7 +182,7 @@ func DecodePackage(files map[string][]byte, definition, manual, desktop, cli str
 		if err := decode(files[entry.file], entry.out); err != nil {
 			return Package{}, err
 		}
-		if entry.out.Schema != "aieyra.agent-view/1" || entry.out.View != entry.view || strings.TrimSpace(entry.out.Title) == "" || len(entry.out.Title) > 160 {
+		if entry.out.Schema != "aieyra.agent-view/1" || entry.out.View != entry.view || strings.TrimSpace(entry.out.Title) == "" || len(entry.out.Title) > 160 || !utf8.ValidString(entry.out.Title) || hasAgentControlChar(entry.out.Title) {
 			return Package{}, fmt.Errorf("unsupported agent presentation: %s", entry.file)
 		}
 	}

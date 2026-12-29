@@ -6,10 +6,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
-	"os"
 	"path/filepath"
 	"sync"
 	"time"
@@ -35,7 +33,9 @@ func (v *matrixPreview) close() {
 		return
 	}
 	v.closed = true
-	v.timer.Stop()
+	if v.timer != nil {
+		v.timer.Stop()
+	}
 	_ = v.server.Close()
 }
 func (v *matrixPreview) info() map[string]any {
@@ -53,23 +53,9 @@ func (m *matrixComputer) sharePreview(ctx context.Context, p *matrixProject) (an
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	file := filepath.Join(m.projectPath(p), "output", "index.html")
-	real, err := filepath.EvalSymlinks(file)
-	if err != nil || !sameMatrixDir(file, real) {
-		return nil, errors.New("请先把独立的 index.html 保存到项目输出目录，不能使用链接")
-	}
-	f, err := os.Open(file)
+	b, err := matrixReadFile(filepath.Join(m.projectPath(p), "output"), "index.html", 2<<20)
 	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() > 2<<20 {
-		return nil, errors.New("预览仅支持 2 MiB 以内的 HTML 文件")
-	}
-	b, err := io.ReadAll(io.LimitReader(f, (2<<20)+1))
-	if err != nil || int64(len(b)) != info.Size() {
-		return nil, errors.New("文件已改变，请重试")
+		return nil, errors.New("请先把 2 MiB 以内的独立 index.html 保存到项目输出目录，不能使用链接")
 	}
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
@@ -91,12 +77,16 @@ func (m *matrixComputer) sharePreview(ctx context.Context, p *matrixProject) (an
 		w.Header().Set("Content-Security-Policy", "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 		_, _ = w.Write(b)
 	})}
+	v.lock.Lock()
+	if !v.closed {
+		v.timer = time.AfterFunc(ttl, v.close)
+	}
+	v.lock.Unlock()
 	if m.previews == nil {
 		m.previews = map[string]*matrixPreview{}
 	}
 	m.previews[p.Owner].close()
 	m.previews[p.Owner] = v
-	v.timer = time.AfterFunc(ttl, v.close)
 	go func() { _ = v.server.Serve(ln) }()
 	return v.info(), nil
 }

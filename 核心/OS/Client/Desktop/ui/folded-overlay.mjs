@@ -25,6 +25,7 @@ import {mountEyraInstrument,paintInstrument} from './eyra-instrument.mjs';
 import {renderAttachmentList,previewWebReference} from './attachments.mjs';
 import {bindComposerMenu} from './composer-menu.mjs';
 import {createRoleRing,paintRoleRing} from '../../../../../中枢/UI/role-identity.mjs';
+import {summarizeToolTicker} from '../../../../../中枢/UI/chat-tool-stream.mjs';
 import {createThoughtView,clean} from './thought-view.mjs';
 import {BriefPacer} from './pacing.mjs';
 import {paintVoiceTabs} from './voice-rotation.mjs';
@@ -39,15 +40,18 @@ const api=window.foldedEyra,$=id=>document.getElementById(id);
 document.body.dataset.portalPresented='false';
 const voiceTabs=document.createElement('div');voiceTabs.id='voice-tabs';voiceTabs.className='voice-tabs';voiceTabs.hidden=true;$('emergence').append(voiceTabs);
 let frame={},body='',bodyKind='',wasOpen=false,editing=false,composition=null,editRevision=0,attachmentsKey='',paintedTimer=0,transfer=0,retainPortrait=false;
+const MAX_ACK_ATTEMPTS=30;
 function viewportMatches(value){
- return innerWidth>0&&innerHeight>0&&Math.abs(innerWidth-value.surfaceWidth)<=1.5&&Math.abs(innerHeight-value.surfaceHeight)<=1.5;
+ return Number.isFinite(value?.surfaceWidth)&&Number.isFinite(value?.surfaceHeight)&&value.surfaceWidth>0&&value.surfaceHeight>0&&
+  innerWidth>0&&innerHeight>0&&Math.abs(innerWidth-value.surfaceWidth)<=1.5&&Math.abs(innerHeight-value.surfaceHeight)<=1.5;
 }
-function acknowledge(revision){
+function acknowledge(revision,attempts=0){
  clearTimeout(paintedTimer);
  if(frame.frame_revision!==revision)return;
  // Native bounds/zoom reach this renderer asynchronously. Wait for that
- // viewport, including the initial zero-height view, before revealing it.
- if(!viewportMatches(frame)){paintedTimer=setTimeout(()=>acknowledge(revision),16);return;}
+ // viewport, including the initial zero-height view, before revealing it,
+ // bounded so fractional DPI rounding can never stall presentation forever.
+ if(!viewportMatches(frame)&&attempts<MAX_ACK_ATTEMPTS){paintedTimer=setTimeout(()=>acknowledge(revision,attempts+1),16);return;}
  layout();$('eyra-trigger').getBoundingClientRect();
  document.body.dataset.frameRevision=String(revision);document.body.dataset.frameReady='true';programOverlay.presented();void api.painted(revision);
 }
@@ -77,7 +81,8 @@ function action(action,text){
   return r;
  });
 }
-document.addEventListener('os-member-card',e=>void action('pair_open',e.detail));
+const onMemberCard=e=>void action('pair_open',e.detail);
+document.addEventListener('os-member-card',onMemberCard);
 const programOverlay=setupProgramOverlay({frame:()=>frame,action,read:(action,p={})=>api.read({...p,action,task_id:frame.task_id,core_epoch:frame.core_epoch,project_id:frame.project_id,frame_revision:frame.frame_revision})});
 const stopPrepare=api.onPrepare?.(({token,retainSettingsPortrait})=>{
  invalidatePendingViewport();
@@ -112,7 +117,8 @@ const stopKeys=setupComposerKeys($('message'),{send:()=>action('send',$('message
 // 执行中的 Esc 交给主窗口记“第一下”（顶部提示与第二下停止都在主窗口，esc-stop.mjs），同时照常收起。
 $('message').addEventListener('keydown',event=>{if(frame.layered)return;if(event.key==='Escape'&&!event.repeat&&!document.querySelector('#composer-menu:not([hidden]):not([data-state=closing])')&&!editing&&!event.isComposing&&event.keyCode!==229){event.preventDefault();action($('stop').hidden?'close':'escape');}});
 // 输入框已收起、焦点仍在浮层时，第二下 Esc 也要送到主窗口。
-document.addEventListener('keydown',event=>{if(frame.layered)return;if(event.key==='Escape'&&!event.repeat&&event.target!==$('message')&&!$('stop').hidden&&!event.isComposing&&event.keyCode!==229&&!document.querySelector('#composer-menu:not([hidden]):not([data-state=closing])')){event.preventDefault();action('escape');}});
+const onDocEscape=event=>{if(frame.layered)return;if(event.key==='Escape'&&!event.repeat&&event.target!==$('message')&&!$('stop').hidden&&!event.isComposing&&event.keyCode!==229&&!document.querySelector('#composer-menu:not([hidden]):not([data-state=closing])')){event.preventDefault();action('escape');}};
+document.addEventListener('keydown',onDocEscape);
 const stopVisibility=api.onVisibility(value=>{
  document.body.hidden=!value.visible;document.body.dataset.visible=String(value.visible);document.body.dataset.portalPresented=String(value.visible);
  if(!value.visible){invalidatePendingViewport();cancelMotion(document.body,'portal-transfer');clearTimeout(paintedTimer);document.body.dataset.frameReady='false';programOverlay.hidden();}
@@ -126,6 +132,20 @@ const partnerControls=setupPartnerControls(document,action);
 $('send').onclick=()=>{if(editing)return;if(partnerControls.both()&&!$('message').value.trim()&&!frame.attachments?.length)return partnerControls.stopMenu($('send'));action('send',$('message').value);};
 $('stop').onclick=()=>{if(!partnerControls.stopMenu($('stop')))action('stop');};
 const composerMenu=bindComposerMenu(document,{file:()=>action('attachment'),media:()=>action('attachment_media')},{onToggle:open=>action('menu',open?'open':'')});
+let focusFrame=0;
+function scheduleFocusInput(){cancelAnimationFrame(focusFrame);focusFrame=requestAnimationFrame(()=>{focusFrame=0;$('message').focus({preventScroll:true});});}
+function paintChatButton(value,portraitOnly){
+ const button=document.querySelector('.chat-layer-mini .chat-layer-avatar');
+ if(!button)return;
+ const failed=portraitOnly&&!value.expanded&&summarizeToolTicker(value.compact_tools)?.state==='failed';
+ const attention=value.chat_attention||(failed?'failure':'');
+ const description=attention==='decision'?'等待你的回复':attention==='failure'?
+  (failed?'工具执行失败':'有问题需要处理'):portraitOnly?value.label:'';
+ if(attention)button.dataset.attention=attention;else delete button.dataset.attention;
+ if(description)button.dataset.tip='展开对话 · '+description;else delete button.dataset.tip;
+ if(description)button.setAttribute('aria-description',description);
+ else button.removeAttribute('aria-description');
+}
 function paintFrame(value){
  const changed=frame.task_id!==value.task_id||frame.core_epoch!==value.core_epoch,decisionChanged=(frame.decision?.key||'')!==(value.decision?.key||'');
  if(editing&&(changed||decisionChanged)&&!transfer){pendingFrame=value;return;}
@@ -142,7 +162,13 @@ function paintFrame(value){
  if(value?.appearanceTheme)applyAppearanceFrame(document.body,value.appearanceTheme);else applyResourceTheme(document,value?.themeCss);
  if(value.appearance)document.body.dataset.osAppearance=value.appearance;
  document.body.style.fontFamily=value.fontFamily;document.body.style.fontSize=value.fontSize;
- halo.apply(value.haloSelection);paintInstrument(value.instrument);programOverlay.paint(value,changed);
+ halo.apply(value.haloSelection);paintInstrument(value.instrument);
+ // The host allocates no caption column when the page already presents the
+ // work. Do not animate invisible briefs or leave a tabbable tool outside it.
+ const portraitOnly=value.active&&value.mini_position?.room===0;
+ document.body.dataset.portraitOnly=String(!!portraitOnly);
+ programOverlay.paint(portraitOnly?{...value,compact_rows:[],compact_live:[],compact_tools:[],compact_ticker:null}:value,changed);
+ paintChatButton(value,portraitOnly);
  document.body.dataset.decisionActive=String(!!value.decision);
  paintSub(value.subconscious);
  $('eyra-trigger').setAttribute('aria-expanded',String(value.input));
@@ -174,30 +200,33 @@ function paintFrame(value){
  // Complete layout while the native view is hidden, then acknowledge the exact
  // frame. The host ignores acknowledgements from superseded navigation.
  acknowledge(value.frame_revision);
- if(value.input&&!wasOpen&&(!value.program||value.focusInput))requestAnimationFrame(()=>$('message').focus({preventScroll:true}));wasOpen=value.input;
+ if(value.input&&!wasOpen&&(!value.program||value.focusInput))scheduleFocusInput();wasOpen=value.input;
 }
 // Bounds arrive over Chromium's compositor channel, independently of IPC.
 // Apply mini_position, motion and content together only to the matching view.
-let waitingViewport=null,viewportFrame=0;
+let waitingViewport=null,viewportFrame=0,viewportFallbackTimer=0;
 function invalidatePendingViewport(){
  waitingViewport=null;
  cancelAnimationFrame(viewportFrame);viewportFrame=0;
+ clearTimeout(viewportFallbackTimer);viewportFallbackTimer=0;
  window.removeEventListener('resize',commitViewport);
 }
-function commitViewport(){
+function commitViewport(force=false){
  const value=waitingViewport;
- if(!value||!viewportMatches(value))return;
+ if(!value||(!force&&!viewportMatches(value)))return;
  invalidatePendingViewport();paintFrame(value);
 }
 const stopFrames=api.onFrame(value=>{
  if(value.frame_revision<=(waitingViewport||frame).frame_revision)return;
  clearTimeout(paintedTimer);
+ clearTimeout(viewportFallbackTimer);viewportFallbackTimer=0;
  waitingViewport=value;
  window.addEventListener('resize',commitViewport);
  commitViewport();
  if(waitingViewport&&!viewportFrame)viewportFrame=requestAnimationFrame(()=>{viewportFrame=0;commitViewport();});
+ if(waitingViewport)viewportFallbackTimer=setTimeout(()=>commitViewport(true),480);
 });
 const stop=()=>{invalidatePendingViewport();stopFrames();};
-window.addEventListener('beforeunload',()=>{transfer=0;stopPrepare?.();cancelMotion(document.body,'portal-transfer');programOverlay.close();halo.close();clearTimeout(paintedTimer);subThought.detach();stop();unbind();stopKeys();stopVisibility();},{once:true});
+window.addEventListener('beforeunload',()=>{transfer=0;stopPrepare?.();cancelMotion(document.body,'portal-transfer');programOverlay.close();halo.close();clearTimeout(paintedTimer);clearTimeout(subLater);subBriefs.close();cancelAnimationFrame(focusFrame);focusFrame=0;document.removeEventListener('os-member-card',onMemberCard);document.removeEventListener('keydown',onDocEscape);partnerControls.dispose?.();composerMenu?.dispose?.();decisions.close?.();subThought.detach();stop();unbind();stopKeys();stopVisibility();},{once:true});
 
 }

@@ -21,6 +21,35 @@ export function traceMembers(id,nodes,edges){
  return [...result];
 }
 
+// A window resize moves the territories themselves. Keep the nearest
+// surviving terminal at the same offset from the centre in each view,
+// including the saved pose of a trace that temporarily reset WASD travel.
+export function reframeViews(views,before,after){
+ const cx=before.plane.viewW/2,cy=before.plane.viewH/2;
+ const nx=after.plane.viewW/2,ny=after.plane.viewH/2;
+ for(const view of new Set(views)){
+  if(!view)continue;
+  const {x,y,scale,orientation=defaultPose}=view;
+  if(!x&&!y&&scale===1&&!orientation.x&&!orientation.y&&!orientation.dolly)continue;
+  const lens=spaceLens(cx,cy,orientation),target=lens.inverse((cx-x)/scale,(cy-y)/scale);
+  let distance=Infinity,from,to;
+  for(const points of [before.physical,before.files]){
+   if(!points)continue;
+   for(const [id,p] of points){
+    const d=(p.x-target.x)**2+(p.y-target.y)**2;
+    if(d>=distance)continue;
+    const next=after.physical.get(id)||after.files?.get(id);
+    if(!next)continue;
+    distance=d;from=p;to=next;
+   }
+  }
+  if(!to)continue;
+  const a=lens.point(from),b=spaceLens(nx,ny,orientation).point(to);
+  view.x=nx+(x+a.x*scale-cx)-b.x*scale;
+  view.y=ny+(y+a.y*scale-cy)-b.y*scale;
+ }
+}
+
 export function createNeuralOrbit({stage,world,svg,reset,active,paint,flight,orienting,finish,back,traceChanged}){
  const doc=stage.ownerDocument,win=doc.defaultView;
  const marked=doc.createElement('span');marked.className='hub-status-update';marked.setAttribute('role','status');marked.hidden=true;
@@ -120,17 +149,22 @@ export function createNeuralOrbit({stage,world,svg,reset,active,paint,flight,ori
   if(e.repeat||keys.has(code))return;
   keys.add(code);taps.add(code);begin();schedule();
  });
- win.addEventListener('keyup',e=>{
+ const onKeyUp=e=>{
   if(keys.delete(movementKey(e)))rest();
- },true);
+ };
+ win.addEventListener('keyup',onKeyUp,true);
  stage.addEventListener('focusout',e=>{
   if(stage.dataset.orbiting&&(!stage.contains(e.relatedTarget)||e.relatedTarget?.closest(blocked)))end(false);
  });
  const blur=()=>end(false);
+ const cleanupListeners=()=>{
+  win.removeEventListener('keyup',onKeyUp,true);
+  win.removeEventListener('blur',blur);
+ };
  win.addEventListener('blur',blur);
- win.addEventListener('pagehide',()=>win.removeEventListener('blur',blur),{once:true});
+ win.addEventListener('pagehide',cleanupListeners,{once:true});
  stage.addEventListener('contextmenu',e=>{if(!e.target.closest('.hub-workbench'))e.preventDefault();});
  ui();
  return {snapshot,usePose,lens:(w,h)=>spaceLens(w/2,h/2,pose),restore,mark,clear,message,
-  get tracing(){return incident;},stop(){end(false);message('');}};
+  get tracing(){return incident;},stop(){end(false);message('');},dispose(){end(false);message('');cleanupListeners();}};
 }

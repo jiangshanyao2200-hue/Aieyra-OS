@@ -35,8 +35,10 @@ func (h *WorkspaceHost) programVideoSession(ctx context.Context) (*AgentManager,
 	if c.Deleted || c.Program != "workspace" || c.Defaults == nil || !slices.Contains(c.Defaults.Tools, "video_gen") {
 		return nil, AgentRecord{}, fmt.Errorf("画布 Agent 的视频生成工具未启用")
 	}
-	if len(sessions) > 0 {
-		return m, sessions[0], nil
+	for _, r := range sessions {
+		if r.Spec.RequestID == "program/workspace" && !r.DeletionPending {
+			return m, r, nil
+		}
 	}
 	spec := *c.Defaults
 	// The media model is chosen by video_gen. A missing chat model must not

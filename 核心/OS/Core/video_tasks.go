@@ -124,8 +124,16 @@ func defaultVideoProfile(config string) string {
 	var raw struct {
 		Profile string `json:"video_profile"`
 	}
-	data, err := os.ReadFile(config)
-	if err != nil || json.Unmarshal(data, &raw) != nil {
+	if storage.CheckProfilePath(config) != nil {
+		return ""
+	}
+	f, err := privatefile.OpenSnapshot(config)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, (16<<20)+1))
+	if err != nil || len(data) > 16<<20 || json.Unmarshal(data, &raw) != nil {
 		return ""
 	}
 	return strings.TrimSpace(raw.Profile)
@@ -179,11 +187,11 @@ func saveVideoRecord(dir string, r *videoRecord) error {
 	if err != nil {
 		return err
 	}
-	return privatefile.Write(filepath.Join(dir, "task.json"), data)
+	return privatefile.WriteSnapshot(filepath.Join(dir, "task.json"), data)
 }
 
 func readVideoRecord(dir, scope, id string) (*videoRecord, error) {
-	f, err := os.Open(filepath.Join(dir, "task.json"))
+	f, err := privatefile.OpenSnapshot(filepath.Join(dir, "task.json"))
 	if err != nil {
 		return nil, err
 	}
@@ -263,6 +271,9 @@ func runVideoGen(ctx context.Context, config string, raw json.RawMessage) (resul
 	}
 	root := filepath.Join(PrivatePaths(config).VideoTasks, workflowHash(scope))
 	if a.Action == "list" {
+		if err = storage.CheckProfilePath(root); err != nil {
+			return result, fmt.Errorf("视频任务目录异常: %w", err)
+		}
 		if a.Limit == 0 {
 			a.Limit = 20
 		}
@@ -320,6 +331,9 @@ func runVideoGen(ctx context.Context, config string, raw json.RawMessage) (resul
 		}
 	}()
 	dir := filepath.Join(root, a.RequestID)
+	if err = storage.CheckProfilePath(dir); err != nil {
+		return result, fmt.Errorf("视频任务目录异常，原记录已保留: %w", err)
+	}
 	if a.Action == "create" {
 		if err = os.MkdirAll(dir, 0700); err != nil {
 			return result, err
@@ -332,11 +346,27 @@ func runVideoGen(ctx context.Context, config string, raw json.RawMessage) (resul
 		}
 		return videoSummary(r, dir), nil
 	}
-	lock, err := os.OpenFile(filepath.Join(dir, "task.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	lockPath := filepath.Join(dir, "task.lock")
+	if err = storage.CheckProfilePath(lockPath); err != nil {
+		return result, fmt.Errorf("视频任务锁路径异常: %w", err)
+	}
+	lockPre, lstatErr := os.Lstat(lockPath)
+	if lstatErr == nil {
+		if storage.IsRedirectedEntry(lockPath, lockPre) || !lockPre.Mode().IsRegular() {
+			return result, fmt.Errorf("视频任务锁不是普通文件")
+		}
+	} else if !os.IsNotExist(lstatErr) {
+		return result, lstatErr
+	}
+	lock, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return result, err
 	}
 	defer lock.Close()
+	lockStat, statErr := lock.Stat()
+	if statErr != nil || !lockStat.Mode().IsRegular() || (lstatErr == nil && !os.SameFile(lockPre, lockStat)) {
+		return result, fmt.Errorf("视频任务锁身份变化")
+	}
 	if err = lockImageBatch(lock); err != nil {
 		return result, fmt.Errorf("原视频任务正在处理；请status查询，勿重复创建")
 	}
@@ -408,13 +438,13 @@ func runVideoGen(ctx context.Context, config string, raw json.RawMessage) (resul
 		if r.State != "unknown" {
 			return result, nil
 		}
-		f, e := os.Open(filepath.Join(dir, "create.response.json"))
+		f, e := privatefile.OpenSnapshot(filepath.Join(dir, "create.response.json"))
 		if e != nil {
 			return result, fmt.Errorf("原视频回执尚未保存完整；不得重新提交")
 		}
 		raw, e := io.ReadAll(io.LimitReader(f, (1<<20)+1))
 		_ = f.Close()
-		if e != nil {
+		if e != nil || len(raw) > 1<<20 {
 			return result, fmt.Errorf("原视频回执读取失败；不得重新提交")
 		}
 		task, e := apivideos.DecodeTask(raw, r.Task.ID)
@@ -468,7 +498,7 @@ func runVideoGen(ctx context.Context, config string, raw json.RawMessage) (resul
 		return result, err
 	}
 	preserve := func(name string) func([]byte) error {
-		return func(raw []byte) error { return privatefile.Write(filepath.Join(dir, name), raw) }
+		return func(raw []byte) error { return privatefile.WriteSnapshot(filepath.Join(dir, name), raw) }
 	}
 	switch a.Action {
 	case "submit":
@@ -519,16 +549,21 @@ func runVideoGen(ctx context.Context, config string, raw json.RawMessage) (resul
 		applyVideoTask(r, task)
 		return result, saveVideoRecord(dir, r)
 	case "download":
-		if _, e := os.Stat(filepath.Join(dir, "video.mp4")); e == nil {
+		videoPath := filepath.Join(dir, "video.mp4")
+		if st, e := os.Lstat(videoPath); e == nil {
+			if storage.IsRedirectedEntry(videoPath, st) || !st.Mode().IsRegular() {
+				return result, fmt.Errorf("视频输出路径不是普通文件，原文件已保留")
+			}
 			return result, finishVideoDownload(dir, r)
 		} else if !os.IsNotExist(e) {
 			return result, e
 		}
-		partial := filepath.Join(dir, "video.partial")
-		f, e := os.OpenFile(partial, os.O_CREATE|os.O_TRUNC|os.O_RDWR, 0600)
+		f, e := os.CreateTemp(dir, ".video-*.partial")
 		if e != nil {
 			return result, e
 		}
+		partial := f.Name()
+		_ = f.Chmod(0600)
 		_, e = client.Download(ctx, r.Task, f)
 		if e == nil {
 			e = f.Sync()
@@ -538,12 +573,19 @@ func runVideoGen(ctx context.Context, config string, raw json.RawMessage) (resul
 			e = closeErr
 		}
 		if e != nil {
+			_ = os.Remove(partial)
 			return result, e
 		}
 		if _, _, _, e = inspectVideoFile(partial); e != nil {
+			_ = os.Remove(partial)
 			return result, e
 		}
-		if e = os.Rename(partial, filepath.Join(dir, "video.mp4")); e != nil {
+		if st, e := os.Lstat(videoPath); e == nil && (storage.IsRedirectedEntry(videoPath, st) || !st.Mode().IsRegular()) {
+			_ = os.Remove(partial)
+			return result, fmt.Errorf("视频输出路径不是普通文件，原文件已保留")
+		}
+		if e = os.Rename(partial, videoPath); e != nil {
+			_ = os.Remove(partial)
 			return result, e
 		}
 		return result, finishVideoDownload(dir, r)
@@ -553,6 +595,13 @@ func runVideoGen(ctx context.Context, config string, raw json.RawMessage) (resul
 
 func inspectVideoFile(path string) (apivideos.Media, string, int64, error) {
 	var media apivideos.Media
+	lst, err := os.Lstat(path)
+	if err != nil {
+		return media, "", 0, err
+	}
+	if storage.IsRedirectedEntry(path, lst) || !lst.Mode().IsRegular() || lst.Size() > protocol.GeneratedVideoByteLimit {
+		return media, "", lst.Size(), fmt.Errorf("视频文件不可用或超出大小限制")
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return media, "", 0, err
@@ -562,8 +611,14 @@ func inspectVideoFile(path string) (apivideos.Media, string, int64, error) {
 	if err != nil {
 		return media, "", 0, err
 	}
+	if !os.SameFile(lst, stat) || !stat.Mode().IsRegular() || stat.Size() > protocol.GeneratedVideoByteLimit {
+		return media, "", stat.Size(), fmt.Errorf("视频文件读取期间发生变化")
+	}
 	media, err = apivideos.InspectMP4(f, stat.Size())
 	if err != nil {
+		return media, "", stat.Size(), err
+	}
+	if _, err = f.Seek(0, io.SeekStart); err != nil {
 		return media, "", stat.Size(), err
 	}
 	hash := sha256.New()

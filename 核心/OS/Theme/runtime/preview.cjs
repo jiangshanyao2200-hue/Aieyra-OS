@@ -30,10 +30,11 @@ function createThemePreviews({load,now=()=>Date.now(),lifetime=300000}){
    if(closed||owners.get(owner)!==row||owner.isDestroyed?.()||now()>=row.expires)throw Error('预览已取消');
    validateTheme(definition);
    if(!/^[a-z][a-z0-9_.-]{1,127}$/.test(id)||!/^[a-f0-9]{64}$/.test(digest))throw Error('预览身份不完整');
+   if(!files||typeof files!=='object')throw Error('预览资源超出限制');
    const assets=new Map();let bytes=0;
    for(const [key,asset]of Object.entries(definition.assets||{})){
-    const data=files[asset.path];bytes+=data?.length||0;
-    if(!data?.length||data.length>8*1024*1024||bytes>24*1024*1024)throw Error('预览资源超出限制');
+    const data=typeof asset?.path==='string'&&Object.hasOwn(files,asset.path)?files[asset.path]:null;
+    if(!(Buffer.isBuffer(data)||data instanceof Uint8Array)||!data.length||data.length>8*1024*1024||(bytes+=data.length)>24*1024*1024)throw Error('预览资源超出限制');
     assets.set(key,{mime:asset.mime,data:Buffer.from(data)});
    }
    row.token=crypto.randomBytes(32).toString('hex');row.assets=assets;leases.set(row.token,row);

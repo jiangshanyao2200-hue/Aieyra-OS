@@ -23,3 +23,13 @@ test('workflow outputs decode real execution blocks into readable facts and tabl
  const node=renderWorkflowDigest(f.doc,{package:'mod:example.workflow@'+'a'.repeat(64),data}),all=f.walk(node);
  assert.ok(all.some(n=>n.tagName==='table'));assert.ok(all.some(n=>n.tagName==='td'&&n.textContent==='12'));assert.ok(all.some(n=>n.tagName==='td'&&n.textContent===privateText));assert.ok(all.some(n=>n.tagName==='dt'&&n.textContent==='合计'));assert.equal(all.find(n=>n.dataset.detail==='record').open,undefined);assert.match(f.text(node),/receipt-one/);
 });
+test('workflow digest tolerates malformed usage, null steps, prototype state names, and non-object outputs',async()=>{
+ const {renderWorkflowDigest}=await import('./desktop.mjs');
+ const f=fixture();
+ const data={schema:'aieyra.workbox-state/1',id:'wf-edge',state:'toString',usage:[null,{usage_reported:true,input_tokens:10,output_tokens:5},{usage_reported:true,input_tokens:'bad'}],steps:[null,{id:'s1',state:'constructor'}],outputs:'not-an-object'};
+ const node=renderWorkflowDigest(f.doc,{package:'mod:example.wf@'+'a'.repeat(64),data});
+ const text=f.text(node);
+ assert.doesNotMatch(text,/NaN|native code|function/);
+ assert.match(text,/输入 10 · 输出 5 · 2 次未报告/);
+ assert.equal(f.walk(node).filter(n=>n.dataset.detail==='outputs').length,0);
+});

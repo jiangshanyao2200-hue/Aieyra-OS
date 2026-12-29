@@ -77,6 +77,14 @@ export function createLibrary(){
     head.append(node('strong','',r.Tool+'   v'+r.Version),meta);
     const fact=(key,val)=>{if(val)facts.append(node('dt','',key),node('dd','',val));};
     fact('记录编号',r.ID);
+    if(r.target_kind==='isolated_tool'){
+     fact('执行目标',project.Name+' · 独立临时容器');
+     fact('目标编号',r.target_id);
+     fact('环境范围','无网络，不挂载项目目录');
+     if(r.state==='interrupted_unknown')fact('核验','执行中断，结果待核对');
+     else if(r.state==='unverified')fact('核验','工具已执行，成果保存或回读未通过');
+     else if(r.verified)fact('核验',r.Action==='verify'?'样例输出一致':'已回读成果文件并核对摘要');
+    }
     fact('任务',r.TaskID&&r.TaskID+(r.Generation?' / 第 '+r.Generation+' 轮':''));
     fact('工具提交人',r.Author);
     fact('执行环境',({local:'本机 Docker',debian:'专用 Debian'})[r.Backend]);
@@ -186,11 +194,19 @@ export function createLibrary(){
    box.append(tools,result);
    right.append(roles,actions,box);
   }
-  const add=button('＋  新工具',()=>edit({...sample,id:'',version:'1.0.0',description:'',code:'',sample:'',expected:''}),'pc-primary');
-  add.id='lib-add';
-  const records=button('运行记录',()=>void history());records.id='lib-records';
-  const directory=button('公共工具',()=>void overview());directory.id='lib-directory';
-  left.append(directory,add,records);
+  const navBtn=(id,label,svgPath,click,cls='')=>{
+   const b=button('',click,'lib-nav-btn'+(cls?' '+cls:''));
+   b.id=id;
+   const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+   svg.setAttribute('viewBox','0 0 16 16');svg.setAttribute('aria-hidden','true');svg.setAttribute('class','lib-nav-ico');
+   for(const d of svgPath){const p=document.createElementNS('http://www.w3.org/2000/svg','path');p.setAttribute('d',d);svg.append(p);}
+   b.append(svg,node('span','',label));
+   return b;
+  };
+  const directory=navBtn('lib-directory','全部工具',['M2.5 3.5h4.5v4.5H2.5Z','M9 3.5h4.5v4.5H9Z','M2.5 10h4.5v4.5H2.5Z','M9 10h4.5v4.5H9Z'],()=>void overview());
+  const records=navBtn('lib-records','运行记录',['M8 3.2v4.8l3.2 2','M8 2a6 6 0 1 0 6 6'],()=>void history());
+  const add=navBtn('lib-add','新建',['M8 3v10','M3 8h10'],()=>edit({...sample,id:'',version:'1.0.0',description:'',code:'',sample:'',expected:''}),'pc-primary');
+  left.append(directory,records,add);
   async function overview(){
    if(right.querySelector('.lib-directory')){
     right.querySelector('.lib-filter')?.focus({preventScroll:true});
@@ -204,11 +220,11 @@ export function createLibrary(){
    const active=item.grant.Active===item.version;
    const entry=button('',()=>show(item).catch(e=>say(e.message)),'lib-row');
    entry.dataset.tool=item.id+'@'+item.version;
-   entry.append(node('b','',item.id),node('small','',item.version+'    '+(item.broken?'异常':active?'已启用':item.verified?'已验证':'候选')));
+   entry.append(node('b','',item.id),node('small','',item.version+' · '+(item.broken?'异常':active?'就绪':item.verified?'已验':'候选')));
    left.append(entry);
   }
   if(!items.length || !selection.has(key)){
-   const example=button('从样例开始',()=>edit(sample),'pc-primary');example.id='lib-example';
+   const example=navBtn('lib-example','样例',['M8 2.4c.5 2.5 2.6 4.6 5.1 5.1-2.5.5-4.6 2.6-5.1 5.1-.5-2.5-2.6-4.6-5.1-5.1 2.5-.5 4.6-2.6 5.1-5.1Z'],()=>edit(sample),'pc-primary');
    if(!items.length)left.append(example);
    await overview();
   }else await show(items.find(r=>r.id+'@'+r.version===selection.get(key))||items.find(r=>r.grant.Active===r.version)||items[0]);

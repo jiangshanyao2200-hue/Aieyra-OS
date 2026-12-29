@@ -135,3 +135,39 @@ test('the active module designs and knowledge sources travel with a new workspac
   assert.ok(fs.existsSync(new URL(ref,base)),ref);
  }
 });
+
+test('merge rejects stale cross-baseline changes and allows delete+add case-only rename cleanly',t=>{
+ const fp=files=>sha(JSON.stringify(Object.entries(files).sort(([x],[y])=>x<y?-1:x>y?1:0)));
+ const {store,desk,save}=setup(t);
+ // 1) Freeze change against baseline A, then advance baseline.json validly (modify unrelated file b) -> merge must reject stale baseline!
+ const d1=desk('stale-job');
+ change(d1,a,'edited-on-old-base');
+ const stale=save('stale-job','job-stale',[a]);
+ change(path.join(store,'base'),b,'unrelated-base-update');
+ const baseFile=path.join(store,'baseline.json');
+ const baseData=JSON.parse(fs.readFileSync(baseFile,'utf8'));
+ baseData.files[b]=sha('unrelated-base-update');
+ baseData.digest=fp(baseData.files);
+ fs.writeFileSync(baseFile,JSON.stringify(baseData));
+ assert.throws(()=>merge(store,'stale-trial',[stale.file]),/基线已变更/);
+
+ // 2) Fresh setup: job-del deletes 核心/OS/Case.js and job-add creates 核心/OS/case.js -> merge clears canonical name on delete so no false case conflict occurs!
+ const s2=setup(t);
+ const upper='核心/OS/Case.js',lower='核心/OS/case.js';
+ const baseFile2=path.join(s2.store,'baseline.json');
+ change(path.join(s2.store,'base'),upper,'export const v = 1;\n');
+ const bd2=JSON.parse(fs.readFileSync(baseFile2,'utf8'));
+ bd2.files[upper]=sha('export const v = 1;\n');
+ bd2.digest=fp(bd2.files);
+ fs.writeFileSync(baseFile2,JSON.stringify(bd2));
+ const dDel=s2.desk('del-job');
+ fs.unlinkSync(path.join(dDel,upper));
+ const delSaved=s2.save('del-job','job-del',[upper]);
+ const dAdd=s2.desk('add-job');
+ fs.unlinkSync(path.join(dAdd,upper));
+ change(dAdd,lower,'export const v = 2;\n');
+ const addSaved=s2.save('add-job','job-add',[lower],[delSaved.id]);
+ const merged=merge(s2.store,'rename-trial',[delSaved.file,addSaved.file]);
+ assert.equal(merged.ok,true,`case-only rename across jobs should merge cleanly: ${JSON.stringify(merged)}`);
+ assert.equal(fs.existsSync(path.join(merged.directory,lower)),true);
+});

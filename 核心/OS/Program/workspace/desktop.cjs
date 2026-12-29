@@ -29,8 +29,34 @@ function createWorkspaceProgram(options){
   const store=createCanvasStore(options);
   const characters=require('./character-store.cjs').createCharacterStore({...options,store});
   const orders=createCanvasOrders({...options,store});
-  const iris=require('./iris-agent.cjs').createIrisAgent({store,orders,imageCall:options.imageCall,decodeImage:options.decodeImage});
+  const iris=require('./iris-agent.cjs').createIrisAgent({store,orders,characters,imageCall:options.imageCall,decodeImage:options.decodeImage});
   async function snapshot(){return store.catalog();}
+  // The canvas (including a detached window) gets the active model's public
+  // controls and an agent-local override. No pool write or raw profile crosses.
+  async function irisParams({projectId,profileId,thinking,patch,version}){
+    const current=async()=>{
+      if(!projectId||(await snapshot()).current!==projectId)throw Error('画布已切换，请重新选择');
+    };
+    await current();
+    const pool=await options.irisPool();
+    const profile=pool?.models?.find(m=>m.id===profileId&&m.enabled!==false&&m.kind==='chat');
+    if(!profile)throw Error('对话模型已变化，请重新选择');
+    if(version!==undefined&&version!==pool.version)throw Error('模型配置已变化，请重新打开参数');
+    const {id,api_protocol,compact_at_tokens,compact_effective_tokens,compact_window,compact_follows_window,
+      context_limit,thinking_always}=profile;
+    const result={id,api_protocol,compact_at_tokens,compact_effective_tokens,compact_window,compact_follows_window,
+      context_limit,thinking_always,thinking:profile.thinking,version:pool.version};
+    if(thinking||patch){
+      if(thinking&&(!profile.thinking||thinking.key!==profile.thinking.key||typeof thinking.value!=='string'))
+        throw Error('请重新选择思考参数');
+      const resolved=await options.irisThinking(id,thinking?{key:thinking.key,value:thinking.value}:{patch});
+      if(!resolved?.ok)throw Error(resolved?.errors?.[0]||'思考参数不可用');
+      if(thinking)result.patch=resolved.patch;
+      else result.thinking=resolved.thinking;
+    }
+    await current();
+    return result;
+  }
   const chat=require('./project-references.cjs').createProjectReferences({store,decodeImage:options.decodeImage,
     async load(projectId){
       const state=await snapshot(),project=state.projects.find(p=>p.id===projectId);
@@ -135,7 +161,10 @@ function createWorkspaceProgram(options){
         if(!Number.isSafeInteger(p.cutSequence)||value.sequence!==p.cutSequence)
           throw Error('剪贴板已改变，原件保留在原处');
       }));
-      case 'import':return store.serial(()=>store.importBytes(p.projectId,p.bytes,p.name));
+      case 'import':return store.serial(async()=>{
+        if((await snapshot()).current!==p.projectId)throw Error('画布已切换，导入已取消');
+        return store.importBytes(p.projectId,p.bytes,p.name);
+      });
       case 'trash':return store.serial(()=>store.trash(p,orders));
       case 'characters':return characters(p);
       case 'preview':return store.preview(p.projectId,p.file,p.full===true,p.edge);
@@ -156,17 +185,37 @@ function createWorkspaceProgram(options){
         return store.serial(async()=>{
           if((await snapshot()).current!==p.projectId)throw Error('画布已切换，复制已取消');
           const files=await store.exportClipboard(p.projectId,p.refs);
-          if((await snapshot()).current!==p.projectId)throw Error('画布已切换，复制已取消');
-          return options.copyFiles(p.projectId,files);
+          try{
+            if((await snapshot()).current!==p.projectId)throw Error('画布已切换，复制已取消');
+            const res=await options.copyFiles(p.projectId,files);
+            await store.pruneClipboard?.(p.projectId,files.dir).catch(()=>{});
+            return res;
+          }catch(err){
+            await files.cleanup?.().catch(()=>{});
+            throw err;
+          }
         });
       }
       case 'clipboard':{
         if((await snapshot()).current!==p.projectId)throw Error('画布已切换，请重新粘贴');
         await store.project(p.projectId);
-        return options.readClipboard(p.projectId,p.sequenceOnly===true,(...args)=>store.serial(()=>store.importBytes(...args)),p.expectedSequence);
+        return options.readClipboard(p.projectId,p.sequenceOnly===true,(...args)=>store.serial(async()=>{
+          if((await snapshot()).current!==p.projectId)throw Error('画布已切换，请重新粘贴');
+          return store.importBytes(...args);
+        }),p.expectedSequence);
       }
       case 'iris_turn':case 'iris_stop':case 'iris_submit':case 'iris_review':return iris.invoke(operation,p);
+      case 'iris_usage':{
+        const {projectId}=p;
+        if(!projectId||(await snapshot()).current!==projectId)throw Error('请返回当前画布');
+        const {owner,started_at}=await options.imageCall({action:'iris_usage',project_id:projectId});
+        if(owner?.project_id!==projectId||owner.actor_id!=='artist-default'||owner.region_id!=='artist-default'||!owner.session_id)throw Error('无法定位 Iris 当前会话');
+        const usage=await options.irisUsage(owner.session_id,started_at);
+        if((await snapshot()).current!==projectId)throw Error('画布已切换');
+        return {owner,...usage};
+      }
       case 'models':return orders.models(p.projectId,p.refresh===true);
+      case 'iris_params':return irisParams(p);
       case 'setImageAccess':return orders.setAccess(p);
       case 'submit':return orders.submit(p);
       case 'recover':case 'cancel':case 'status':return orders.query({...p,action:operation});
@@ -218,6 +267,8 @@ function createWorkspaceProgram(options){
       });
     // The durable order owns execution after admission, even if the chat ends.
     const job=await Promise.race([queued,done]);
+    // Observe any post-admission background failure so losing Promise.race never triggers unhandledRejection.
+    done.catch(()=>{});
     return {ok:true,request_id:job.id,state:job.state};
   }
   return {user,invoke,snapshot,composerImages,referenceOptions,arrange,chat,

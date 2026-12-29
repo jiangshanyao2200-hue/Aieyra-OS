@@ -10,7 +10,6 @@
 import {reportSystemError} from '../../Client/Desktop/ui/feedback.mjs';
 import {setupConnection} from '../../Client/Desktop/ui/connection.mjs';
 import {setupUpdates} from './updates.mjs';
-import {setupMemoryPreferences} from './memory-preferences.mjs';
 import {setupPromptSettings} from '../../Client/Desktop/ui/prompts.mjs';
 
 import {setupProfileMedia,profileMedia} from '../../Client/Desktop/ui/profile-media.mjs';
@@ -81,7 +80,12 @@ export function setupProfileSettings(api,{doc=document,media,mediaValue=profileM
     initialize(value){profile=value||profile;$('display-name').value=profile.name||'';$('eyra-display-name').value=profile.eyraName||'';media.load(profile);roleMedia?.load(profile);apply();if(profile.warning)reportSystemError(profile.warning,$('profile-status'));},
     get profile(){return {...profile};},
     get dirty(){return dirty();},
-    saveLayout(chatLayout){return commit(()=>({...profile,chatLayout}));},
+    saveLayout(chatLayout,sidebarChatLayout){
+      // commit reads the newest profile. Do not overwrite the untouched surface.
+      return commit(()=>({...profile,
+        ...(chatLayout?{chatLayout:{...profile.chatLayout,...chatLayout}}:{}),
+        ...(sidebarChatLayout?{sidebarChatLayout:{...profile.sidebarChatLayout,...sidebarChatLayout}}:{})}));
+    },
     close(){
       for(const id of ['display-name','eyra-display-name'])$(id)?.removeEventListener('input',changed);
       const saveBtn=$('save-profile');if(saveBtn)saveBtn.onclick=null;
@@ -101,14 +105,13 @@ export function setupSettingsController(api,{notice=()=>{},doc=document}={}){
   // AI-CHAIN: settings.main -> api.models | setupConnection | eyra | eyra.model
   const connection=setupConnection(api,checkSettings,result=>{if(!result?.quiet&&result?.notice)notice(result.notice);});
   const prompts=setupPromptSettings(api,checkSettings,{doc});
-  const memory=setupMemoryPreferences(api,doc);
   const updates=setupUpdates(api,doc);
   // AI-CHAIN: settings.main -> api.records | setupRequestRecords | eyra | eyra.records
   const requests=setupRequestRecords(api,{doc,check:checkSettings});
   // AI-CHAIN: settings.main -> lib.select | 装配设置根选择框
-  setupGlassSelects($('onboarding'));
+  const disposeSelects=setupGlassSelects($('onboarding'));
   // AI-CHAIN: settings.main -> settings.look | setupLook | appearance
-  const appearance=setupLook(api,{profile:()=>personal.profile,saveLayout:layout=>personal.saveLayout(layout)});
+  const appearance=setupLook(api,{profile:()=>personal.profile,saveLayout:personal.saveLayout});
   const tabs=$('onboarding').querySelector('.settings-tabs');
   tabKeyboard(tabs);
   // 键盘操作时才显示分类的焦点环；鼠标打开设置不该看到一个框。
@@ -129,7 +132,6 @@ export function setupSettingsController(api,{notice=()=>{},doc=document}={}){
     $('settings-body').scrollTop=0;
     // Keep the editor mounted across tab changes. Refresh its version on resume.
     if(id==='requests-tab')void requests.open();
-    memory.visibility(visible&&id==='profile-tab');
     updates.visibility(visible&&id==='updates-tab');
     appearance.visibility(visible&&id==='appearance-tab');
     if(!connectionsOpened&&['connection-tab','providers-tab','aieyra-tab'].includes(id)){connectionsOpened=true;void connection.open();}
@@ -148,7 +150,6 @@ export function setupSettingsController(api,{notice=()=>{},doc=document}={}){
     visibility(value){
       const resumed=!visible&&value===true;
       visible=value===true;
-      memory.visibility(visible&&selected==='profile-tab');
       updates.visibility(visible&&selected==='updates-tab');
       appearance.visibility(visible&&selected==='appearance-tab');
       if(resumed&&connectionsOpened)void connection.open({refresh:true});
@@ -157,8 +158,9 @@ export function setupSettingsController(api,{notice=()=>{},doc=document}={}){
       doc.removeEventListener('keydown',onKeyDown,true);
       doc.removeEventListener('pointerdown',onPointerDown,true);
       for(const [tab]of TABS){const el=$(tab);if(el)el.onclick=null;}
+      disposeSelects?.();
       personal.close?.();connection.close?.();requests.close?.();
-      updates.close();memory.close();appearance.close();prompts.close();media.close?.();roleMedia.close?.();
+      updates.close();appearance.close();prompts.close();media.close?.();roleMedia.close?.();
     },
     get tab(){return selected;},
   };

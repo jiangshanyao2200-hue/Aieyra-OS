@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
- projectBatch,groupOperations,sameBatch,summarizeToolTicker,
+ projectBatch,projectPoll,samePoll,isPollingOperation,groupOperations,sameBatch,summarizeToolTicker,
  classifyToolKind,normalizeState,programOperations,createChatToolStream
 } from './chat-tool-stream.mjs';
 
@@ -484,4 +484,314 @@ test('dual-window chat tool streams isolate sessions, cancel stale fade/collapse
   streamA.close();
   streamB.close();
  }
+});
+
+test('brief-first projection, cross-round polling collapse, and cross-role specialist execution panel work across all agents',()=>{
+ // 1. programOperations prioritizes agent-authored brief/title and rich link/delegation verbs,
+ //    never falling back to static "查看工位", while preserving privacy for settings/browser/operations.
+ const projected=programOperations({
+  program:'workspace',
+  generation:5,
+  receipts:[
+   {id:'l1',tool:'link',action:'projects',generation:5,state:'completed'},
+   {id:'l2',tool:'link',action:'dispatch',generation:5,state:'completed',title:'委派执行 · 绘制桌面鹈鹕骑自行车 HTML 动画'},
+   {id:'l3',tool:'link',action:'task_result',generation:5,state:'completed',preview:{state:'running',progress:{worker:'Aria',state:'running',phase:'thinking',tool_count:2,elapsed_s:125,wait_hint:'执行者已等待模型响应 125 秒'}}},
+   {id:'t1',tool:'terminal',generation:5,state:'completed',brief:'检查桌面目录中现有 HTML 文件'},
+   {id:'s1',tool:'settings',action:'apply',generation:5,state:'completed',brief:'SECRET_SETTINGS_BRIEF',title:'SECRET_TITLE'},
+   {id:'b1',tool:'browser',action:'navigate',generation:5,state:'completed',brief:'https://secret.example/token=xyz'},
+  ]
+ });
+ assert.equal(projected[0].brief,'核对项目与执行状态');
+ assert.equal(projected[1].brief,'委派执行 · 绘制桌面鹈鹕骑自行车 HTML 动画');
+ assert.equal(projected[2].brief,'等待执行结果');
+ assert.equal(projected[2].progress.worker,'Aria');
+ assert.equal(projected[2].progress.elapsed_s,125);
+ assert.equal(projected[3].brief,'检查桌面目录中现有 HTML 文件');
+ assert.equal(projected[4].brief,'保存设置');
+ assert.equal(projected[5].brief,'访问网页');
+ assert.doesNotMatch(JSON.stringify(projected),/查看工位|SECRET_SETTINGS_BRIEF|SECRET_TITLE|secret\.example/);
+ assert.equal(classifyToolKind(projected[0]),'link');
+ assert.equal(isPollingOperation(projected[2]),true);
+ assert.equal(isPollingOperation(projected[1]),false);
+
+  // 2. Consecutive cross-round polling calls collapse into ONE live poll row,
+  //    while distinct steps and apply_patch/update_plan stay separate.
+  const pollOps=[
+   {id:'d0',tool:'link',action:'dispatch',generation:5,tool_round_id:'r0',state:'completed',brief:'委派 Aria 绘制鹈鹕骑车动画',started_at:1000},
+   ...Array.from({length:12},(_,i)=>({
+    id:`p${i}`,tool:'link',action:'task_result',generation:5,tool_round_id:`r${i+1}`,
+    state:i===11?'running':'completed',
+    started_at:2000+i*10000,
+    updated_at:2500+i*10000,
+    progress:{worker:'Aria',state:'running',phase:'thinking',tool_count:2,elapsed_s:120,wait_hint:'执行者正在深度思考或生成长内容'}
+   })),
+   {id:'r-dup-1',tool:'read_file',generation:5,tool_round_id:'r20',path:'src/a.mjs',state:'completed',started_at:130000},
+   {id:'r-dup-2',tool:'read_file',generation:5,tool_round_id:'r21',path:'src/a.mjs',state:'completed',started_at:131000},
+   {id:'r-dup-3',tool:'read_file',generation:5,tool_round_id:'r22',path:'src/a.mjs',state:'completed',started_at:132000},
+   {id:'w1',tool:'apply_patch',generation:5,tool_round_id:'r23',path:'pelican.html',state:'completed',started_at:133000},
+   {id:'w2',tool:'apply_patch',generation:5,tool_round_id:'r24',path:'pelican.html',state:'completed',started_at:134000},
+  ];
+  const grouped=groupOperations(pollOps);
+  assert.equal(grouped.length,5,'dispatch + collapsed 12x poll + collapsed 3x identical read + 2 standalone patches');
+  assert.equal(grouped[0].type,'single');
+  assert.equal(grouped[1].type,'poll');
+  assert.equal(grouped[1].polling,true);
+  assert.equal(grouped[1].ops.length,12);
+  assert.equal(grouped[2].type,'poll');
+  assert.equal(grouped[2].polling,false);
+  assert.equal(grouped[2].ops.length,3);
+  assert.equal(grouped[3].type,'single');
+  assert.equal(grouped[4].type,'single');
+
+  const pollView=projectPoll(grouped[1].ops,{polling:true});
+  assert.equal(pollView.state,'running');
+  assert.match(pollView.brief,/等待 Aria · 思考构思中/);
+  assert.match(pollView.reaction,/已查询 12 次 · 2 分钟/);
+  assert.equal(samePoll(pollView,projectPoll(grouped[1].ops,{polling:true})),true);
+
+  const ticker=summarizeToolTicker(pollOps.slice(0,13));
+  assert.match(ticker.fullText,/等待 Aria · 思考构思中 · 第 12 次/);
+
+  // 3. Top-pinned companion stage renders BEFORE primary rows with real role-ring,
+  //    Contacts/Settings effect attributes, natural Chinese duration, and dialogue lines.
+  const env=createMockStreamEnv(),scroller=env.doc.createElement('div');
+  env.doc.body.append(scroller);
+  const stream=createChatToolStream({scroller,doc:env.doc});
+  try{
+   const startedAt=Date.now()-135000;
+   stream.update({
+    scope:'mira-aria-1',
+    active:true,
+    operations:pollOps.slice(0,13),
+    delegates:[{
+     id:'aria-1',
+     name:'Aria',
+     leader_name:'Mira',
+     role_label:'编程执行者',
+     identity:{
+      role:'conversation',
+      name:'Aria',
+      ring:'orbit',
+      effects:{inner_animation:'orbit',spread_animation:'ripple',work_animation:'scan',name_animation:'trace'},
+     },
+     handoff:'Aria 开工了，把桌面鹈鹕骑自行车动画交给你实现，我来帮你看着验收。',
+     live_text:'收到，已进入执行状态，请同步帮我观察。',
+     generation:2,
+     state:'running',
+     active:true,
+     phase:'thinking',
+     started_at:startedAt,
+     tool_count:2,
+     operations:[
+      {id:'a1',tool:'terminal',generation:2,state:'completed',exit_code:0,brief:'检查桌面目录与现有文件',started_at:startedAt+1000},
+      {id:'a2',tool:'link',action:'inbox',generation:2,state:'completed',started_at:startedAt+3000},
+      {id:'a3',tool:'link',action:'inbox',generation:2,state:'completed',started_at:startedAt+6000},
+     ]
+    }]
+   });
+   // Primary rows: 1 dispatch + 1 collapsed poll (NOT 13 rows!), with specialist panel pinned FIRST at top!
+   assert.equal(stream.node.querySelectorAll('.aieyra-t-row').length,2);
+   assert.equal(stream.node.children[0].className,'aieyra-delegate-panel','specialist stage must be pinned at TOP before tool rows');
+   const panel=stream.node.querySelector('.aieyra-delegate-panel');
+   assert.ok(panel,'specialist delegate panel must render');
+   assert.equal(panel.dataset.state,'running');
+   assert.equal(panel.dataset.work,'true');
+   assert.equal(panel.dataset.slow,'true','>=120s without active tool triggers gentle slow indicator');
+   assert.equal(panel.dataset.innerAnimation,'orbit','Contacts/Settings inner_animation propagates to Aria stage');
+   assert.equal(panel.dataset.nameAnimation,'trace','Contacts/Settings name_animation propagates to Aria stage');
+   assert.ok(panel.querySelector('.role-ring'),'Aria stage mounts a real companion role-ring');
+   assert.match(panel.querySelector('.aieyra-delegate-name').textContent,/Aria/);
+   const statusText=panel.querySelector('.aieyra-delegate-status').textContent;
+   assert.match(statusText,/已用 2 分 \d+ 秒/,'uses clear Chinese duration instead of m/s');
+   assert.doesNotMatch(statusText,/\d+m\d+s/,'never shows cryptic m/s format');
+   const talkText=panel.querySelector('.aieyra-delegate-talk').textContent;
+   assert.match(talkText,/Mira.*Aria 开工了/);
+   assert.match(talkText,/Aria.*收到，已进入执行状态/);
+   const steps=panel.querySelectorAll('.aieyra-delegate-step');
+   assert.equal(steps.length,2,'Aria steps also collapse consecutive identical inbox polls');
+   assert.match(steps[0].textContent,/检查桌面目录与现有文件/);
+   assert.match(steps[1].textContent,/查看协作消息.*×2/);
+   assert.ok(env.timers.size>0,'live active delegate schedules 1s clock tick');
+
+   // Background hide pauses delegate clock with zero pending timers.
+   env.notifyBodyVisible(false);
+   assert.equal(env.timers.size,0,'hiding surface cancels delegate clock timer');
+  }finally{
+   stream.close();
+   assert.equal(env.timers.size,0,'closing stream leaves zero timers');
+  }
+
+  // 4. Single long-blocking task_result(wait:true) syncs cleanly with active Aria
+  //    showing "同步等待 Aria 完成" + live Chinese duration, and programOperations
+  //    preserves safe_target for code edits while stripping privacy-locked tools.
+  const projectedWithTarget=programOperations({
+   program:'executor',generation:7,
+   receipts:[
+    {id:'e1',tool:'edit_file',generation:7,state:'completed',path:'C:\\Users\\demo\\Desktop\\pelican-bike.html'},
+    {id:'s2',tool:'settings',action:'apply',generation:7,state:'completed',path:'secret/config.json'},
+   ]
+  });
+  assert.equal(projectedWithTarget[0].safe_target,'Desktop/pelican-bike.html');
+  assert.equal(projectedWithTarget[1].safe_target,undefined);
+
+  const env2=createMockStreamEnv(),scroller2=env2.doc.createElement('div');
+  env2.doc.body.append(scroller2);
+  const stream2=createChatToolStream({scroller:scroller2,doc:env2.doc});
+  try{
+   const t0=Date.now()-75000;
+   stream2.update({
+    scope:'mira-aria-wait-sync',
+    active:true,
+    operations:[
+     {id:'d1',tool:'link',action:'dispatch',generation:8,state:'completed',brief:'委派执行 · 鹈鹕骑车',started_at:t0-1000},
+     {id:'w1',tool:'link',action:'task_result',generation:8,state:'running',started_at:t0},
+    ],
+    delegates:[{
+     id:'aria-1',name:'Aria',leader_name:'Mira',role_label:'编程执行者',
+     generation:3,state:'running',active:true,phase:'thinking',started_at:t0,operations:[],
+    }],
+   });
+   const rows=stream2.node.querySelectorAll('.aieyra-t-row');
+   assert.equal(rows.length,2);
+   assert.match(rows[1].querySelector('.aieyra-t-brief-text').textContent,/同步等待 Aria 完成/);
+   assert.match(rows[1].querySelector('.aieyra-t-meta').textContent,/已等待 1 分 \d+ 秒/);
+  }finally{
+   stream2.close();
+   assert.equal(env2.timers.size,0);
+  }
+});
+
+test('image receipts keep their source on each chat surface without exposing observations',()=>{
+ for(const [mode,label] of [['native_vision','原图'],['auxiliary_vision','辅助识图'],['ocr_fallback','仅文字 OCR']]){
+  const data={mode,ok:true,observation:'private-reading',observation_model:'private-model',data_url:'private-image'};
+  const op={tool:'view_image',generation:4,call_id:'view',state:'completed',preview:data};
+  const projected=programOperations({program:'executor',generation:4,receipts:[{...op,preview:{result:data}}]});
+  assert.equal(projected.length,1);
+  assert.doesNotMatch(JSON.stringify(projected),/private-|observation|data_url/);
+  for(const row of [op,...projected]){
+   const tick=summarizeToolTicker([row]);
+   assert.equal(tick.fullText,'查看图片 · '+label);
+   assert.equal(projectBatch([row]).rows[0].meta,label);
+   assert.equal(summarizeToolTicker([{...row,brief:'比较参考图'}]).fullText,'比较参考图 · '+label);
+  }
+ }
+});
+
+test('failed, pending and unknown image modes cannot present a successful observation',()=>{
+ const base={tool:'view_image',generation:7,call_id:'image',preview:{mode:'auxiliary_vision'}};
+ for(const [state,extra,meta] of [
+   ['running',{},'进行中'],['completed',{ok:false},'未通过'],['rejected',{},'已拒绝'],
+   ['completed',{mode:'private-unknown'},'完成']
+ ]){
+  const op={...base,state,preview:{...base.preview,...extra}};
+  const projected=programOperations({program:'workspace',generation:7,receipts:[op]});
+  assert.doesNotMatch(JSON.stringify(projected),/private-unknown/);
+  for(const row of [op,...projected]){
+   assert.equal(projectBatch([row]).rows[0].meta,meta);
+   assert.doesNotMatch(summarizeToolTicker([row]).fullText,/辅助识图|private-unknown/);
+  }
+ }
+});
+
+test('image summaries show a file or contact-sheet count without folding different calls together',()=>{
+ const make=(id,preview)=>({tool:'view_image',generation:5,call_id:id,state:'completed',preview});
+ const input=[make('A',{path:'D:\\private\\test.png'}),make('B',{path:'/hidden/test.png'}),
+  make('C',{paths:['/hidden/a.png','/private/b.png']}),make('D',{path:'/attachments/'+'a'.repeat(64)+'.png'})];
+ const program=programOperations({program:'executor',generation:5,receipts:input});
+ assert.doesNotMatch(JSON.stringify(program),/private|hidden|aaaaaa/);
+ for(const ops of [input,program]){
+  const batch=projectBatch(ops);
+  assert.doesNotMatch(JSON.stringify(batch),/private|hidden|aaaaaa/);
+  assert.match(batch.rows[0].label,/test\.png/);
+  assert.match(batch.rows[2].label,/2 张/);
+  assert.equal(groupOperations(ops.slice(0,2)).length,2);
+ }
+});
+
+test('Mira and Aria report project image reads without exposing private canvas facts',()=>{
+ const row=(action,extra={})=>({generation:1,tool:'canvas',action,call_id:action,state:'completed',
+  preview:{ok:true,output:'private text',data:{readFromCoord:'-B-3',image_mode:'native_vision',artifact_id:'private',...extra}}});
+ for(const program of ['workspace','executor']){
+  const project=(...receipts)=>programOperations({program,generation:1,receipts});
+  const ops=project(row('list'),row('view'),row('status'));
+  assert.doesNotMatch(JSON.stringify(ops),/private|执行Workspace工具/);
+  assert.deepEqual(projectBatch(ops).rows.map(x=>x.label),['列出画布作品','查看画布图片 · -B-3','查询绘图进度']);
+  assert.equal(summarizeToolTicker([ops[1]]).fullText,'查看画布图片 · -B-3 · 原图');
+  const numbered=project(row('view',{address:'A-001',readFromCoord:'B1'}));
+  assert.equal(summarizeToolTicker(numbered).fullText,'查看画布图片 · A-001 · 原图');
+  assert.doesNotMatch(JSON.stringify(numbered),/B1/);
+  const bad=project(row('view',{address:'A-private',readFromCoord:'private name',image_mode:'private mode'}));
+  assert.equal(summarizeToolTicker(bad).fullText,'查看画布图片 · 完成');
+  assert.doesNotMatch(JSON.stringify(bad),/private/);
+  const failed=project({...row('view'),state:'failed'});
+  assert.equal(summarizeToolTicker(failed).fullText,'查看画布图片（未通过）');
+ }
+});
+
+test('canvas image labels identify only the verified revision, including after a failed lookup',()=>{
+ const view=(version_id,override={})=>({
+  generation:7,tool:'canvas',action:'view',call_id:'image',state:'completed',
+  preview:{ok:true,data:{address:'A-001',version_id,image_mode:'native_vision'}},...override
+ });
+ for(const program of ['workspace','executor']){
+  const project=(...receipts)=>programOperations({program,generation:7,receipts});
+  const versions=project(view('v2'),view('v1',{call_id:'history'}));
+  assert.deepEqual(projectBatch(versions).rows.map(x=>x.label),['查看画布图片 · A-001·v2','查看画布图片 · A-001·v1']);
+  for(const version of ['v0','v01','v1/private','v123456789',['v1'],null]){
+   assert.equal(summarizeToolTicker(project(view(version))).fullText,'查看画布图片 · A-001 · 原图');
+  }
+  const data=view('v1').preview.data;
+  for(const preview of [{ok:false,result:{ok:true,data}},{ok:true,result:{state:'failed',data}},
+    {ok:true,data:{...data,tool_ok:false}},{ok:true,data:{...data,status:'failed'}}]){
+   const rows=project(view('v1',{preview}));
+   assert.equal(summarizeToolTicker(rows).fullText,'查看画布图片（未通过）');
+   assert.doesNotMatch(JSON.stringify(rows),/A-001|v1|native_vision/);
+  }
+  assert.doesNotMatch(JSON.stringify(project(view('v2',{state:'running'}))),/v2|A-001|native_vision/);
+ }
+});
+
+test('a failed canvas read explains only known host errors and keeps interruption semantics',()=>{
+ const project=(code,state='failed',tool='canvas',action='view')=>programOperations({program:'executor',generation:3,
+  receipts:[{tool,action,state,call_id:'view',generation:3,
+   preview:{ok:false,error:{code,message:'private file'},data:{address:'A-004',version_id:'v1',image_mode:'native_vision'}}}]});
+ for(const [code,label] of [['canvas_original_missing','未找到原图'],['canvas_original_changed','原图已变化'],['private','未通过']]){
+  const ops=project(code);
+  assert.equal(summarizeToolTicker(ops).fullText,'查看画布图片（'+label+'）');
+  assert.doesNotMatch(JSON.stringify(ops),/private|A-004|v1|native_vision/);
+ }
+ assert.match(summarizeToolTicker(project('canvas_original_missing','cancelled')).fullText,/已取消/);
+ assert.doesNotMatch(summarizeToolTicker(project('canvas_original_missing','failed','canvas','list')).fullText,/未找到原图/);
+});
+
+test('one canvas batch summarizes both reads in either order without mistaking v2 for the item count',()=>{
+ const read={call_id:'read',state:'completed',preview:{ok:true,data:{address:'A-001',version_id:'v2',image_mode:'native_vision'}}};
+ const missing={call_id:'missing',state:'failed',preview:{ok:false,error:{code:'canvas_original_missing',message:'private'}}};
+ const project=(...items)=>programOperations({program:'executor',generation:9,
+  receipts:items.map(item=>({tool:'canvas',action:'view',tool_round_id:'group',generation:9,...item}))});
+ for(const pair of [[read,missing],[missing,read]]){
+  const ops=project(...pair);
+  const [group]=groupOperations(ops);
+  assert.equal(group.type,'batch');
+  const batch=projectBatch(group.ops);
+  assert.equal(batch.brief,'查看画布图片 · 2 项');
+  assert.equal(batch.state,'failed');
+  assert.equal(batch.meta,'已读取 1/2');
+  assert.equal(batch.rows.find(r=>r.key==='read').label,'查看画布图片 · A-001·v2');
+  assert.equal(batch.rows.find(r=>r.key==='read').meta,'原图');
+  assert.equal(batch.rows.find(r=>r.key==='missing').meta,'未找到原图');
+  const tick=summarizeToolTicker(ops);
+  assert.equal(tick.fullText,'查看画布图片 · 2 项 · 已读取 1/2');
+  assert.equal(tick.alerts,1);
+  assert.equal(tick.state,'failed');
+  assert.doesNotMatch(JSON.stringify([batch,tick]),/private/);
+ }
+ const pending=projectBatch(project(read,{call_id:'pending',state:'running'}));
+ assert.equal(pending.state,'running');
+ assert.equal(pending.meta,'已完成 1/2');
+ const all=projectBatch(project(read,{...read,call_id:'next'}));
+ assert.equal(all.meta,'已读取 2/2');
+ const none=projectBatch(project(missing,{...missing,call_id:'other'}));
+ assert.equal(none.meta,'已读取 0/2');
+ assert.equal(summarizeToolTicker(project(read)).fullText,'查看画布图片 · A-001·v2 · 原图');
 });

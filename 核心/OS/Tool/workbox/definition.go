@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"reflect"
 	"regexp"
 	"strings"
 	"unicode/utf8"
@@ -51,6 +52,26 @@ type Step struct {
 	When      *Condition     `json:"when,omitempty"`
 }
 
+// MarshalJSON preserves an explicit empty arguments object `{}` on call steps
+// instead of letting omitempty drop it to nil during snapshot persistence.
+func (s Step) MarshalJSON() ([]byte, error) {
+	type wireStep Step
+	if s.Kind == "call" && s.Arguments != nil && len(s.Arguments) == 0 {
+		type wireCallStep struct {
+			ID        string         `json:"id"`
+			Title     string         `json:"title"`
+			Kind      string         `json:"kind"`
+			Needs     []string       `json:"needs"`
+			Tool      string         `json:"tool,omitempty"`
+			Arguments map[string]any `json:"arguments"`
+			Effect    string         `json:"effect,omitempty"`
+			When      *Condition     `json:"when,omitempty"`
+		}
+		return json.Marshal(wireCallStep(s))
+	}
+	return json.Marshal(wireStep(s))
+}
+
 type AgentTemplate struct {
 	Package        string `json:"package,omitempty"` // Required Agent dependency; legacy inline fields must be empty.
 	Title          string `json:"title"`
@@ -77,9 +98,162 @@ type Package struct {
 	Title  string
 }
 
+var rawMessageType = reflect.TypeOf(json.RawMessage(nil))
+
+func structJSONFields(t reflect.Type) map[string]reflect.Type {
+	fields := map[string]reflect.Type{}
+	var collect func(reflect.Type)
+	collect = func(cur reflect.Type) {
+		for cur != nil && cur.Kind() == reflect.Pointer {
+			cur = cur.Elem()
+		}
+		if cur == nil || cur.Kind() != reflect.Struct {
+			return
+		}
+		for i := 0; i < cur.NumField(); i++ {
+			f := cur.Field(i)
+			if !f.IsExported() {
+				continue
+			}
+			tag := f.Tag.Get("json")
+			if tag == "-" {
+				continue
+			}
+			name := strings.Split(tag, ",")[0]
+			if f.Anonymous && name == "" {
+				collect(f.Type)
+				continue
+			}
+			if name == "" {
+				name = f.Name
+			}
+			fields[name] = f.Type
+		}
+	}
+	collect(t)
+	return fields
+}
+
+func validateStrictJSONObject(raw []byte, out any) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	if tok != json.Delim('{') {
+		return fmt.Errorf("workbox JSON payload must be an object")
+	}
+	if err := validateStrictJSONObjectBody(dec, reflect.TypeOf(out), 0); err != nil {
+		return err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return fmt.Errorf("trailing workbox definition")
+	}
+	return nil
+}
+
+func validateStrictJSONObjectBody(dec *json.Decoder, target reflect.Type, depth int) error {
+	if depth > 64 {
+		return fmt.Errorf("workbox JSON exceeds maximum nesting depth")
+	}
+	for target != nil && target.Kind() == reflect.Pointer {
+		target = target.Elem()
+	}
+	var fields map[string]reflect.Type
+	var mapElem reflect.Type
+	if target != nil && target != rawMessageType {
+		switch target.Kind() {
+		case reflect.Struct:
+			fields = structJSONFields(target)
+		case reflect.Map:
+			mapElem = target.Elem()
+		}
+	}
+	seen := map[string]bool{}
+	for dec.More() {
+		kTok, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		key, ok := kTok.(string)
+		if !ok {
+			return fmt.Errorf("workbox JSON object key must be a string")
+		}
+		if seen[key] {
+			return fmt.Errorf("duplicate workbox JSON key: %s", key)
+		}
+		seen[key] = true
+		var childType reflect.Type
+		if fields != nil {
+			ft, exists := fields[key]
+			if !exists {
+				return fmt.Errorf("unknown or invalid workbox JSON field: %s", key)
+			}
+			childType = ft
+		} else if mapElem != nil {
+			childType = mapElem
+		}
+		if err := validateStrictJSONValue(dec, childType, depth+1); err != nil {
+			return err
+		}
+	}
+	end, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	if end != json.Delim('}') {
+		return fmt.Errorf("unterminated workbox JSON object")
+	}
+	return nil
+}
+
+func validateStrictJSONValue(dec *json.Decoder, target reflect.Type, depth int) error {
+	if depth > 64 {
+		return fmt.Errorf("workbox JSON exceeds maximum nesting depth")
+	}
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok {
+		return nil
+	}
+	switch delim {
+	case '{':
+		return validateStrictJSONObjectBody(dec, target, depth)
+	case '[':
+		for target != nil && target.Kind() == reflect.Pointer {
+			target = target.Elem()
+		}
+		var elemType reflect.Type
+		if target != nil && target != rawMessageType && (target.Kind() == reflect.Slice || target.Kind() == reflect.Array) {
+			elemType = target.Elem()
+		}
+		for dec.More() {
+			if err := validateStrictJSONValue(dec, elemType, depth+1); err != nil {
+				return err
+			}
+		}
+		end, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		if end != json.Delim(']') {
+			return fmt.Errorf("unterminated workbox JSON array")
+		}
+		return nil
+	default:
+		return fmt.Errorf("unexpected JSON delimiter: %v", delim)
+	}
+}
+
 func strict(raw []byte, out any) error {
 	if len(raw) == 0 || len(raw) > 128<<10 || !utf8.Valid(raw) {
 		return fmt.Errorf("invalid or oversized workbox definition")
+	}
+	if err := validateStrictJSONObject(raw, out); err != nil {
+		return err
 	}
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.DisallowUnknownFields()
@@ -92,6 +266,24 @@ func strict(raw []byte, out any) error {
 	return nil
 }
 
+func hasControlChar(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+func hasMultilineControlChar(s string) bool {
+	for _, r := range s {
+		if (r < 0x20 && r != '\n' && r != '\r' && r != '\t') || r == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
 func Decode(files map[string][]byte, entry, manual, desktop, cli string) (Package, error) {
 	var p Package
 	if err := strict(files[entry], &p.Definition); err != nil {
@@ -101,7 +293,7 @@ func Decode(files map[string][]byte, entry, manual, desktop, cli string) (Packag
 		return p, err
 	}
 	b := files[manual]
-	if !utf8.Valid(b) || len(b) > 32<<10 || strings.TrimSpace(string(b)) == "" {
+	if !utf8.Valid(b) || len(b) > 32<<10 || strings.TrimSpace(string(b)) == "" || hasMultilineControlChar(string(b)) {
 		return p, fmt.Errorf("a nonempty bounded workbox manual is required")
 	}
 	p.Manual = string(b)
@@ -113,7 +305,7 @@ func Decode(files map[string][]byte, entry, manual, desktop, cli string) (Packag
 	if err := strict(files[desktop], &view); err != nil {
 		return p, err
 	}
-	if view.Schema != "aieyra.workbox-view/1" || view.Result != "workflow" || strings.TrimSpace(view.Title) == "" || len(view.Title) > 160 {
+	if view.Schema != "aieyra.workbox-view/1" || view.Result != "workflow" || strings.TrimSpace(view.Title) == "" || len(view.Title) > 160 || !utf8.ValidString(view.Title) || hasControlChar(view.Title) {
 		return p, fmt.Errorf("unsupported desktop workflow binding")
 	}
 	p.Title = view.Title
@@ -132,7 +324,7 @@ func Decode(files map[string][]byte, entry, manual, desktop, cli string) (Packag
 }
 
 func (d Definition) Validate() error {
-	if d.Schema != Schema || !identifier.MatchString(d.Name) || strings.TrimSpace(d.Description) == "" || len(d.Description) > 2000 {
+	if d.Schema != Schema || !identifier.MatchString(d.Name) || strings.TrimSpace(d.Description) == "" || len(d.Description) > 2000 || !utf8.ValidString(d.Description) || hasMultilineControlChar(d.Description) {
 		return fmt.Errorf("invalid workbox identity or description")
 	}
 	if err := tool.ValidateSchema(d.Input); err != nil {
@@ -154,7 +346,7 @@ func (d Definition) Validate() error {
 	}
 	seen, used := map[string]bool{}, map[string]bool{}
 	for _, step := range d.Steps {
-		if !identifier.MatchString(step.ID) || seen[step.ID] || strings.TrimSpace(step.Title) == "" || len(step.Title) > 160 {
+		if !identifier.MatchString(step.ID) || seen[step.ID] || strings.TrimSpace(step.Title) == "" || len(step.Title) > 160 || !utf8.ValidString(step.Title) || hasControlChar(step.Title) {
 			return fmt.Errorf("invalid or duplicate workflow step: %s", step.ID)
 		}
 		needs := map[string]bool{}
@@ -212,7 +404,9 @@ func (d Definition) Validate() error {
 			}
 			return nil
 		}
-		if strings.TrimSpace(a.Title) == "" || len(a.Title) > 160 || strings.TrimSpace(a.Prompt) == "" || len(a.Prompt)+len(CommandManual)+1 > 32<<10 || a.MaxTokens < 1 || a.MaxTokens > 10000000 || a.TimeoutSeconds < 10 || a.TimeoutSeconds > 3600 || a.Retention != "task" && a.Retention != "retained" {
+		if strings.TrimSpace(a.Title) == "" || len(a.Title) > 160 || !utf8.ValidString(a.Title) || hasControlChar(a.Title) ||
+			strings.TrimSpace(a.Prompt) == "" || !utf8.ValidString(a.Prompt) || hasMultilineControlChar(a.Prompt) ||
+			len(a.Prompt)+len(CommandManual)+1 > 32<<10 || a.MaxTokens < 1 || a.MaxTokens > 10000000 || a.TimeoutSeconds < 10 || a.TimeoutSeconds > 3600 || a.Retention != "task" && a.Retention != "retained" {
 			return fmt.Errorf("invalid specialist Agent template or budget")
 		}
 	}

@@ -24,8 +24,10 @@ function compose(ctx,image,b,frameW,frameH,k){
 }
 
 // File URLs and blob images are not allowed on the desktop surface.
+const MAX_AVATAR_BYTES=25*1024*1024;
 export async function cropAvatarFile(file,{doc=document,current=()=>true}={}){
  if(!/^image\/(png|jpeg|webp|gif|bmp)$/.test(file?.type||''))throw Error('请选择一张图片');
+ if(Number(file?.size)>MAX_AVATAR_BYTES)throw Error('图片文件过大，请选择 25 MB 以内的图片');
  const url=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onerror=()=>reject(Error('无法读取这张图片'));reader.onload=()=>resolve(reader.result);reader.readAsDataURL(file);});
  return current()?cropImage(url,{doc,current,title:'调整您的选择',round:true,frame:[300,300],output:[192,192]}):null;
 }
@@ -48,6 +50,7 @@ export function cropImage(source,{title='裁切',frame=[320,320],round=false,out
   const win=doc.defaultView,prior=doc.activeElement,abort=win?.AbortController?new win.AbortController():null;
   const ctx=canvas.getContext('2d');let x=0,y=0,zoom=1,drag=null,done=false;
   const draw=()=>{
+   if(!ctx)return;
    const b=cropBounds(image.width,image.height,zoom,x,y,fw,fh);x=b.x;y=b.y;
    compose(ctx,image,b,fw,fh,1);
   };
@@ -56,11 +59,16 @@ export function cropImage(source,{title='裁切',frame=[320,320],round=false,out
    const id=drag.id;drag=null;stage.classList.remove('dragging');
    try{if(canvas.hasPointerCapture?.(id))canvas.releasePointerCapture(id);}catch{}
   };
+  const cleanup=()=>{image.onload=image.onerror=null;stopDrag();abort?.abort();if(dialog.open)dialog.close();dialog.remove();};
   const finish=value=>{
-   if(done)return;done=true;image.onload=image.onerror=null;stopDrag();abort?.abort();
-   if(dialog.open)dialog.close();dialog.remove();
+   if(done)return;done=true;cleanup();
    if(prior?.isConnected&&!prior.disabled&&!prior.closest?.('[hidden],[inert]')&&(!doc.activeElement||doc.activeElement===doc.body))prior.focus({preventScroll:true});
    resolve(value);
+  };
+  const fail=error=>{
+   if(done)return;done=true;cleanup();
+   if(prior?.isConnected&&!prior.disabled&&!prior.closest?.('[hidden],[inert]')&&(!doc.activeElement||doc.activeElement===doc.body))prior.focus({preventScroll:true});
+   reject(error);
   };
   const resize=v=>{const next=Math.max(1,Math.min(8,v));if(next===zoom)return;x*=next/zoom;y*=next/zoom;zoom=next;draw();};
   canvas.onpointerdown=e=>{
@@ -86,18 +94,25 @@ export function cropImage(source,{title='裁切',frame=[320,320],round=false,out
   };
   apply.onclick=()=>{
    if(!current())return finish(null);
-   const out=doc.createElement('canvas');[out.width,out.height]=output;
-   // 输出按原图取样：同一构图按输出尺寸重画，不从预览画布放大。
-   compose(out.getContext('2d'),image,cropBounds(image.width,image.height,zoom,x,y,fw,fh),fw,fh,output[0]/fw);
-   finish(out.toDataURL(type,quality));
+   try{
+    const out=doc.createElement('canvas');[out.width,out.height]=output;
+    const outCtx=out.getContext('2d');
+    if(!outCtx)throw Error('无法创建画布');
+    // 输出按原图取样：同一构图按输出尺寸重画，不从预览画布放大。
+    compose(outCtx,image,cropBounds(image.width,image.height,zoom,x,y,fw,fh),fw,fh,output[0]/fw);
+    finish(out.toDataURL(type,quality));
+   }catch{fail(Error('无法导出裁切后的图片'));}
   };
   cancel.onclick=()=>finish(null);dialog.oncancel=e=>{e.preventDefault();finish(null);};
   image.onload=()=>{
    if(done||dialog.isConnected===false||!dialog.parentNode||!current())return finish(null);
    if(!(image.width>0&&image.height>0))return image.onerror?.();
-   draw();dialog.showModal();canvas.focus();
+   try{
+    if(!ctx)throw Error('无法创建画布');
+    draw();dialog.showModal();canvas.focus();
+   }catch{fail(Error('无法显示图片裁切窗口'));}
   };
-  image.onerror=()=>{if(done)return;done=true;image.onload=image.onerror=null;stopDrag();abort?.abort();if(dialog.open)dialog.close();dialog.remove();reject(Error('无法读取这张图片'));};
+  image.onerror=()=>fail(Error('无法读取这张图片'));
   image.src=source;
  });
 }

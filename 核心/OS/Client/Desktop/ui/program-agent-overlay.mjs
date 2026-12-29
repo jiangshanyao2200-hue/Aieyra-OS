@@ -16,6 +16,7 @@ import {applyChatLayout,bindChatBottomRoom} from './chat-layout.mjs';
 import {composerLayout} from './composer-surface.mjs';
 import {setupAgentHistoryPage} from './agent-history-page.mjs';
 import {setupChatLayer} from './layered-chat.mjs';
+import {mountChatMaterial} from './chat-material.mjs';
 import {setupChatColumn} from './chat-column.mjs';
 import {createAttachmentCards} from './attachments.mjs';
 import {setupWorkDocuments} from './current-work.mjs';
@@ -85,7 +86,10 @@ export function setupDraftReview(doc,frame,action){
     submitting=modal;entry.disabled=true;
     for(const button of buttons.children)button.disabled=true;
     let failed=false;
-    try{await action('draft_resolve',JSON.stringify({id:conflict.id,choice}));}
+    try{
+     const result=await action('draft_resolve',JSON.stringify({id:conflict.id,choice}));
+     if(result?.ok===false)failed=true;
+    }
     catch{failed=true;}
     finally{
      if(dialog===modal){
@@ -100,7 +104,7 @@ export function setupDraftReview(doc,frame,action){
    };
    buttons.append(pick);
   }
-  modal.oncancel=e=>{e.preventDefault();if(dialog===modal)dismiss();};
+  modal.oncancel=e=>{e.preventDefault();if(dialog===modal&&submitting!==modal)dismiss();};
   modal.onclose=()=>{if(dialog===modal)dismiss();};
   modal.append(header,copies,buttons);doc.body.append(modal);modal.showModal();
  };
@@ -129,6 +133,7 @@ export function setupProgramOverlay({frame,action,read},doc=document){
  let chatMotion;
  const layer=setupChatLayer({doc,content:recent,portraitRoot:recent,onHistory:()=>action('history'),nodes:[header,recent,doc.getElementById('bottom-bar')],initialOpen:false,external:true,deferMotion:true,onMove:move=>action('move',JSON.stringify(move)),onChange:open=>action(open?'toggle':'close'),onBeforeOpen:()=>chatMotion?.follow({snap:true}),onSettled:token=>{if(!frame().expanded)void action('layer_settled',String(token));else chatMotion?.follow({snap:true});}});
  layer.enable(false);
+ const material=mountChatMaterial(doc,doc.querySelector('.chat-layer-veil'),q=>read('chat_material',q));
  const profile=()=>{const f=frame(),p=f.profile||{};return {...p,eyraName:f.identity?.name,eyraAvatar:f.identity?.avatar,roles:{...p.roles,matrix:{...f.identity},conversation:{...f.identity}}};};
  // 历史里的发言人：母体的委派回复用母体身份，其余都是这个程序的 Agent。
  const identityOf=sender=>{const f=frame(),p=f.profile||{};return sender==='mother'?{role:'matrix',name:p.eyraName||'Eyra',avatar:p.eyraAvatar||'',ring:'pulse'}:{...f.identity,role:'conversation'};};
@@ -205,7 +210,7 @@ export function setupProgramOverlay({frame,action,read},doc=document){
   jump.toggleAttribute('data-unread',!!count);jump.title=count?'有 '+count+' 条新进展':'回到底部';
   jump.setAttribute('aria-label',jump.title);
  },live:()=>messages.querySelector('.chat-entry[data-work=true]')||messages.lastElementChild,following:()=>canReadHome()?homeReading?.history?.following!==false:current.program!=='home'&&!!current.expanded&&!doc.hidden&&dock.state().following,onSettled:()=>doc.dispatchEvent(new doc.defaultView.CustomEvent('workspace-chat-layout-settled'))});
- bindChatBottomRoom(doc);
+ const bottomRoom=bindChatBottomRoom(doc);
  function sendReading(patch){
   if(!canReadHome()||!current.home_reading)return;
   homeReading={...homeReading,...patch,sequence:++homeSequence};
@@ -290,11 +295,21 @@ export function setupProgramOverlay({frame,action,read},doc=document){
   }
  }
  const syncContext=()=>{composerContext.hidden=feedback.hidden&&review.entry.hidden&&recovery.hidden&&!referenceChips.childElementCount&&referencePicker.hidden;};
- const layoutComposer=()=>{syncContext();doc.defaultView.requestAnimationFrame(()=>{const f=frame(),height=composerLayout(doc,{viewportHeight:f.viewportHeight,folded:true});if(f.input&&height>0)void action('layout',String(Math.ceil(height)));});};
+ let layoutFrame=0;
+ const layoutComposer=()=>{
+  syncContext();
+  if(layoutFrame){doc.defaultView.cancelAnimationFrame(layoutFrame);layoutFrame=0;}
+  layoutFrame=doc.defaultView.requestAnimationFrame(()=>{
+   layoutFrame=0;
+   if(closed)return;
+   const f=frame(),height=composerLayout(doc,{viewportHeight:f.viewportHeight,folded:true});
+   if(f.input&&height>0)void action('layout',String(Math.ceil(height)));
+  });
+ };
  const mentions=bindCanvasMentions({input:doc.getElementById('message'),button:referenceButton,picker:referencePicker,frame,read:readChecked,select:choose,onLayout:layoutComposer,onError:showError});
  function paint(value,changed){
   current=value;
-  if(value.history_open)historyPage.open({id:value.history_session,epoch:value.core_epoch,name:value.identity.name});else historyPage.hide();
+  if(value.history_open)historyPage.open({id:value.history_session,epoch:value.core_epoch,name:value.identity?.name||value.name||''});else historyPage.hide();
   imageJobs.paint(value);
   const program=!!value.program,open=program&&!!value.expanded,painting=open||program&&value.layer_closing;
   if(!open){dock.suspend();chatMotion.suspend();attachmentViewer.close();reports.minimize();}
@@ -310,6 +325,7 @@ export function setupProgramOverlay({frame,action,read},doc=document){
   syncEmptyIdentity(true);
   if(program)applyChatLayout(doc.body.style,value.profile?.chatLayout,value.layout?.scale,value.layout?.width);
   layer.enable(program&&!!value.layered);
+  material.paint(value);
   if(program)layer.update({identity:value.identity,state:value.instrument?.data?.state,toolEffect:value.instrument?.data?.effect,recent:value.instrument?.recent||value.instrument?.data?.recent,label:value.label,active:!!value.active,rows:value.compact_rows||[],liveRows:value.compact_live||[],compactTools:value.compact_tools||[],compactTicker:value.compact_ticker,workScope:JSON.stringify([value.core_epoch,value.program,value.task_id,value.generation]),miniPosition:value.mini_position,previewHeight:value.preview_height,contentExtra:value.content_extra,contentRise:value.content_rise,surfaceScale:value.surfaceScale});
   layer.set(open,{token:value.layer_transition,animate:!changed,notify:false,reset:changed});
   doc.body.dataset.programExpanded=String(open);
@@ -346,7 +362,8 @@ export function setupProgramOverlay({frame,action,read},doc=document){
   const scope=JSON.stringify([value.core_epoch,value.program,value.task_id,value.generation]);
   // Finished conversations return to the answer. Receipts stay in history.
   const previousRows=programToolStream.node.childElementCount;
-  if(open&&value.active)programToolStream.update({scope,active:true,operations:programOperations(value)});
+  const delegates=value.partner_work?[value.partner_work]:[];
+  if(open&&value.active)programToolStream.update({scope,active:true,operations:programOperations(value),delegates});
   else if(previousRows||!programToolStream.node.hidden)programToolStream.clear();
   if(!open||value.history_open||!dock.state().following)programToolStream.unlockCeiling();
   else if(value.active)programToolStream.checkCeilingLock();
@@ -356,7 +373,8 @@ export function setupProgramOverlay({frame,action,read},doc=document){
  }
  // 侧栏只在顶栏图标或边缘按钮的明确操作下展开，鼠标悬停消息不会打开它。
  const pendingEdits=new Set();let closed=false;
- doc.addEventListener('aieyra:chat-retry',event=>{if(closed||!frame().program)return;const {id,session_id,generation,attempt}=event.detail;event.detail.submit=()=>readChecked('retry_chat',{id,session_id,generation,attempt});});
+ const retry=event=>{if(closed||!frame().program)return;const {id,session_id,generation,attempt}=event.detail;event.detail.submit=()=>readChecked('retry_chat',{id,session_id,generation,attempt});};
+ doc.addEventListener('aieyra:chat-retry',retry);
  const edit=e=>{if(closed||!frame().program)return;const scope=frame().task_id,epoch=frame().core_epoch,p=e.detail;e.detail.submit=async()=>{
   if(closed)throw Error('对话已关闭。');
   if(frame().task_id!==scope||frame().core_epoch!==epoch)throw Error('会话已切换，编辑内容已保留。');
@@ -365,7 +383,7 @@ export function setupProgramOverlay({frame,action,read},doc=document){
   // row acknowledges this editor; a timeout retains the same retry identity.
   await new Promise((resolve,reject)=>{let settled=false;const observer=new MutationObserver(check),timer=setTimeout(()=>finish(Error('暂未确认接收，编辑内容已保留；重试会核对同一请求。')),8000);function finish(error){if(settled)return;settled=true;clearTimeout(timer);observer.disconnect();pendingEdits.delete(finish);error?reject(error):resolve();}function check(){if(frame().task_id!==scope||frame().core_epoch!==epoch){finish(Error('会话已切换，编辑内容已保留。'));return;}const row=messages.querySelector('.chat-entry.user[data-id="'+CSS.escape(p.request_id)+'"]');if(row&&!['pending','unknown','prepared'].includes(row.dataset.delivery))finish();}pendingEdits.add(finish);observer.observe(messages,{subtree:true,childList:true,attributes:true,attributeFilter:['data-id','data-delivery']});check();});
  };};doc.addEventListener('aieyra:message-resend',edit);
-return {paint,presented,previewAttachment:(a,all)=>attachmentViewer.preview(a,all),thumbnail:a=>readChecked('attachment',{method:'imageLibrary',args:{action:'attachment',attachment:a,size:128,thumbnail:true}}),hidden(){review.dismiss();historyPage.hide();layer.suspend();dock.suspend();chatMotion.suspend();homeColumn.visibility(false);imageJobs.hidden();programToolStream.clear();attachmentViewer.close();mentions.hide();},close(){if(closed)return;closed=true;review.close();historyPage.close();for(const finish of pendingEdits)finish(Error('对话已关闭。'));imageJobs.close();programToolStream.node.removeEventListener('aieyra:board-hint',onBoardHintClick);programToolStream.close();reports.close();rail.remove();for(const name of ['wheel','pointerdown','touchstart','keydown','aieyra:brief-reading'])recent.removeEventListener(name,homeInput);recent.removeEventListener('scroll',homeScroll);recent.removeEventListener('scroll',updateJump);jump.remove();messages.removeEventListener('aieyra:work-reading',workReading);layer.close();chatMotion.close();homeColumn.close();attachmentViewer.dispose();dock.close();decisionButton.remove();recent.remove();header.remove();historyButton.remove();edge.remove();mentions.close();referenceButton.remove();composerContext.remove();doc.removeEventListener('aieyra:message-resend',edit);}};
+return {paint,presented,previewAttachment:(a,all)=>attachmentViewer.preview(a,all),thumbnail:a=>readChecked('attachment',{method:'imageLibrary',args:{action:'attachment',attachment:a,size:128,thumbnail:true}}),hidden(){review.dismiss();historyPage.hide();material.suspend();layer.suspend();dock.suspend();chatMotion.suspend();homeColumn.visibility(false);imageJobs.hidden();programToolStream.clear();attachmentViewer.close();mentions.hide();},close(){if(closed)return;closed=true;if(layoutFrame){doc.defaultView.cancelAnimationFrame(layoutFrame);layoutFrame=0;}bottomRoom?.close?.();review.close();historyPage.close();for(const finish of pendingEdits)finish(Error('对话已关闭。'));imageJobs.close();programToolStream.node.removeEventListener('aieyra:board-hint',onBoardHintClick);programToolStream.close();reports.close();rail.remove();for(const name of ['wheel','pointerdown','touchstart','keydown','aieyra:brief-reading'])recent.removeEventListener(name,homeInput);recent.removeEventListener('scroll',homeScroll);recent.removeEventListener('scroll',updateJump);jump.remove();messages.removeEventListener('aieyra:work-reading',workReading);material.close();layer.close();chatMotion.close();homeColumn.close();attachmentViewer.dispose();dock.close();decisionButton.remove();recent.remove();header.remove();historyButton.remove();edge.remove();mentions.close();referenceButton.remove();composerContext.remove();doc.removeEventListener('aieyra:chat-retry',retry);doc.removeEventListener('aieyra:message-resend',edit);}};
 }
 
 // Native programs keep their real page below the foreground chat. This
@@ -380,14 +398,24 @@ export function setupProgramWorkOverlay(api,doc=document){
   readTerminal:p=>read('terminal_read',{call_id:p.call_id,receipt_generation:p.generation,offset:p.offset}),
   readImage:p=>read('image',{image_id:p.image_id}),
   readProgram:p=>read('program_projection',{call_id:p.call_id,receipt_generation:p.generation})});
- const acknowledge=revision=>{clearTimeout(timer);if(closed||frame.frame_revision!==revision)return;
-  if(doc.defaultView.innerWidth<=0||doc.defaultView.innerHeight<=0||Math.abs(doc.defaultView.innerWidth-frame.surfaceWidth)>1.5||Math.abs(doc.defaultView.innerHeight-frame.surfaceHeight)>1.5){timer=setTimeout(()=>acknowledge(revision),16);return;}
+ const MAX_ACK_ATTEMPTS=30;
+ const acknowledge=(revision,attempt=0)=>{clearTimeout(timer);timer=0;if(closed||frame.frame_revision!==revision)return;
+  const win=doc.defaultView;
+  const hasViewport=win.innerWidth>0&&win.innerHeight>0;
+  const hasExpected=Number.isFinite(frame.surfaceWidth)&&Number.isFinite(frame.surfaceHeight);
+  const mismatch=!hasViewport||(hasExpected&&(Math.abs(win.innerWidth-frame.surfaceWidth)>1.5||Math.abs(win.innerHeight-frame.surfaceHeight)>1.5));
+  if(mismatch){
+   if(attempt<MAX_ACK_ATTEMPTS){timer=setTimeout(()=>acknowledge(revision,attempt+1),16);return;}
+   if(!hasViewport)return;
+  }
   // This document shares the chat portal's readiness gate. Reveal only after
   // its real native viewport and retained work layout agree on this revision.
   stage.getBoundingClientRect();doc.body.dataset.frameRevision=String(revision);doc.body.dataset.frameReady='true';
   const workPending=frame.work?.active&&frame.work.operations?.length;
   void api.painted(revision,{work_hidden:stage.hidden&&!workPending});
  };
+ const onResize=()=>{if(!closed&&frame.frame_revision&&doc.body.dataset.frameReady!=='true')acknowledge(frame.frame_revision);};
+ doc.defaultView.addEventListener('resize',onResize);
  const showWork=()=>surface.update({...frame.work,core_epoch:frame.core_epoch,scope_id:frame.task_id,hidden:false});
  const stop=api.onFrame(value=>{frame=value;doc.body.hidden=false;doc.body.dataset.visible='true';doc.body.classList.toggle('reduce-motion',!!value.reduced);
   for(const [key,v]of Object.entries(value.theme||{}))doc.body.style.setProperty(key,v);
@@ -395,6 +423,6 @@ export function setupProgramWorkOverlay(api,doc=document){
   if(value.appearance)doc.body.dataset.osAppearance=value.appearance;
   showWork();acknowledge(value.frame_revision);
  });
- const visibility=api.onVisibility(value=>{doc.body.hidden=!value.visible;doc.body.dataset.visible=String(!!value.visible);if(value.visible)showWork();else{clearTimeout(timer);doc.body.dataset.frameReady='false';surface.suspend();}});
- doc.defaultView.addEventListener('beforeunload',()=>{closed=true;clearTimeout(timer);stop();visibility();surface.close();},{once:true});
+ const visibility=api.onVisibility(value=>{doc.body.hidden=!value.visible;doc.body.dataset.visible=String(!!value.visible);if(value.visible)showWork();else{clearTimeout(timer);timer=0;doc.body.dataset.frameReady='false';surface.suspend();}});
+ doc.defaultView.addEventListener('beforeunload',()=>{closed=true;clearTimeout(timer);timer=0;doc.defaultView.removeEventListener('resize',onResize);stop();visibility();surface.close();},{once:true});
 }

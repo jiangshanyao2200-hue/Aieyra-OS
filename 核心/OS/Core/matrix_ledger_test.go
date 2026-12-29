@@ -9,6 +9,130 @@ import (
 	"testing"
 )
 
+func TestMatrixSelectionRejectsChangedEnvironment(t *testing.T) {
+	m, err := newMatrixComputer("", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.close()
+	ctx := context.Background()
+	p := m.state.Projects["默认项目"]
+	current := matrixSelection{Computer: m.state.ID, Owner: p.Owner, Backend: p.Backend, Container: p.Container}
+	check := func(expected matrixSelection) error {
+		_, err := m.manage(ctx, pcRequest{Action: "catalog", Project: p.Name, Expected: &expected})
+		return err
+	}
+	if err := check(current); err != nil {
+		t.Fatal(err)
+	}
+	for _, change := range []func(*matrixSelection){
+		func(v *matrixSelection) { v.Owner = matrixToken() },
+		func(v *matrixSelection) { v.Computer = matrixToken() },
+		func(v *matrixSelection) { v.Backend = "debian" },
+		func(v *matrixSelection) { v.Container = "old" },
+	} {
+		old := current
+		change(&old)
+		if err := check(old); err == nil {
+			t.Fatalf("accepted stale binding %+v", old)
+		}
+	}
+	ref := m.toolTarget(p)
+	p.Backend = "debian"
+	if _, err := m.library(ctx, p, "Aria", "catalog", matrixToolArgs{TargetID: ref}); err == nil {
+		t.Fatal("changed engine accepted")
+	}
+	p.Backend = current.Backend
+	p.Owner = matrixToken()
+	if m.toolTarget(p) == ref {
+		t.Fatal("same label redirected to replacement owner")
+	}
+}
+
+func TestMatrixBoundReceiptRejectsOldGrantsAndChecksOutput(t *testing.T) {
+	root := t.TempDir()
+	m, err := newMatrixComputer("", root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.close()
+	ctx := context.WithValue(context.Background(), programAgentContextKey{}, programAgentContext{record: AgentRecord{ID: "unit-job", Generation: 9}})
+	p := m.state.Projects["默认项目"]
+	d := sampleMatrixTool()
+	s, err := m.shelf()
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash, err := m.propose(ctx, s, p, d, "Aria", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Verified[hash] = "fixture"
+	grant := s.grant(p, d.ID)
+	grant.Active = d.Version
+	grant.Allow = []string{"Aria"}
+	grant.Revision = 2
+	if err = m.saveShelf(s); err != nil {
+		t.Fatal(err)
+	}
+	ref := m.toolTarget(p)
+	rows := m.catalog(s, p, "Aria", false).([]map[string]any)
+	if len(rows) != 1 || rows[0]["target_id"] != ref || rows[0]["grant_revision"] != uint64(2) {
+		t.Fatal(rows)
+	}
+	args := matrixToolArgs{Tool: d.ID, Version: d.Version, TargetID: ref, GrantRevision: 1}
+	if _, e := m.library(ctx, p, "Aria", "run", args); e == nil || !strings.Contains(e.Error(), "授权已变化") {
+		t.Fatal(e)
+	}
+	dir := filepath.Join(m.projectPath(p), "artifacts")
+	if err = matrixEnsureDir(dir); err != nil {
+		t.Fatal(err)
+	}
+	content := []byte("synthetic result")
+	rec := matrixReceipt{ID: matrixToken(), Tool: d.ID, Version: d.Version, Actor: "Aria", Action: "run", TargetKind: "isolated_tool", TargetID: ref, Digest: matrixSHA(content), Artifact: d.ID + "-" + matrixToken() + ".txt", State: "completed"}
+	if verifyMatrixArtifact(dir, rec) == nil {
+		t.Fatal("missing artifact verified")
+	}
+	if err = atomicWorkspaceFile(dir, rec.Artifact, content); err != nil {
+		t.Fatal(err)
+	}
+	if err = verifyMatrixArtifact(dir, rec); err != nil {
+		t.Fatal(err)
+	}
+	rec.Verified = true
+	if err = m.record(ctx, s, p, rec); err != nil {
+		t.Fatal(err)
+	}
+	m.close()
+	reopened, err := newMatrixComputer("", root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.close()
+	p = reopened.state.Projects[p.Name]
+	s, err = reopened.shelf()
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := reopened.ledger(ctx, s, p, 0, ref)
+	if err != nil || len(page.Rows) != 1 {
+		t.Fatal(page, err)
+	}
+	row := page.Rows[0]
+	if !row.Verified || row.ID != rec.ID || row.Revision != 2 || row.TaskID != "unit-job" || row.Generation != 9 || row.TargetID != reopened.toolTarget(p) {
+		t.Fatal(row)
+	}
+	if err = atomicWorkspaceFile(dir, rec.Artifact, []byte("edited outside")); err != nil {
+		t.Fatal(err)
+	}
+	if verifyMatrixArtifact(dir, rec) == nil {
+		t.Fatal("modified output verified")
+	}
+	if _, err = reopened.artifact(s, p, row.Position, row.Artifact); err == nil {
+		t.Fatal("modified output returned")
+	}
+}
+
 func TestMatrixShelfRejectsIncompleteIndex(t *testing.T) {
 	root := t.TempDir()
 	m, err := newMatrixComputer("", root)

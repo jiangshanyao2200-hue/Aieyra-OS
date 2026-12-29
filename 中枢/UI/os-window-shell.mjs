@@ -1,6 +1,14 @@
 // AI-NODE: lib.os-window | OS 内窗与焦点恢复 | OSWindowShell | workspace.canvas, studio.viewer, center.library
+const modalInertLocks=new WeakMap();
+const suspendedLayers=new WeakSet();
+function syncInertState(node){
+ const lock=modalInertLocks.get(node);
+ if(suspendedLayers.has(node)||lock){node.inert=true;return;}
+ node.inert=false;
+}
 export function OSWindowShell({parent,className='',label,modal=false,restore,requestClose,reduced=()=>false}){
   const doc=parent.ownerDocument;
+  const win=doc.defaultView;
   const prior=doc.activeElement;
   const layer=doc.createElement('div'),frame=doc.createElement('section');
   layer.className='os-window-layer'+(modal?' os-window-shade':'');
@@ -8,14 +16,44 @@ export function OSWindowShell({parent,className='',label,modal=false,restore,req
   frame.setAttribute('role','dialog');frame.setAttribute('aria-label',label);
   if(modal){frame.setAttribute('aria-modal','true');layer.dataset.canvasModal='';}
   layer.append(frame);parent.append(layer);
-  const guards=new Map();
+  const guarded=new Set();
+  let siblingObserver=null;
+  function guardNode(node){
+    if(!node||node===layer||guarded.has(node))return;
+    guarded.add(node);
+    const lock=modalInertLocks.get(node);
+    if(lock)lock.count++;
+    else modalInertLocks.set(node,{count:1,original:Boolean(node.inert)&&!suspendedLayers.has(node)});
+    node.inert=true;
+  }
+  function unguardNode(node){
+    if(!guarded.delete(node))return;
+    const lock=modalInertLocks.get(node);
+    if(lock){
+      lock.count--;
+      if(lock.count<=0){
+        modalInertLocks.delete(node);
+        node.inert=suspendedLayers.has(node)?true:lock.original;
+      }
+    }
+  }
   function guard(on){
     if(!modal)return;
     if(on){
-      for(const node of parent.children)if(node!==layer&&!guards.has(node)){guards.set(node,node.inert);node.inert=true;}
+      for(const node of parent.children)guardNode(node);
+      if(!siblingObserver&&typeof win?.MutationObserver==='function'){
+        siblingObserver=new win.MutationObserver(records=>{
+          for(const rec of records){
+            for(const added of rec.addedNodes){
+              if(added.nodeType===1&&added.parentNode===parent&&added!==layer&&!(added.dataset&&Object.hasOwn(added.dataset,'canvasModal'))&&!added.hasAttribute?.('data-canvas-modal'))guardNode(added);
+            }
+          }
+        });
+        siblingObserver.observe(parent,{childList:true});
+      }
     }else{
-      for(const [node,old] of guards)node.inert=old;
-      guards.clear();
+      siblingObserver?.disconnect();siblingObserver=null;
+      for(const node of [...guarded])unguardNode(node);
     }
   }
   guard(true);
@@ -25,16 +63,23 @@ export function OSWindowShell({parent,className='',label,modal=false,restore,req
     const nodes=[...frame.querySelectorAll('button,input,select,textarea,a[href],[tabindex]')].filter(n=>!n.disabled&&n.tabIndex>=0&&!n.closest('[hidden],[inert]')&&n.getClientRects().length);
     if(!nodes.length){event.preventDefault();return;}
     const next=event.shiftKey?nodes.at(-1):nodes[0];
-    if(doc.activeElement===frame||doc.activeElement===(event.shiftKey?nodes[0]:nodes.at(-1))){event.preventDefault();next.focus();}
+    if(!frame.contains(doc.activeElement)||doc.activeElement===frame||doc.activeElement===(event.shiftKey?nodes[0]:nodes.at(-1))){event.preventDefault();next.focus();}
   });
   let last;
   // A top-bar pointer press transfers focus before the application's suspend
   // callback. Remember the last modal control as it was actually reached.
   if(modal)frame.addEventListener('focusin',event=>{last=event.target;});
-  function suspend(){if(frame.contains(doc.activeElement))last=doc.activeElement;layer.inert=true;}
+  const canFocus=el=>!!(el?.isConnected&&!el.disabled&&!el.inert&&!el.closest?.('[hidden],[inert]'));
+  function suspend(){
+    if(frame.contains(doc.activeElement))last=doc.activeElement;
+    suspendedLayers.add(layer);
+    syncInertState(layer);
+  }
   function resume(){
-    layer.inert=false;
-    const target=last?.isConnected&&frame.contains(last)&&!last.disabled?last:modal?frame:null;
+    suspendedLayers.delete(layer);
+    syncInertState(layer);
+    if(layer.inert)return;
+    const target=frame.contains(last)&&canFocus(last)?last:modal&&canFocus(frame)?frame:null;
     target?.focus({preventScroll:true});
   }
   return {frame,layer,suspend,resume,
@@ -46,8 +91,9 @@ export function OSWindowShell({parent,className='',label,modal=false,restore,req
       frame.animate([{scale:'.91'},{scale:'1'}],{duration:180,easing:'cubic-bezier(.16,.78,.18,1)'});
     },
     destroy(focus=true){
+      suspendedLayers.delete(layer);
       guard(false);layer.remove();
-      if(focus)(prior?.isConnected&&!prior.inert?prior:restore)?.focus({preventScroll:true});
+      if(focus)(canFocus(prior)?prior:canFocus(restore)?restore:null)?.focus({preventScroll:true});
     }
   };
 }
@@ -79,7 +125,8 @@ export function windowBounds(rect,area,maximized=false,minimum=standardMinimum){
 export function moveWindow(g,dx,dy,area,minimum=standardMinimum){
  const b={...g.start},edge=g.edge,k=g.localScale||1;
  if(g.maximized){
-  if(edge||!g.changed&&Math.hypot(dx,dy)<4)return null;
+  const threshold=Number.isFinite(g.scale)&&g.scale>0?4/g.scale:4;
+  if(edge||!g.changed&&Math.hypot(dx,dy)<threshold)return null;
   b.left=g.anchorX+dx-g.ratio*b.width*k;
   b.top=g.anchorY+dy-g.grabY;
  }else if(!edge){b.left+=dx;b.top+=dy;}

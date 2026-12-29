@@ -86,3 +86,47 @@ func TestPACHistoryLegacyNumericCursorRemainsReadable(t *testing.T) {
 		t.Fatal("legacy continuation did not finish", next)
 	}
 }
+
+func TestTranscriptHistoryPrefixSessionsAtSameTimestampNeverSkipRows(t *testing.T) {
+	s := pacTestStore(t)
+	for _, sess := range []string{"abc/1", "abc/10", "abc/2"} {
+		pacTestTranscript(t, s, "project:a", sess, []Message{{Role: RoleUser, Content: "msg from " + sess}})
+	}
+	// Pin all three sessions to the exact same millisecond timestamp; in ORDER BY session DESC,
+	// "abc/2" > "abc/10" > "abc/1", whereas concatenated "abc/1:" > "abc/10:" skipped "abc/1".
+	const sameAt int64 = 1700000000000
+	if err := memoryExec(context.Background(), s.db, "UPDATE transcript SET at=?", sameAt); err != nil {
+		t.Fatal(err)
+	}
+	// Also add one older row for archive-cursor boundary verification.
+	pacTestTranscript(t, s, "project:a", "older/1", []Message{{Role: RoleUser, Content: "older msg"}})
+	if err := memoryExec(context.Background(), s.db, "UPDATE transcript SET at=? WHERE session='older/1'", sameAt-1); err != nil {
+		t.Fatal(err)
+	}
+
+	var got []string
+	cursor := ""
+	for i := 0; i < 6; i++ {
+		res := memoryCall(t, s, memoryRow{"action": "transcript_history", "exclude_prefix": "current/", "before": cursor, "limit": 1}, "global", "test")
+		rows := res["rows"].([]memoryRow)
+		if len(rows) == 0 {
+			break
+		}
+		r := rows[0]
+		sess := memString(r["session"])
+		got = append(got, sess)
+		cursor = fmt.Sprintf("%020d:memory:%s:%012d", memInt(r["at"])*1000000, sess, memInt(r["pos"]))
+	}
+	want := []string{"abc/2", "abc/10", "abc/1", "older/1"}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("transcript_history skipped prefix session: got=%v want=%v", got, want)
+	}
+
+	// Counterexample: non-memory ":archive:" cursor at sameAt excludes sameAt memory rows (since "memory:" > "archive:").
+	archCursor := fmt.Sprintf("%020d:archive:other:000000000000", sameAt*1000000)
+	archRes := memoryCall(t, s, memoryRow{"action": "transcript_history", "exclude_prefix": "current/", "before": archCursor, "limit": 10}, "global", "test")
+	archRows := archRes["rows"].([]memoryRow)
+	if len(archRows) != 1 || memString(archRows[0]["session"]) != "older/1" {
+		t.Fatalf("archive cursor boundary mismatch: got %v", archRows)
+	}
+}

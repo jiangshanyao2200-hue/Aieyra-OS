@@ -10,16 +10,19 @@
 package CORE
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"strings"
 	"time"
 
 	"github.com/aieyra/aieyra-os/api/adapter"
 	"github.com/aieyra/aieyra-os/api/transport"
+	"github.com/aieyra/aieyra-os/contracts/storage"
 )
 
 const ModelDiagnosticWorkerFlag = "--model-diagnostic-worker"
@@ -42,23 +45,101 @@ type modelDiagnosticReply struct {
 	Hint   string          `json:"hint,omitempty"`
 }
 
+func diagnosticSecretVariants(secret string) []string {
+	if secret == "" {
+		return nil
+	}
+	seen := map[string]bool{secret: true}
+	out := []string{secret}
+	add := func(v string) {
+		if v != "" && !seen[v] {
+			seen[v] = true
+			out = append(out, v)
+		}
+	}
+	add(url.QueryEscape(secret))
+	add(url.PathEscape(secret))
+	add(strings.ReplaceAll(secret, "/", `\/`))
+	return out
+}
+
+func redactDiagnosticReplyJSON(raw json.RawMessage, secret string) json.RawMessage {
+	if secret == "" || len(raw) == 0 {
+		return raw
+	}
+	keys := diagnosticSecretVariants(secret)
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var parsed any
+	if err := dec.Decode(&parsed); err != nil {
+		return json.RawMessage(redactSecretEncodings(string(raw), keys))
+	}
+	changed := false
+	var walk func(any) any
+	walk = func(v any) any {
+		switch typed := v.(type) {
+		case string:
+			redacted := redactSecretEncodings(typed, keys)
+			if redacted != typed {
+				changed = true
+			}
+			return redacted
+		case []any:
+			for i, item := range typed {
+				typed[i] = walk(item)
+			}
+			return typed
+		case map[string]any:
+			out := make(map[string]any, len(typed))
+			for k, val := range typed {
+				rk := redactSecretEncodings(k, keys)
+				if rk != k {
+					changed = true
+				}
+				out[rk] = walk(val)
+			}
+			return out
+		default:
+			return v
+		}
+	}
+	redacted := walk(parsed)
+	if !changed {
+		// Belt-and-suspenders: also catch any raw/escaped encoding across wire bytes.
+		if checked := redactSecretEncodings(string(raw), keys); checked != string(raw) {
+			return json.RawMessage(checked)
+		}
+		return raw
+	}
+	encoded, err := json.Marshal(redacted)
+	if err != nil {
+		return json.RawMessage(redactSecretEncodings(string(raw), keys))
+	}
+	return json.RawMessage(redactSecretEncodings(string(encoded), keys))
+}
+
 func modelDiagnostic(ctx context.Context, request modelDiagnosticRequest) (reply modelDiagnosticReply) {
 	var secret string
-	fail := func(err error) modelDiagnosticReply {
-		message := err.Error()
-		if secret != "" {
-			message = strings.ReplaceAll(message, secret, "[redacted]")
+	redact := func(text string) string {
+		if secret == "" || text == "" {
+			return text
 		}
-		result := modelDiagnosticReply{Error: message}
+		return redactSecretEncodings(text, diagnosticSecretVariants(secret))
+	}
+	fail := func(err error) modelDiagnosticReply {
+		result := modelDiagnosticReply{Error: redact(err.Error())}
 		var api *APIError
 		if errors.As(err, &api) {
 			result.Status = api.StatusCode
-			result.Hint = api.Hint()
+			result.Hint = redact(api.Hint())
 		}
 		return result
 	}
 	if request.Config == "" || len(request.Config) > 4096 || request.Profile == "" || request.Selection == nil || request.Selection.Validate() != nil || len(request.Session) > 256 {
 		return fail(fmt.Errorf("诊断缺少有效的配置所有者或API适配绑定"))
+	}
+	if err := storage.CheckProfilePath(request.Config); err != nil {
+		return fail(fmt.Errorf("诊断配置路径无效"))
 	}
 	s, err := Load(request.Config)
 	if err != nil {
@@ -90,23 +171,34 @@ func modelDiagnostic(ctx context.Context, request modelDiagnosticRequest) (reply
 			return fail(fmt.Errorf("诊断请求型号与选定模型不符"))
 		}
 	}
-	limitName := "max_tokens"
+	checkLimit := func(raw json.RawMessage) bool {
+		var limit int
+		return len(raw) > 0 && json.Unmarshal(raw, &limit) == nil && limit >= 1 && limit <= 4096
+	}
 	switch s.Protocol() {
 	case ProtocolResponses:
-		limitName = "max_output_tokens"
+		if !checkLimit(body["max_output_tokens"]) {
+			return fail(fmt.Errorf("诊断输出上限必须为1至4096"))
+		}
 	case ProtocolGoogle:
-		if json.Unmarshal(body["generationConfig"], &body) != nil {
+		// Unmarshal into a fresh map so top-level keys cannot leak through map-merge.
+		var genCfg map[string]json.RawMessage
+		if len(body["generationConfig"]) == 0 || json.Unmarshal(body["generationConfig"], &genCfg) != nil || genCfg == nil {
 			return fail(fmt.Errorf("诊断缺少输出上限"))
 		}
-		limitName = "maxOutputTokens"
-	case ProtocolChat:
-		if _, ok := body["max_completion_tokens"]; ok {
-			limitName = "max_completion_tokens"
+		if !checkLimit(genCfg["maxOutputTokens"]) {
+			return fail(fmt.Errorf("诊断输出上限必须为1至4096"))
 		}
-	}
-	var limit int
-	if json.Unmarshal(body[limitName], &limit) != nil || limit < 1 || limit > 4096 {
-		return fail(fmt.Errorf("诊断输出上限必须为1至4096"))
+	case ProtocolChat:
+		hasMax, okMax := body["max_tokens"]
+		hasComp, okComp := body["max_completion_tokens"]
+		if (!okMax && !okComp) || (okMax && !checkLimit(hasMax)) || (okComp && !checkLimit(hasComp)) {
+			return fail(fmt.Errorf("诊断输出上限必须为1至4096"))
+		}
+	default:
+		if !checkLimit(body["max_tokens"]) {
+			return fail(fmt.Errorf("诊断输出上限必须为1至4096"))
+		}
 	}
 	if request.TimeoutMS < 1 || request.TimeoutMS > int(firstModelResponseTimeout/time.Millisecond) {
 		return fail(fmt.Errorf("诊断超时必须为1至72000毫秒"))
@@ -126,7 +218,7 @@ func modelDiagnostic(ctx context.Context, request modelDiagnosticRequest) (reply
 		}
 		return fail(err)
 	}
-	return modelDiagnosticReply{OK: true, Reply: data}
+	return modelDiagnosticReply{OK: true, Reply: redactDiagnosticReplyJSON(data, secret)}
 }
 
 // The host owns the config path. No credentials or private prompts travel in

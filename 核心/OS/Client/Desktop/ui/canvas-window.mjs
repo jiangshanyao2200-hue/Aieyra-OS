@@ -23,11 +23,12 @@ export async function mountCanvasWindow(kind,api,canvas,doc=document){
   register(){root.classList.add('workspace-view');},
   open(){return current===root.id;}
  };
- const bridge={...canvas,pathsForFiles:api.pathsForFiles};
+ const bridge={...canvas,pathsForFiles:api.pathsForFiles,onSettingsChanged:api.onSettingsChanged};
  const program=kind==='code'?
   (await import('../../../Program/code/code.mjs')).setupCodeProgram(navigation,doc,bridge):
   (await import('../../../Program/workspace/workspace.mjs')).setupWorkspaceProgram(navigation,doc,bridge,()=>profile.name);
- const stopHandoff=bindCanvasHandoff(canvas,{workspace:program,onError:notice});
+ const stopHandoff=bindCanvasHandoff(canvas,{workspace:kind==='workspace'?program:null,
+  saveCode:kind==='code'?()=>program.holdEditor():null,resumeCode:()=>program.resumeEditor?.(),onError:notice});
  if(kind==='workspace'){
   store=createContactStore(api,{doc,onError:notice});
   program.connectContacts({store,openEditor:()=>canvas.editIris()},()=>profile);
@@ -35,10 +36,6 @@ export async function mountCanvasWindow(kind,api,canvas,doc=document){
  const stopCommand=canvas.onCommand(({type,detail})=>{
   if(closed||!current)return;
   if(kind==='workspace'&&type==='toggle')entry.click();
-  if(kind==='workspace'&&type==='models'){
-   doc.dispatchEvent(new win.Event('iris-chat-open'));
-   root.querySelector('.ws-agent-model:not(:disabled)')?.click();
-  }
   if(kind==='code'&&['code-map-refresh','code-activity','code-overlay-bounds'].includes(type))
    doc.dispatchEvent(new win.CustomEvent(type,{detail}));
  });

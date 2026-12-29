@@ -16,8 +16,9 @@ function labeled(title,input){
   const label=el('label','ws-cast-field');label.append(el('span','',title),input);return label;
 }
 
-export function characterEditor({ctx,body,item,data,folderId,back,apply,preview,confirm}){
-  let index=Math.max(0,item.samples.findIndex(s=>s.id===item.coverId)),cover=index;
+export function characterEditor({ctx,body,item,data,folderId,back,apply,preview,confirm,initialSample}){
+  let cover=Math.max(0,item.samples.findIndex(s=>s.id===item.coverId));
+  let index=initialSample?item.samples.indexOf(initialSample):cover;
   const edit=!!item.id,multi=item.samples.length>1;
   const name=textField('角色名称',item.name,80);
   const prompts=new Set(item.samples.map(s=>s.promptDraft||s.prompt).filter(Boolean));

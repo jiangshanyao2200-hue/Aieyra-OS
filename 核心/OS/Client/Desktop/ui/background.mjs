@@ -21,11 +21,20 @@ function detailFilters(doc){
  return true;
 }
 
+export function cssUrlValue(raw){
+ const s=String(raw||'');
+ if(/[\x00-\x1f\x7f]/.test(s))return '';
+ const value=s.trim();
+ if(!value)return '';
+ return 'url("'+value.replace(/\\/g,'\\\\').replace(/"/g,'\\"')+'")';
+}
+
 export function paintBackground(body,profile={}){
  body.style.setProperty('--user-ring-color',profile.userRingColor||'#e6e9f0');
- const bg=profile.background||'';body.classList.toggle('has-space-background',!!bg);
- if(bg)body.style.setProperty('--space-background','url("'+bg+'")');else body.style.removeProperty('--space-background');
- paintChannels(body,profile.backgroundBlur,profile.backgroundOpacity,!!bg);
+ const bgUrl=cssUrlValue(profile.background);
+ body.classList.toggle('has-space-background',!!bgUrl);
+ if(bgUrl)body.style.setProperty('--space-background',bgUrl);else body.style.removeProperty('--space-background');
+ paintChannels(body,profile.backgroundBlur,profile.backgroundOpacity,!!bgUrl);
  body.style.setProperty('--chat-blur',(profile.chatBlur??12)+'px');body.style.setProperty('--chat-veil',String(profile.chatOpacity??.18));
 }
 

@@ -30,6 +30,7 @@ import hashlib
 import importlib.util
 import json
 from pathlib import Path
+import re
 import sys
 import time
 
@@ -73,6 +74,15 @@ def _lifecycle_timestamp(payload):
     return dt.datetime.now(dt.timezone.utc).isoformat().replace("+00:00", "Z")
 
 
+SAFE_NATIVE_FILENAME = re.compile(r"[A-Za-z0-9_-]{1,80}\Z")
+
+
+def _safe_native_token(native):
+    if isinstance(native, str) and SAFE_NATIVE_FILENAME.fullmatch(native):
+        return native
+    return "h-" + hashlib.sha256(str(native).encode("utf-8")).hexdigest()[:32]
+
+
 # @chain-region _safe_lifecycle_code | calls: ADAPTER.ID.fullmatch, isinstance
 def _safe_lifecycle_code(value):
     if isinstance(value, str) and ADAPTER.ID.fullmatch(value):
@@ -101,7 +111,7 @@ def record_lifecycle(station, payload, native, event, *, error_code=None):
     }
     if error_code:
         row["error_code"] = _safe_lifecycle_code(error_code)
-    path = station.state_dir / ("claude-lifecycle-" + native + ".jsonl")
+    path = station.state_dir / ("claude-lifecycle-" + _safe_native_token(native) + ".jsonl")
     try:
         with ADAPTER.lock(station.state_dir / "claude-lifecycle.lock"):
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -144,7 +154,7 @@ def handle(profile, payload, *, native, after_seq):
 
     # This is an output cursor, not a read receipt. Explicit center/ack remains
     # the only evidence that the receiving agent has actually read a message.
-    state_path = station.state_dir / ("claude-messages-" + native + ".json")
+    state_path = station.state_dir / ("claude-messages-" + _safe_native_token(native) + ".json")
     with ADAPTER.lock(station.state_dir / "claude-messages.lock"):
         state = ADAPTER.read_json(state_path) if state_path.exists() else {}
         if state and state.get("activation_cursor") != after_seq:

@@ -2,14 +2,14 @@
 // Map: CODEMAP.md
 // Owner: Client/Desktop/ui/AGENTS.md | ring 1
 // Chains: module-local; query impact before editing
-// Regions: ROLE; HIT; roleName; compact; whole; clock; requestBars; usageScope; usageReport; paintUsage
+// Regions: ROLE; HIT; roleName; compact; whole; clock; requestBars; usageScope; usageReport; usageTilesModel; paintUsage
 // Impact: python -B scripts/code-atlas.py show Client/Desktop/ui/usage-view.mjs
 // Rules: follow the linked map and nearest AGENTS; retain semantic/why comments.
 // </AI-CHAIN>
 
 // 用量信息窗：先给结论（四个数），再看请求分布（图），最后是分组和明细。
 // 数字只来自快照和本地账本；零命中保留实际输入，没报告的写“未报告”。
-import {cacheReporting,formatContext,usageSummary,formatTokens} from './status.mjs';
+import {imageReadout,receiptTokens,cacheReporting,formatContext,usageSummary,formatTokens} from './status.mjs';
 import {TEAM} from './team.mjs';
 
 const ROLE=Object.fromEntries(TEAM.map(r=>[r.role,r.name]));
@@ -119,8 +119,9 @@ export function usageReport(shown={},ledger=null,range='run'){
  const scope=usageScope(shown);
  const matching=ledger&&ledger.range===range&&(scope?ledger.session===scope:!shown.kind&&!ledger.session)?ledger:null;
  // Preserve explicit zero hits in both the selected range and the snapshot.
- const fallbackSummary=usageSummary([...(shown.roles||[]),{usage:shown.greeting_usage}]);
+ const fallbackSummary=shown.usageSummary||usageSummary([...(shown.roles||[]),{usage:shown.greeting_usage}]);
  const summary=matching?.summary?{
+  ...(matching.summary.image?{image:matching.summary.image}:{}),
   input:matching.summary.input||0,
   output:matching.summary.output||0,
   complete:matching.summary.complete===true,
@@ -140,12 +141,17 @@ export function usageReport(shown={},ledger=null,range='run'){
   cacheReported:matching.summary.cacheReported||0,
   cacheComplete:matching.summary.cacheComplete===true,
   cacheRate:matching.summary.cacheRate??null,
- }:range==='run'?fallbackSummary:{input:0,output:0,complete:false,reported:0,samples:0,estimated:0,unknown:0,reasoning:null,reasoningComplete:false,cached:0,cacheReported:0,cacheComplete:false,cacheRate:null};
+  outcomes:matching.summary.outcomes||null,
+  partialOutputs:matching.summary.partialOutputs||0,
+  recovery:matching.summary.recovery||null,
+  latestAt:matching.summary.latestAt||null,
+  stale:matching.summary.stale===true,
+ }:range==='run'?{...fallbackSummary,...(shown.outcomes?{outcomes:shown.outcomes}:{})}:{input:0,output:0,complete:false,reported:0,samples:0,estimated:0,unknown:0,reasoning:null,reasoningComplete:false,cached:0,cacheReported:0,cacheComplete:false,cacheRate:null};
  const context=shown.context||shown.roles?.find(r=>r.role==='matrix')?.context;
  return {summary,context,ledger:matching,partial:false};
 }
 
-function barTooltipLines(bar,mode){
+function barTooltipLines(bar,mode,format){
  const lines=[['',bar.tipTitle]];
  if(bar.bucketed)lines.push(['请求',whole(bar.requests)+' 次']);
  else{
@@ -154,14 +160,76 @@ function barTooltipLines(bar,mode){
  }
  if(mode==='input'){
   const rate=bar.known&&bar.input?`（${Math.round(bar.cached/bar.input*100)}%）`:'';
-  lines.push(['输入',compact(bar.input)],['缓存命中',bar.known?compact(bar.cached)+rate:'未报告']);
-  if(bar.output>0)lines.push(['输出',compact(bar.output)]);
+  lines.push(['输入',format(bar.input)],['缓存命中',bar.known?format(bar.cached)+rate:'未报告']);
+  if(bar.output>0)lines.push(['输出',format(bar.output)]);
  }else{
-  lines.push(['输出',compact(bar.output)]);
+  lines.push(['输出',format(bar.output)]);
   if(bar.duration&&!bar.bucketed)lines.push(['耗时',(bar.duration/1000).toFixed(1)+' 秒']);
-  if(bar.input>0)lines.push(['输入',compact(bar.input)]);
+  if(bar.input>0)lines.push(['输入',format(bar.input)]);
  }
  return lines.filter(([,v])=>v!==undefined&&v!=='');
+}
+
+const DETAIL_OUTCOME_LABELS={succeeded:'成功',retried:'重传',failed:'失败',cancelled:'已取消',stream_error:'断流'};
+const DETAIL_USAGE_LABELS={reported:'实报',estimated:'估算',unknown:'未知'};
+
+export function usageDetailRow(r={},timeFmt=clock){
+ const outcome=typeof r.outcome==='string'&&r.outcome?r.outcome:'unknown';
+ const outcomeLabel=DETAIL_OUTCOME_LABELS[outcome]||'';
+ const partialOutput=r.partial_output===true;
+ const usageStatus=typeof r.usage_status==='string'&&r.usage_status
+  ?r.usage_status
+  :(r.reported===true?'reported':r.estimated===true?'estimated':'unknown');
+ const unknownUsage=usageStatus==='unknown'||(!r.reported&&!r.estimated&&(r.input==null||r.output==null||(Number(r.input)===0&&Number(r.output)===0)));
+ const effectiveUsage=unknownUsage?'unknown':usageStatus;
+ const inputNum=Number(r.input)||0;
+ const image=r.kind==='image_gen',format=image?whole:r.kind==='iris_chat'?receiptTokens:compact;
+ const knownCache=!image&&!unknownUsage&&r.reported===true&&r.cached!=null;
+ const cachedNum=knownCache?Math.min(inputNum,Number(r.cached)||0):0;
+ const dur=Number(r.duration_ms)||0;
+ const statusParts=[DETAIL_USAGE_LABELS[effectiveUsage]||'未知'];
+ if(outcomeLabel)statusParts.push(outcomeLabel);
+ if(partialOutput)statusParts.push('部分输出');
+ return {
+  time:timeFmt(r.at),
+  role:roleName(r.role),
+  model:(image?'生图 · ':'')+(r.model||'—'),
+  status:statusParts.join(' · '),
+  input:unknownUsage?'未报告':format(inputNum),
+  cached:image?'不适用':knownCache?format(cachedNum):'未报告',
+  output:unknownUsage?'未报告':format(r.output),
+  duration:dur?(dur/1000).toFixed(1)+' 秒':'—',
+ };
+}
+
+export function usageTilesModel(u={},context={}){
+ const windowSize=Number(context?.target)||Number(context?.model_window)||Number(context?.window)||0;
+ const percent=formatContext(context);
+ const knownTokens=!u.samples||(u.reported||0)>0||(u.estimated||0)>0;
+ const breakdown=[];
+ if(u.reported>0)breakdown.push('实报 '+whole(u.reported));
+ if(u.estimated>0)breakdown.push('估算 '+whole(u.estimated));
+ if(u.unknown>0)breakdown.push('未知 '+whole(u.unknown));
+ const outcomes=u.outcomes||{};
+ const lifecycle=[];
+ if(outcomes.failed>0)lifecycle.push('失败 '+whole(outcomes.failed));
+ if(outcomes.stream_error>0)lifecycle.push('断流 '+whole(outcomes.stream_error));
+ if(outcomes.retried>0)lifecycle.push('重传 '+whole(outcomes.retried));
+ if(u.partialOutputs>0)lifecycle.push('部分输出 '+whole(u.partialOutputs));
+ if(u.recovery?.recovered===true&&u.stale!==true)lifecycle.push('失败后已恢复');
+ if(u.stale===true)lifecycle.push('采样已过期');
+ const subParts=[`${whole(u.samples)} 次请求`];
+ if((u.estimated>0||u.unknown>0)&&breakdown.length)subParts.push(breakdown.join(' / '));
+ if(lifecycle.length)subParts.push(lifecycle.join(' / '));
+ const inputSub=subParts.join(' · '),media=imageReadout(u.image);
+ const amount=media||context?.last_input?receiptTokens:compact;
+ return [
+  {label:'输入',value:knownTokens?amount(u.input):'未报告',sub:inputSub,meter:null},
+  {label:'输出',value:knownTokens?amount(u.output):'未报告',sub:u.reasoning===null?'思考未报告':'含思考 '+amount(u.reasoning),meter:null},
+  {label:'缓存命中',value:u.cacheRate===null?'未报告':u.cacheRate+'%',sub:[u.cacheReported?amount(u.cached):'',u.cacheRate==null?'':cacheReporting(u)].filter(Boolean).join('　'),meter:u.cacheRate},
+  {label:context?.last_input?'上下文 · 上次输入':context?.local_projection===true?'上下文（已精简）':'上下文',value:percent,sub:context?.last_input?(context.estimated?'估算 ':'')+whole(context.tokens)+(windowSize?' / '+whole(windowSize):' tokens'):windowSize>0?compact(context.tokens)+' / '+compact(windowSize):'请求开始后显示',meter:windowSize>0?Number(context.tokens)/windowSize*100:null},
+  ...(media?[{...media,meter:null}]:[]),
+ ];
 }
 
 export function paintUsage(root,{summary:u,context,ledger,ledgerError='',notes=[],range='run'}){
@@ -173,14 +241,8 @@ export function paintUsage(root,{summary:u,context,ledger,ledgerError='',notes=[
   if(meter!=null){const bar=make('span','usage-meter'),fill=make('i');fill.style.width=Math.max(0,Math.min(100,meter))+'%';bar.append(fill);box.append(bar);}
   return box;
  }
- const tiles=make('div','usage-tiles'),windowSize=Number(context?.target)||Number(context?.model_window)||Number(context?.window)||0,percent=formatContext(context);
- tiles.append(
-  tile('输入',compact(u.input),whole(u.samples)+' 次请求'),
-  tile('输出',compact(u.output),u.reasoning===null?'思考未报告':'含思考 '+compact(u.reasoning)),
-  tile('缓存命中',u.cacheRate===null?'未报告':u.cacheRate+'%',
-   [u.cacheReported?compact(u.cached):'',u.cacheRate==null?'':cacheReporting(u)].filter(Boolean).join('　'),u.cacheRate),
-  tile(context?.local_projection===true?'上下文（已精简）':'上下文',percent,windowSize>0?compact(context.tokens)+' / '+compact(windowSize):'请求开始后显示',windowSize>0?Number(context.tokens)/windowSize*100:null),
- );
+ const tiles=make('div','usage-tiles');
+ for(const t of usageTilesModel(u,context))tiles.append(tile(t.label,t.value,t.sub,t.meter));
  page.append(tiles);
 
  // Single smooth mouse-following tooltip shared by all charts on this usage page.
@@ -189,19 +251,20 @@ export function paintUsage(root,{summary:u,context,ledger,ledgerError='',notes=[
  page.append(followTip);
 
  const rows=ledger?.recent||[];
+ const format=u.image?.samples||context?.last_input?receiptTokens:compact;
  const {bars,bucketed,chartTitle,maxInput,maxOutput}=requestBars(range==='48h'&&ledger?.hourly?ledger.hourly:rows,range);
- const detailRows=rows.filter(isTokenRequest).slice(-60);
+ const detailRows=rows.filter(r=>r&&!r.serviceRequests).slice(-60);
 
  function plot(title,legend,max,segments,mode){
   const section=make('section','usage-section'),head=make('div','usage-head');head.append(make('h3','',title));
-  if(legend.length){const list=make('div','usage-legend');for(const [name,color,total]of legend){const item=make('span');const mark=make('i');mark.style.background=color;item.append(mark,doc.createTextNode(name+' '+compact(total)));list.append(item);}head.append(list);}
+  if(legend.length){const list=make('div','usage-legend');for(const [name,color,total]of legend){const item=make('span');const mark=make('i');mark.style.background=color;item.append(mark,doc.createTextNode(name+' '+format(total)));list.append(item);}head.append(list);}
   const area=make('div','usage-plot'),axis=make('div','usage-axis'),track=make('div','usage-bars');
-  axis.append(make('span','',compact(max)),make('span','','0'));
+  axis.append(make('span','',format(max)),make('span','','0'));
   const barEls=[];
   bars.forEach(bar=>{
    const column=make('div','usage-bar');
    for(const [value,color]of segments(bar)){if(value<=0||max<=0)continue;const part=make('i');part.style.height=value/max*100+'%';part.style.background=color;column.append(part);}
-   const lines=barTooltipLines(bar,mode);
+   const lines=barTooltipLines(bar,mode,format);
    column.tabIndex=0;
    column.setAttribute('aria-label',lines.map(pair=>pair.join(' ').trim()).join('，'));
    column._tipLines=lines;
@@ -272,8 +335,9 @@ export function paintUsage(root,{summary:u,context,ledger,ledgerError='',notes=[
  if(bars.length){
   const sum=key=>bars.reduce((n,b)=>n+b[key],0),legend=[['命中缓存',HIT,sum('cached')],['未命中',MISS,sum('miss')]];
   if(sum('unknown')>0)legend.push(['未报告',UNKNOWN,sum('unknown')]);
-  page.append(plot(chartTitle+'的输入',legend,maxInput,bar=>[[bar.unknown,UNKNOWN],[bar.miss,MISS],[bar.cached,HIT]],'input'));
-  page.append(plot(chartTitle+'的输出',[],maxOutput,bar=>[[bar.output,OUTPUT]],'output'));
+  const seriesTitle=(u.image?.samples?'对话 · ':'')+chartTitle;
+  page.append(plot(seriesTitle+'的输入',legend,maxInput,bar=>[[bar.unknown,UNKNOWN],[bar.miss,MISS],[bar.cached,HIT]],'input'));
+  page.append(plot(seriesTitle+'的输出',[],maxOutput,bar=>[[bar.output,OUTPUT]],'output'));
  }else if(ledgerError)page.append(make('p','usage-note','请求记录暂时读不到：'+ledgerError));
  function table(title,columns,list){
   const section=make('section','usage-section'),scroll=make('div','usage-scroll'),box=make('table','usage-table'),head=make('tr');
@@ -283,22 +347,27 @@ export function paintUsage(root,{summary:u,context,ledger,ledgerError='',notes=[
   for(const cells of list){const row=make('tr');cells.forEach((value,i)=>{const cell=make('td',columns[i][1]?'num':'',value);row.append(cell);});tbody.append(row);}
   box.append(thead,tbody);scroll.append(box);section.append(scroll);return section;
  }
- const rate=row=>row.cacheRate==null?'未报告':row.cacheRate+'%';
+ const rate=row=>row.image?.samples&&row.image.samples===row.samples?'不适用':row.cacheRate==null?'未报告':row.cacheRate+'%';
+ const groupTok=(row,key)=>{
+  if(row.requests&&!row.reported&&!row.estimated&&!row.input&&!row.output)return '未报告';
+  return row.image?.samples===row.samples&&row.samples>0?whole(row[key]):format(row[key]);
+ };
  if(ledger?.roles?.length){
   const model=role=>rows.filter(r=>r.role===role).at(-1)?.model||'';
-  page.append(table('按角色',[['角色'],['模型'],['请求',1],['输入',1],['输出',1],['缓存',1]],ledger.roles.map(r=>[roleName(r.name),model(r.name),whole(r.requests),compact(r.input),compact(r.output),rate(r)])));
+  page.append(table('按角色',[['角色'],['模型'],['请求',1],['输入',1],['输出',1],['缓存',1]],ledger.roles.map(r=>[roleName(r.name),model(r.name),whole(r.requests),groupTok(r,'input'),groupTok(r,'output'),rate(r)])));
  }
- if(ledger?.models?.length>1)page.append(table('按模型',[['模型'],['请求',1],['输入',1],['输出',1],['缓存',1]],ledger.models.map(r=>[r.name||'未知',whole(r.requests),compact(r.input),compact(r.output),rate(r)])));
+ if(ledger?.models?.length&&(ledger.models.length>1||u.image?.samples))page.append(table('按模型',[['模型'],['请求',1],['输入',1],['输出',1],['缓存',1]],ledger.models.map(r=>[(r.image?.samples&&r.image.samples===r.samples?'生图 · ':'')+(r.name||'未知'),whole(r.requests),groupTok(r,'input'),groupTok(r,'output'),rate(r)])));
  if(detailRows.length){
   const more=make('details','usage-more');more.open=root.dataset.usageMore==='true';more.addEventListener('toggle',()=>{root.dataset.usageMore=String(more.open);});
   const timeFmt=range==='run'?clock:dateClock;
-  more.append(make('summary','','最近 '+detailRows.length+' 次模型请求明细'),table('',[['时间'],['角色'],['模型'],['输入',1],['命中',1],['输出',1],['耗时',1]],[...detailRows].reverse().map(r=>{
-   const input=Number(r.input)||0,known=r.reported!==false&&r.cached!=null,cached=known?Math.min(input,Number(r.cached)||0):0,dur=Number(r.duration_ms)||0;
-   return [timeFmt(r.at),roleName(r.role),r.model,compact(input),known?compact(cached):'未报告',compact(r.output),dur?(dur/1000).toFixed(1)+' 秒':'—'];
+  more.append(make('summary','','最近 '+detailRows.length+' 次模型请求明细'),table('',[['时间'],['角色'],['模型'],['状态'],['输入',1],['命中',1],['输出',1],['耗时',1]],[...detailRows].reverse().map(r=>{
+   const d=usageDetailRow(r,timeFmt);
+   return [d.time,d.role,d.model,d.status,d.input,d.cached,d.output,d.duration];
   })));
   page.append(more);
  }
  const foot=make('div','usage-notes');
+ if(u.image?.samples)foot.append(make('p','usage-note','输入和输出总量已包含生图用量。生图按请求计数，未报告的用量不计入总量。缓存与上下文只统计对话。'));
  if(context?.local_projection===true)foot.append(make('p','usage-note','本轮按模型容量精简了历史。完整对话仍保存在本机，窗口足够时自动恢复。'));
  for(const note of notes)foot.append(make('p','usage-note',note));page.append(foot);
  const top=root.scrollTop;root.replaceChildren(page);root.scrollTop=top;

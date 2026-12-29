@@ -125,6 +125,12 @@ func TestImageUsagePersistsOnceInUnifiedSchedulerMetadata(t *testing.T) {
 	if len(saved.Usage) != 1 || saved.Usage[0].Input != 39 || len(job.record.Usage) != 2 || job.record.Requests != 0 || job.record.AccountedTokens != 0 {
 		t.Fatal(saved, job.record)
 	}
+	if row := job.record.Usage[1]; row.At == "" || row.Input != 39 {
+		t.Fatal("image usage lacks a request timestamp", row)
+	}
+	if ledger, err := os.ReadFile(filepath.Join(dir, "usage.jsonl")); err != nil || len(ledger) == 0 {
+		t.Fatal("image usage missing from shared ledger", err)
+	}
 	if err := m.recordImageUsage(job, 4, unknown); err == nil {
 		t.Fatal("stale task accounted")
 	}

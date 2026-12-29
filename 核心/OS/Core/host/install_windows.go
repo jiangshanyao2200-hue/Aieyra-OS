@@ -29,9 +29,56 @@ import (
 	"regexp"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/aieyra/aieyra-os/CORE/userdata"
+	"github.com/aieyra/aieyra-os/contracts/storage"
 )
+
+func isUNCInstallPath(p string) bool {
+	return storage.IsUnsafeLocalPath(p)
+}
+
+func validateArchivePath(value string) (string, error) {
+	if strings.ContainsAny(value, "\x00\r\n") {
+		return "", fmt.Errorf("安装包路径包含无效控制字符")
+	}
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" || !filepath.IsAbs(trimmed) || isUNCInstallPath(trimmed) {
+		return "", fmt.Errorf("安装包路径须为本机磁盘绝对路径")
+	}
+	clean := filepath.Clean(trimmed)
+	if isUNCInstallPath(clean) {
+		return "", fmt.Errorf("安装包路径须为本机磁盘绝对路径")
+	}
+	if err := storage.CheckProfilePath(clean); err != nil {
+		return "", fmt.Errorf("安装包路径不能经过符号链接或重解析点：%w", err)
+	}
+	info, err := os.Lstat(clean)
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() || storage.IsRedirectedEntry(clean, info) {
+		return "", fmt.Errorf("安装包必须是普通文件：%s", clean)
+	}
+	return clean, nil
+}
+
+func writeSyncedFile(path string, data []byte, perm os.FileMode) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, perm)
+	if err != nil {
+		return err
+	}
+	_, wErr := f.Write(data)
+	if wErr == nil {
+		wErr = f.Sync()
+	}
+	cErr := f.Close()
+	if wErr != nil {
+		return wErr
+	}
+	return cErr
+}
 
 const installerBaseline = "Config/official-baseline.json"
 const installerArchiveLimit = 2 << 30
@@ -96,21 +143,38 @@ func installerManifestFrom(archive *zip.ReadCloser, public []byte, version strin
 }
 
 func installDirectory(value string) (string, error) {
-	value = filepath.Clean(strings.TrimSpace(value))
-	if !filepath.IsAbs(value) || strings.HasPrefix(value, "\\\\") || filepath.Dir(value) == value {
+	if strings.ContainsAny(value, "\x00\r\n") {
 		return "", fmt.Errorf("请选择本机磁盘上的文件夹")
 	}
+	trimmed := strings.TrimSpace(value)
+	if isUNCInstallPath(trimmed) {
+		return "", fmt.Errorf("请选择本机磁盘上的文件夹")
+	}
+	value = filepath.Clean(trimmed)
+	if !filepath.IsAbs(value) || isUNCInstallPath(value) || filepath.Dir(value) == value {
+		return "", fmt.Errorf("请选择本机磁盘上的文件夹")
+	}
+	// Walk top-down from volume root to leaf so an ancestor symlink/junction is
+	// rejected before any descendant path is queried.
+	var parts []string
 	for name := value; ; name = filepath.Dir(name) {
-		if info, err := os.Lstat(name); err == nil {
-			resolved, err := filepath.EvalSymlinks(name)
-			if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || !strings.EqualFold(resolved, name) {
-				return "", fmt.Errorf("请选择普通文件夹：%s", name)
-			}
-		} else if !os.IsNotExist(err) {
-			return "", err
-		}
+		parts = append(parts, name)
 		if filepath.Dir(name) == name {
 			break
+		}
+	}
+	for i := len(parts) - 1; i >= 0; i-- {
+		name := parts[i]
+		info, err := os.Lstat(name)
+		if os.IsNotExist(err) {
+			break
+		}
+		if err != nil {
+			return "", err
+		}
+		resolved, evalErr := filepath.EvalSymlinks(name)
+		if evalErr != nil || !info.IsDir() || isReparseOrLink(info) || storage.IsRedirectedEntry(name, info) || !strings.EqualFold(resolved, name) {
+			return "", fmt.Errorf("请选择普通文件夹：%s", name)
 		}
 	}
 	return value, nil
@@ -189,7 +253,12 @@ func extractInstallFile(entry *zip.File, target string, want updateFile, buffer 
 	if err != nil {
 		return err
 	}
-	defer output.Close()
+	closed := false
+	defer func() {
+		if !closed {
+			_ = output.Close()
+		}
+	}()
 	digest := sha256.New()
 	writer := io.MultiWriter(output, digest)
 	var written int64
@@ -217,22 +286,42 @@ func extractInstallFile(entry *zip.File, target string, want updateFile, buffer 
 	if written != want.Size || hex.EncodeToString(digest.Sum(nil)) != want.SHA256 {
 		return fmt.Errorf("安装文件摘要校验失败：%s", entry.Name)
 	}
+	if err := output.Sync(); err != nil {
+		return err
+	}
+	closed = true
 	return output.Close()
 }
 
 // InstallWindows stages a verified full archive beside the destination. The
 // atomic directory rename is the single point where the application appears.
 func InstallWindows(ctx context.Context, archivePath string, public []byte, version string, sequence int, root, data string, shortcuts bool, desktop string, progress func(InstallProgress), beforeCommit func(context.Context) error, policy ...string) error {
+	if progress == nil {
+		progress = func(InstallProgress) {}
+	}
+	if beforeCommit == nil {
+		beforeCommit = func(context.Context) error { return nil }
+	}
 	if len(policy) > 1 || len(policy) == 1 && policy[0] != "" && policy[0] != "2026-11-22" {
 		return errors.New("隐私协议版本无效")
 	}
-	root, err := installDirectory(root)
+	archivePath, err := validateArchivePath(archivePath)
+	if err != nil {
+		return err
+	}
+	root, err = installDirectory(root)
 	if err != nil {
 		return err
 	}
 	data, err = installDirectory(data)
 	if err != nil {
 		return err
+	}
+	if shortcuts && desktop != "" {
+		desktop, err = installDirectory(desktop)
+		if err != nil {
+			return err
+		}
 	}
 	if !strings.EqualFold(data, filepath.Join(root, "Data")) && (containsInstallPath(root, data) || containsInstallPath(data, root)) {
 		return fmt.Errorf("请选择分开的程序和资料目录，或在程序目录中使用 Data 文件夹")
@@ -309,11 +398,11 @@ func InstallWindows(ctx context.Context, archivePath string, public []byte, vers
 		}
 	}
 	baseline := filepath.Join(stage, filepath.FromSlash(installerBaseline))
-	if err := os.WriteFile(baseline, signed, 0644); err != nil {
+	if err := writeSyncedFile(baseline, signed, 0644); err != nil {
 		return err
 	}
 	if len(policy) == 1 && policy[0] == "2026-11-22" {
-		if err := os.WriteFile(filepath.Join(stage, ".aieyra-privacy-consent"), []byte(policy[0]), 0600); err != nil {
+		if err := writeSyncedFile(filepath.Join(stage, ".aieyra-privacy-consent"), []byte(policy[0]), 0600); err != nil {
 			return err
 		}
 	}
@@ -354,12 +443,18 @@ func InstallWindows(ctx context.Context, archivePath string, public []byte, vers
 }
 
 func installShortcuts(root, desktop string) error {
-	powershell := filepath.Join(os.Getenv("SystemRoot"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+	sysRoot := strings.TrimSpace(os.Getenv("SystemRoot"))
+	if sysRoot == "" || !filepath.IsAbs(sysRoot) || isUNCInstallPath(sysRoot) {
+		return fmt.Errorf("程序已安装。系统目录无效，桌面快捷方式未创建，可运行安装目录中的 Install.bat 重试。")
+	}
+	powershell := filepath.Join(sysRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
 	args := []string{"-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", filepath.Join(root, "scripts", "create-launchers.ps1"), "-Root", root, "-ProductSuite"}
 	if desktop != "" {
 		args = append(args, "-Destination", desktop)
 	}
-	command := exec.Command(powershell, args...)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	command := exec.CommandContext(ctx, powershell, args...)
 	command.Dir = root
 	command.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
 	if err := command.Run(); err != nil {

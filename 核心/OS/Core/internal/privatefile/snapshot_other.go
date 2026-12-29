@@ -11,7 +11,28 @@
 
 package privatefile
 
-import "os"
+import (
+	"fmt"
+	"os"
+
+	"golang.org/x/sys/unix"
+)
 
 // A reader retains the previous complete snapshot across atomic replacement.
-func OpenSnapshot(path string) (*os.File, error) { return os.Open(path) }
+// O_NOFOLLOW + IsRegular ensures symlinks, FIFOs and directories are refused.
+func OpenSnapshot(path string) (*os.File, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		_ = f.Close()
+		if err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("snapshot path must be a regular file: %s", path)
+	}
+	_ = unix.SetNonblock(int(f.Fd()), false)
+	return f, nil
+}

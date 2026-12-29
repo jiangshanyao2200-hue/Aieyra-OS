@@ -14,6 +14,8 @@ import (
 	"fmt"
 	"github.com/aieyra/aieyra-os/contracts/protocol"
 	"reflect"
+	"strings"
+	"unicode/utf8"
 
 	tool "github.com/aieyra/aieyra-os/tool/contract"
 )
@@ -61,7 +63,7 @@ type Instance struct {
 // snapshot, with verified dependency locks, before any step is admitted.
 func New(id, owner, identity string, p Package, input map[string]any, now string) (Instance, error) {
 	i := Instance{}
-	if !identifier.MatchString(id) || owner == "" || !tool.ValidPackageID(identity) || now == "" {
+	if !identifier.MatchString(id) || strings.TrimSpace(owner) == "" || len(owner) > 256 || !utf8.ValidString(owner) || hasControlChar(owner) || !tool.ValidPackageID(identity) || strings.TrimSpace(now) == "" || len(now) > 64 || !utf8.ValidString(now) || hasControlChar(now) {
 		return i, fmt.Errorf("invalid workflow instance identity")
 	}
 	if err := p.Definition.Validate(); err != nil {
@@ -100,7 +102,7 @@ func (i Instance) CompletedResults() map[string]json.RawMessage {
 // uncertain instance is not implicitly resumed by asking for its next step.
 // The host must explicitly persist State=running after authorizing a resume.
 func (i Instance) Next() (int, error) {
-	if i.Schema != StateSchema || len(i.Steps) != len(i.Definition.Steps) {
+	if i.Schema != StateSchema || len(i.Definition.Steps) == 0 || len(i.Steps) != len(i.Definition.Steps) {
 		return -1, fmt.Errorf("workflow snapshot does not match its definition")
 	}
 	if i.State != "running" {
@@ -139,6 +141,87 @@ func (i Instance) Next() (int, error) {
 	return -1, nil
 }
 
+func (i Instance) skippedSteps() map[string]bool {
+	out := map[string]bool{}
+	for _, s := range i.Steps {
+		if s.State == "skipped" {
+			out[s.ID] = true
+		}
+	}
+	return out
+}
+
+func referencesSkippedStep(value any, skipped map[string]bool, depth int) bool {
+	if len(skipped) == 0 || depth > 16 {
+		return false
+	}
+	switch v := value.(type) {
+	case map[string]any:
+		kind, source, _, err := reference(v)
+		if err == nil && kind == "step" {
+			return skipped[source]
+		}
+		for _, child := range v {
+			if referencesSkippedStep(child, skipped, depth+1) {
+				return true
+			}
+		}
+	case []any:
+		for _, child := range v {
+			if referencesSkippedStep(child, skipped, depth+1) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func bindOutputsWithSkipped(value any, input map[string]any, completed map[string]json.RawMessage, skipped map[string]bool, depth int) (any, error) {
+	if depth > 16 {
+		return nil, fmt.Errorf("bindings exceed sixteen levels")
+	}
+	switch v := value.(type) {
+	case map[string]any:
+		kind, source, pointer, err := reference(v)
+		if err != nil {
+			return nil, err
+		}
+		if kind == "input" {
+			return Select(input, pointer)
+		}
+		if kind == "step" {
+			if skipped[source] {
+				return nil, nil
+			}
+			var result any
+			if json.Unmarshal(completed[source], &result) != nil {
+				return nil, fmt.Errorf("step output is unavailable: %s", source)
+			}
+			return Select(result, pointer)
+		}
+		out := map[string]any{}
+		for key, child := range v {
+			out[key], err = bindOutputsWithSkipped(child, input, completed, skipped, depth+1)
+			if err != nil {
+				return nil, err
+			}
+		}
+		return out, nil
+	case []any:
+		out := make([]any, len(v))
+		for idx, child := range v {
+			var err error
+			out[idx], err = bindOutputsWithSkipped(child, input, completed, skipped, depth+1)
+			if err != nil {
+				return nil, err
+			}
+		}
+		return out, nil
+	default:
+		return value, nil
+	}
+}
+
 // Prepare binds actual completed outputs and evaluates an optional condition.
 // Checkpoints have no executable arguments. No state is mutated here; the host
 // must commit an intent or review boundary before acting on the result.
@@ -150,8 +233,11 @@ func (i Instance) Prepare(index int) (arguments json.RawMessage, skipped bool, e
 	if index < 0 || index >= len(i.Definition.Steps) || index >= len(i.Steps) || i.Steps[index].State != "pending" {
 		return nil, false, fmt.Errorf("workflow step is not pending")
 	}
-	step, completed := i.Definition.Steps[index], i.CompletedResults()
+	step, completed, skippedMap := i.Definition.Steps[index], i.CompletedResults(), i.skippedSteps()
 	if c := step.When; c != nil {
+		if skippedMap[c.Step] {
+			return nil, true, nil
+		}
 		var result any
 		if json.Unmarshal(completed[c.Step], &result) != nil {
 			return nil, false, fmt.Errorf("condition source is unavailable: %s", c.Step)
@@ -166,6 +252,9 @@ func (i Instance) Prepare(index int) (arguments json.RawMessage, skipped bool, e
 	}
 	if step.Kind == "checkpoint" {
 		return nil, false, nil
+	}
+	if referencesSkippedStep(step.Arguments, skippedMap, 0) {
+		return nil, true, nil
 	}
 	bound, err := Bind(step.Arguments, i.Input, completed)
 	if err != nil {
@@ -190,8 +279,12 @@ func (i *Instance) Interrupted(now string) bool {
 	if changed {
 		i.State, i.Updated = "unknown", now
 		i.Revision++
-	} else if i.State == "running" {
+	} else if i.State == "running" || i.State == "pause_requested" {
 		i.State, i.Updated = "paused", now
+		i.Revision++
+		changed = true
+	} else if i.State == "cancel_requested" {
+		i.State, i.Updated = "cancelled", now
 		i.Revision++
 		changed = true
 	}
@@ -199,15 +292,24 @@ func (i *Instance) Interrupted(now string) bool {
 }
 
 func (i *Instance) Finish(now string) error {
+	if strings.TrimSpace(now) == "" || len(now) > 64 || !utf8.ValidString(now) || hasControlChar(now) {
+		return fmt.Errorf("workflow completion timestamp is required")
+	}
+	if i.Schema != StateSchema || len(i.Definition.Steps) == 0 || len(i.Steps) != len(i.Definition.Steps) {
+		return fmt.Errorf("workflow snapshot does not match its definition")
+	}
 	if i.State != "running" {
 		return fmt.Errorf("workflow is %s; completion is not admitted", i.State)
 	}
-	for _, s := range i.Steps {
+	for n, s := range i.Steps {
+		if s.ID != i.Definition.Steps[n].ID {
+			return fmt.Errorf("workflow step identity is corrupt")
+		}
 		if s.State != "completed" && s.State != "skipped" {
 			return fmt.Errorf("unfinished step: %s", s.ID)
 		}
 	}
-	bound, err := Bind(i.Definition.Outputs, i.Input, i.CompletedResults())
+	bound, err := bindOutputsWithSkipped(i.Definition.Outputs, i.Input, i.CompletedResults(), i.skippedSteps(), 0)
 	if err != nil {
 		return err
 	}

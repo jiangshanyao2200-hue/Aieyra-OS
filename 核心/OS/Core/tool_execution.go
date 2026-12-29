@@ -130,6 +130,8 @@ func ExecuteToolTurn(ctx context.Context, e *PlanEngine, shell *ShellManager, re
 			receipt ToolReceipt
 		}
 		results := make(chan completed, end-start)
+		// Each worker owns its slot until it publishes the result on results.
+		fileDigests := make([]string, end-start)
 		launch := func(i int) {
 			outer := response.ToolCalls[i]
 			call := outer
@@ -237,7 +239,11 @@ func ExecuteToolTurn(ctx context.Context, e *PlanEngine, shell *ShellManager, re
 						root = shell.root
 						relocate = shell.relocate
 					}
-					r := fstools.Execute(ctx, root, call, relocate)
+					fileCtx := ctx
+					if _, bound := ctx.Value(navigationKey{}).(navigationGrant); bound && (call.Function.Name == "read_file" || call.Function.Name == "edit_file") {
+						fileCtx = fstools.WithFileDigest(ctx, &fileDigests[index-start])
+					}
+					r := fstools.Execute(fileCtx, root, call, relocate)
 					data, _ := json.Marshal(r)
 					results <- completed{index, ToolReceipt{Key: key, ArgumentHash: ToolArgumentHash(call), Output: string(data)}}
 				}(i, call)
@@ -306,12 +312,14 @@ func ExecuteToolTurn(ctx context.Context, e *PlanEngine, shell *ShellManager, re
 					result.receipt.Output = string(rawJSON(output))
 				}
 			}
-			ordered[result.index-start] = result.receipt
 			err := persist("tool_progress", result.receipt)
 			if err == nil {
 				portable(ctx).received(original, result.receipt)
-				recordMapReceipt(ctx, original, result.receipt)
+				// Only a committed progress entry can create a board step. The
+				// final turn and its replay may then carry that step's identity.
+				recordMapReceipt(ctx, original, &result.receipt, fileDigests[result.index-start])
 			}
+			ordered[result.index-start] = result.receipt
 			if err != nil && saveErr == nil {
 				saveErr = err
 				cancel() // 不再派发后续调用；已产生副作用的结果仍尝试落盘。

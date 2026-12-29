@@ -22,7 +22,7 @@ export function setupComposerKeys(input,{send,onInput,isComposing=()=>false,doc=
  const key=event=>{
   // Composition, key repeats and other controls break the two-press gesture.
   if(event.key!=='Enter'||event.defaultPrevented||event.isComposing||isComposing()||event.keyCode===229){reset();return;}
-  if(event.ctrlKey||event.metaKey){event.preventDefault();reset();if(!event.repeat)send();return;}
+  if(event.ctrlKey||event.metaKey){event.preventDefault();reset();if(!event.repeat)send(event);return;}
   if(event.repeat||event.shiftKey||event.altKey){reset();return;}
   const now=clock();
   if(last!==null&&now-last<420&&input.value===after&&input.selectionStart===caret&&input.selectionEnd===caret){
@@ -32,7 +32,7 @@ export function setupComposerKeys(input,{send,onInput,isComposing=()=>false,doc=
     undoing=true;
     try{doc.execCommand('delete',false);}finally{undoing=false;}
    }
-   send();return;
+   send(event);return;
   }
   last=now;after=null;waiting=true;
  };

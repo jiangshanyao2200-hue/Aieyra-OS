@@ -1,0 +1,4153 @@
+{
+  "schema": "aieyra.function.library/1",
+  "updated_at": "2026-12-29",
+  "categories": [
+    {
+      "id": "agents",
+      "label": "身份与角色"
+    },
+    {
+      "id": "tools",
+      "label": "工具协约与授权"
+    },
+    {
+      "id": "atomic",
+      "label": "原子工具与回执"
+    },
+    {
+      "id": "model",
+      "label": "模型与上下文"
+    },
+    {
+      "id": "state",
+      "label": "会话与持久化"
+    },
+    {
+      "id": "collab",
+      "label": "协作与交付"
+    },
+    {
+      "id": "workflow",
+      "label": "工作流与执行环境"
+    },
+    {
+      "id": "program",
+      "label": "程序与扩展"
+    }
+  ],
+  "components": [
+    {
+      "id": "fn.definition",
+      "name": "官方角色包",
+      "category": "agents",
+      "source": "核心/OS/Agent/official/definitions.go",
+      "exports": [
+        "Role",
+        "Team",
+        "PackageFiles"
+      ],
+      "consumers": [
+        "核心/OS/Core/agent_package_source.go",
+        "核心/OS/Core/context_provider.go",
+        "核心/OS/Core/conversation_builtin.go"
+      ],
+      "tests": [
+        "核心/OS/Core/official_roles_test.go",
+        "核心/OS/Core/agent_package_official_test.go"
+      ],
+      "purpose": "从同一份公开包读取团队默认身份",
+      "input": "内部角色名或包 ID",
+      "output": "角色定义的独立副本或声明文件",
+      "steps": [
+        "按 team 的 controller_role 和成员映射定位包",
+        "核对官方资源，再交给包解码器"
+      ],
+      "boundary": "公开默认值与个人覆盖分别保存，包名相同不授予官方身份",
+      "verify": "修改返回副本，重新获取定义和团队，原清单应保持不变",
+      "related": [
+        "fn.package",
+        "fn.program"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/身份与角色.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/agent_package_source.go",
+          "symbol": "official.PackageFiles"
+        },
+        {
+          "file": "核心/OS/Core/context_provider.go",
+          "symbol": "official.Role"
+        },
+        {
+          "file": "核心/OS/Core/conversation_builtin.go",
+          "symbol": "official.Role"
+        }
+      ],
+      "access": "公开符号，遵守所属模块依赖"
+    },
+    {
+      "id": "fn.package",
+      "name": "Agent 包解码",
+      "category": "agents",
+      "source": "核心/OS/Agent/contract/package.go",
+      "exports": [
+        "DecodePackage"
+      ],
+      "consumers": [
+        "核心/OS/Core/extensionhost/agent.go",
+        "核心/OS/Agent/official/definitions.go"
+      ],
+      "tests": [
+        "核心/OS/Core/agent_package_boundary_test.go",
+        "核心/OS/Core/agent_package_test.go"
+      ],
+      "purpose": "让内置与导入角色复用相同的包结构",
+      "input": "公开文件集、定义、手册和双端视图入口",
+      "output": "解码后的 Agent 包或结构错误",
+      "steps": [
+        "解析包入口与声明",
+        "校验提示词、手册、Desktop 与 CLI 资源"
+      ],
+      "boundary": "下载、安装、创建实例和启动执行是四次独立决定",
+      "verify": "分别移除手册和视图，检查不完整包被拒绝，正常包可重新读取",
+      "related": [
+        "fn.instance",
+        "fn.module"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/身份与角色.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/extensionhost/agent.go",
+          "symbol": "agent.DecodePackage"
+        },
+        {
+          "file": "核心/OS/Agent/official/definitions.go",
+          "symbol": "contract.DecodePackage"
+        }
+      ],
+      "access": "公开符号，遵守所属模块依赖"
+    },
+    {
+      "id": "fn.instance",
+      "name": "实例创建与独立归档",
+      "category": "agents",
+      "source": "核心/OS/Core/agent_package_instance.go",
+      "exports": [
+        "createPackageAgent",
+        "createSupervisedPackageAgent"
+      ],
+      "consumers": [
+        "核心/OS/Core/agent_package_service.go",
+        "核心/OS/Core/agent_package_workflow.go"
+      ],
+      "tests": [
+        "核心/OS/Core/agent_package_management_test.go",
+        "核心/OS/Core/agent_package_cancel_test.go"
+      ],
+      "purpose": "从已安装版本创建可独立管理的实例",
+      "input": "安装版本、创建请求与授权管理者",
+      "output": "属于所选包的实例和独立状态",
+      "steps": [
+        "核对包与实例约束",
+        "通过 AgentManager 创建并保留身份"
+      ],
+      "boundary": "创建时不得自行发起模型请求，切换版本不能挪用其他实例档案",
+      "verify": "用同一包创建两份实例，检查取消其中一份不影响另一份",
+      "related": [
+        "fn.package",
+        "fn.authority"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/身份与角色.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/agent_package_service.go",
+          "symbol": "createSupervisedPackageAgent"
+        },
+        {
+          "file": "核心/OS/Core/agent_package_workflow.go",
+          "symbol": "createSupervisedPackageAgent"
+        }
+      ],
+      "access": "包内实现，沿调用方接入"
+    },
+    {
+      "id": "fn.program",
+      "name": "程序与固定 Agent 归属",
+      "category": "agents",
+      "source": "核心/OS/Agent/program/catalog.go",
+      "exports": [
+        "Catalog",
+        "Find",
+        "Owner",
+        "AllowsProgram"
+      ],
+      "consumers": [
+        "核心/OS/Core/program_agents.go",
+        "核心/OS/Core/conversation_agents.go",
+        "核心/OS/Core/eyra_office.go"
+      ],
+      "tests": [
+        "核心/OS/Core/program_roles_test.go",
+        "核心/OS/Core/program_roles_code_iris_test.go"
+      ],
+      "purpose": "在不同装配和页面之间定位实际程序角色",
+      "input": "程序或页面 ID、实际装配的模块与能力",
+      "output": "当前可用定义、默认角色或原页面 ID",
+      "steps": [
+        "先做模块与能力过滤",
+        "按 pages 查 Owner，再按 ID 查 Find"
+      ],
+      "boundary": "Owner 未匹配会返回输入值，调用方仍需验证可用性。旧联系人 ID 保持原值",
+      "verify": "检查 center 与 center_lab 分工、Code 和绘图入口，缺失模块时不得冒用角色",
+      "related": [
+        "fn.binding",
+        "fn.route"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/身份与角色.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/program_agents.go",
+          "symbol": "programagent.Find"
+        },
+        {
+          "file": "核心/OS/Core/conversation_agents.go",
+          "symbol": "programagent.Owner"
+        },
+        {
+          "file": "核心/OS/Core/eyra_office.go",
+          "symbol": "programagent.Catalog"
+        }
+      ],
+      "access": "公开符号，遵守所属模块依赖"
+    },
+    {
+      "id": "fn.binding",
+      "name": "固定会话与程序联系人",
+      "category": "agents",
+      "source": "核心/OS/Core/program_agents.go",
+      "exports": [
+        "ensureProgramContacts",
+        "programAgentCall",
+        "selectedProgramModel"
+      ],
+      "consumers": [
+        "核心/OS/Core/coding_dispatch.go",
+        "核心/OS/Core/conversation_agents.go",
+        "核心/OS/Core/program_delegation.go"
+      ],
+      "tests": [
+        "核心/OS/Core/program_agents_test.go",
+        "核心/OS/Core/workspace_model_inheritance_test.go"
+      ],
+      "purpose": "为程序补齐联系人、模型和固定会话",
+      "input": "程序 ID、角色配置与会话动作",
+      "output": "程序联系人、绑定和权限范围",
+      "steps": [
+        "从目录定位启用角色",
+        "解析程序模型，按类型进入程序会话"
+      ],
+      "boundary": "固定会话与普通私聊分别寻址。选择失效应显示原因",
+      "verify": "分别打开程序与同名联系人，切换模型、关窗再开，核对各自记录",
+      "related": [
+        "fn.program",
+        "fn.selection"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/身份与角色.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/coding_dispatch.go",
+          "symbol": "programAgentCall"
+        },
+        {
+          "file": "核心/OS/Core/conversation_agents.go",
+          "symbol": "ensureProgramContacts"
+        },
+        {
+          "file": "核心/OS/Core/program_delegation.go",
+          "symbol": "selectedProgramModel"
+        }
+      ],
+      "access": "包内实现，沿调用方接入"
+    },
+    {
+      "id": "fn.authority",
+      "name": "回合授权与撤权",
+      "category": "agents",
+      "source": "核心/OS/Core/conversation_builtin.go",
+      "exports": [
+        "resolveConversationSpec",
+        "checkConversationAuthority",
+        "currentConversationToolAllowed"
+      ],
+      "consumers": [
+        "核心/OS/Core/conversation_agents.go",
+        "核心/OS/Core/conversation_groups.go",
+        "核心/OS/Core/conversation_link.go"
+      ],
+      "tests": [
+        "核心/OS/Core/conversation_builtin_test.go",
+        "核心/OS/Core/conversation_defaults_test.go"
+      ],
+      "purpose": "让会话启动和后续工具调用遵守同一授权来源",
+      "input": "联系人、会话规格、当前模型与工具设置",
+      "output": "本轮规格和当前允许的能力",
+      "steps": [
+        "在发送边界确定会话规格",
+        "每次敏感操作重读实际授权"
+      ],
+      "boundary": "普通联系人不能自行取得内置身份，旧回合快照不能覆盖后续撤权",
+      "verify": "启动后关闭成员工具，下一次工具操作必须重新判定",
+      "related": [
+        "fn.permission",
+        "fn.binding"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/身份与角色.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/conversation_agents.go",
+          "symbol": "resolveConversationSpec"
+        },
+        {
+          "file": "核心/OS/Core/conversation_groups.go",
+          "symbol": "currentConversationToolAllowed"
+        },
+        {
+          "file": "核心/OS/Core/conversation_link.go",
+          "symbol": "checkConversationAuthority"
+        }
+      ],
+      "access": "包内实现，沿调用方接入"
+    },
+    {
+      "id": "fn.route",
+      "name": "主角色与内部委派",
+      "category": "agents",
+      "source": "核心/OS/Core/program_delegation.go",
+      "exports": [
+        "dispatchAllowed",
+        "programDelegationAction",
+        "partnerDelegate"
+      ],
+      "consumers": [
+        "核心/OS/Core/agent_tool.go",
+        "核心/OS/Core/center_tools.go",
+        "核心/OS/Core/tool_permissions.go"
+      ],
+      "tests": [
+        "核心/OS/Core/program_coding_delegation_test.go",
+        "核心/OS/Core/partner_scope_test.go",
+        "核心/OS/Core/partner_receipt_test.go"
+      ],
+      "purpose": "把指定工作交给获准的下属角色",
+      "input": "真实主角色、项目、工作单、代次",
+      "output": "受管子任务、进度或结果回执",
+      "steps": [
+        "检查委派来源和目标是否配对",
+        "按原始归属和代次回读交付"
+      ],
+      "boundary": "Nova 向 Vex 单向委派。Mira 与 Aria 必须保留相关项目身份",
+      "verify": "检查反向委派、跨项目结果和旧代次均不能占用当前任务",
+      "related": [
+        "fn.program",
+        "fn.delivery",
+        "fn.assignment"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/身份与角色.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/agent_tool.go",
+          "symbol": "programDelegationAction"
+        },
+        {
+          "file": "核心/OS/Core/center_tools.go",
+          "symbol": "partnerDelegate"
+        },
+        {
+          "file": "核心/OS/Core/tool_permissions.go",
+          "symbol": "dispatchAllowed"
+        }
+      ],
+      "access": "包内实现，沿调用方接入"
+    },
+    {
+      "id": "fn.team",
+      "name": "团队工具配置与就绪",
+      "category": "agents",
+      "source": "核心/OS/Core/team_roles.go",
+      "exports": [
+        "teamPermissions",
+        "teamRoleTools",
+        "collaborationReadiness"
+      ],
+      "consumers": [
+        "核心/OS/Core/workspace_host.go"
+      ],
+      "tests": [
+        "核心/OS/Core/team_roles_test.go",
+        "核心/OS/Core/team_async_test.go"
+      ],
+      "purpose": "从配置推导团队成员当前可用工具",
+      "input": "角色开关、工具许可、模型连接",
+      "output": "角色能力集合和协同就绪状态",
+      "steps": [
+        "读取角色与模型设置",
+        "校验成员启用和附加能力"
+      ],
+      "boundary": "角色定义中的默认工具不等于本次授权，停用状态由宿主保存",
+      "verify": "关停成员并重新打开团队设置，配置和旧档案仍在，停用成员不应被调度",
+      "related": [
+        "fn.definition",
+        "fn.permission"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/身份与角色.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/workspace_host.go",
+          "symbol": "teamPermissions"
+        }
+      ],
+      "access": "包内实现，沿调用方接入"
+    },
+    {
+      "id": "fn.assignment",
+      "name": "Agent 任务验收约定",
+      "category": "agents",
+      "source": "核心/OS/Agent/contract/delivery.go",
+      "exports": [
+        "CloneContract"
+      ],
+      "consumers": [
+        "核心/OS/Core/matrix_agents.go"
+      ],
+      "tests": [
+        "核心/OS/Agent/contract/delivery_test.go",
+        "核心/OS/Agent/contract/wave115_delivery_test.go"
+      ],
+      "purpose": "在派发前明确完成条件、约束与交付物",
+      "input": "验收条件、交付路径、约束列表",
+      "output": "独立的规范化任务约定或校验错误",
+      "steps": [
+        "由管理器在建立任务时复制并核对约定",
+        "确认交付物限定在工作目录内，交付时按代次核对成果与依据"
+      ],
+      "boundary": "约定声明不证明任务通过。原始交付、审阅意见、逐条验收及终态须保留各自依据",
+      "verify": "重复路径、目录外目标、可用相对路径分别试验。修改返回副本时原任务约定应不受影响",
+      "related": [
+        "fn.route",
+        "fn.tasks",
+        "fn.delivery"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/身份与角色.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/matrix_agents.go",
+          "symbol": "agentcontract.CloneContract"
+        }
+      ],
+      "access": "公开符号，遵守所属模块依赖"
+    },
+    {
+      "id": "fn.tool-registry",
+      "name": "官方工具登记",
+      "category": "tools",
+      "source": "核心/OS/Tool/packages.go",
+      "exports": [
+        "Officials",
+        "Find",
+        "PackageFiles"
+      ],
+      "consumers": [
+        "核心/OS/Core/tool_official.go",
+        "核心/OS/Core/tool_packages.go"
+      ],
+      "tests": [
+        "核心/OS/Core/tool_official_test.go",
+        "核心/OS/Core/tool_packages_test.go"
+      ],
+      "purpose": "用一个清单定位工具、别名和声明文件",
+      "input": "公开工具 ID 或历史别名",
+      "output": "规范包身份与清单列出的文件",
+      "steps": [
+        "按 catalog 中的别名找声明",
+        "只读取 manifest 中列出的内容"
+      ],
+      "boundary": "base 目录中的内部辅助工具不自动成为可安装包。终端别名仍需保留原调用名",
+      "verify": "比较 terminal 和 exec_command 的包身份，未声明入口应明确拒绝",
+      "related": [
+        "fn.tool-package",
+        "fn.tool-admit"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/工具协约与授权.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/tool_official.go",
+          "symbol": "toolowner.Find"
+        },
+        {
+          "file": "核心/OS/Core/tool_packages.go",
+          "symbol": "toolowner.Find"
+        }
+      ],
+      "access": "公开符号，遵守所属模块依赖"
+    },
+    {
+      "id": "fn.tool-package",
+      "name": "工具版本与包入口",
+      "category": "tools",
+      "source": "核心/OS/Tool/contract/package.go",
+      "exports": [
+        "DecodePackage",
+        "VersionedID",
+        "BaseCapability"
+      ],
+      "consumers": [
+        "核心/OS/Core/extensionhost/desktop.go",
+        "核心/OS/Core/tool_packages.go"
+      ],
+      "tests": [
+        "核心/OS/Core/tool_packages_test.go",
+        "核心/OS/Core/tool_official_failure_test.go"
+      ],
+      "purpose": "为内置和扩展工具共用包校验与版本标识",
+      "input": "版本、公开声明、手册、视图和实现文件",
+      "output": "经校验的工具定义与带版本能力名",
+      "steps": [
+        "核对入口与包内路径",
+        "解析声明并保留对应版本的能力身份"
+      ],
+      "boundary": "更新后的工具不能重绑旧调用。使用宿主许可表限制实际可执行版本",
+      "verify": "移除视图再尝试加载，检查损坏版本不会被当作已就绪",
+      "related": [
+        "fn.tool-schema",
+        "fn.tool-admit",
+        "fn.module",
+        "fn.native-tool",
+        "fn.custom-tool"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/工具协约与授权.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/extensionhost/desktop.go",
+          "symbol": "tool.DecodePackage"
+        },
+        {
+          "file": "核心/OS/Core/tool_packages.go",
+          "symbol": "tool.VersionedID"
+        }
+      ],
+      "access": "公开符号，遵守所属模块依赖"
+    },
+    {
+      "id": "fn.tool-schema",
+      "name": "参数结构与运行时校验",
+      "category": "tools",
+      "source": "核心/OS/Tool/contract/schema.go",
+      "exports": [
+        "ValidateSchema",
+        "ValidateArguments"
+      ],
+      "consumers": [
+        "核心/OS/Tool/contract/custom.go",
+        "核心/OS/Tool/workbox/definition.go",
+        "核心/OS/Tool/workbox/state.go"
+      ],
+      "tests": [
+        "核心/OS/Tool/contract/stage112_schema_test.go",
+        "核心/OS/Core/tool_packages_test.go"
+      ],
+      "purpose": "统一工具声明可接受的输入结构",
+      "input": "工具 Schema 与实际 JSON 参数",
+      "output": "有效定义、有效参数或定位错误",
+      "steps": [
+        "工具登记时验证 Schema",
+        "在执行边界用相同约束复查实参"
+      ],
+      "boundary": "协议适配不能替代运行时校验，路径、项目与用户权限仍由业务入口核实",
+      "verify": "覆盖缺必填项、额外字段、错误类型和合法空值，确认无效参数未执行",
+      "related": [
+        "fn.tool-package",
+        "fn.permission",
+        "fn.runtime"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/工具协约与授权.md",
+      "calls": [
+        {
+          "file": "核心/OS/Tool/contract/custom.go",
+          "symbol": "ValidateSchema"
+        },
+        {
+          "file": "核心/OS/Tool/workbox/definition.go",
+          "symbol": "tool.ValidateSchema"
+        },
+        {
+          "file": "核心/OS/Tool/workbox/state.go",
+          "symbol": "tool.ValidateArguments"
+        }
+      ],
+      "access": "公开符号，遵守所属模块依赖"
+    },
+    {
+      "id": "fn.tool-stage",
+      "name": "发布阶段与能力开关",
+      "category": "tools",
+      "source": "核心/OS/Core/feature_stage.go",
+      "exports": [
+        "CurrentReleaseStage",
+        "stageToolAllowed"
+      ],
+      "consumers": [
+        "核心/OS/Core/tool_permissions.go",
+        "核心/OS/Core/program_agents.go"
+      ],
+      "tests": [
+        "核心/OS/Core/feature_stage_test.go",
+        "核心/OS/Core/toolbox_stage_selection_test.go"
+      ],
+      "purpose": "识别当前构建允许的能力范围",
+      "input": "运行阶段、工具名及能力类别",
+      "output": "阶段许可或关闭原因",
+      "steps": [
+        "解析 release_stage",
+        "核对工具类型，再交给实际权限检查"
+      ],
+      "boundary": "可选能力配置缺失时沿用关闭语义，不改写个人设置",
+      "verify": "比较工具箱关闭、仅聊天、受限桌面三种配置中的目录和实际执行",
+      "related": [
+        "fn.permission",
+        "fn.toolbox"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/工具协约与授权.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/tool_permissions.go",
+          "symbol": "stageToolAllowed"
+        },
+        {
+          "file": "核心/OS/Core/program_agents.go",
+          "symbol": "CurrentReleaseStage"
+        }
+      ],
+      "access": "包内实现，沿调用方接入"
+    },
+    {
+      "id": "fn.permission",
+      "name": "工具声明与调用双重准入",
+      "category": "tools",
+      "source": "核心/OS/Core/tool_permissions.go",
+      "exports": [
+        "WithToolPermissions",
+        "FilterToolDefinitions",
+        "permittedCall"
+      ],
+      "consumers": [
+        "核心/OS/Core/tool_execution.go",
+        "核心/OS/Core/matrix_agent_runtime.go"
+      ],
+      "tests": [
+        "核心/OS/Core/tool_packages_test.go",
+        "核心/OS/Core/base_tools_test.go",
+        "核心/OS/Core/conversation_builtin_test.go"
+      ],
+      "purpose": "让模型所见能力与宿主可执行范围一致",
+      "input": "宿主上下文、角色授权和工具调用",
+      "output": "可见定义或单次调用拒绝",
+      "steps": [
+        "按实际会话过滤定义",
+        "执行前再次核验调用和实时角色权限"
+      ],
+      "boundary": "工具名、模型输出、页面可见性不能代替宿主授权",
+      "verify": "撤销一个先前可见的能力，验证历史回执仍可读且新调用被挡住",
+      "related": [
+        "fn.tool-stage",
+        "fn.authority",
+        "fn.tool-turn"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/工具协约与授权.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/tool_execution.go",
+          "symbol": "permittedCall"
+        },
+        {
+          "file": "核心/OS/Core/matrix_agent_runtime.go",
+          "symbol": "WithToolPermissions"
+        }
+      ],
+      "access": "包内实现，沿调用方接入"
+    },
+    {
+      "id": "fn.tool-admit",
+      "name": "官方实现的执行准入",
+      "category": "tools",
+      "source": "核心/OS/Core/tool_official.go",
+      "exports": [
+        "admitOfficialToolCall",
+        "officialToolVisible"
+      ],
+      "consumers": [
+        "核心/OS/Core/tool_execution.go",
+        "核心/OS/Core/tool_permissions.go"
+      ],
+      "tests": [
+        "核心/OS/Core/tool_official_test.go",
+        "核心/OS/Core/tool_official_failure_test.go"
+      ],
+      "purpose": "在真实执行前检查当前安装的工具",
+      "input": "工具调用、已安装包和本轮上下文",
+      "output": "命中受信实现或明确的不可用原因",
+      "steps": [
+        "先查已提交的相同调用回执",
+        "新调用按当前清单与可用状态核对"
+      ],
+      "boundary": "已成功的调用只回读，不因版本变更重放。未执行的新调用不能忽略停用",
+      "verify": "在停用前后重复同一请求并发出新请求，区分回读与执行",
+      "related": [
+        "fn.tool-registry",
+        "fn.permission",
+        "fn.tool-turn"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/工具协约与授权.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/tool_execution.go",
+          "symbol": "admitOfficialToolCall"
+        },
+        {
+          "file": "核心/OS/Core/tool_permissions.go",
+          "symbol": "officialToolVisible"
+        }
+      ],
+      "access": "包内实现，沿调用方接入"
+    },
+    {
+      "id": "fn.tool-turn",
+      "name": "工具回合与副作用提交",
+      "category": "tools",
+      "source": "核心/OS/Core/tool_execution.go",
+      "exports": [
+        "ExecuteToolTurn",
+        "ToolArgumentHash",
+        "WithToolStartedObserver"
+      ],
+      "consumers": [
+        "核心/OS/Core/matrix_agent_runtime.go",
+        "核心/OS/Core/session.go"
+      ],
+      "tests": [
+        "核心/OS/Core/tool_parallel_test.go",
+        "核心/OS/Core/tool_plan_cancel_test.go",
+        "核心/OS/Core/tool_receipt_read_test.go"
+      ],
+      "purpose": "在模型调用和外部执行之间保存可靠的动作边界",
+      "input": "完整响应、调用批次、计划副本、持久化回调",
+      "output": "按调用 ID 配对的结果与持久回执",
+      "steps": [
+        "拒绝截断、缺失或重复调用，核对权限",
+        "有副作用的调用先写意图，再逐项写回执",
+        "最后提交完整回合并采用候选计划"
+      ],
+      "boundary": "相同 invocation 和 call ID 换参数必须拒绝。未知结果不能盲目重试，观察回调不得阻塞调度",
+      "verify": "模拟回执已写但回合未提交的中断，确认重复交付不产生第二次副作用",
+      "related": [
+        "fn.permission",
+        "fn.tool-admit",
+        "fn.receipt",
+        "fn.tool-view"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/工具协约与授权.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/matrix_agent_runtime.go",
+          "symbol": "ExecuteToolTurn"
+        },
+        {
+          "file": "核心/OS/Core/session.go",
+          "symbol": "ToolArgumentHash"
+        }
+      ],
+      "access": "公开符号，遵守所属模块依赖"
+    },
+    {
+      "id": "fn.receipt",
+      "name": "持久回执与分页读回",
+      "category": "tools",
+      "source": "核心/OS/Core/tool_receipt_read.go",
+      "exports": [
+        "receiptView",
+        "toolReceipt",
+        "receiptPage"
+      ],
+      "consumers": [
+        "核心/OS/Core/conversation_receipts.go",
+        "核心/OS/Core/workspace_history.go"
+      ],
+      "tests": [
+        "核心/OS/Core/tool_receipt_read_test.go",
+        "核心/OS/Core/conversation_receipts_test.go"
+      ],
+      "purpose": "按实际会话与调用身份回查长输出",
+      "input": "持久会话、调用引用、分段位置",
+      "output": "匹配的回执片段或不可读状态",
+      "steps": [
+        "解析引用的原始身份",
+        "核对来源与当前阅读权限，按页截取"
+      ],
+      "boundary": "不能用当前前台角色替代记录归属。回执变化时显式要求重新定位",
+      "verify": "切换到另一会话再读取旧引用，检查隔离、越界与缺失来源",
+      "related": [
+        "fn.tool-turn",
+        "fn.history"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/工具协约与授权.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/conversation_receipts.go",
+          "symbol": "receiptPage"
+        },
+        {
+          "file": "核心/OS/Core/workspace_history.go",
+          "symbol": "toolReceipt"
+        }
+      ],
+      "access": "包内实现，沿调用方接入"
+    },
+    {
+      "id": "fn.toolbox",
+      "name": "按需发现与手册",
+      "category": "tools",
+      "source": "核心/OS/Core/toolbox_discovery.go",
+      "exports": [
+        "toolboxDiscovery",
+        "toolboxDiscoveryText",
+        "toolboxContextDefinition"
+      ],
+      "consumers": [
+        "核心/OS/Core/conversation_contacts.go",
+        "核心/OS/Core/team_roles.go",
+        "核心/OS/Core/tool_permissions.go"
+      ],
+      "tests": [
+        "核心/OS/Core/toolbox_discovery_test.go",
+        "核心/OS/Core/toolbox_interaction_test.go"
+      ],
+      "purpose": "按当前角色和阶段提供可发现能力的描述",
+      "input": "工具目录、角色上下文、可见性配置",
+      "output": "目录条目、说明与可供模型读取的定义",
+      "steps": [
+        "先算当前可见目录",
+        "按目标读取说明，再通过宿主调用工具"
+      ],
+      "boundary": "目录公开与实际可执行分开判定。展示说明不得自动启用工具",
+      "verify": "对比不同角色的目录与详情，关闭能力后核对旧请求不会获得额外权限",
+      "related": [
+        "fn.permission",
+        "fn.tool-stage"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/工具协约与授权.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/conversation_contacts.go",
+          "symbol": "toolboxContextDefinition"
+        },
+        {
+          "file": "核心/OS/Core/team_roles.go",
+          "symbol": "toolboxDiscovery"
+        },
+        {
+          "file": "核心/OS/Core/tool_permissions.go",
+          "symbol": "toolboxContextDefinition"
+        }
+      ],
+      "access": "包内实现，沿调用方接入"
+    },
+    {
+      "id": "fn.center-tools",
+      "name": "中枢诊断与隔离验证",
+      "category": "tools",
+      "source": "核心/OS/Tool/base/official/center/center.go",
+      "exports": [
+        "SpecsForProgram",
+        "AllowedForProgram",
+        "ValidateArguments"
+      ],
+      "consumers": [
+        "核心/OS/Core/center_tools.go",
+        "核心/OS/Core/tool_permissions.go"
+      ],
+      "tests": [
+        "核心/OS/Tool/base/official/center/center_test.go",
+        "核心/OS/Core/center_tools_test.go",
+        "核心/OS/Core/partner_scope_test.go"
+      ],
+      "purpose": "将中枢的观察和隔离验真分给对应角色",
+      "input": "程序 ID、授权工具集与操作参数",
+      "output": "适用于 Nova 或 Vex 的能力集合和校验结果",
+      "steps": [
+        "按角色取能力交集",
+        "在 Core 核验动作、目标与验真范围"
+      ],
+      "boundary": "Nova 负责诊断和委派。Vex 使用隔离验证入口。普通联系人不继承二者权限",
+      "verify": "分别对角色清单与反向委派做拒绝测试，实窗验真使用隔离资料",
+      "related": [
+        "fn.route",
+        "fn.permission"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/工具协约与授权.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/center_tools.go",
+          "symbol": "centertool.SpecsForProgram"
+        },
+        {
+          "file": "核心/OS/Core/tool_permissions.go",
+          "symbol": "centertool.AllowedForProgram"
+        }
+      ],
+      "access": "公开符号，遵守所属模块依赖"
+    },
+    {
+      "id": "fn.native-tool",
+      "name": "官方原生工具身份核查",
+      "category": "tools",
+      "source": "核心/OS/Tool/contract/native.go",
+      "exports": [
+        "DecodeNative"
+      ],
+      "consumers": [
+        "核心/OS/Core/extensionhost/desktop.go"
+      ],
+      "tests": [
+        "核心/OS/Core/extensionhost/official_tools_test.go"
+      ],
+      "purpose": "区分声明文件解析与宿主授予的原生能力",
+      "input": "原生工具声明、清单、编译时官方资源与桌面适配器",
+      "output": "已解析的名称和别名，或宿主拒绝原因",
+      "steps": [
+        "用 DecodeNative 严格读取名称、模式和别名",
+        "宿主核对官方包内容、适配器契约及双端展示后再准入"
+      ],
+      "boundary": "解码器只负责读取声明。仅凭自报的工具名称不能取得官方原生能力",
+      "verify": "在测试副本核对修改过的包、旧宿主和已停用的正版包，验证状态没有被覆盖",
+      "related": [
+        "fn.tool-registry",
+        "fn.tool-admit",
+        "fn.module"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/工具协约与授权.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/extensionhost/desktop.go",
+          "symbol": "tool.DecodeNative"
+        }
+      ],
+      "access": "公开符号，遵守所属模块依赖"
+    },
+    {
+      "id": "fn.custom-tool",
+      "name": "自定义工具与版本身份",
+      "category": "tools",
+      "source": "核心/OS/Tool/contract/custom.go",
+      "exports": [
+        "CustomDigest",
+        "ValidateCustom"
+      ],
+      "consumers": [
+        "核心/OS/Core/matrix_tool_factory.go",
+        "核心/OS/Tool/contract/package.go"
+      ],
+      "tests": [
+        "核心/OS/Tool/contract/custom_test.go",
+        "核心/OS/Core/tool_factory_lifecycle_test.go"
+      ],
+      "purpose": "给用户扩展工具建立可复用的声明校验边界",
+      "input": "名称、说明、实现、对象参数结构、能力集合、结果展示",
+      "output": "确定的版本身份以及声明校验结果",
+      "steps": [
+        "先检验名称、说明、结构与能力集合",
+        "按交付阶段要求补齐展示声明，再由宿主核对使用许可"
+      ],
+      "boundary": "版本身份代表具体实现。允许在草稿阶段缺省展示，不表示成品可绕过展示检查",
+      "verify": "对照草稿与交付模式，测试重复能力、错误结构、缺失展示和版本更换",
+      "related": [
+        "fn.tool-view",
+        "fn.tool-schema",
+        "fn.runtime"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/工具协约与授权.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/matrix_tool_factory.go",
+          "symbol": "toolcontract.ValidateCustom"
+        },
+        {
+          "file": "核心/OS/Tool/contract/package.go",
+          "symbol": "ValidateCustom"
+        }
+      ],
+      "access": "公开符号，遵守所属模块依赖"
+    },
+    {
+      "id": "fn.tool-view",
+      "name": "工具结果与声明式视图",
+      "category": "tools",
+      "source": "核心/OS/Tool/contract/presentation.go",
+      "exports": [
+        "ValidatePresentation"
+      ],
+      "consumers": [
+        "核心/OS/Tool/contract/custom.go"
+      ],
+      "tests": [
+        "核心/OS/Tool/contract/custom_test.go"
+      ],
+      "purpose": "让工具结果沿可信视图显示",
+      "input": "视图类型、标题和字段列定义",
+      "output": "可供宿主渲染的声明或字段错误",
+      "steps": [
+        "选择已有终端、阅读器、搜索、编辑器、浏览器、工具箱、表格或卡片类型",
+        "核对标题长度、列数、列键唯一性和标签内容"
+      ],
+      "boundary": "该校验器允许空声明，是否强制声明由上层模式决定。界面不接收工具提供的可执行视图代码",
+      "verify": "对比合法表格、重复列名、超过十二列和不支持的视图类型",
+      "related": [
+        "fn.custom-tool",
+        "fn.receipt"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/工具协约与授权.md",
+      "calls": [
+        {
+          "file": "核心/OS/Tool/contract/custom.go",
+          "symbol": "ValidatePresentation"
+        }
+      ],
+      "access": "公开符号，遵守所属模块依赖"
+    },
+    {
+      "id": "fn.runtime",
+      "name": "工具输入与执行服务交接",
+      "category": "tools",
+      "source": "核心/OS/Tool/runtime/javascript.go",
+      "exports": [
+        "JavaScript"
+      ],
+      "consumers": [
+        "核心/OS/Core/toolbox.go"
+      ],
+      "tests": [
+        "核心/OS/Tool/runtime/javascript_test.go",
+        "核心/OS/Tool/contract/stage112_schema_test.go"
+      ],
+      "purpose": "对自定义工具统一校验实参后移交给宿主",
+      "input": "已有工具定义和原始 JSON 实参",
+      "output": "预备好的执行内容或结构错误",
+      "steps": [
+        "确认输入仅含一份有效 JSON 对象并核对字段键",
+        "应用该工具的参数结构后交给宿主的执行路径"
+      ],
+      "boundary": "此函数不分配权限、启动进程或持久化。执行与回执仍由原宿主管理",
+      "verify": "用重复字段、类型不符与有效空参数检查拒绝发生在宿主调度前",
+      "related": [
+        "fn.custom-tool",
+        "fn.tool-schema",
+        "fn.tool-turn"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/工具协约与授权.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/toolbox.go",
+          "symbol": "toolruntime.JavaScript"
+        }
+      ],
+      "access": "公开符号，遵守所属模块依赖"
+    },
+    {
+      "id": "fn.terminal",
+      "name": "终端会话与历史别名",
+      "category": "atomic",
+      "source": "核心/OS/Tool/base/official/terminal/decode.go",
+      "exports": [
+        "DecodeArguments"
+      ],
+      "consumers": [
+        "核心/OS/Tool/base/official/terminal/execute.go"
+      ],
+      "tests": [
+        "核心/OS/Tool/base/official/terminal/execute_test.go",
+        "核心/OS/Core/shell_recovery104_test.go",
+        "核心/OS/Core/agent_delivery_recovery_test.go"
+      ],
+      "purpose": "把不同终端动作解成统一请求",
+      "input": "工具名、动作参数、原会话 ID",
+      "output": "已校验终端参数",
+      "steps": [
+        "解析动作和会话参数",
+        "交给宿主的 ShellManager 执行或续读"
+      ],
+      "boundary": "动作别名不能跨越原会话授权，等待和继续输入不得新建进程",
+      "verify": "在临时目录运行只读短命令，检查分段读取和已结束状态",
+      "related": [
+        "fn.tool-turn",
+        "fn.delivery"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/原子工具与回执.md",
+      "calls": [
+        {
+          "file": "核心/OS/Tool/base/official/terminal/execute.go",
+          "symbol": "DecodeArguments"
+        }
+      ],
+      "access": "公开符号，遵守所属模块依赖"
+    },
+    {
+      "id": "fn.files",
+      "name": "文件查询与受控编辑",
+      "category": "atomic",
+      "source": "核心/OS/Tool/base/official/fs/fs.go",
+      "exports": [
+        "Definitions",
+        "IsReadOnly",
+        "Execute"
+      ],
+      "consumers": [
+        "核心/OS/Core/tool_execution.go",
+        "核心/OS/Core/tool_permissions.go"
+      ],
+      "tests": [
+        "核心/OS/Tool/base/official/fs/fs_test.go",
+        "核心/OS/Core/program_roles_test.go"
+      ],
+      "purpose": "按授权目录读文件、检索、枚举和提交编辑",
+      "input": "项目根、授权范围、文件操作参数",
+      "output": "匹配结果、文件内容片段或编辑回执",
+      "steps": [
+        "先区分读写，解析项目内路径",
+        "交给对应实现，写入前重验目标"
+      ],
+      "boundary": "角色工具清单必须区分只读调查和写入能力，禁止用界面可见性作为写授权",
+      "verify": "在临时项目复测空文件、越界、超长结果和并发改动",
+      "related": [
+        "fn.patch",
+        "fn.permission"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/原子工具与回执.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/tool_execution.go",
+          "symbol": "fstools.Execute"
+        },
+        {
+          "file": "核心/OS/Core/tool_permissions.go",
+          "symbol": "fstools.Definitions"
+        }
+      ],
+      "access": "公开符号，遵守所属模块依赖"
+    },
+    {
+      "id": "fn.patch",
+      "name": "多文件补丁",
+      "category": "atomic",
+      "source": "核心/OS/Tool/base/official/apply_patch/patch.go",
+      "exports": [
+        "PatchToolDefinition",
+        "ExecutePatchWithPaths"
+      ],
+      "consumers": [
+        "核心/OS/Core/orchestration.go",
+        "核心/OS/Core/tool_execution.go",
+        "核心/OS/Core/tool_permissions.go"
+      ],
+      "tests": [
+        "核心/OS/Core/patch_integration_test.go",
+        "核心/OS/Core/tool_parallel_test.go"
+      ],
+      "purpose": "让改动以有边界的补丁和结果返回",
+      "input": "授权目录、补丁内容与原始目标",
+      "output": "逐文件变更明细或失败位置",
+      "steps": [
+        "解析并预备各文件变更",
+        "校验目标状态，按文件提交并记录结果"
+      ],
+      "boundary": "保留本地同期编辑，不能把多文件写入当作可无限回滚的事务",
+      "verify": "在副本模拟预备后同一文件变化，检查拒绝覆盖、部分结果和重读",
+      "related": [
+        "fn.files",
+        "fn.tool-turn"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/原子工具与回执.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/orchestration.go",
+          "symbol": "patchtool.ExecutePatchWithPaths"
+        },
+        {
+          "file": "核心/OS/Core/tool_execution.go",
+          "symbol": "patchtool.ExecutePatchWithPaths"
+        },
+        {
+          "file": "核心/OS/Core/tool_permissions.go",
+          "symbol": "patchtool.PatchToolDefinition"
+        }
+      ],
+      "access": "公开符号，遵守所属模块依赖"
+    },
+    {
+      "id": "fn.plan",
+      "name": "带依赖的计划",
+      "category": "atomic",
+      "source": "核心/OS/Tool/base/official/update_plan/plan.go",
+      "exports": [
+        "ParsePlanUpdate",
+        "ValidatePlan",
+        "ApplyPlanUpdate"
+      ],
+      "consumers": [
+        "核心/OS/Core/plan.go"
+      ],
+      "tests": [
+        "核心/OS/Core/plan_dependencies_test.go",
+        "核心/OS/Core/plan_snapshot_test.go",
+        "核心/OS/Core/plan_task_boundary_test.go"
+      ],
+      "purpose": "支持进度变化、快照与依赖顺序",
+      "input": "原计划、更新动作和任务身份",
+      "output": "更新后的计划与步骤状态",
+      "steps": [
+        "解析操作并验证依赖",
+        "应用到候选计划，提交后再投影"
+      ],
+      "boundary": "计划进度不证明外部动作完成，用户任务间不能串用旧步骤",
+      "verify": "制造循环依赖和重复更新，检查失败时原计划仍可读取",
+      "related": [
+        "fn.tool-turn",
+        "fn.events"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/原子工具与回执.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/plan.go",
+          "symbol": "plantool.ApplyPlanUpdate"
+        }
+      ],
+      "access": "公开符号，遵守所属模块依赖"
+    },
+    {
+      "id": "fn.view-image",
+      "name": "图像读取与预处理",
+      "category": "atomic",
+      "source": "核心/OS/Tool/base/official/view_image/prepare.go",
+      "exports": [
+        "Prepare"
+      ],
+      "consumers": [
+        "核心/OS/Core/image_tool.go"
+      ],
+      "tests": [
+        "核心/OS/Core/program_image_view_test.go",
+        "核心/OS/Core/chat_images_test.go"
+      ],
+      "purpose": "为具备视觉能力的模型准备已授权图像",
+      "input": "选定的图像路径与读取限制",
+      "output": "准备好的图像或明确错误",
+      "steps": [
+        "核对来源、类型和大小",
+        "按能力处理图像，交给模型请求层"
+      ],
+      "boundary": "读取权限不随缩略图传递。图像不可用时保留原记录与身份",
+      "verify": "用测试图片、缺失文件和非图像文件复核，检查错误不被当作空图",
+      "related": [
+        "fn.attachment",
+        "fn.request"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/原子工具与回执.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/image_tool.go",
+          "symbol": "viewtool.Prepare"
+        }
+      ],
+      "access": "公开符号，遵守所属模块依赖"
+    },
+    {
+      "id": "fn.search",
+      "name": "检索请求与来源回执",
+      "category": "atomic",
+      "source": "核心/OS/Tool/base/official/web_search/execute.go",
+      "exports": [
+        "Execute"
+      ],
+      "consumers": [
+        "核心/OS/Core/web_search.go"
+      ],
+      "tests": [
+        "核心/OS/Core/web_search_test.go",
+        "核心/OS/Core/web_search_receipt_test.go"
+      ],
+      "purpose": "将检索请求与结果出处交给同一工具入口",
+      "input": "查询条件、调用上下文与宿主检索实现",
+      "output": "检索结果或失败说明",
+      "steps": [
+        "校验查询并选择允许的检索实现",
+        "向回合返回可回查的检索证据"
+      ],
+      "boundary": "原生供应商检索与本地检索须保留各自来源，不补造结果",
+      "verify": "使用模拟检索实现测试无结果、取消、引用缺失与返回顺序",
+      "related": [
+        "fn.receipt",
+        "fn.request"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/原子工具与回执.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/web_search.go",
+          "symbol": "searchtool.Execute"
+        }
+      ],
+      "access": "公开符号，遵守所属模块依赖"
+    },
+    {
+      "id": "fn.image",
+      "name": "绘图批次与恢复",
+      "category": "atomic",
+      "source": "核心/OS/Core/image_batches.go",
+      "exports": [
+        "runImageGen",
+        "saveImageBatch",
+        "loadImageBatch"
+      ],
+      "consumers": [
+        "核心/OS/Core/image_batch_actions.go",
+        "核心/OS/Core/program_images.go",
+        "核心/OS/Core/toolbox.go"
+      ],
+      "tests": [
+        "核心/OS/Core/image_batches_test.go",
+        "核心/OS/Core/image_recovery_test.go",
+        "核心/OS/Core/image_usage_test.go"
+      ],
+      "purpose": "跨重开识别同一图像生成请求和已完成产物",
+      "input": "已确认的模型选择、参数、输入身份与批次记录",
+      "output": "批次摘要和可回查作品引用",
+      "steps": [
+        "用输入与选择计算批次身份",
+        "保存进展，恢复时核对原批次和文件"
+      ],
+      "boundary": "推理完成与本地保存分别确认。缺少写盘回执不能自动重复计费",
+      "verify": "模拟已取得图像后保存中断，复核恢复路径和供应商请求次数",
+      "related": [
+        "fn.canvas",
+        "fn.tool-turn"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/原子工具与回执.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/image_batch_actions.go",
+          "symbol": "loadImageBatch"
+        },
+        {
+          "file": "核心/OS/Core/program_images.go",
+          "symbol": "loadImageBatch"
+        },
+        {
+          "file": "核心/OS/Core/toolbox.go",
+          "symbol": "runImageGen"
+        }
+      ],
+      "access": "包内实现，沿调用方接入"
+    },
+    {
+      "id": "fn.video",
+      "name": "异步视频任务",
+      "category": "atomic",
+      "source": "核心/OS/Core/video_tasks.go",
+      "exports": [
+        "runVideoGen",
+        "saveVideoRecord",
+        "readVideoRecord",
+        "verifySavedVideo"
+      ],
+      "consumers": [
+        "核心/OS/Core/program_videos.go",
+        "核心/OS/Core/toolbox.go",
+        "核心/OS/Core/workspace_tools.go"
+      ],
+      "tests": [
+        "核心/OS/Core/video_tasks_test.go",
+        "核心/OS/Core/program_videos_test.go"
+      ],
+      "purpose": "保存长耗时生成任务的远端状态和本地交付",
+      "input": "任务归属、已确认的生成选项与任务 ID",
+      "output": "可继续查询的任务记录或已验证文件",
+      "steps": [
+        "保存远端任务编号",
+        "按原编号回查，文件落盘后再次验证"
+      ],
+      "boundary": "远端已完成和本地可用分别报告，重复查询不能创建新任务",
+      "verify": "用假响应模拟等待、下载中断和重开，核对任务编号与最终文件",
+      "related": [
+        "fn.tool-turn",
+        "fn.receipt"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/原子工具与回执.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/program_videos.go",
+          "symbol": "runVideoGen"
+        },
+        {
+          "file": "核心/OS/Core/toolbox.go",
+          "symbol": "runVideoGen"
+        },
+        {
+          "file": "核心/OS/Core/workspace_tools.go",
+          "symbol": "runVideoGen"
+        }
+      ],
+      "access": "包内实现，沿调用方接入"
+    },
+    {
+      "id": "fn.ask",
+      "name": "等待用户选择",
+      "category": "atomic",
+      "source": "核心/OS/Core/workspace_ask.go",
+      "exports": [
+        "AskUserToolDefinition",
+        "askUser",
+        "replyAsk"
+      ],
+      "consumers": [
+        "核心/OS/Core/workspace_host.go",
+        "核心/OS/Core/workspace_tools.go"
+      ],
+      "tests": [
+        "核心/OS/Core/workspace_ask_test.go",
+        "核心/OS/Core/workspace_ask_display_test.go"
+      ],
+      "purpose": "把多项选项与补充说明留在原会话",
+      "input": "问题、选项、原会话与请求标识",
+      "output": "待回答状态、已提交答案或取消结果",
+      "steps": [
+        "挂起问题并投影到当前会话",
+        "按请求标识匹配答复并恢复"
+      ],
+      "boundary": "默认高亮不代表用户确认。已经过期的问题不能被晚到的答复恢复",
+      "verify": "复测多选、自由文本、连点提交及取消后再回复",
+      "related": [
+        "fn.events",
+        "fn.stop"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/原子工具与回执.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/workspace_host.go",
+          "symbol": "replyAsk"
+        },
+        {
+          "file": "核心/OS/Core/workspace_tools.go",
+          "symbol": "AskUserToolDefinition"
+        }
+      ],
+      "access": "包内实现，沿调用方接入"
+    },
+    {
+      "id": "fn.selection",
+      "name": "受管会话快捷选模",
+      "category": "model",
+      "source": "核心/OS/Core/conversation_model.go",
+      "exports": [
+        "configureSessionModel"
+      ],
+      "consumers": [
+        "核心/OS/Core/conversation_agents.go"
+      ],
+      "tests": [
+        "核心/OS/Core/conversation_builtin_test.go",
+        "核心/OS/Core/workspace_model_inheritance_test.go"
+      ],
+      "purpose": "只修改所选会话的模型覆盖",
+      "input": "受管会话 ID、读取时的修订号、模型 ID",
+      "output": "新修订号与 next_request_boundary",
+      "steps": [
+        "检查模型与会话归属，锁内比对修订号",
+        "保存覆盖值，失败时还原原记录"
+      ],
+      "boundary": "不更改全局默认或已开始的回合。协作成员与群内会话不能在这里直接改模型",
+      "verify": "检查中枢主角色、普通联系人及切窗后的目标。旧修订被拒绝，清空覆盖后恢复默认",
+      "related": [
+        "fn.binding",
+        "fn.pool",
+        "fn.picker"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/模型与上下文.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/conversation_agents.go",
+          "symbol": "configureSessionModel"
+        }
+      ],
+      "access": "包内实现，沿调用方接入"
+    },
+    {
+      "id": "fn.session-profile",
+      "name": "首页与工作区模型继承",
+      "category": "model",
+      "source": "核心/OS/Core/workspace.go",
+      "exports": [
+        "modelSettingsLocked",
+        "modelLocked"
+      ],
+      "consumers": [
+        "核心/OS/Core/workspace_tools.go",
+        "核心/OS/Core/workspace_context.go"
+      ],
+      "tests": [
+        "核心/OS/Core/workspace_model_inheritance_test.go",
+        "核心/OS/Core/model_switch_test.go"
+      ],
+      "purpose": "解析实际工作区的有效模型与本轮设置",
+      "input": "当前工作区、角色、显式选择和全局默认",
+      "output": "实际模型 ID 与本轮设置或明确错误",
+      "steps": [
+        "先读取工作区中该角色的显式模型",
+        "未选择时按角色配置再查默认模型，交由管理器读取设置"
+      ],
+      "boundary": "不能把首页模型写成所有程序的覆盖。程序联系人和群聊分别处理",
+      "verify": "准备默认模型和工作区覆盖，切换用户可见程序，核对原工作区下次请求与选择一致",
+      "related": [
+        "fn.selection",
+        "fn.pool"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/模型与上下文.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/workspace_tools.go",
+          "symbol": "modelLocked"
+        },
+        {
+          "file": "核心/OS/Core/workspace_context.go",
+          "symbol": "modelSettingsLocked"
+        }
+      ],
+      "access": "包内实现，沿调用方接入"
+    },
+    {
+      "id": "fn.pool",
+      "name": "模型池与能力校验",
+      "category": "model",
+      "source": "核心/OS/Core/model_pool.go",
+      "exports": [
+        "ValidatePoolRequest",
+        "activePoolProfile",
+        "applyPoolProfile"
+      ],
+      "consumers": [
+        "核心/OS/Core/agent_package_source.go",
+        "核心/OS/Core/api.go",
+        "核心/OS/Core/api_adapter.go"
+      ],
+      "tests": [
+        "核心/OS/Core/model_pool_test.go",
+        "核心/OS/Core/model_switch_test.go"
+      ],
+      "purpose": "将连接、模型和请求设置组合成一次可用配置",
+      "input": "有效模型档案、连接引用与参数",
+      "output": "可用于本次请求的模型或具体拒绝原因",
+      "steps": [
+        "按档案定位连接",
+        "合并配置后核验支持的能力与参数"
+      ],
+      "boundary": "名称相同的模型可以来自不同连接。UI 不应持有服务凭据",
+      "verify": "测试同名模型跨连接切换、连接失效和无效参数组合",
+      "related": [
+        "fn.catalog",
+        "fn.request"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/模型与上下文.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/agent_package_source.go",
+          "symbol": "activePoolProfile"
+        },
+        {
+          "file": "核心/OS/Core/api.go",
+          "symbol": "activePoolProfile"
+        },
+        {
+          "file": "核心/OS/Core/api_adapter.go",
+          "symbol": "activePoolProfile"
+        }
+      ],
+      "access": "包内实现，沿调用方接入"
+    },
+    {
+      "id": "fn.catalog",
+      "name": "模型能力查询",
+      "category": "model",
+      "source": "核心/OS/API/catalog/query.go",
+      "exports": [
+        "Entries",
+        "ReviewedSpec"
+      ],
+      "consumers": [
+        "核心/OS/Core/model_catalog.go"
+      ],
+      "tests": [
+        "核心/OS/Core/model_catalog_test.go",
+        "核心/OS/Core/model_catalog_context_test.go"
+      ],
+      "purpose": "为模型参数与上下文范围提供同源依据",
+      "input": "供应商、入口地址与候选参数规格",
+      "output": "目录条目或参数规格的审核匹配结果",
+      "steps": [
+        "按协议来源查 Entries",
+        "用 ReviewedSpec 核对完整规格，另查所选模型是否支持"
+      ],
+      "boundary": "未知容量不能伪造为零，未登记模型不能只按显示名称继承其他供应商能力",
+      "verify": "对比已知和缺失规格，确认参数控件与实际请求一致",
+      "related": [
+        "fn.pool",
+        "fn.request"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/模型与上下文.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/model_catalog.go",
+          "symbol": "ReviewedSpec"
+        },
+        {
+          "file": "核心/OS/Core/model_catalog.go",
+          "symbol": "Entries"
+        }
+      ],
+      "access": "公开符号，遵守所属模块依赖"
+    },
+    {
+      "id": "fn.request",
+      "name": "Responses 请求组装",
+      "category": "model",
+      "source": "核心/OS/API/request/responses.go",
+      "exports": [
+        "BuildResponses"
+      ],
+      "consumers": [
+        "核心/OS/Core/responses.go"
+      ],
+      "tests": [
+        "核心/OS/API/request/request_test.go",
+        "核心/OS/API/request/model_switch_test.go"
+      ],
+      "purpose": "将业务消息与已授权工具转换为 Responses 请求",
+      "input": "消息、模型、参数与工具定义",
+      "output": "协议请求对象",
+      "steps": [
+        "按请求边界装配文本、工具和附件",
+        "保留原始消息，按协议设置可用特性"
+      ],
+      "boundary": "跨协议切换须先核对工具配对、图像与缓存能力，不转存凭据",
+      "verify": "使用同一组消息连续构造两次请求，核对原始历史和参数未被修改",
+      "related": [
+        "fn.chat-request",
+        "fn.native-request",
+        "fn.responses"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/模型与上下文.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/responses.go",
+          "symbol": "request.BuildResponses"
+        }
+      ],
+      "access": "公开符号，遵守所属模块依赖"
+    },
+    {
+      "id": "fn.chat-request",
+      "name": "Chat 请求与工具声明",
+      "category": "model",
+      "source": "核心/OS/API/request/chat.go",
+      "exports": [
+        "BuildChat"
+      ],
+      "consumers": [
+        "核心/OS/Core/api.go"
+      ],
+      "tests": [
+        "核心/OS/API/request/deepseek_chat_test.go",
+        "核心/OS/API/request/gpt_gemini_request_test.go"
+      ],
+      "purpose": "适配 Chat 系列消息和模型专有开关",
+      "input": "模型设置、会话历史和经过筛选的工具",
+      "output": "Chat 请求与参数",
+      "steps": [
+        "确定模型方言",
+        "构建对应消息、工具声明和缓存设置"
+      ],
+      "boundary": "历史中的工具请求与响应保持配对，特殊能力按实际配置打开",
+      "verify": "切换方言并复用消息副本，核对旧工具 ID 和内容顺序",
+      "related": [
+        "fn.request",
+        "fn.chat-stream"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/模型与上下文.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/api.go",
+          "symbol": "request.BuildChat"
+        }
+      ],
+      "access": "公开符号，遵守所属模块依赖"
+    },
+    {
+      "id": "fn.native-request",
+      "name": "原生消息与图像输入",
+      "category": "model",
+      "source": "核心/OS/API/request/native.go",
+      "exports": [
+        "BuildNative",
+        "BuildNativeWithImages"
+      ],
+      "consumers": [
+        "核心/OS/Core/native_protocols.go"
+      ],
+      "tests": [
+        "核心/OS/API/request/native_images_test.go",
+        "核心/OS/API/request/native_cache_control_test.go"
+      ],
+      "purpose": "复用原生协议的内容块和图片处理",
+      "input": "目标协议、消息与宿主已读附件",
+      "output": "原生请求体或不兼容错误",
+      "steps": [
+        "检查目标协议与原生块是否匹配",
+        "按协议和能力写入文本、图片及工具结果"
+      ],
+      "boundary": "附件访问与文件权限留在宿主。跨供应商时不能照搬原生私有字段",
+      "verify": "用无图、单图和多图测试数据验证顺序、能力拒绝及源数据不变",
+      "related": [
+        "fn.request",
+        "fn.native-stream"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/模型与上下文.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/native_protocols.go",
+          "symbol": "request.BuildNativeWithImages"
+        }
+      ],
+      "access": "公开符号，遵守所属模块依赖"
+    },
+    {
+      "id": "fn.responses",
+      "name": "Responses 增量解码",
+      "category": "model",
+      "source": "核心/OS/API/codec/responses.go",
+      "exports": [
+        "ReadResponseStreamWithFeatures",
+        "NewResponseDecoder"
+      ],
+      "consumers": [
+        "核心/OS/Core/responses.go"
+      ],
+      "tests": [
+        "核心/OS/API/codec/responses_args_test.go",
+        "核心/OS/API/codec/responses_replay_test.go"
+      ],
+      "purpose": "还原增量文本、推理事件与工具参数",
+      "input": "事件流、启用的能力与回调",
+      "output": "规范消息、工具请求和用量",
+      "steps": [
+        "按条目位置积累增量",
+        "核对结束帧，区分完整与截断调用"
+      ],
+      "boundary": "结束帧中的完整文本不应与增量重复显示。未闭合工具不得派发",
+      "verify": "将同一事件集按不同块大小重放，比较最终消息和工具参数",
+      "related": [
+        "fn.tool-turn",
+        "fn.events"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/模型与上下文.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/responses.go",
+          "symbol": "codec.ReadResponseStreamWithFeatures"
+        }
+      ],
+      "access": "公开符号，遵守所属模块依赖"
+    },
+    {
+      "id": "fn.chat-stream",
+      "name": "Chat 流式解码",
+      "category": "model",
+      "source": "核心/OS/API/codec/chat.go",
+      "exports": [
+        "ReadChatTools"
+      ],
+      "consumers": [
+        "核心/OS/Core/chat_tools.go"
+      ],
+      "tests": [
+        "核心/OS/API/codec/chat_framing_test.go",
+        "核心/OS/API/codec/protocol_chaos_test.go"
+      ],
+      "purpose": "读取 Chat 增量及中途返回的服务错误",
+      "input": "上游响应流与增量回调",
+      "output": "标准消息或明确的协议错误",
+      "steps": [
+        "识别流式分帧与非流错误",
+        "组合完整调用并判断终止原因"
+      ],
+      "boundary": "断开连接不能当作正常结束，不能重放已经展示的文本",
+      "verify": "用分片 JSON、空心跳和半途错误复验回调次序",
+      "related": [
+        "fn.chat-request",
+        "fn.retry"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/模型与上下文.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/chat_tools.go",
+          "symbol": "codec.ReadChatTools"
+        }
+      ],
+      "access": "公开符号，遵守所属模块依赖"
+    },
+    {
+      "id": "fn.native-stream",
+      "name": "原生协议解码",
+      "category": "model",
+      "source": "核心/OS/API/codec/native.go",
+      "exports": [
+        "ReadGoogle",
+        "ReadAnthropic"
+      ],
+      "consumers": [
+        "核心/OS/Core/native_protocols.go"
+      ],
+      "tests": [
+        "核心/OS/API/codec/native_usage_test.go",
+        "核心/OS/API/codec/gpt_gemini_codec_test.go"
+      ],
+      "purpose": "保留不同供应商的原生消息和计量细节",
+      "input": "原生响应或事件流",
+      "output": "消息片段、用量字段和错误",
+      "steps": [
+        "按响应方言解析内容块",
+        "按字段是否存在记录计量"
+      ],
+      "boundary": "缓存未知、明确零与未计量必须区分",
+      "verify": "用相同输出配合三组计量字段，检查统计卡与原始计量一致",
+      "related": [
+        "fn.native-request",
+        "fn.events"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/模型与上下文.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/native_protocols.go",
+          "symbol": "codec.ReadGoogle"
+        }
+      ],
+      "access": "公开符号，遵守所属模块依赖"
+    },
+    {
+      "id": "fn.retry",
+      "name": "请求重试与已交付边界",
+      "category": "model",
+      "source": "核心/OS/Core/request_retry.go",
+      "exports": [
+        "WithResponseRetry",
+        "retryStream"
+      ],
+      "consumers": [
+        "核心/OS/Core/chat_tools.go",
+        "核心/OS/Core/native_protocols.go",
+        "核心/OS/Core/responses.go"
+      ],
+      "tests": [
+        "核心/OS/Core/chat_retry_test.go",
+        "核心/OS/Core/chat_tool_failure_test.go"
+      ],
+      "purpose": "在请求层判断临时失败能否恢复",
+      "input": "上下文、响应状态、已观察事件与重试预算",
+      "output": "成功结果或保留原始原因的失败",
+      "steps": [
+        "判断失败阶段和重试限制",
+        "仅对可重试请求等待并重新尝试"
+      ],
+      "boundary": "重试请求不能重新执行已产生副作用的工具，取消后停止等待",
+      "verify": "比较首字前失败、流中间失败和用户取消三种路径",
+      "related": [
+        "fn.responses",
+        "fn.tool-turn"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/模型与上下文.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/chat_tools.go",
+          "symbol": "retryStream"
+        },
+        {
+          "file": "核心/OS/Core/native_protocols.go",
+          "symbol": "retryStream"
+        },
+        {
+          "file": "核心/OS/Core/responses.go",
+          "symbol": "retryStream"
+        }
+      ],
+      "access": "包内实现，沿调用方接入"
+    },
+    {
+      "id": "fn.budget",
+      "name": "上下文预算与压缩阈值",
+      "category": "model",
+      "source": "核心/OS/Agent/context/budget.go",
+      "exports": [
+        "InputLimit",
+        "WorkingLimit",
+        "CompactionReady",
+        "EstimateMessages"
+      ],
+      "consumers": [
+        "核心/OS/Core/context.go",
+        "核心/OS/Core/matrix_agent_runtime.go"
+      ],
+      "tests": [
+        "核心/OS/Agent/context/budget_test.go",
+        "核心/OS/Core/context_compaction_test.go"
+      ],
+      "purpose": "用同一预算决定保留范围与压缩时机",
+      "input": "模型窗口、预留空间、说明和消息",
+      "output": "输入上限、工作阈值和估算值",
+      "steps": [
+        "计算窗口与必需输入",
+        "根据可用预算和本轮观测判断压缩"
+      ],
+      "boundary": "估算用于调度。供应商真实用量另行记录",
+      "verify": "比较首轮无用量、接近阈值和大附件，确保必需信息没有被截去",
+      "related": [
+        "fn.checkpoint",
+        "fn.history"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/模型与上下文.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/context.go",
+          "symbol": "contextbudget.EstimateMessages"
+        },
+        {
+          "file": "核心/OS/Core/matrix_agent_runtime.go",
+          "symbol": "WorkingLimit"
+        }
+      ],
+      "access": "公开符号，遵守所属模块依赖"
+    },
+    {
+      "id": "fn.checkpoint",
+      "name": "上下文检查点提交",
+      "category": "model",
+      "source": "核心/OS/Core/context_compaction.go",
+      "exports": [
+        "validateCompaction",
+        "commitContextCheckpoint"
+      ],
+      "consumers": [
+        "核心/OS/Core/matrix_agent_runtime.go",
+        "核心/OS/Core/session.go"
+      ],
+      "tests": [
+        "核心/OS/Core/context_compaction_test.go",
+        "核心/OS/Core/compaction_recovery_test.go"
+      ],
+      "purpose": "在保留原始历史的情况下缩短下一轮上下文",
+      "input": "当前会话、候选摘要、覆盖范围与边界",
+      "output": "已提交检查点或失败状态",
+      "steps": [
+        "检查会话和候选范围",
+        "持久提交后才更新有效上下文"
+      ],
+      "boundary": "压缩不能删除原始消息。重开只采用已提交的检查点",
+      "verify": "分别模拟摘要成功但提交失败、重开恢复及后续选区修订",
+      "related": [
+        "fn.budget",
+        "fn.revision",
+        "fn.archive",
+        "fn.context-provider"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/模型与上下文.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/matrix_agent_runtime.go",
+          "symbol": "commitContextCheckpoint"
+        },
+        {
+          "file": "核心/OS/Core/session.go",
+          "symbol": "validateCompaction"
+        }
+      ],
+      "access": "包内实现，沿调用方接入"
+    },
+    {
+      "id": "fn.window",
+      "name": "页面与程序角色映射",
+      "category": "model",
+      "source": "核心/OS/Client/Desktop/ui/program-agent-surface.mjs",
+      "exports": [
+        "programForView"
+      ],
+      "consumers": [
+        "核心/OS/Client/Desktop/ui/session-status.mjs"
+      ],
+      "tests": [
+        "核心/OS/Client/Desktop/test/session-status-routing.test.mjs"
+      ],
+      "purpose": "给主窗口和独立窗口定位相同程序",
+      "input": "当前页面标识和独立窗口的程序类型",
+      "output": "用于固定会话的程序 ID 或空值",
+      "steps": [
+        "独立窗口先按类型确定等价页面",
+        "用 programForView 解析页面，进入当前程序会话的查询逻辑"
+      ],
+      "boundary": "中枢 hub-view 对应 center，Code 对应 workspace，绘图工作区对应 iris。页面映射不能充当有效会话 ID",
+      "verify": "核对主中枢、独立中枢、Code 与绘图工作区，再切回普通会话，确认没有遗留上一个程序",
+      "related": [
+        "fn.program",
+        "fn.picker"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/模型与上下文.md",
+      "calls": [
+        {
+          "file": "核心/OS/Client/Desktop/ui/session-status.mjs",
+          "symbol": "programForView"
+        }
+      ],
+      "access": "桌面共享模块，运行状态和授权由宿主提供"
+    },
+    {
+      "id": "fn.picker",
+      "name": "顶栏模型选择与异步归属",
+      "category": "model",
+      "source": "核心/OS/Client/Desktop/ui/session-status.mjs",
+      "exports": [
+        "setupSessionStatus"
+      ],
+      "consumers": [
+        "核心/OS/Program/os/app.mjs",
+        "核心/OS/Client/Desktop/ui/program-agent-window.mjs"
+      ],
+      "tests": [
+        "核心/OS/Client/Desktop/test/session-status-routing.test.mjs",
+        "核心/OS/Client/Desktop/test/topbar-surface-menu.test.cjs"
+      ],
+      "purpose": "在切页和重开后让选模入口跟随用户正在看的会话",
+      "input": "当前导航、项目、会话状态、模型菜单与宿主接口",
+      "output": "当前菜单、选中值、模型变更请求或明确的配置提示",
+      "steps": [
+        "先区分需要隐藏整组信息的目录、共创群与自带选模的 Iris",
+        "对 Nova 等固定程序重取实际会话与修订号，Code 额外核对项目",
+        "提交前后核验当前页面和菜单请求，丢弃失效结果"
+      ],
+      "boundary": "中枢保留共享模型按钮。Iris 使用画布自身的选择器，顶栏只读用量。Code 没有项目时不得借用别的会话",
+      "verify": "从 Iris 和共创群分别回到 Nova，测试主窗与独立窗。菜单未返回时切项目，确认旧响应不会改写新会话",
+      "related": [
+        "fn.window",
+        "fn.choices",
+        "fn.selection",
+        "fn.usage"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/模型与上下文.md",
+      "calls": [
+        {
+          "file": "核心/OS/Program/os/app.mjs",
+          "symbol": "setupSessionStatus"
+        },
+        {
+          "file": "核心/OS/Client/Desktop/ui/program-agent-window.mjs",
+          "symbol": "setupSessionStatus"
+        }
+      ],
+      "access": "桌面共享模块，运行状态和授权由宿主提供"
+    },
+    {
+      "id": "fn.choices",
+      "name": "模型候选与继承选项",
+      "category": "model",
+      "source": "核心/OS/Client/Desktop/ui/model-ui.mjs",
+      "exports": [
+        "sessionModelChoices"
+      ],
+      "consumers": [
+        "核心/OS/Client/Desktop/ui/session-status.mjs"
+      ],
+      "tests": [
+        "核心/OS/Client/Desktop/test/session-status-routing.test.mjs"
+      ],
+      "purpose": "过滤可用于当前对话的模型选项并标明继承关系",
+      "input": "模型列表、模型池、当前有效 ID 和可选继承标签",
+      "output": "有顺序的候选、详情卡及选中标志",
+      "steps": [
+        "按模型 ID 匹配池条目并去重",
+        "过滤停用和媒体专用模型，根据作用域提供继承项"
+      ],
+      "boundary": "显示名称只用于排版，同名不同 ID 不合并。首页与特定会话的继承入口分别处理",
+      "verify": "准备同名不同连接、重复 ID、仅生图、停用和默认继承选项，核对点击写回的是原 ID",
+      "related": [
+        "fn.picker",
+        "fn.pool"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/模型与上下文.md",
+      "calls": [
+        {
+          "file": "核心/OS/Client/Desktop/ui/session-status.mjs",
+          "symbol": "sessionModelChoices"
+        }
+      ],
+      "access": "桌面共享模块，运行状态和授权由宿主提供"
+    },
+    {
+      "id": "fn.usage",
+      "name": "用量投影与上下文提示",
+      "category": "model",
+      "source": "核心/OS/Client/Desktop/ui/status.mjs",
+      "exports": [
+        "usageReadouts"
+      ],
+      "consumers": [
+        "核心/OS/Client/Desktop/ui/session-status.mjs"
+      ],
+      "tests": [
+        "核心/OS/Client/Desktop/test/topbar-usage.test.mjs"
+      ],
+      "purpose": "让顶栏轮播和悬停提示采用同一份计量",
+      "input": "当前会话的用量样本、缓存、图像统计、上下文范围",
+      "output": "轮播标签、数值与悬停说明",
+      "steps": [
+        "区分实报、估算、未报告和缺失缓存",
+        "根据可用范围区分上次输入占比与对话容量使用值"
+      ],
+      "boundary": "未知缓存不能显示为未命中，只有未知样本时不得显示为明确零消耗。图像统计不重复累计",
+      "verify": "复测单独图像、全部未知、部分估算、已知零与切换会话后的提示",
+      "related": [
+        "fn.picker",
+        "fn.budget",
+        "fn.events"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/模型与上下文.md",
+      "calls": [
+        {
+          "file": "核心/OS/Client/Desktop/ui/session-status.mjs",
+          "symbol": "usageReadouts"
+        }
+      ],
+      "access": "桌面共享模块，运行状态和授权由宿主提供"
+    },
+    {
+      "id": "fn.context-provider",
+      "name": "上下文策略的解析与切换",
+      "category": "model",
+      "source": "核心/OS/Core/context_provider.go",
+      "exports": [
+        "resolveContextProvider",
+        "switchContextProvider"
+      ],
+      "consumers": [
+        "核心/OS/Core/workspace_context.go",
+        "核心/OS/Core/matrix_agent_runtime.go"
+      ],
+      "tests": [
+        "核心/OS/Core/context_provider_test.go",
+        "核心/OS/Core/context_package_test.go"
+      ],
+      "purpose": "给不同角色复用上下文装配、裁剪和压缩契约",
+      "input": "策略引用、已安装包身份、所属会话和当前状态",
+      "output": "已解析策略或可解释的拒绝原因",
+      "steps": [
+        "核对引用并查找已登记策略，包式策略按版本身份解析",
+        "切换前确认当前上下文处于允许变更的空闲状态并核对原来源"
+      ],
+      "boundary": "摘要候选必须由宿主重新验证后提交。改变策略不等于清空会话历史",
+      "verify": "模拟错误版本、忙碌中切换以及成功切换后重开，核对上一次已提交的检查点和原始历史",
+      "related": [
+        "fn.budget",
+        "fn.checkpoint",
+        "fn.module"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/模型与上下文.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/workspace_context.go",
+          "symbol": "switchContextProvider"
+        },
+        {
+          "file": "核心/OS/Core/matrix_agent_runtime.go",
+          "symbol": "resolveContextProvider"
+        }
+      ],
+      "access": "包内实现，沿调用方接入"
+    },
+    {
+      "id": "fn.send",
+      "name": "工作区消息与入队",
+      "category": "state",
+      "source": "核心/OS/Core/workspace.go",
+      "exports": [
+        "Send",
+        "enqueueMessageLocked",
+        "dispatchLocked"
+      ],
+      "consumers": [
+        "核心/OS/Core/workspace_core_link.go",
+        "核心/OS/Core/workspace_tools.go"
+      ],
+      "tests": [
+        "核心/OS/Core/workspace_control_test.go",
+        "核心/OS/Core/workspace_send_original_hash_test.go"
+      ],
+      "purpose": "在实际工作区持久接收消息并分发回合",
+      "input": "请求 ID、用户原文、附件和工作区",
+      "output": "队列记录、受理状态与后续事件",
+      "steps": [
+        "检查消息身份，先进入归属工作区",
+        "沿调度队列启动回合，在完成边界写入输出"
+      ],
+      "boundary": "界面重绘不能直接追加消息。相同编号换原文必须拒绝",
+      "verify": "并发发送、重复提交和恢复启动时检查只有一次受理",
+      "related": [
+        "fn.send-receipt",
+        "fn.attachment",
+        "fn.stop"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/会话与持久化.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/workspace_core_link.go",
+          "symbol": "enqueueMessageLocked"
+        },
+        {
+          "file": "核心/OS/Core/workspace_tools.go",
+          "symbol": "dispatchLocked"
+        }
+      ],
+      "access": "包内实现，沿调用方接入"
+    },
+    {
+      "id": "fn.send-receipt",
+      "name": "消息确认与断线重查",
+      "category": "state",
+      "source": "核心/OS/Core/workspace_send_receipt.go",
+      "exports": [
+        "sendReceipt"
+      ],
+      "consumers": [
+        "核心/OS/Core/workspace_host.go"
+      ],
+      "tests": [
+        "核心/OS/Core/workspace_send_receipt_test.go",
+        "核心/OS/Core/workspace_send_recovery_test.go"
+      ],
+      "purpose": "区分回复丢失和发送未受理",
+      "input": "原始请求 ID、文本及原附件身份",
+      "output": "当前工作区对原请求的只读确认",
+      "steps": [
+        "用正文与附件计算消息身份",
+        "在原工作区匹配请求、方向和内容"
+      ],
+      "boundary": "查不到回执只能标记未知，禁止把旧输入在当前会话自动重发",
+      "verify": "模拟发送成功但回复丢失，重查不增加模型调用。相同编号不同附件不得匹配",
+      "related": [
+        "fn.send",
+        "fn.receipt"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/会话与持久化.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/workspace_host.go",
+          "symbol": "sendReceipt"
+        }
+      ],
+      "access": "包内实现，沿调用方接入"
+    },
+    {
+      "id": "fn.attachment",
+      "name": "附件清单与原文身份",
+      "category": "state",
+      "source": "核心/OS/Core/workspace_attachments.go",
+      "exports": [
+        "prepareComposerAttachments",
+        "attachmentMessageHash"
+      ],
+      "consumers": [
+        "核心/OS/Core/conversation_agents.go",
+        "核心/OS/Core/conversation_groups.go",
+        "核心/OS/Core/matrix_agent_runtime.go"
+      ],
+      "tests": [
+        "核心/OS/Core/workspace_attachments_test.go",
+        "核心/OS/Core/workspace_send_original_hash_test.go"
+      ],
+      "purpose": "让草稿、发送、回执与档案引用同一批附件",
+      "input": "原文、附件清单与来源描述",
+      "output": "准备后的附件与消息身份摘要",
+      "steps": [
+        "检查附件引用及来源",
+        "计算绑定原文与附件的请求身份"
+      ],
+      "boundary": "仅凭文件名、缩略图或当前显示标签不能代替原始身份",
+      "verify": "比较同名不同内容、附件重排、缺失文件和界面缩略后的回执",
+      "related": [
+        "fn.view-image",
+        "fn.send-receipt"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/会话与持久化.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/conversation_agents.go",
+          "symbol": "attachmentMessageHash"
+        },
+        {
+          "file": "核心/OS/Core/conversation_groups.go",
+          "symbol": "attachmentMessageHash"
+        },
+        {
+          "file": "核心/OS/Core/matrix_agent_runtime.go",
+          "symbol": "prepareComposerAttachments"
+        }
+      ],
+      "access": "包内实现，沿调用方接入"
+    },
+    {
+      "id": "fn.events",
+      "name": "快照与增量事件游标",
+      "category": "state",
+      "source": "核心/OS/Core/workspace_events.go",
+      "exports": [
+        "publish",
+        "read"
+      ],
+      "consumers": [
+        "核心/OS/Core/workspace.go",
+        "核心/OS/Core/workspace_snapshot.go"
+      ],
+      "tests": [
+        "核心/OS/Core/workspace_events_test.go",
+        "核心/OS/Core/workspace_snapshot_perf_test.go"
+      ],
+      "purpose": "让重开窗口从正确位置恢复状态",
+      "input": "单个 Core 生命周期的游标与事件",
+      "output": "增量列表、最新游标与重置标记",
+      "steps": [
+        "写入有界事件序列",
+        "请求旧游标时按返回标记刷新快照"
+      ],
+      "boundary": "游标仅在同一核心生命周期有效。新窗口不能把历史事件重新当作命令",
+      "verify": "挤出最早的一页，过期游标请求必须能够重新取得完整状态",
+      "related": [
+        "fn.send",
+        "fn.history"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/会话与持久化.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/workspace.go",
+          "symbol": "feed.publish"
+        },
+        {
+          "file": "核心/OS/Core/workspace_snapshot.go",
+          "symbol": "feed.read"
+        }
+      ],
+      "access": "包内实现，沿调用方接入"
+    },
+    {
+      "id": "fn.archive",
+      "name": "会话档案追加与重放",
+      "category": "state",
+      "source": "核心/OS/Core/sessionservice/archive.go",
+      "exports": [
+        "Append",
+        "Replay",
+        "ReplayMemory"
+      ],
+      "consumers": [
+        "核心/OS/Core/context.go",
+        "核心/OS/Core/session.go"
+      ],
+      "tests": [
+        "核心/OS/Core/sessionservice/archive_test.go",
+        "核心/OS/Core/sessionservice/archive_wave82_test.go"
+      ],
+      "purpose": "让宿主复用按顺序回放的会话档案",
+      "input": "归属目录、档案记录与回放处理器",
+      "output": "按提交顺序读出的消息和事件",
+      "steps": [
+        "校验档案位于允许目录",
+        "追加记录，重开后按顺序回放"
+      ],
+      "boundary": "档案回放只恢复已知状态，不重新派发外部动作",
+      "verify": "使用空档案、正常追加与尾部不完整记录检查恢复范围",
+      "related": [
+        "fn.history",
+        "fn.outbox"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/会话与持久化.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/context.go",
+          "symbol": "sessionservice.Append"
+        },
+        {
+          "file": "核心/OS/Core/session.go",
+          "symbol": "sessionservice.ReplayMemory"
+        }
+      ],
+      "access": "公开符号，遵守所属模块依赖"
+    },
+    {
+      "id": "fn.history",
+      "name": "受管会话历史与搜索",
+      "category": "state",
+      "source": "核心/OS/Core/workspace_history.go",
+      "exports": [
+        "historyPage",
+        "historyReceipt",
+        "searchHistoryRows"
+      ],
+      "consumers": [
+        "核心/OS/Core/conversation_history.go",
+        "核心/OS/Core/workspace_host.go"
+      ],
+      "tests": [
+        "核心/OS/Core/workspace_history_search_test.go",
+        "核心/OS/Core/workspace_history_chat_test.go"
+      ],
+      "purpose": "按档案身份阅读原始历史和查询命中",
+      "input": "工作区、来源、查询与分页位置",
+      "output": "历史页和可回查的来源引用",
+      "steps": [
+        "定位会话与档案范围",
+        "按记录和出现次数关联本轮内容"
+      ],
+      "boundary": "不能借用其他会话的项目记忆填补历史，重复用户消息保留实际次数",
+      "verify": "重复输入同一句话并切换会话，检索和分页均不丢失或串读",
+      "related": [
+        "fn.archive",
+        "fn.revision",
+        "fn.receipt"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/会话与持久化.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/conversation_history.go",
+          "symbol": "historyReceipt"
+        },
+        {
+          "file": "核心/OS/Core/workspace_host.go",
+          "symbol": "historyPage"
+        }
+      ],
+      "access": "包内实现，沿调用方接入"
+    },
+    {
+      "id": "fn.revision",
+      "name": "选区修订与下一轮输入",
+      "category": "state",
+      "source": "核心/OS/Core/workspace_message_revision.go",
+      "exports": [
+        "reviseHistory"
+      ],
+      "consumers": [
+        "核心/OS/Core/workspace_context.go"
+      ],
+      "tests": [
+        "核心/OS/Core/workspace_history_context_test.go",
+        "核心/OS/Core/workspace_chat_test.go"
+      ],
+      "purpose": "使用户消息和回复的局部修订进入后续上下文",
+      "input": "归属消息、原文摘要、修订版本和替换文本",
+      "output": "追加的 message_revision 与更新投影",
+      "steps": [
+        "核对角色、消息位置、原文摘要和版本",
+        "提交修订并更新下一轮可见内容"
+      ],
+      "boundary": "排除工具调用与非文本条目，不用显示层直接改写历史文件",
+      "verify": "修订双方消息，再次提交旧版本必须失败。重开复核下一轮上下文",
+      "related": [
+        "fn.archive",
+        "fn.checkpoint"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/会话与持久化.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/workspace_context.go",
+          "symbol": "reviseHistory"
+        }
+      ],
+      "access": "包内实现，沿调用方接入"
+    },
+    {
+      "id": "fn.outbox",
+      "name": "转录发件箱与恢复",
+      "category": "state",
+      "source": "核心/OS/Core/workspace_transcript_outbox.go",
+      "exports": [
+        "transcriptObserver",
+        "drainTranscript",
+        "transcribeAt"
+      ],
+      "consumers": [
+        "核心/OS/Core/matrix_agent_runtime.go",
+        "核心/OS/Core/workspace.go"
+      ],
+      "tests": [
+        "核心/OS/Core/workspace_transcript_outbox_test.go",
+        "核心/OS/Core/workspace_transcript_retry_test.go"
+      ],
+      "purpose": "将原始记录可靠交给异步存储",
+      "input": "固定会话与工作目录、转录行、脱敏函数",
+      "output": "持久待写记录或已完成的存储提交",
+      "steps": [
+        "安装观察器时冻结路由",
+        "先把行写入发件箱，再异步写入和重放失败项"
+      ],
+      "boundary": "提交回调不能倒序获得工作区锁。只处理自己的待写目录",
+      "verify": "在临时资料中模拟首次提交失败，重开后记录补齐且没有重复",
+      "related": [
+        "fn.archive",
+        "fn.memory"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/会话与持久化.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/matrix_agent_runtime.go",
+          "symbol": "transcriptObserver"
+        },
+        {
+          "file": "核心/OS/Core/workspace.go",
+          "symbol": "transcribeAt"
+        }
+      ],
+      "access": "包内实现，沿调用方接入"
+    },
+    {
+      "id": "fn.memory",
+      "name": "归属明确的记忆服务",
+      "category": "state",
+      "source": "核心/OS/Core/memoryservice/store.go",
+      "exports": [
+        "Open",
+        "Call"
+      ],
+      "consumers": [
+        "核心/OS/Core/memory.go"
+      ],
+      "tests": [
+        "核心/OS/Core/memoryservice/store_test.go",
+        "核心/OS/Core/memoryservice/stage114_isolation_test.go"
+      ],
+      "purpose": "把记忆读写集中在同一服务和项目范围",
+      "input": "宿主分配的资料位置、项目和允许的操作",
+      "output": "查询结果或有边界的写入结果",
+      "steps": [
+        "由宿主选择存储根",
+        "调用服务的已登记操作并关闭资源"
+      ],
+      "boundary": "UI 不直接读取个人数据库。项目转换、角色变化都要重验归属",
+      "verify": "使用临时库，不同项目写同名数据，验证搜索、恢复和删除范围",
+      "related": [
+        "fn.history",
+        "fn.outbox"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/会话与持久化.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/memory.go",
+          "symbol": "memoryservice.Open"
+        }
+      ],
+      "access": "公开符号，遵守所属模块依赖"
+    },
+    {
+      "id": "fn.stop",
+      "name": "停止与退出",
+      "category": "state",
+      "source": "核心/OS/Core/workspace.go",
+      "exports": [
+        "Cancel",
+        "cancelLocked"
+      ],
+      "consumers": [
+        "核心/OS/Core/workspace_control.go",
+        "核心/OS/Core/workspace_host.go",
+        "核心/OS/Core/workspace_tasks.go"
+      ],
+      "tests": [
+        "核心/OS/Core/cancel_persistence_test.go",
+        "核心/OS/Core/workspace_shutdown_test.go"
+      ],
+      "purpose": "在拥有运行任务的工作区发出可观察的停止请求",
+      "input": "当前执行归属与工作区状态",
+      "output": "停止请求事件及后续终态",
+      "steps": [
+        "在工作区锁内取消对应分支",
+        "通过事件通知请求已受理，等待真实执行收尾"
+      ],
+      "boundary": "收到 cancel_requested 不代表子进程已经结束。停止后拦截迟到投递",
+      "verify": "分别在等待工具、收到回复与关闭窗口时取消，重开核对没有重复派发",
+      "related": [
+        "fn.events",
+        "fn.mailbox",
+        "fn.delivery"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/会话与持久化.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/workspace_control.go",
+          "symbol": "cancelLocked"
+        },
+        {
+          "file": "核心/OS/Core/workspace_host.go",
+          "symbol": "Cancel"
+        },
+        {
+          "file": "核心/OS/Core/workspace_tasks.go",
+          "symbol": "cancelLocked"
+        }
+      ],
+      "access": "包内实现，沿调用方接入"
+    },
+    {
+      "id": "fn.delivery",
+      "name": "未完成动作与交付判断",
+      "category": "state",
+      "source": "核心/OS/Core/agent_delivery_recovery.go",
+      "exports": [
+        "pendingDeliveryBoundary"
+      ],
+      "consumers": [
+        "核心/OS/Core/matrix_agent_runtime.go"
+      ],
+      "tests": [
+        "核心/OS/Core/agent_delivery_recovery_test.go",
+        "核心/OS/Core/shell_recovery104_test.go"
+      ],
+      "purpose": "识别仍在运行的前台终端，避免提前宣告完成",
+      "input": "ShellManager 快照与当前可用工具",
+      "output": "可继续观察的会话标识或未完成错误",
+      "steps": [
+        "筛选尚未结束的非后台任务",
+        "按当前权限决定能否继续等待"
+      ],
+      "boundary": "恢复提示只传递标识，不能带原命令、私有输出或重新执行指令",
+      "verify": "检查无等待能力、终端已退出和明确后台运行三种情况",
+      "related": [
+        "fn.terminal",
+        "fn.stop"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/会话与持久化.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/matrix_agent_runtime.go",
+          "symbol": "pendingDeliveryBoundary"
+        }
+      ],
+      "access": "包内实现，沿调用方接入"
+    },
+    {
+      "id": "fn.partner",
+      "name": "搭档席位与私聊入口",
+      "category": "collab",
+      "source": "核心/OS/Core/partner_scope.go",
+      "exports": [
+        "partnerLead",
+        "checkPartnerAction"
+      ],
+      "consumers": [
+        "核心/OS/Core/conversation_agents.go",
+        "核心/OS/Core/conversation_contacts.go"
+      ],
+      "tests": [
+        "核心/OS/Core/partner_scope_test.go",
+        "核心/OS/Core/partner_receipt_test.go"
+      ],
+      "purpose": "让两人共同工作的席位保持唯一用户输入目标",
+      "input": "真实参与者、角色记录与当前作用域",
+      "output": "可进入的主角色与授权操作",
+      "steps": [
+        "识别搭档关系与会话类型",
+        "核对实际执行者和受管任务"
+      ],
+      "boundary": "Vera、Aria、Vex 仅接内部委派，保留自己的配置、历史和停止能力",
+      "verify": "从三个搭档的联系人、固定会话、工位入口发起动作，核对用户输入分别由 Eyra、Mira、Nova 接收",
+      "related": [
+        "fn.route",
+        "fn.binding"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/协作与交付.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/conversation_agents.go",
+          "symbol": "checkPartnerAction"
+        },
+        {
+          "file": "核心/OS/Core/conversation_contacts.go",
+          "symbol": "partnerLead"
+        }
+      ],
+      "access": "包内实现，沿调用方接入"
+    },
+    {
+      "id": "fn.contact",
+      "name": "联系人与独立会话",
+      "category": "collab",
+      "source": "核心/OS/Core/conversation_contacts.go",
+      "exports": [
+        "contactCall",
+        "newContactSession",
+        "updateContact"
+      ],
+      "consumers": [
+        "核心/OS/Core/conversation_agents.go"
+      ],
+      "tests": [
+        "核心/OS/Core/conversation_contacts_test.go",
+        "核心/OS/Core/conversation_defaults_test.go"
+      ],
+      "purpose": "为普通联系人复用资料、默认参数和会话创建逻辑",
+      "input": "联系人 ID、编辑内容或新会话请求",
+      "output": "联系人投影、独立会话或校验错误",
+      "steps": [
+        "读取最新资料和修订信息",
+        "提交变更或按模板创建单独会话"
+      ],
+      "boundary": "避免对普通联系人、内置角色和程序会话使用同一套删除规则",
+      "verify": "以两个会话修改同一份资料，测试陈旧编辑、取消和新会话继承",
+      "related": [
+        "fn.authority",
+        "fn.binding"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/协作与交付.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/conversation_agents.go",
+          "symbol": "contactCall"
+        }
+      ],
+      "access": "包内实现，沿调用方接入"
+    },
+    {
+      "id": "fn.group",
+      "name": "群主持与成员分发",
+      "category": "collab",
+      "source": "核心/OS/Core/conversation_groups.go",
+      "exports": [
+        "groupPost",
+        "groupDispatch",
+        "groupReconcile"
+      ],
+      "consumers": [
+        "核心/OS/Core/program_coding.go"
+      ],
+      "tests": [
+        "核心/OS/Core/conversation_group_host_test.go",
+        "核心/OS/Core/conversation_groups_reliability_test.go"
+      ],
+      "purpose": "把群消息送达指定成员并在重启后对账",
+      "input": "群 ID、发送者、消息请求与点名列表",
+      "output": "群日志、分派记录和结果",
+      "steps": [
+        "先提交消息并确定主持或点名对象",
+        "通过各自群内会话派发，恢复时对照已有交付"
+      ],
+      "boundary": "主持人只接收本群消息，群成员不借用其原私聊上下文",
+      "verify": "覆盖未点名、多人点名、主持变更与重开重试，逐条核对次数",
+      "related": [
+        "fn.contact",
+        "fn.send-receipt"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/协作与交付.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/program_coding.go",
+          "symbol": "groupDispatch"
+        }
+      ],
+      "access": "包内实现，沿调用方接入"
+    },
+    {
+      "id": "fn.address",
+      "name": "内部 Link 消息契约",
+      "category": "collab",
+      "source": "核心/OS/InternalLink/link.go",
+      "exports": [
+        "LogID",
+        "MessageRequest",
+        "ValidateMessage"
+      ],
+      "consumers": [
+        "核心/OS/Core/conversation_link.go"
+      ],
+      "tests": [
+        "核心/OS/InternalLink/stage118_link_test.go",
+        "核心/OS/InternalLink/stage138_link_test.go"
+      ],
+      "purpose": "按稳定的作用域和请求建立消息身份",
+      "input": "作用域、实际发送者、原始请求、文本与跳数",
+      "output": "日志标识、消息标识及有效性检查",
+      "steps": [
+        "按作用域构造稳定日志名",
+        "按发送者和请求生成消息身份并验证边界"
+      ],
+      "boundary": "消息格式不决定访问权。真实身份和代次仍由 Core 注入",
+      "verify": "重复请求、不同发送者相同编号、超长文本及越界跳数分别测试",
+      "related": [
+        "fn.mailbox",
+        "fn.room"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/协作与交付.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/conversation_link.go",
+          "symbol": "internallink.LogID"
+        },
+        {
+          "file": "核心/OS/Core/conversation_link.go",
+          "symbol": "internallink.ValidateMessage"
+        }
+      ],
+      "access": "公开符号，遵守所属模块依赖"
+    },
+    {
+      "id": "fn.room",
+      "name": "会话内协作与交付",
+      "category": "collab",
+      "source": "核心/OS/Core/conversation_link.go",
+      "exports": [
+        "coreLinkCall",
+        "linkPost",
+        "recoverLinkReceipts"
+      ],
+      "consumers": [
+        "核心/OS/Core/agent_package_host.go",
+        "核心/OS/Core/agent_tool.go",
+        "核心/OS/Core/conversation_agents.go"
+      ],
+      "tests": [
+        "核心/OS/Core/conversation_link_test.go",
+        "核心/OS/Core/conversation_link_package_test.go"
+      ],
+      "purpose": "让邀请的协作者在同一会话执行体系内收发消息",
+      "input": "协作范围、真实调用者、请求和参与者",
+      "output": "独立受邀会话、消息、结果与归档作者",
+      "steps": [
+        "校验调用者和成员范围",
+        "按稳定消息编号写日志并对账交付"
+      ],
+      "boundary": "内部 Link 不启动办公室。归档作者只保留历史显示，不能恢复执行权",
+      "verify": "模拟一次消息回执丢失，再归档空闲成员，核对原文、作者及请求去重",
+      "related": [
+        "fn.address",
+        "fn.mailbox"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/协作与交付.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/agent_package_host.go",
+          "symbol": "recoverLinkReceipts"
+        },
+        {
+          "file": "核心/OS/Core/agent_tool.go",
+          "symbol": "coreLinkCall"
+        },
+        {
+          "file": "核心/OS/Core/conversation_agents.go",
+          "symbol": "recoverLinkReceipts"
+        }
+      ],
+      "access": "包内实现，沿调用方接入"
+    },
+    {
+      "id": "fn.mailbox",
+      "name": "首页邮箱的停止代次",
+      "category": "collab",
+      "source": "核心/OS/Core/workspace_core_link.go",
+      "exports": [
+        "enqueueCoreLink",
+        "deliverWorkspaceLink",
+        "cancelWorkspaceLink"
+      ],
+      "consumers": [
+        "核心/OS/Core/matrix_agents.go"
+      ],
+      "tests": [
+        "核心/OS/Core/workspace_core_link_test.go",
+        "核心/OS/Core/cancel_persistence_test.go"
+      ],
+      "purpose": "保护重开、取消及切换会话时的协作投递",
+      "input": "持久会话、消息来源、运行者与停止代次",
+      "output": "入队结果、原始来源和交付状态",
+      "steps": [
+        "入队时核对归属和停止代次",
+        "实际消费前再核对，回到真实工作区队列"
+      ],
+      "boundary": "邮箱本身不执行模型，不能借用当前前台会话代替原收件方",
+      "verify": "入队后取消或切窗，再消费同一条消息，确认没有跨会话投递",
+      "related": [
+        "fn.room",
+        "fn.stop"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/协作与交付.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/matrix_agents.go",
+          "symbol": "cancelWorkspaceLink"
+        }
+      ],
+      "access": "包内实现，沿调用方接入"
+    },
+    {
+      "id": "fn.desk",
+      "name": "内部工位的只读投影",
+      "category": "collab",
+      "source": "核心/OS/Core/workspace_link_board.go",
+      "exports": [
+        "internalLinkBoard",
+        "linkProgramDesks"
+      ],
+      "consumers": [
+        "核心/OS/Core/workspace_host.go"
+      ],
+      "tests": [
+        "核心/OS/Core/workspace_core_link_test.go",
+        "核心/OS/Core/link_public_test.go"
+      ],
+      "purpose": "让固定角色在无会话时仍可展示合法工位",
+      "input": "当前首页工作区、活动模块目录与公开资料",
+      "output": "固定工位、可见参与者和公开摘要",
+      "steps": [
+        "按当前配方列出程序工位",
+        "读取专用会话生命周期和选中协作范围"
+      ],
+      "boundary": "不能读取同名联系人私聊、模型设置或原始工具输出作为公开摘要",
+      "verify": "在空资料和归档会话中核对工位数量、作者与当前执行状态",
+      "related": [
+        "fn.program",
+        "fn.room"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/协作与交付.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/workspace_host.go",
+          "symbol": "internalLinkBoard"
+        }
+      ],
+      "access": "包内实现，沿调用方接入"
+    },
+    {
+      "id": "fn.office",
+      "name": "Link 工位报工与心跳",
+      "category": "collab",
+      "source": "核心/OS/Program/official/link/product/office/service/agent_access.py",
+      "exports": [
+        "record_runtime",
+        "native_turn_work_report"
+      ],
+      "consumers": [
+        "核心/OS/Program/official/link/product/office/service/main.py"
+      ],
+      "tests": [
+        "核心/OS/Program/official/link/product/office/tests/service/test_heartbeat_and_probe_hygiene.py"
+      ],
+      "purpose": "把显式报工和普通在线心跳分别保存",
+      "input": "已核实的工位绑定、会话、状态与显式工作摘要",
+      "output": "最近运行状态、独立报工记录及回执",
+      "steps": [
+        "核对本人工位绑定",
+        "普通心跳更新状态，明确报工写入对应事件"
+      ],
+      "boundary": "不确定类型的旧事件不得按普通心跳清理。在线不代表有任务在执行",
+      "verify": "临时办公室多次心跳、重复报工、断开重连再打开，检查原始报工和回执",
+      "related": [
+        "fn.office-wait",
+        "fn.desk"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/协作与交付.md",
+      "calls": [
+        {
+          "file": "核心/OS/Program/official/link/product/office/service/main.py",
+          "symbol": "native_turn_work_report"
+        }
+      ],
+      "access": "Link 办公室服务"
+    },
+    {
+      "id": "fn.office-wait",
+      "name": "Link 被动等待",
+      "category": "collab",
+      "source": "核心/OS/Program/official/link/product/office/service/office_wait.py",
+      "exports": [
+        "OfficeWait"
+      ],
+      "consumers": [
+        "核心/OS/Program/official/link/product/office/service/office_extensions.py"
+      ],
+      "tests": [
+        "核心/OS/Program/official/link/product/office/tests/service/test_office_wait.py"
+      ],
+      "purpose": "让工位按自身身份等待收件或项目变化",
+      "input": "本人工位、项目、等待时限和关注类型",
+      "output": "收件、任务、计划、文件变化或超时",
+      "steps": [
+        "核对绑定及订阅范围",
+        "等待相关变化并在返回前再次检查身份"
+      ],
+      "boundary": "默认等待不能触发代发或强制唤醒。切换工位后旧等待须结束",
+      "verify": "临时工位分别测试超时、相关文件变化、无关变化和绑定切换",
+      "related": [
+        "fn.office"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/协作与交付.md",
+      "calls": [
+        {
+          "file": "核心/OS/Program/official/link/product/office/service/office_extensions.py",
+          "symbol": "OfficeWait"
+        }
+      ],
+      "access": "Link 办公室服务"
+    },
+    {
+      "id": "fn.tasks",
+      "name": "子任务状态与只读快照",
+      "category": "collab",
+      "source": "核心/OS/Core/workspace_tasks.go",
+      "exports": [
+        "taskStatus",
+        "taskSnapshot",
+        "taskCall"
+      ],
+      "consumers": [
+        "核心/OS/Core/workspace_host.go"
+      ],
+      "tests": [
+        "核心/OS/Core/workspace_tasks_test.go",
+        "核心/OS/Core/agent_open_requests_test.go"
+      ],
+      "purpose": "让不同入口查询同一个受管任务",
+      "input": "子任务 ID、请求 ID 和已读事件游标",
+      "output": "任务状态、会话快照、请求与可见结果",
+      "steps": [
+        "先核对子任务归属",
+        "按请求查看状态或按游标读取变化"
+      ],
+      "boundary": "任务已创建、运行中、已交付三种状态必须区分，未知子任务不得替补",
+      "verify": "并发两个子任务，分别停止和读取，检查消息、归属与终态没有串线",
+      "related": [
+        "fn.events",
+        "fn.route"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/协作与交付.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/workspace_host.go",
+          "symbol": "taskCall"
+        }
+      ],
+      "access": "包内实现，沿调用方接入"
+    },
+    {
+      "id": "fn.flow",
+      "name": "工作流定义与校验",
+      "category": "workflow",
+      "source": "核心/OS/Tool/workbox/definition.go",
+      "exports": [
+        "Decode",
+        "Validate"
+      ],
+      "consumers": [
+        "核心/OS/Core/extensionhost/workbox.go",
+        "核心/OS/Tool/workbox/state.go"
+      ],
+      "tests": [
+        "核心/OS/Tool/workbox/workbox_test.go",
+        "核心/OS/Tool/workbox/stage120_workbox_test.go"
+      ],
+      "purpose": "让可复用的多步骤任务有明确输入和依赖",
+      "input": "工作流文档、步骤和允许能力",
+      "output": "有效定义或定位到步骤的错误",
+      "steps": [
+        "严格解码定义",
+        "验证引用、依赖和各步骤结构"
+      ],
+      "boundary": "静态结构通过后仍需宿主按安装版本和实际授权准入",
+      "verify": "对有效流程移除一项依赖或伪造引用，确认执行前即报错",
+      "related": [
+        "fn.flow-bind",
+        "fn.flow-state"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/工作流与执行环境.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/extensionhost/workbox.go",
+          "symbol": "workbox.Decode"
+        },
+        {
+          "file": "核心/OS/Tool/workbox/state.go",
+          "symbol": "Validate"
+        }
+      ],
+      "access": "公开符号，遵守所属模块依赖"
+    },
+    {
+      "id": "fn.flow-bind",
+      "name": "步骤输入与结果绑定",
+      "category": "workflow",
+      "source": "核心/OS/Tool/workbox/bindings.go",
+      "exports": [
+        "Select",
+        "Bind"
+      ],
+      "consumers": [
+        "核心/OS/Tool/workbox/state.go"
+      ],
+      "tests": [
+        "核心/OS/Tool/workbox/workbox_test.go",
+        "核心/OS/Tool/workbox/wave122_workbox_skip_test.go"
+      ],
+      "purpose": "把已完成步骤的结构化结果交给后续步骤",
+      "input": "输入、已完成的结果与字段路径",
+      "output": "绑定后的实参或不可解析引用",
+      "steps": [
+        "校验允许的引用形式",
+        "按实际输出取值并生成下一步输入"
+      ],
+      "boundary": "缺失结果、明确空值和跳过分支分别处理，不能猜测前序输出",
+      "verify": "测试数组、转义路径、缺失字段和已跳过的前序步骤",
+      "related": [
+        "fn.flow",
+        "fn.flow-state"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/工作流与执行环境.md",
+      "calls": [
+        {
+          "file": "核心/OS/Tool/workbox/state.go",
+          "symbol": "Select"
+        }
+      ],
+      "access": "公开符号，遵守所属模块依赖"
+    },
+    {
+      "id": "fn.flow-state",
+      "name": "工作流状态机",
+      "category": "workflow",
+      "source": "核心/OS/Tool/workbox/state.go",
+      "exports": [
+        "Next",
+        "Prepare",
+        "Interrupted",
+        "Finish"
+      ],
+      "consumers": [
+        "核心/OS/Core/workbox_runner.go"
+      ],
+      "tests": [
+        "核心/OS/Tool/workbox/workbox_test.go",
+        "核心/OS/Tool/workbox/wave122_workbox_skip_test.go"
+      ],
+      "purpose": "统一可执行、跳过、中断与完成的状态变化",
+      "input": "实例、步骤进度与当前时间",
+      "output": "下一步、绑定参数和可恢复状态",
+      "steps": [
+        "计算下一步并准备输入",
+        "完成后写结果，接管时识别中断的旧步骤"
+      ],
+      "boundary": "只在取得旧运行者的排他租约后处理中断。可能已派发的步骤不能直接重置为待执行",
+      "verify": "模拟准备完成、派发中断和依赖被跳过，核对恢复后不重复执行",
+      "related": [
+        "fn.flow-bind",
+        "fn.flow-run"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/工作流与执行环境.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/workbox_runner.go",
+          "symbol": "Prepare"
+        },
+        {
+          "file": "核心/OS/Core/workbox_runner.go",
+          "symbol": "Interrupted"
+        }
+      ],
+      "access": "公开符号，遵守所属模块依赖"
+    },
+    {
+      "id": "fn.flow-run",
+      "name": "工作流执行与恢复",
+      "category": "workflow",
+      "source": "核心/OS/Core/workbox_runner.go",
+      "exports": [
+        "workflowRun",
+        "workflowRecover"
+      ],
+      "consumers": [
+        "核心/OS/Core/workbox_service.go"
+      ],
+      "tests": [
+        "核心/OS/Core/workbox_test.go",
+        "核心/OS/Core/workbox_cancel104_test.go"
+      ],
+      "purpose": "把工作流状态接到真实工具和持久化",
+      "input": "已批准的工作流实例、存储和恢复请求",
+      "output": "逐步结果、修订和中断信息",
+      "steps": [
+        "取得执行归属及租约",
+        "按步骤持久推进，在恢复入口检查原记录和请求"
+      ],
+      "boundary": "未知结果应保留可复核状态，恢复和发起新实例不可混用",
+      "verify": "中途取消并重开，再次提交同一恢复请求，确认旧步骤不重复",
+      "related": [
+        "fn.flow-state",
+        "fn.tool-turn"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/工作流与执行环境.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/workbox_service.go",
+          "symbol": "workflowRecover"
+        }
+      ],
+      "access": "包内实现，沿调用方接入"
+    },
+    {
+      "id": "fn.flow-owner",
+      "name": "工作流专属 Agent",
+      "category": "workflow",
+      "source": "核心/OS/Core/agent_package_workflow.go",
+      "exports": [
+        "admitBoundWorkflowTurn",
+        "validateWorkflowBinding"
+      ],
+      "consumers": [
+        "核心/OS/Core/agent_package_instance.go",
+        "核心/OS/Core/matrix_agents.go"
+      ],
+      "tests": [
+        "核心/OS/Core/agent_package_workflow_test.go",
+        "核心/OS/Core/agent_package_boundary_test.go"
+      ],
+      "purpose": "将受管 Agent 限定到一个已接受的工作流",
+      "input": "工作流绑定、Agent 实例和授权回合",
+      "output": "匹配的工作流范围或拒绝原因",
+      "steps": [
+        "核对持久绑定的两端",
+        "只给当前工作流开放允许动作"
+      ],
+      "boundary": "专属 Agent 不得审批自己的检查点，也不能在公开入口替换归属者",
+      "verify": "构造绑定不匹配、审批自身和取消后的旧动作，均应受到限制",
+      "related": [
+        "fn.instance",
+        "fn.flow-run"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/工作流与执行环境.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/agent_package_instance.go",
+          "symbol": "validateWorkflowBinding"
+        },
+        {
+          "file": "核心/OS/Core/matrix_agents.go",
+          "symbol": "admitBoundWorkflowTurn"
+        }
+      ],
+      "access": "包内实现，沿调用方接入"
+    },
+    {
+      "id": "fn.computer",
+      "name": "工作电脑与项目范围",
+      "category": "workflow",
+      "source": "核心/OS/Core/matrix_computer.go",
+      "exports": [
+        "computerCall",
+        "newMatrixComputer"
+      ],
+      "consumers": [
+        "核心/OS/Core/workspace_host.go"
+      ],
+      "tests": [
+        "核心/OS/Core/matrix_computer_test.go",
+        "核心/OS/Core/matrix_task_isolation_test.go"
+      ],
+      "purpose": "由工作电脑服务处理项目与环境调度",
+      "input": "被授权项目、运行身份与工作动作",
+      "output": "项目状态、可用环境或执行回执",
+      "steps": [
+        "核对当前范围与环境归属",
+        "调用项目动作，按资源生命周期回收"
+      ],
+      "boundary": "不能因前台工作目录相同而跨项目借用环境，启用可选环境需以真实状态为准",
+      "verify": "隔离两个测试项目并切换归属，验证另一项目的任务及成果不可复用",
+      "related": [
+        "fn.runner",
+        "fn.ledger"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/工作流与执行环境.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/workspace_host.go",
+          "symbol": "computerCall"
+        }
+      ],
+      "access": "包内实现，沿调用方接入"
+    },
+    {
+      "id": "fn.runner",
+      "name": "项目工具运行器",
+      "category": "workflow",
+      "source": "核心/OS/Core/matrix_tool_runner.go",
+      "exports": [
+        "runAsset",
+        "recoverRunner"
+      ],
+      "consumers": [
+        "核心/OS/Core/matrix_computer.go",
+        "核心/OS/Core/matrix_library.go"
+      ],
+      "tests": [
+        "核心/OS/Core/matrix_runner_cancel_test.go",
+        "核心/OS/Core/matrix_generation_test.go"
+      ],
+      "purpose": "在绑定环境内运行已获准工具并处理取消",
+      "input": "工具资产、项目、输入、时限与回执",
+      "output": "输出、退出状态与恢复线索",
+      "steps": [
+        "校验资产与执行环境",
+        "记录运行状态，结束或中断后按所属项目恢复"
+      ],
+      "boundary": "环境未就绪不能冒充已运行。恢复状态不能作为第二次执行授权",
+      "verify": "使用本地空操作夹具，在启动前、执行中和返回时取消，核对最终状态",
+      "related": [
+        "fn.computer",
+        "fn.ledger"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/工作流与执行环境.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/matrix_computer.go",
+          "symbol": "recoverRunner"
+        },
+        {
+          "file": "核心/OS/Core/matrix_library.go",
+          "symbol": "runAsset"
+        }
+      ],
+      "access": "包内实现，沿调用方接入"
+    },
+    {
+      "id": "fn.ledger",
+      "name": "成果台账与归属核验",
+      "category": "workflow",
+      "source": "核心/OS/Core/matrix_ledger.go",
+      "exports": [
+        "verifyMatrixArtifact",
+        "ledgerBlock"
+      ],
+      "consumers": [
+        "核心/OS/Core/matrix_library.go"
+      ],
+      "tests": [
+        "核心/OS/Core/matrix_ledger_test.go",
+        "核心/OS/Core/matrix_task_isolation_test.go"
+      ],
+      "purpose": "让成果、任务与可见回执保持对应",
+      "input": "项目身份、记录位置和成果引用",
+      "output": "有界回执页或核验后的成果",
+      "steps": [
+        "读取当前项目台账",
+        "按目标记录核对归属和产物状态"
+      ],
+      "boundary": "成果访问受项目授权与记录身份限制，不直接依赖任意路径",
+      "verify": "交替读取两个项目的同名成果，检查缺失、替换和过期引用",
+      "related": [
+        "fn.runner",
+        "fn.computer"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/工作流与执行环境.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/matrix_library.go",
+          "symbol": "verifyMatrixArtifact"
+        }
+      ],
+      "access": "包内实现，沿调用方接入"
+    },
+    {
+      "id": "fn.manifest",
+      "name": "程序包定义",
+      "category": "program",
+      "source": "核心/OS/Program/contract/definition.go",
+      "exports": [
+        "Decode"
+      ],
+      "consumers": [
+        "核心/OS/Core/extensionhost/desktop.go"
+      ],
+      "tests": [
+        "核心/OS/Program/contract/definition_test.go",
+        "核心/OS/Program/contract/wave101_program_contract_test.go"
+      ],
+      "purpose": "验证程序入口与人和 Agent 的使用模式",
+      "input": "公开程序定义 JSON",
+      "output": "已校验定义或明确错误",
+      "steps": [
+        "严格解码入口与动作",
+        "交给宿主确认安装版本、能力和实际来源"
+      ],
+      "boundary": "声明原生能力不会取得宿主许可。官方程序与第三方运行方式分开",
+      "verify": "移除必填入口、加入重复字段，对比合法定义及启动前拒绝路径",
+      "related": [
+        "fn.module",
+        "fn.binding"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/程序与扩展.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/extensionhost/desktop.go",
+          "symbol": "program.Decode"
+        }
+      ],
+      "access": "公开符号，遵守所属模块依赖"
+    },
+    {
+      "id": "fn.module",
+      "name": "扩展依赖与版本锁定",
+      "category": "program",
+      "source": "核心/OS/Core/modules/snapshot.go",
+      "exports": [
+        "ResolveSnapshot"
+      ],
+      "consumers": [
+        "核心/OS/Core/tool_official.go"
+      ],
+      "tests": [
+        "核心/OS/Core/modules/snapshot_test.go",
+        "核心/OS/Core/modules/read_snapshot_test.go"
+      ],
+      "purpose": "在一次解析中固定模块和依赖的有效版本",
+      "input": "模块 ID 集合、当前登记表与运行上下文",
+      "output": "按 ID 组织的版本解析结果",
+      "steps": [
+        "解析本次能力与依赖图",
+        "将已解析版本固定给当前消费者"
+      ],
+      "boundary": "登记更新影响后续打开，正在执行的消费者不能偷偷更换实现",
+      "verify": "读取旧快照、安装新版后重开，比较前后两个消费者的版本与依赖",
+      "related": [
+        "fn.manifest",
+        "fn.tool-package"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/程序与扩展.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/tool_official.go",
+          "symbol": "ResolveSnapshot"
+        }
+      ],
+      "access": "公开符号，遵守所属模块依赖"
+    },
+    {
+      "id": "fn.settings",
+      "name": "设置服务与程序调用",
+      "category": "program",
+      "source": "核心/OS/Core/settings_service.go",
+      "exports": [
+        "NewSettingsService",
+        "CallTool"
+      ],
+      "consumers": [
+        "核心/OS/Core/program_agent_tools.go",
+        "核心/OS/Core/agent_package_memory.go"
+      ],
+      "tests": [
+        "核心/OS/Core/settings_service_test.go",
+        "核心/OS/Core/settings_service_shutdown_test.go"
+      ],
+      "purpose": "为桌面设置和受管程序共用操作入口",
+      "input": "宿主配置、操作名、实际会话 ID 与参数",
+      "output": "设置结果、拒绝原因或关闭状态",
+      "steps": [
+        "由宿主创建并保持设置服务",
+        "程序工具在固定会话检查后调用，退出时结束服务"
+      ],
+      "boundary": "设置项按调用身份授权，公开工具结果不得包含连接凭据",
+      "verify": "用模拟服务测试并发启动、程序会话失效和退出中请求",
+      "related": [
+        "fn.service",
+        "fn.pool"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/程序与扩展.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/program_agent_tools.go",
+          "symbol": "CallTool"
+        },
+        {
+          "file": "核心/OS/Core/agent_package_memory.go",
+          "symbol": "NewSettingsService"
+        }
+      ],
+      "access": "公开符号，遵守所属模块依赖"
+    },
+    {
+      "id": "fn.service",
+      "name": "程序 Agent 服务转接",
+      "category": "program",
+      "source": "核心/OS/Core/program_agent_tools.go",
+      "exports": [
+        "serviceCall"
+      ],
+      "consumers": [
+        "核心/OS/Core/center_tools.go",
+        "核心/OS/Core/host_plugins.go",
+        "核心/OS/Core/software_api.go"
+      ],
+      "tests": [
+        "核心/OS/Core/program_agents_test.go",
+        "核心/OS/Core/sera_test.go"
+      ],
+      "purpose": "让程序工具沿用桌面服务和自己的持久会话",
+      "input": "程序上下文、工具名与原始参数",
+      "output": "来自共同服务的响应或不可用原因",
+      "steps": [
+        "核对有效程序上下文与桌面可用性",
+        "使用记录中的会话 ID 调用服务"
+      ],
+      "boundary": "不得从模型参数选择其他会话，不能伪造首页或工作电脑身份",
+      "verify": "在无桌面服务和会话失效情形下确认明确拒绝，正常入口按原会话返回",
+      "related": [
+        "fn.binding",
+        "fn.settings"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/程序与扩展.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/center_tools.go",
+          "symbol": "serviceCall"
+        },
+        {
+          "file": "核心/OS/Core/host_plugins.go",
+          "symbol": "serviceCall"
+        },
+        {
+          "file": "核心/OS/Core/software_api.go",
+          "symbol": "serviceCall"
+        }
+      ],
+      "access": "包内实现，沿调用方接入"
+    },
+    {
+      "id": "fn.browser",
+      "name": "Navi 浏览身份",
+      "category": "program",
+      "source": "核心/OS/Core/program_browser.go",
+      "exports": [
+        "naviBinding",
+        "executeNaviBrowser"
+      ],
+      "consumers": [
+        "核心/OS/Core/tool_execution.go",
+        "核心/OS/Core/tool_permissions.go"
+      ],
+      "tests": [
+        "核心/OS/Core/program_browser_test.go",
+        "核心/OS/Core/navi_plugins_test.go"
+      ],
+      "purpose": "让浏览器动作归属于固定的浏览角色与会话",
+      "input": "浏览身份、工具参数与允许范围",
+      "output": "对应浏览实例的动作结果或不可用原因",
+      "steps": [
+        "确认当前绑定和工具授权",
+        "解析动作并按真实用户会话定位浏览实例"
+      ],
+      "boundary": "不同归属不争抢既有实例，用户输入与取消需由宿主协调",
+      "verify": "以两个隔离会话切换标签并取消其一，检查焦点和动作没有跨会话",
+      "related": [
+        "fn.permission",
+        "fn.binding"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/程序与扩展.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/tool_execution.go",
+          "symbol": "executeNaviBrowser"
+        },
+        {
+          "file": "核心/OS/Core/tool_permissions.go",
+          "symbol": "naviBinding"
+        }
+      ],
+      "access": "包内实现，沿调用方接入"
+    },
+    {
+      "id": "fn.canvas",
+      "name": "Iris 画布权限",
+      "category": "program",
+      "source": "核心/OS/Core/canvas_authority.go",
+      "exports": [
+        "canvasGrantFor",
+        "canvasSetAccess"
+      ],
+      "consumers": [
+        "核心/OS/Core/canvas_iris.go",
+        "核心/OS/Core/program_images.go"
+      ],
+      "tests": [
+        "核心/OS/Core/canvas_authority_test.go",
+        "核心/OS/Core/canvas_iris_test.go"
+      ],
+      "purpose": "按作品及画布身份控制读写",
+      "input": "画布目录、当前角色与工作范围",
+      "output": "对应资源的授权或拒绝原因",
+      "steps": [
+        "由宿主解析画布归属",
+        "确认当前角色允许的动作，再进入作品服务"
+      ],
+      "boundary": "绘图席 iris 与 Code 观察者 workspace 分开。作品引用不能自动授予写权限",
+      "verify": "只读、可编辑和过期授权各尝试一次，验证撤权后旧请求失效",
+      "related": [
+        "fn.image",
+        "fn.binding"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/程序与扩展.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/canvas_iris.go",
+          "symbol": "canvasGrantFor"
+        },
+        {
+          "file": "核心/OS/Core/program_images.go",
+          "symbol": "canvasSetAccess"
+        }
+      ],
+      "access": "包内实现，沿调用方接入"
+    },
+    {
+      "id": "fn.review",
+      "name": "Code 文档审阅与提交",
+      "category": "program",
+      "source": "核心/OS/Core/project_document_commit.go",
+      "exports": [
+        "reviewDocument",
+        "commitDocument",
+        "inspectDocumentReceipt"
+      ],
+      "consumers": [
+        "核心/OS/Core/project_document.go"
+      ],
+      "tests": [
+        "核心/OS/Core/project_document_test.go",
+        "核心/OS/Core/project_document_proposal_test.go"
+      ],
+      "purpose": "在预览、审阅、实际落盘和回执核实之间复用同一身份",
+      "input": "项目授权、文档路径、原始版本与请求编号",
+      "output": "差异预览、提交结果或可核实的回执",
+      "steps": [
+        "先审阅并核对依赖",
+        "锁定目标并验证版本后提交，超时按原请求回查"
+      ],
+      "boundary": "预览不等于写入许可。两个项目指向同一路径仍需串行核对，同名文件不能冒充原件",
+      "verify": "模拟预览后外部编辑、请求超时及另一个项目复用同一路径，确认不会静默覆盖",
+      "related": [
+        "fn.send-receipt",
+        "fn.patch"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/程序与扩展.md",
+      "calls": [
+        {
+          "file": "核心/OS/Core/project_document.go",
+          "symbol": "inspectDocumentReceipt"
+        }
+      ],
+      "access": "包内实现，沿调用方接入"
+    }
+  ],
+  "roles": [
+    {
+      "id": "matrix",
+      "name": "Eyra",
+      "owner": "Eyra",
+      "scope": "首页主角色，协调首页工作、真实对话与内部协作",
+      "kind": "官方团队定义",
+      "source": "核心/OS/Agent/official/Eyra/definition.json",
+      "module": "home",
+      "pages": [],
+      "tools": [
+        "project",
+        "update_plan",
+        "memory",
+        "report",
+        "terminal",
+        "exec_command",
+        "write_stdin",
+        "read_shell_output",
+        "apply_patch",
+        "view_image",
+        "web_search",
+        "agents",
+        "community",
+        "link"
+      ],
+      "related": [
+        "fn.definition",
+        "fn.session-profile",
+        "fn.mailbox"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/角色与工具目录.md"
+    },
+    {
+      "id": "project",
+      "name": "Vaya",
+      "owner": "Eyra",
+      "scope": "Vaya 的官方团队角色定义，项目观察与团队协助，是否参与取决于团队配置",
+      "kind": "官方团队定义",
+      "source": "核心/OS/Agent/official/Vaya/definition.json",
+      "module": "home",
+      "pages": [],
+      "tools": [
+        "project",
+        "terminal",
+        "exec_command",
+        "write_stdin",
+        "read_shell_output",
+        "view_image",
+        "web_search",
+        "memory"
+      ],
+      "related": [
+        "fn.definition",
+        "fn.team"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/角色与工具目录.md"
+    },
+    {
+      "id": "execution",
+      "name": "Cota",
+      "owner": "Eyra",
+      "scope": "Cota 的官方团队角色定义，执行协助，独立保留角色设置和历史",
+      "kind": "官方团队定义",
+      "source": "核心/OS/Agent/official/Cota/definition.json",
+      "module": "home",
+      "pages": [],
+      "tools": [
+        "project",
+        "terminal",
+        "exec_command",
+        "write_stdin",
+        "read_shell_output",
+        "apply_patch",
+        "view_image",
+        "web_search",
+        "update_plan",
+        "memory",
+        "report"
+      ],
+      "related": [
+        "fn.definition",
+        "fn.team"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/角色与工具目录.md"
+    },
+    {
+      "id": "executor",
+      "name": "Aria",
+      "owner": "Mira",
+      "scope": "执行内部编程委派，用户在 Code 向 Mira 发送，按项目和代次回读",
+      "kind": "程序角色",
+      "source": "核心/OS/Agent/program/catalog.json",
+      "module": "executor",
+      "pages": [],
+      "tools": [
+        "read_file",
+        "grep_search",
+        "glob_files",
+        "edit_file",
+        "apply_patch",
+        "terminal",
+        "exec_command",
+        "write_stdin",
+        "read_shell_output",
+        "update_plan",
+        "view_image",
+        "web_search",
+        "work_computer"
+      ],
+      "related": [
+        "fn.partner",
+        "fn.route",
+        "fn.review",
+        "fn.assignment"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/角色与工具目录.md"
+    },
+    {
+      "id": "workstation",
+      "name": "Vera",
+      "owner": "Eyra",
+      "scope": "工作电脑副将，受首页委派后核实环境并执行项目动作",
+      "kind": "程序角色",
+      "source": "核心/OS/Agent/program/catalog.json",
+      "module": "home",
+      "pages": [],
+      "tools": [
+        "work_computer",
+        "update_plan"
+      ],
+      "related": [
+        "fn.partner",
+        "fn.computer",
+        "fn.ledger"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/角色与工具目录.md"
+    },
+    {
+      "id": "operations",
+      "name": "Orin",
+      "owner": "Orin",
+      "scope": "运营分析与画布接入定义，当前 research 配方未列入 operations",
+      "kind": "程序角色",
+      "source": "核心/OS/Agent/program/catalog.json",
+      "module": "operations",
+      "pages": [],
+      "tools": [
+        "operations_canvas",
+        "read_file",
+        "grep_search",
+        "glob_files",
+        "edit_file",
+        "apply_patch",
+        "terminal",
+        "exec_command",
+        "write_stdin",
+        "read_shell_output",
+        "update_plan",
+        "view_image",
+        "web_search",
+        "work_computer"
+      ],
+      "related": [
+        "fn.program",
+        "fn.binding"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/角色与工具目录.md"
+    },
+    {
+      "id": "workspace",
+      "name": "Mira",
+      "owner": "Mira",
+      "scope": "Code 项目观察与复核，接收用户输入，委派执行时保留对应项目",
+      "kind": "程序角色",
+      "source": "核心/OS/Agent/program/catalog.json",
+      "module": "code",
+      "pages": [],
+      "tools": [
+        "read_file",
+        "grep_search",
+        "glob_files",
+        "view_image",
+        "web_search",
+        "update_plan"
+      ],
+      "related": [
+        "fn.program",
+        "fn.partner",
+        "fn.review"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/角色与工具目录.md"
+    },
+    {
+      "id": "iris",
+      "name": "Iris",
+      "owner": "Iris",
+      "scope": "Workspace 画布与作品，沿用固定画布身份，绘图动作由专用服务接入",
+      "kind": "程序角色",
+      "source": "核心/OS/Agent/program/catalog.json",
+      "module": "workspace",
+      "pages": [],
+      "tools": [],
+      "related": [
+        "fn.binding",
+        "fn.canvas",
+        "fn.image",
+        "fn.video",
+        "fn.usage"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/角色与工具目录.md"
+    },
+    {
+      "id": "settings",
+      "name": "Sera",
+      "owner": "Sera",
+      "scope": "设置、模型连接与诊断，沿用共同设置服务",
+      "kind": "程序角色",
+      "source": "核心/OS/Agent/program/catalog.json",
+      "module": "settings",
+      "pages": [],
+      "tools": [
+        "read_file",
+        "grep_search",
+        "glob_files",
+        "edit_file",
+        "apply_patch",
+        "terminal",
+        "exec_command",
+        "write_stdin",
+        "read_shell_output",
+        "update_plan",
+        "view_image",
+        "web_search",
+        "work_computer",
+        "toolbox",
+        "settings",
+        "human"
+      ],
+      "related": [
+        "fn.binding",
+        "fn.settings",
+        "fn.pool"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/角色与工具目录.md"
+    },
+    {
+      "id": "center",
+      "name": "Nova",
+      "owner": "Nova",
+      "scope": "中枢主角色，读取工程与运行依据，可向 Vex 委派验真",
+      "kind": "程序角色",
+      "source": "核心/OS/Agent/program/catalog.json",
+      "module": "hub-dev",
+      "pages": [
+        "contacts"
+      ],
+      "tools": [
+        "center_board_view",
+        "center_delegate",
+        "center_doctor",
+        "center_knowledge",
+        "center_link_report",
+        "center_map_query",
+        "center_observe_live",
+        "center_plan_verify",
+        "human",
+        "view_image",
+        "agents",
+        "toolbox"
+      ],
+      "related": [
+        "fn.binding",
+        "fn.selection",
+        "fn.center-tools",
+        "fn.partner",
+        "fn.picker",
+        "fn.window"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/角色与工具目录.md"
+    },
+    {
+      "id": "center_lab",
+      "name": "Vex",
+      "owner": "Nova",
+      "scope": "隔离验证与证据回交，不能反向发起主角色委派",
+      "kind": "程序角色",
+      "source": "核心/OS/Agent/program/catalog.json",
+      "module": "hub-dev",
+      "pages": [],
+      "tools": [
+        "center_diff_evidence",
+        "center_run_verify",
+        "human",
+        "knowledge_propose",
+        "sandbox_interact",
+        "sandbox_lifecycle",
+        "view_image",
+        "wire_gateway_audit"
+      ],
+      "related": [
+        "fn.center-tools",
+        "fn.partner",
+        "fn.route"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/角色与工具目录.md"
+    },
+    {
+      "id": "browser",
+      "name": "Navi",
+      "owner": "Navi",
+      "scope": "以分配的浏览身份工作，按会话和实例隔离浏览页面",
+      "kind": "程序角色",
+      "source": "核心/OS/Agent/program/catalog.json",
+      "module": "official-programs",
+      "pages": [],
+      "tools": [
+        "view_image",
+        "web_search",
+        "agents",
+        "toolbox",
+        "browser",
+        "work_computer",
+        "software_api",
+        "project",
+        "terminal",
+        "exec_command",
+        "write_stdin",
+        "read_shell_output",
+        "apply_patch",
+        "update_plan",
+        "human"
+      ],
+      "related": [
+        "fn.browser",
+        "fn.binding"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/角色与工具目录.md"
+    },
+    {
+      "id": "link",
+      "name": "Lino",
+      "owner": "Lino",
+      "scope": "Link 办公室与协作工位，按允许范围使用服务器相关动作",
+      "kind": "程序角色",
+      "source": "核心/OS/Agent/program/catalog.json",
+      "module": "link",
+      "pages": [
+        "servers"
+      ],
+      "tools": [
+        "view_image",
+        "web_search",
+        "agents",
+        "toolbox",
+        "software_api",
+        "link",
+        "server",
+        "human"
+      ],
+      "related": [
+        "fn.binding",
+        "fn.office",
+        "fn.office-wait"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/角色与工具目录.md"
+    }
+  ],
+  "tools": [
+    {
+      "id": "aieyra.tool.terminal",
+      "name": "terminal",
+      "aliases": [
+        "terminal",
+        "exec_command",
+        "write_stdin",
+        "read_shell_output"
+      ],
+      "source": "核心/OS/Tool/base/official/terminal/manifest.json",
+      "related": [
+        "fn.tool-registry",
+        "fn.tool-package",
+        "fn.native-tool",
+        "fn.tool-turn",
+        "fn.terminal"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/角色与工具目录.md"
+    },
+    {
+      "id": "aieyra.tool.apply_patch",
+      "name": "apply_patch",
+      "aliases": [
+        "apply_patch"
+      ],
+      "source": "核心/OS/Tool/base/official/apply_patch/manifest.json",
+      "related": [
+        "fn.tool-registry",
+        "fn.tool-package",
+        "fn.native-tool",
+        "fn.tool-turn",
+        "fn.patch"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/角色与工具目录.md"
+    },
+    {
+      "id": "aieyra.tool.update_plan",
+      "name": "update_plan",
+      "aliases": [
+        "update_plan"
+      ],
+      "source": "核心/OS/Tool/base/official/update_plan/manifest.json",
+      "related": [
+        "fn.tool-registry",
+        "fn.tool-package",
+        "fn.native-tool",
+        "fn.tool-turn",
+        "fn.plan"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/角色与工具目录.md"
+    },
+    {
+      "id": "aieyra.tool.view_image",
+      "name": "view_image",
+      "aliases": [
+        "view_image"
+      ],
+      "source": "核心/OS/Tool/base/official/view_image/manifest.json",
+      "related": [
+        "fn.tool-registry",
+        "fn.tool-package",
+        "fn.native-tool",
+        "fn.tool-turn",
+        "fn.view-image"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/角色与工具目录.md"
+    },
+    {
+      "id": "aieyra.tool.web_search",
+      "name": "web_search",
+      "aliases": [
+        "web_search"
+      ],
+      "source": "核心/OS/Tool/base/official/web_search/manifest.json",
+      "related": [
+        "fn.tool-registry",
+        "fn.tool-package",
+        "fn.native-tool",
+        "fn.tool-turn",
+        "fn.search"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/角色与工具目录.md"
+    },
+    {
+      "id": "aieyra.tool.image_gen",
+      "name": "image_gen",
+      "aliases": [
+        "image_gen"
+      ],
+      "source": "核心/OS/Tool/toolbox/official/imagegen/manifest.json",
+      "related": [
+        "fn.tool-registry",
+        "fn.tool-package",
+        "fn.native-tool",
+        "fn.tool-turn",
+        "fn.image"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/角色与工具目录.md"
+    },
+    {
+      "id": "aieyra.tool.video_gen",
+      "name": "video_gen",
+      "aliases": [
+        "video_gen"
+      ],
+      "source": "核心/OS/Tool/toolbox/official/videogen/manifest.json",
+      "related": [
+        "fn.tool-registry",
+        "fn.tool-package",
+        "fn.native-tool",
+        "fn.tool-turn",
+        "fn.video"
+      ],
+      "guide": "中枢/AIDEBUG/知识库/功能素材库/角色与工具目录.md"
+    }
+  ]
+}

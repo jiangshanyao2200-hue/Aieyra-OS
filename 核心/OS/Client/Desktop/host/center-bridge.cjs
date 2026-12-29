@@ -48,6 +48,7 @@ function actionableError(code, error, nextAction, validValues) {
 }
 
 function createCenterBridge({
+  programEvidence,
   root,
   config,
   initial,
@@ -63,7 +64,110 @@ function createCenterBridge({
 }) {
   const repoRoot = path.resolve(root, '../..');
   const sandboxes = new Map();
+  const launchingSandboxes = new Set();
+  const kbLocks = new Map();
   let sandboxSeq = 0;
+  let captureSeq = 0;
+  let closed = false;
+  let startingSandboxes = 0;
+
+  const ALLOWED_VERIFY_STAGES = new Set(['unit', 'syntax', 'replay']);
+  const WIN_RESERVED_SEGMENT = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i;
+  const LOOPBACK_ORIGIN = /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):\d{1,5}$/i;
+  const KB_MAX_BYTES = 256 * 1024;
+  const SAFE_SUBPROCESS_ENV_KEYS = new Set([
+    'SYSTEMROOT', 'COMSPEC', 'WINDIR', 'PATH', 'PATHEXT', 'TEMP', 'TMP',
+    'LOCALAPPDATA', 'APPDATA', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH', 'HOME',
+    'OS', 'PROCESSOR_ARCHITECTURE', 'NUMBER_OF_PROCESSORS',
+    'PROGRAMFILES', 'PROGRAMFILES(X86)', 'COMMONPROGRAMFILES', 'SYSTEMDRIVE',
+    'LANG', 'LC_ALL', 'TZ', 'SSL_CERT_FILE', 'SSL_CERT_DIR',
+    'AIEYRA_ROOT', 'AIEYRA_APP_ROOT', 'AIEYRA_EDITION',
+  ]);
+  const SANDBOX_ALLOWED_RPC_ACTIONS = new Set([
+    'health', 'status', 'info',
+    'workspace.status', 'workspace.context', 'workspace.packages',
+    'conversation.list', 'conversation.history', 'conversation.read',
+    'settings',
+  ]);
+  const SANDBOX_SETTINGS_READONLY_SUBACTIONS = new Set([
+    '', 'read', 'status', 'pool', 'os_appearance_read', 'summary', 'view',
+  ]);
+
+  function safeSubprocessEnv(extra = {}) {
+    const out = {};
+    for (const [k, v] of Object.entries(process.env)) {
+      if (typeof v !== 'string') continue;
+      if (SAFE_SUBPROCESS_ENV_KEYS.has(k.toUpperCase())) out[k] = v;
+    }
+    for (const [k, v] of Object.entries(extra)) {
+      if (typeof v === 'string') out[k] = v;
+    }
+    return out;
+  }
+
+  async function readBoundedResponseJson(response, maxBytes = 512 * 1024) {
+    if (!response?.body?.getReader) {
+      const text = await response.text();
+      if (Buffer.byteLength(text, 'utf8') > maxBytes) throw Error('响应体超过大小上限');
+      return JSON.parse(text);
+    }
+    const reader = response.body.getReader();
+    const chunks = [];
+    let total = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => {});
+          throw Error('响应体超过大小上限');
+        }
+        chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    return JSON.parse(Buffer.concat(chunks, total).toString('utf8'));
+  }
+
+  function readBoundedDoc(file, maxBytes = KB_MAX_BYTES) {
+    const pre = fs.lstatSync(file, { bigint: true });
+    if (pre.isSymbolicLink() || !pre.isFile() || pre.nlink > 1n || pre.size > BigInt(maxBytes)) {
+      throw Error('目标知识库文档异常或超过大小上限');
+    }
+    const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0));
+    try {
+      const fst = fs.fstatSync(fd, { bigint: true });
+      if (!fst.isFile() || fst.nlink > 1n || fst.size > BigInt(maxBytes) || (pre.ino && fst.ino && (fst.dev !== pre.dev || fst.ino !== pre.ino))) {
+        throw Error('目标知识库文档异常或超过大小上限');
+      }
+      const expected = Number(fst.size);
+      const buf = Buffer.allocUnsafe(Math.min(maxBytes, expected) + 1);
+      let total = 0;
+      for (;;) {
+        const n = fs.readSync(fd, buf, total, buf.length - total, null);
+        if (n <= 0) break;
+        total += n;
+        if (total > maxBytes) throw Error('目标知识库文档超过大小上限');
+      }
+      return buf.subarray(0, total).toString('utf8');
+    } finally {
+      fs.closeSync(fd);
+    }
+  }
+
+  function withKbLock(key, fn) {
+    const prev = kbLocks.get(key) || Promise.resolve();
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    const tail = prev.then(() => gate, () => gate);
+    kbLocks.set(key, tail);
+    return prev.then(() => Promise.resolve().then(fn), () => Promise.resolve().then(fn)).finally(() => {
+      release();
+      if (kbLocks.get(key) === tail) kbLocks.delete(key);
+    });
+  }
 
   const importEsm = rel => import(pathToFileURL(path.join(repoRoot, rel)).href);
   const profileDir = () => require('../src/paths.cjs').dataDir(config);
@@ -98,7 +202,7 @@ function createCenterBridge({
     const kbDir = path.join(repoRoot, '中枢/AIDEBUG/知识库');
     if (action === 'library') {
       const regFile = path.join(kbDir, '素材库/registry.json');
-      const reg = JSON.parse(fs.readFileSync(regFile, 'utf8'));
+      const reg = JSON.parse(readBoundedDoc(regFile, 2 * 1024 * 1024));
       const cat = String(args.category || '').trim().toLowerCase();
       const matched = (reg.components || []).filter(c => {
         if (cat && String(c.category || '').toLowerCase() !== cat) return false;
@@ -121,8 +225,11 @@ function createCenterBridge({
     }
     const docs = [];
     const walk = dir => {
-      if (!fs.existsSync(dir)) return;
+      let dirSt;
+      try { dirSt = fs.lstatSync(dir); } catch { return; }
+      if (!dirSt.isDirectory() || dirSt.isSymbolicLink()) return;
       for (const e of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+        if (e.isSymbolicLink()) continue;
         const full = path.join(dir, e.name);
         if (e.isDirectory()) walk(full);
         else if (e.isFile() && e.name.endsWith('.md')) {
@@ -136,7 +243,7 @@ function createCenterBridge({
       if (!hit) {
         return actionableError('DOC_NOT_FOUND', `未找到匹配「${args.query || ''}」的知识文档`, '请先用 center_knowledge(action="consensus") 检索文档列表');
       }
-      const raw = fs.readFileSync(hit.full, 'utf8');
+      const raw = readBoundedDoc(hit.full);
       const revision = crypto.createHash('sha256').update(raw, 'utf8').digest('hex');
       return {
         schema: 'aieyra.center.knowledge/1',
@@ -150,7 +257,9 @@ function createCenterBridge({
     }
     const { queryConsensus } = await importEsm('中枢/AIDEBUG/knowledge-links.mjs');
     const indexed = new Map(docs.map(d => [d.rel, d.full]));
-    const result = queryConsensus([...indexed.keys()], file => fs.readFileSync(indexed.get(file), 'utf8'), query);
+    const result = queryConsensus([...indexed.keys()], file => {
+      try { return readBoundedDoc(indexed.get(file)); } catch { return ''; }
+    }, query);
     const matches = result.matches.slice(0, 8).map(hit => hit.excerpt.length <= 600 ? hit :
       { ...hit, excerpt: hit.excerpt.slice(0, 600), truncated: true });
     return {
@@ -174,8 +283,8 @@ function createCenterBridge({
         computeBuildGap(),
       ]);
       const consoleErrors = journal?.readAll ? journal.readAll(30) : [];
-      const { records: coreErrors } = await readSystemErrorPage(coreCall);
-      const full = diagnoseRuntimeHealth({ profileDir: profileDir(), graph: buildGraph(), consoleErrors, coreErrors, recentDays });
+      const { records: coreErrors, counts: coreErrorPage } = await readSystemErrorPage(coreCall);
+      const full = diagnoseRuntimeHealth({ profileDir: profileDir(), graph: buildGraph(), consoleErrors, coreErrors, coreErrorPage, recentDays });
       const data = formatDoctorView(full, { view, buildGap });
       if (data.board_hint && data.board_hint.node_ids?.length) {
         sendBoardHint?.({ ...data.board_hint, origin: 'tool_receipt' });
@@ -233,6 +342,20 @@ function createCenterBridge({
           },
         };
       }
+      if (aspect === 'modules') {
+        const snapshot = typeof programView === 'function' ? await Promise.resolve(programView()).catch(() => null) : null;
+        return {
+          ok: true,
+          data: {
+            schema: 'aieyra.center.observe/1',
+            tool_ok: true,
+            aspect,
+            build_gap: buildGap,
+            degraded_fallback: !snapshot,
+            ...(snapshot ? { modules: snapshot } : { degraded_reason: 'modules_unavailable' }),
+          },
+        };
+      }
       if (aspect === 'windows') {
         const obs = uiObserve ? await uiObserve() : { surfaces: [] };
         return {
@@ -247,7 +370,38 @@ function createCenterBridge({
         };
       }
       if (aspect === 'usage') {
-        const usage = await coreCall?.('workspace.turn_usage', { limit }).catch(() => null);
+        // Sources are independent. A transport error must neither masquerade
+        // as usage nor leak a raw error or erase the other two observations.
+        let usage = null;
+        try {
+          const page = await coreCall?.('workspace.turn_usage', { limit });
+          if (page?.ok !== false && Array.isArray(page?.turns)) usage = page;
+        } catch {
+          usage = null;
+        }
+        let telemetry = null;
+        if (config) {
+          try {
+            const prof = profileDir();
+            if (prof) {
+              const mod = await importEsm('中枢/AIDEBUG/runtime-telemetry.mjs')
+                .catch(() => import(pathToFileURL(path.resolve(__dirname, '../../../../../中枢/AIDEBUG/runtime-telemetry.mjs')).href));
+              telemetry = mod.readCenterTelemetry(prof, { force: true });
+            }
+          } catch {
+            telemetry = null;
+          }
+        }
+        let operations = null;
+        try {
+          operations = programEvidence?.snapshot(limit);
+        } catch {
+          operations = null;
+        }
+        const missing = [];
+        if (!usage) missing.push('usage');
+        if (!telemetry) missing.push('telemetry');
+        if (!operations) missing.push('program_operations');
         return {
           ok: true,
           data: {
@@ -255,7 +409,11 @@ function createCenterBridge({
             tool_ok: true,
             aspect,
             build_gap: buildGap,
+            degraded_fallback: missing.length > 0,
+            unavailable_sources: missing,
+            ...(operations ? {program_operations:operations} : {}),
             usage,
+            telemetry,
           },
         };
       }
@@ -312,6 +470,10 @@ function createCenterBridge({
         targets: args.targets,
         path: args.path,
         line: args.line,
+        view: args.view,
+        windowHours: args.window_hours ?? args.windowHours,
+        maxRows: args.max_rows ?? args.maxRows,
+        limit: args.limit,
       };
       let res;
       try {
@@ -368,6 +530,23 @@ function createCenterBridge({
           respect_user_camera_ms: 3000,
           pulse_duration_ms: 2000,
         };
+      } else if (action === 'heal_plan' && req.view !== 'summary' && Array.isArray(payload?.items) && payload.items.length) {
+        const hi = [...new Set(payload.items
+          .filter(i => i?.nodeId && i.nodeId !== 'hub.audit' && (i.priority === 'P0' || i.priority === 'P1'))
+          .map(i => i.nodeId))].slice(0, 6);
+        if (hi.length) {
+          boardHint = {
+            schema: 'aieyra.hub.board-hint/1',
+            origin: 'tool_receipt',
+            action: 'highlight_alerts',
+            node_ids: hi,
+            edges: [],
+            severity: payload.counts?.p0 > 0 ? 'critical' : 'warning',
+            auto_focus: true,
+            respect_user_camera_ms: 3000,
+            pulse_duration_ms: 2000,
+          };
+        }
       }
       if (boardHint) sendBoardHint?.(boardHint);
       return {
@@ -438,17 +617,23 @@ function createCenterBridge({
       const action = String(args.action || 'sync');
       const { readLinkSummary } = await importEsm('中枢/AIDEBUG/link-status.mjs');
       const summary = await readLinkSummary(profileDir());
-      if (action === 'sync') {
+      if (action === 'sync' || action === 'status') {
         return {
           ok: true,
           data: {
             schema: 'aieyra.center.link/1',
             tool_ok: true,
-            action: 'sync',
+            action,
             summary,
           },
         };
       }
+      const toSeat = String(args.to_seat ?? args.target_seat ?? '').trim();
+      const brief = String(args.brief ?? args.title ?? '').trim();
+      const detail = String(args.detail ?? args.evidence_summary ?? '').trim();
+      const evidenceNodes = Array.isArray(args.evidence_nodes)
+        ? args.evidence_nodes
+        : (Array.isArray(args.node_ids) ? args.node_ids : []);
       if (action === 'draft_issue') {
         return {
           ok: true,
@@ -458,10 +643,10 @@ function createCenterBridge({
             action: 'draft_issue',
             requires_confirmation: true,
             draft: {
-              to_seat: String(args.to_seat || 'Aieyra OS开发'),
-              brief: String(args.brief || '').slice(0, 120),
-              detail: String(args.detail || '').slice(0, 2000),
-              evidence_nodes: Array.isArray(args.evidence_nodes) ? args.evidence_nodes.slice(0, 8) : [],
+              to_seat: toSeat || 'Aieyra OS开发',
+              brief: brief.slice(0, 120),
+              detail: detail.slice(0, 2000),
+              evidence_nodes: evidenceNodes.slice(0, 8),
             },
             active_build_queue: summary?.queue?.state || 'unknown',
           },
@@ -471,24 +656,36 @@ function createCenterBridge({
         if (args.confirmed !== true) {
           return actionableError('CONFIRMATION_REQUIRED', '发送跨工位 relay 需用户确认后传 confirmed=true', '请先用 draft_issue 展示给用户确认');
         }
+        const requestId = String(args.request_id || `center-relay-${crypto.randomBytes(6).toString('hex')}`).trim();
+        const textVal = (detail || brief).slice(0, 4000);
+        if (!toSeat || !brief || toSeat.startsWith('-') || brief.startsWith('-') || requestId.startsWith('-') ||
+            [toSeat, brief, textVal, requestId].some(v => v.includes('\0'))) {
+          return actionableError('INVALID_RELAY_PARAMS', 'relay 需要有效的非空 target_seat/to_seat、title/brief 且不可为命令行选项或包含空字符', '请提供明确的接收工位与简述');
+        }
         const linkDir = path.join(repoRoot, '核心/OS/Program/official/link');
         const py = path.join(linkDir, 'product/runtime/python/python.exe');
         const script = path.join(linkDir, 'product/office/scripts/link-office.py');
         const officeProfile = path.join(profileDir(), 'Programs', 'Link Office');
-        const env = { ...process.env, AIEYRA_RESEARCH_LINK_PROJECT: repoRoot, AIEYRA_RESEARCH_LINK_PORT: '17936', AIEYRA_RESEARCH_LINK_PROFILE: officeProfile };
-        delete env.AIEYRA_CONTROL_HOME; delete env.AIEYRA_CONTROL_DATA; delete env.AIEYRA_CONTROL_STORAGE;
+        const env = safeSubprocessEnv({
+          AIEYRA_RESEARCH_LINK_PROJECT: repoRoot,
+          AIEYRA_RESEARCH_LINK_PORT: '17936',
+          AIEYRA_RESEARCH_LINK_PROFILE: officeProfile,
+        });
+        // Use inline --flag=value syntax so values starting with '-' (e.g. markdown bullets in detail)
+        // can never be parsed as Python argparse CLI options.
         const { stdout } = await execFileAsync(py, [
           '-B', '-X', 'utf8', script, 'relay',
-          '--host', 'generic', '--project', 'os',
-          '--to', String(args.to_seat),
-          '--brief', String(args.brief).slice(0, 120),
-          '--text', String(args.detail || args.brief).slice(0, 4000),
-          '--request-id', String(args.request_id),
+          '--host=generic', '--project=os',
+          `--to=${toSeat}`,
+          `--brief=${brief.slice(0, 120)}`,
+          `--text=${textVal}`,
+          `--request-id=${requestId}`,
         ], { cwd: linkDir, env, windowsHide: true, timeout: 15000, encoding: 'utf8' });
         let parsed = null;
         try { parsed = JSON.parse(stdout.trim()); } catch { parsed = { raw: stdout.trim().slice(0, 300) }; }
         return { ok: true, data: { schema: 'aieyra.center.link/1', tool_ok: true, action: 'relay', receipt: parsed } };
       }
+      return actionableError('INVALID_ACTION', `未知 Link 报告动作：${action}`, '可选 status | sync | draft_issue | relay');
     }
 
     return actionableError('UNKNOWN_CENTER_TOOL', `未支持的中枢工具：${tool}`);
@@ -498,19 +695,40 @@ function createCenterBridge({
     if (tool === 'sandbox_lifecycle') {
       const action = String(args.action || '');
       if (action === 'start') {
-        if (sandboxes.size >= 2) {
+        if (closed) {
+          return actionableError('BRIDGE_CLOSED', '中枢桥接已关闭，不再启动新沙箱');
+        }
+        if (sandboxes.size + startingSandboxes >= 2) {
           return actionableError('SANDBOX_LIMIT', '最多同时保持 2 个隔离沙箱实例', '请先调用 sandbox_lifecycle(action="stop", sandbox_id=...) 回收闲置沙箱');
         }
-        const { launchIsolatedShell } = await importEsm('中枢/Agent/sandbox-runner.mjs');
-        const sb = await launchIsolatedShell({
-          activateProtocol: String(args.protocol || 'responses'),
-          realisticModels: args.realistic_models !== false,
-          stream: true,
-          visible: false,
-          cloneSanitizedFrom: args.clone_sanitized_config ? config : null,
-        });
+        const cloneSanitized = Boolean(args.clone_sanitized_profile ?? args.clone_sanitized_config);
+        const gatewayMode = typeof args.mode === 'string' && args.mode.trim() ? args.mode.trim() : 'auto';
+        startingSandboxes++;
+        let sb;
+        const launchPromise = (async () => {
+          const { launchIsolatedShell } = await importEsm('中枢/Agent/sandbox-runner.mjs');
+          return launchIsolatedShell({
+            activateProtocol: String(args.protocol || 'responses'),
+            realisticModels: args.realistic_models !== false,
+            stream: true,
+            visible: false,
+            gatewayOptions: { mode: gatewayMode },
+            cloneSanitizedFrom: cloneSanitized ? config : null,
+          });
+        })();
+        launchingSandboxes.add(launchPromise);
+        try {
+          sb = await launchPromise;
+        } finally {
+          launchingSandboxes.delete(launchPromise);
+          startingSandboxes--;
+        }
+        if (closed) {
+          await sb.close().catch(() => {});
+          return actionableError('BRIDGE_CLOSED', '中枢桥接已关闭，在途沙箱已立即回收');
+        }
         const id = `sb-${++sandboxSeq}-${Date.now().toString(36)}`;
-        sandboxes.set(id, { id, sb, startedAt: new Date().toISOString(), clonedSanitized: Boolean(args.clone_sanitized_config) });
+        sandboxes.set(id, { id, sb, startedAt: new Date().toISOString(), clonedSanitized: cloneSanitized });
         return {
           ok: true,
           data: {
@@ -520,7 +738,7 @@ function createCenterBridge({
             sandbox_id: id,
             isolated_sandbox: true,
             pid: sb.pid,
-            cloned_sanitized_config: Boolean(args.clone_sanitized_config),
+            cloned_sanitized_config: cloneSanitized,
             sanitizer_stats: sb.sanitizerStats || null,
             desktop_online: Boolean(sb.desktop?.online),
             gateway_port: sb.gatewayState?.port || null,
@@ -547,6 +765,24 @@ function createCenterBridge({
           },
         };
       }
+      if (action === 'switch_protocol') {
+        if (typeof entry.sb.switchProtocol !== 'function') {
+          return actionableError('SANDBOX_UNSUPPORTED', '当前隔离沙箱未提供协议切换能力');
+        }
+        const switched = await entry.sb.switchProtocol(String(args.protocol || 'responses'), args.model);
+        return {
+          ok: true,
+          data: {
+            schema: 'aieyra.center.sandbox/1',
+            tool_ok: true,
+            action: 'switch_protocol',
+            sandbox_id: entry.id,
+            isolated_sandbox: true,
+            protocol: switched?.profile?.protocol || String(args.protocol || 'responses'),
+            profile_id: switched?.profile?.id || null,
+          },
+        };
+      }
       if (action === 'stop') {
         sandboxes.delete(entry.id);
         await entry.sb.close().catch(() => {});
@@ -555,16 +791,37 @@ function createCenterBridge({
           data: { schema: 'aieyra.center.sandbox/1', tool_ok: true, action: 'stop', sandbox_id: entry.id, stopped: true },
         };
       }
+      return actionableError('INVALID_ACTION', `未知隔离沙箱生命周期动作：${action}`, '可选 start | status | switch_protocol | stop');
     }
 
     if (tool === 'sandbox_interact') {
       const entry = sandboxes.get(String(args.sandbox_id || ''));
-      if (!entry || !entry.sb.desktop?.online) {
+      const action = String(args.action || '');
+      const params = (args.params && typeof args.params === 'object') ? args.params : {};
+      if (!entry) {
+        return actionableError('SANDBOX_OFFLINE', '目标隔离沙箱不存在（严禁回退到日常资料）', '请先调用 sandbox_lifecycle(action="start") 启动隔离沙箱');
+      }
+      if (action === 'rpc') {
+        const rpcAction = String(args.rpc_action || '').trim();
+        if (!rpcAction) {
+          return actionableError('INVALID_ACTION', 'sandbox_interact(action="rpc") 需要提供 rpc_action');
+        }
+        if (!SANDBOX_ALLOWED_RPC_ACTIONS.has(rpcAction)) {
+          return actionableError('SANDBOX_RPC_BLOCKED', `隔离沙箱 RPC 不允许调用动作：${rpcAction}`, '仅允许只读诊断类 Core RPC');
+        }
+        if (rpcAction === 'settings' && !SANDBOX_SETTINGS_READONLY_SUBACTIONS.has(String(params.action || '').trim())) {
+          return actionableError('SANDBOX_RPC_BLOCKED', `隔离沙箱 RPC 不允许修改设置动作：${String(params.action || '')}`, '仅允许只读 settings 查询');
+        }
+        if (!entry.sb.core?.call) {
+          return actionableError('SANDBOX_OFFLINE', '目标隔离沙箱 Core RPC 未在线');
+        }
+        const result = await entry.sb.core.call(rpcAction, params, { allowWrite: false });
+        return { ok: true, data: { schema: 'aieyra.center.sandbox-interact/1', tool_ok: true, isolated_sandbox: true, sandbox_id: entry.id, action, rpc_action: rpcAction, result } };
+      }
+      if (!entry.sb.desktop?.online) {
         return actionableError('SANDBOX_OFFLINE', '目标隔离沙箱不存在或 Desktop 未在线（严禁回退到日常资料）', '请先调用 sandbox_lifecycle(action="start") 确认 desktop_online=true');
       }
       const desk = entry.sb.desktop;
-      const action = String(args.action || '');
-      const params = (args.params && typeof args.params === 'object') ? args.params : {};
       let result;
       if (action === 'ui_act') result = await desk.uiAct(params);
       else if (action === 'module_action') result = await desk.moduleAction({ module: args.module || params.module || 'hub', ...params });
@@ -577,8 +834,22 @@ function createCenterBridge({
         if (!bytes?.length) {
           return actionableError('SANDBOX_CAPTURE_EMPTY', '隔离沙箱未返回可保存的截图', '请确认沙箱中的目标程序已显示并重试截图');
         }
-        const outFile = path.join(entry.sb.profileDir, `capture-${Date.now()}.png`);
-        fs.writeFileSync(outFile, bytes);
+        const profStat = fs.lstatSync(entry.sb.profileDir);
+        if (profStat.isSymbolicLink() || !profStat.isDirectory()) {
+          return actionableError('SANDBOX_CAPTURE_INVALID_DIR', '隔离沙箱截图目录异常');
+        }
+        let outFile = '';
+        for (let attempt = 0; attempt < 5; attempt++) {
+          const candidate = path.join(entry.sb.profileDir, `capture-${Date.now()}${String(++captureSeq).padStart(4, '0')}.png`);
+          try {
+            const fd = fs.openSync(candidate, 'wx', 0o600);
+            try { fs.writeFileSync(fd, bytes); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+            outFile = candidate;
+            break;
+          } catch (err) {
+            if (err?.code !== 'EEXIST' || attempt === 4) throw err;
+          }
+        }
         result = { ...meta, saved_path: outFile, bytes: bytes.length };
       } else {
         return actionableError('INVALID_ACTION', `未知隔离交互动作：${action}`);
@@ -588,11 +859,14 @@ function createCenterBridge({
 
     if (tool === 'wire_gateway_audit') {
       const entry = sandboxes.get(String(args.sandbox_id || ''));
-      if (!entry?.sb?.gatewayState?.stateFile) {
+      const gwState = entry?.sb?.gatewayState;
+      if (!gwState || (!gwState.stateFile && (!gwState.origin || !gwState.token))) {
         return actionableError('SANDBOX_GATEWAY_MISSING', '目标隔离沙箱未挂载本地协议网关', '请通过 sandbox_lifecycle(action="start") 启动隔离沙箱');
       }
       const { BrainGatewayClient } = await importEsm('中枢/Agent/brain-gateway.mjs');
-      const client = BrainGatewayClient.fromStateFile(entry.sb.gatewayState.stateFile);
+      const client = gwState.stateFile
+        ? BrainGatewayClient.fromStateFile(gwState.stateFile)
+        : new BrainGatewayClient({ origin: gwState.origin, token: gwState.token });
       const action = String(args.action || 'audit');
       let result;
       if (action === 'audit') result = await client.audit();
@@ -604,13 +878,33 @@ function createCenterBridge({
           script: [{ fault: { status: Number(args.status || 503), sse: Boolean(args.sse), delay_ms: Number(args.delay_ms || 0) } }],
           replace_script: true,
         });
+      } else {
+        return actionableError('INVALID_ACTION', `未知协议网关审计动作：${action}`, '可选 audit | turns | set_mode | inject_fault');
       }
       return { ok: true, data: { schema: 'aieyra.center.wire-audit/1', tool_ok: true, isolated_sandbox: true, sandbox_id: entry.id, action, result } };
     }
 
     if (tool === 'center_run_verify') {
-      const stage = String(args.stage || 'unit');
-      const targets = Array.isArray(args.targets) ? args.targets : [];
+      const stage = String(args.stage || 'unit').trim();
+      if (!ALLOWED_VERIFY_STAGES.has(stage)) {
+        return actionableError('INVALID_STAGE', `无效的验证阶段：${stage || '(空)'}`, '可选 unit | syntax | replay', [...ALLOWED_VERIFY_STAGES]);
+      }
+      const rawTargets = Array.isArray(args.targets) ? args.targets : [];
+      if (rawTargets.length > 32) {
+        return actionableError('INVALID_TARGETS', '单次验证目标数不可超过 32 个');
+      }
+      const targets = [];
+      for (const item of rawTargets) {
+        if (typeof item !== 'string') {
+          return actionableError('INVALID_TARGETS', '验证目标路径必须为字符串');
+        }
+        const cleaned = item.replaceAll('\\', '/').replace(/^\.\//, '');
+        if (!cleaned || /[\x00-\x1f\x7f]/.test(cleaned) || cleaned.startsWith('/') || /^[a-zA-Z]:/.test(cleaned) ||
+            cleaned.split('/').some(seg => seg === '..' || seg === '')) {
+          return actionableError('INVALID_TARGETS', `验证目标路径不合法：${cleaned.slice(0, 80)}`);
+        }
+        targets.push(cleaned);
+      }
       const scene = String(args.scene || '');
       // Check active Link Office SCOPE claims to avoid overlapping another station's live edits.
       const detectScopeConflict = async () => {
@@ -621,10 +915,10 @@ function createCenterBridge({
           try {
             const officeProc = require('../../../Program/official/link/product/desktop/office-process.cjs');
             const live = await officeProc.health(path.join(profileDir(), 'Programs', 'Link Office'));
-            if (live?.origin) {
-              const r = await fetch(live.origin + '/api/station-board?project=os', { signal: AbortSignal.timeout(1200) });
+            if (typeof live?.origin === 'string' && LOOPBACK_ORIGIN.test(live.origin)) {
+              const r = await fetch(live.origin + '/api/station-board?project=os', { redirect: 'error', signal: AbortSignal.timeout(1200) });
               if (r.ok) {
-                const board = await r.json();
+                const board = await readBoundedResponseJson(r, 512 * 1024);
                 claims = Array.isArray(board?.claims) ? board.claims : [];
               }
             }
@@ -670,6 +964,9 @@ function createCenterBridge({
       }
 
       if (stage === 'replay') {
+        if (!/^[a-z][a-z0-9-]{0,40}$/.test(scene)) {
+          return actionableError('INVALID_SCENE', `无效的回放场景名：${scene || '(空)'}`, '请提供合法场景 ID，例如 center / settings / eyra');
+        }
         const { readLinkSummary } = await importEsm('中枢/AIDEBUG/link-status.mjs');
         const link = await readLinkSummary(profileDir()).catch(() => null);
         if (link?.queue?.state && link.queue.state !== 'idle' && link.queue.state !== 'unavailable') {
@@ -686,7 +983,13 @@ function createCenterBridge({
         }
         const { stdout, stderr } = await execFileAsync(process.execPath, [
           path.join(repoRoot, '中枢/AIDEBUG/hub.mjs'), 'replay', scene, '--isolated',
-        ], { cwd: repoRoot, windowsHide: true, timeout: 300000, encoding: 'utf8' });
+        ], {
+          cwd: repoRoot,
+          windowsHide: true,
+          timeout: 300000,
+          encoding: 'utf8',
+          env: safeSubprocessEnv({ ELECTRON_RUN_AS_NODE: '1' }),
+        });
         return {
           ok: true,
           data: {
@@ -699,8 +1002,8 @@ function createCenterBridge({
           },
         };
       }
-      const { ecosystemVerify } = await importEsm('中枢/Agent/ecosystem.mjs');
-      const res = ecosystemVerify(targets, { run: true });
+      const { ecosystemVerifyAsync } = await importEsm('中枢/Agent/ecosystem.mjs');
+      const res = await ecosystemVerifyAsync(targets, { run: true, stage });
       return {
         ok: true,
         data: {
@@ -715,7 +1018,13 @@ function createCenterBridge({
     }
 
     if (tool === 'center_diff_evidence') {
-      const runsDir = path.join(profileDir(), 'AIDEBUG', 'runs');
+      const prof = profileDir();
+      const siblingRuns = path.basename(prof).toLowerCase() === 'coredata'
+        ? path.join(path.dirname(prof), 'AIDEBUG', 'runs')
+        : null;
+      const runsDir = siblingRuns && fs.existsSync(siblingRuns)
+        ? siblingRuns
+        : path.join(prof, 'AIDEBUG', 'runs');
       const buildDefectBundle = (current, baseline) => {
         const failedChecks = (current?.checks || []).filter(c => c.status && c.status !== 'pass' && c.status !== 'passed');
         const bundle = {
@@ -742,12 +1051,12 @@ function createCenterBridge({
         const defect_bundle = buildDefectBundle(null, null);
         return { ok: true, data: { schema: 'aieyra.center.diff-evidence/1', tool_ok: true, available: false, reason: '尚无历史隔离回放收据目录', defect_bundle } };
       }
-      const dirs = fs.readdirSync(runsDir, { withFileTypes: true }).filter(e => e.isDirectory()).map(e => e.name).sort();
+      const dirs = fs.readdirSync(runsDir, { withFileTypes: true }).filter(e => e.isDirectory() && !e.isSymbolicLink()).map(e => e.name).sort();
       const pick = name => {
         const target = name === 'latest' ? dirs.at(-1) : name;
         if (!target || !dirs.includes(target)) return null;
         const folder = path.join(runsDir, target);
-        const readJ = f => { try { return JSON.parse(fs.readFileSync(path.join(folder, f), 'utf8')); } catch { return null; } };
+        const readJ = f => { try { return JSON.parse(readBoundedDoc(path.join(folder, f), 2 * 1024 * 1024)); } catch { return null; } };
         const id = readJ('identity.json');
         const obs = readJ('observation.json');
         const checks = (obs?.report?.replays || []).flatMap(r => r.checks || []).map(c => ({ id: c.id, status: c.status, detail: String(c.detail || '').slice(0, 120) }));
@@ -761,47 +1070,116 @@ function createCenterBridge({
 
     if (tool === 'knowledge_propose') {
       const rel = String(args.doc_path || '').replaceAll('\\', '/');
-      if (!rel.startsWith('中枢/AIDEBUG/知识库/') || rel.includes('..')) {
-        return actionableError('INVALID_DOC_PATH', '仅允许修订 中枢/AIDEBUG/知识库/ 下的活文档');
+      if (!rel.startsWith('中枢/AIDEBUG/知识库/') || rel.includes('..') || /[\x00-\x1f\x7f]/.test(rel) || !/\.md$/i.test(rel)) {
+        return actionableError('INVALID_DOC_PATH', '仅允许修订 中枢/AIDEBUG/知识库/ 下的 .md 活文档');
       }
-      const full = path.resolve(repoRoot, rel);
-      const existing = fs.existsSync(full) ? fs.readFileSync(full, 'utf8') : '';
-      const currentRev = crypto.createHash('sha256').update(existing, 'utf8').digest('hex');
-      if (args.base_revision && args.base_revision !== currentRev) {
-        return actionableError('DOC_CONFLICT', '知识库文档修订号冲突，已被其他变更更新', '请先调用 center_knowledge(action="module_doc") 刷新最新 revision');
+      const subRel = rel.slice('中枢/AIDEBUG/知识库/'.length);
+      if (!subRel || subRel.split('/').some(seg => !seg || seg === '.' || seg === '..' || WIN_RESERVED_SEGMENT.test(seg))) {
+        return actionableError('INVALID_DOC_PATH', '目标知识库文档路径包含保留名称或非法段');
       }
-      const nextContent = String(args.content || '').slice(0, 65536);
-      if (args.confirmed !== true) {
-        return {
-          ok: true,
-          data: {
-            schema: 'aieyra.center.knowledge-propose/1',
-            tool_ok: true,
-            status: 'draft_pending_confirmation',
-            doc_path: rel,
-            base_revision: currentRev,
-            patch_summary: String(args.patch_summary || ''),
-            previous_bytes: Buffer.byteLength(existing, 'utf8'),
-            proposed_bytes: Buffer.byteLength(nextContent, 'utf8'),
-          },
-        };
-      }
-      fs.mkdirSync(path.dirname(full), { recursive: true });
-      const tmp = `${full}.${process.pid}.tmp`;
-      fs.writeFileSync(tmp, nextContent, 'utf8');
-      fs.renameSync(tmp, full);
-      const nextRev = crypto.createHash('sha256').update(nextContent, 'utf8').digest('hex');
-      return {
-        ok: true,
-        data: {
-          schema: 'aieyra.center.knowledge-propose/1',
-          tool_ok: true,
-          status: 'committed',
-          doc_path: rel,
-          revision: nextRev,
-          bytes: Buffer.byteLength(nextContent, 'utf8'),
-        },
+      const kbRoot = fs.realpathSync(path.resolve(repoRoot, '中枢/AIDEBUG/知识库'));
+      const full = path.resolve(kbRoot, subRel);
+      const isInsideKb = (candidate, allowRoot = false) => {
+        const r = path.relative(kbRoot, candidate);
+        if (r === '') return allowRoot;
+        return !path.isAbsolute(r) && r !== '..' && !r.startsWith('..' + path.sep);
       };
+      if (!isInsideKb(full, false)) {
+        return actionableError('INVALID_DOC_PATH', '目标路径超出知识库目录边界');
+      }
+      return withKbLock(full, () => {
+        // Verify every existing ancestor directory under kbRoot is a real directory (not a symlink escape).
+        const parentChain = [];
+        for (let cur = path.dirname(full); isInsideKb(cur, true); cur = path.dirname(cur)) {
+          parentChain.push(cur);
+          if (cur === kbRoot) break;
+        }
+        for (const ancestor of parentChain.reverse()) {
+          const ast = fs.lstatSync(ancestor, { throwIfNoEntry: false });
+          if (!ast) break;
+          if (ast.isSymbolicLink() || !ast.isDirectory() || !isInsideKb(fs.realpathSync(ancestor), true)) {
+            return actionableError('INVALID_DOC_PATH', '知识库目标父目录存在符号链接越界，已拦截');
+          }
+        }
+        const existingStat = fs.lstatSync(full, { throwIfNoEntry: false, bigint: true });
+        if (existingStat) {
+          if (existingStat.isSymbolicLink() || !existingStat.isFile() || existingStat.nlink > 1n) {
+            return actionableError('INVALID_DOC_PATH', '目标知识库文档不可为符号链接、硬链接或目录');
+          }
+          const realFull = fs.realpathSync(full);
+          if (!isInsideKb(realFull, false)) {
+            return actionableError('INVALID_DOC_PATH', '目标知识库文档真实路径越界');
+          }
+        }
+        const runUpdate = () => {
+          let existing = '';
+          const liveStat = fs.lstatSync(full, { throwIfNoEntry: false, bigint: true });
+          if (liveStat) {
+            if (liveStat.isSymbolicLink() || !liveStat.isFile() || liveStat.nlink > 1n) {
+              return actionableError('INVALID_DOC_PATH', '目标知识库文档不可为符号链接、硬链接或目录');
+            }
+            try {
+              existing = readBoundedDoc(full);
+            } catch {
+              return actionableError('INVALID_DOC_PATH', '目标知识库文档异常或超过 256 KiB 上限');
+            }
+          }
+          const currentRev = crypto.createHash('sha256').update(existing, 'utf8').digest('hex');
+          if (args.confirmed === true && liveStat && !args.base_revision) {
+            return actionableError('BASE_REVISION_REQUIRED', '覆盖已有知识库文档必须提供 base_revision 以防止并发覆盖', '请先调用 center_knowledge(action="module_doc") 获取当前 revision');
+          }
+          if (args.base_revision && args.base_revision !== currentRev) {
+            return actionableError('DOC_CONFLICT', '知识库文档修订号冲突，已被其他变更更新', '请先调用 center_knowledge(action="module_doc") 刷新最新 revision');
+          }
+          const nextContent = String(args.content || '').slice(0, 65536);
+          if (args.confirmed !== true) {
+            return {
+              ok: true,
+              data: {
+                schema: 'aieyra.center.knowledge-propose/1',
+                tool_ok: true,
+                status: 'draft_pending_confirmation',
+                doc_path: rel,
+                base_revision: currentRev,
+                patch_summary: String(args.patch_summary || ''),
+                previous_bytes: Buffer.byteLength(existing, 'utf8'),
+                proposed_bytes: Buffer.byteLength(nextContent, 'utf8'),
+              },
+            };
+          }
+          fs.mkdirSync(path.dirname(full), { recursive: true });
+          if (!isInsideKb(fs.realpathSync(path.dirname(full)), true)) {
+            return actionableError('INVALID_DOC_PATH', '目标知识库父目录真实路径越界');
+          }
+          const tmp = `${full}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+          try {
+            const tfd = fs.openSync(tmp, 'wx', 0o600);
+            try { fs.writeFileSync(tfd, nextContent, 'utf8'); fs.fsyncSync(tfd); } finally { fs.closeSync(tfd); }
+            fs.renameSync(tmp, full);
+          } catch (writeErr) {
+            try { fs.unlinkSync(tmp); } catch {}
+            throw writeErr;
+          }
+          const nextRev = crypto.createHash('sha256').update(nextContent, 'utf8').digest('hex');
+          return {
+            ok: true,
+            data: {
+              schema: 'aieyra.center.knowledge-propose/1',
+              tool_ok: true,
+              status: 'committed',
+              doc_path: rel,
+              revision: nextRev,
+              bytes: Buffer.byteLength(nextContent, 'utf8'),
+            },
+          };
+        };
+        if (args.confirmed !== true) return runUpdate();
+        fs.mkdirSync(path.dirname(full), { recursive: true });
+        if (!isInsideKb(fs.realpathSync(path.dirname(full)), true)) {
+          return actionableError('INVALID_DOC_PATH', '目标知识库父目录真实路径越界');
+        }
+        return require('../src/config.cjs').withWriteLock(full, undefined, runUpdate);
+      });
     }
 
     return actionableError('UNKNOWN_VEX_TOOL', `未支持的沙箱工具：${tool}`);
@@ -815,6 +1193,9 @@ function createCenterBridge({
       const expectedProgram = channel === '_center_lab' ? 'center_lab' : (channel === '_center' ? 'center' : '');
       if (!expectedProgram) {
         return actionableError('UNKNOWN_CHANNEL', `未知中枢通道：${channel}`);
+      }
+      if (typeof sessionId !== 'string' || !sessionId.trim()) {
+        return actionableError('SESSION_CONFLICT', '中枢通道拒绝空或无效的会话标识');
       }
       if (coreCall) {
         const rows = await coreCall('workspace.conversation', { action: 'programs' }).catch(() => null);
@@ -830,6 +1211,8 @@ function createCenterBridge({
         if (!ok) {
           return actionableError('SESSION_CONFLICT', '中枢工具仅接受当前已绑定的中枢专员会话');
         }
+      } else {
+        return actionableError('SESSION_CONFLICT', '中枢桥接未配置会话鉴权回调，已默认拒绝');
       }
       const tool = String(payload?.tool || '');
       const args = (payload?.args && typeof payload.args === 'object') ? payload.args : {};
@@ -845,6 +1228,10 @@ function createCenterBridge({
       return handleVexTool(tool, args);
     },
     async close() {
+      closed = true;
+      if (launchingSandboxes.size) {
+        await Promise.allSettled([...launchingSandboxes]);
+      }
       for (const entry of sandboxes.values()) {
         await entry.sb.close().catch(() => {});
       }

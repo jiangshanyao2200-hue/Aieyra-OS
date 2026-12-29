@@ -19,6 +19,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"math"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -29,6 +31,7 @@ import (
 	"unicode"
 	"unicode/utf16"
 
+	"github.com/aieyra/aieyra-os/contracts/storage"
 	_ "modernc.org/sqlite"
 )
 
@@ -60,22 +63,76 @@ type Options struct {
 	EstimateTokens func(string) int
 }
 
+func memorySQLiteDSN(file string) string {
+	const pragmas = "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(ON)&_pragma=secure_delete(ON)"
+	if file == ":memory:" {
+		return "file::memory:?" + pragmas
+	}
+	sqlitePath := filepath.ToSlash(file)
+	if filepath.VolumeName(file) != "" && !strings.HasPrefix(sqlitePath, "/") {
+		sqlitePath = "/" + sqlitePath
+	}
+	u := url.URL{Scheme: "file", Path: sqlitePath, RawQuery: pragmas}
+	return u.String()
+}
+
 // Open opens a host-authorized database path. Schema migrations retain a consistent backup.
 func Open(file string, options Options) (*Store, error) {
 	if options.Resource == nil || options.EstimateTokens == nil {
 		return nil, fmt.Errorf("memory resource and token estimator are required")
 	}
 	now, startedAt := options.Now, options.StartedAt
-	if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
-		return nil, err
+	if file != ":memory:" {
+		dir := filepath.Dir(file)
+		if err := storage.CheckProfilePath(dir); err != nil {
+			return nil, fmt.Errorf("memory directory path is invalid: %w", err)
+		}
+		if st, err := os.Lstat(dir); err == nil {
+			if storage.IsRedirectedEntry(dir, st) || !st.IsDir() {
+				return nil, fmt.Errorf("memory directory must be an ordinary local directory")
+			}
+		} else if !os.IsNotExist(err) {
+			return nil, err
+		}
+		for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
+			candidate := file + suffix
+			if err := storage.CheckProfilePath(candidate); err != nil {
+				return nil, fmt.Errorf("memory database path is invalid: %w", err)
+			}
+			if st, err := os.Lstat(candidate); err == nil {
+				if storage.IsRedirectedEntry(candidate, st) || !st.Mode().IsRegular() {
+					return nil, fmt.Errorf("memory database or sidecar must be an ordinary regular file")
+				}
+			} else if !os.IsNotExist(err) {
+				return nil, err
+			}
+		}
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			return nil, err
+		}
+		if st, err := os.Lstat(dir); err != nil || storage.IsRedirectedEntry(dir, st) || !st.IsDir() {
+			return nil, fmt.Errorf("memory directory must be an ordinary local directory")
+		}
+		pre, preErr := os.Lstat(file)
+		if preErr == nil && (storage.IsRedirectedEntry(file, pre) || !pre.Mode().IsRegular()) {
+			return nil, fmt.Errorf("memory database must be an ordinary regular file")
+		} else if preErr != nil && !os.IsNotExist(preErr) {
+			return nil, preErr
+		}
+		// Create a private file before SQLite opens it. Existing data is untouched.
+		f, err := os.OpenFile(file, os.O_CREATE|os.O_RDWR, 0600)
+		if err != nil {
+			return nil, err
+		}
+		opened, statErr := f.Stat()
+		_ = f.Close()
+		if statErr != nil || !opened.Mode().IsRegular() || (preErr == nil && !os.SameFile(pre, opened)) {
+			return nil, fmt.Errorf("memory database identity changed during open")
+		}
 	}
-	// Create a private file before SQLite opens it. Existing data is untouched.
-	f, err := os.OpenFile(file, os.O_CREATE|os.O_RDWR, 0600)
-	if err != nil {
-		return nil, err
-	}
-	_ = f.Close()
-	db, err := sql.Open("sqlite", file)
+	// Apply PRAGMAs via DSN so every connection opened by database/sql (including
+	// reconnects after context cancellation) retains busy_timeout, WAL, foreign_keys and secure_delete.
+	db, err := sql.Open("sqlite", memorySQLiteDSN(file))
 	if err != nil {
 		return nil, err
 	}
@@ -86,11 +143,28 @@ func Open(file string, options Options) (*Store, error) {
 	}
 	// A consistent SQLite snapshot precedes the first schema upgrade. The old
 	// application may still own a WAL; copying the main file would lose that data.
-	if err == nil && version == 1 {
+	// Stage VACUUM INTO inside a private 0700 directory so the plaintext snapshot
+	// is never briefly world/group-readable before Chmod(0600) and atomic rename.
+	if err == nil && version == 1 && file != ":memory:" {
 		backup := file + ".pre-pac-v1-" + time.Now().UTC().Format("20060102T150405.000000000") + ".sqlite"
-		_, err = db.Exec("VACUUM INTO ?", backup)
+		var tmpDir string
+		tmpDir, err = os.MkdirTemp(filepath.Dir(file), ".pre-pac-backup-*")
 		if err == nil {
-			err = os.Chmod(backup, 0600)
+			defer os.RemoveAll(tmpDir)
+			if err = os.Chmod(tmpDir, 0700); err == nil {
+				staged := filepath.Join(tmpDir, "backup.sqlite")
+				if _, err = db.Exec("VACUUM INTO ?", staged); err == nil {
+					if err = os.Chmod(staged, 0600); err == nil {
+						if _, lerr := os.Lstat(backup); lerr == nil {
+							err = fmt.Errorf("memory backup destination already exists")
+						} else if !os.IsNotExist(lerr) {
+							err = lerr
+						} else {
+							err = os.Rename(staged, backup)
+						}
+					}
+				}
+			}
 		}
 	}
 	if err == nil {
@@ -168,6 +242,28 @@ func Int(v any) int64 {
 	}
 	return 0
 }
+func memStrictInt(v any) (int64, bool) {
+	switch n := v.(type) {
+	case int64:
+		return n, true
+	case int:
+		return int64(n), true
+	case int32:
+		return int64(n), true
+	case float64:
+		if math.IsNaN(n) || math.IsInf(n, 0) || math.Trunc(n) != n {
+			return 0, false
+		}
+		if n < -9007199254740992 || n > 9007199254740992 {
+			return 0, false
+		}
+		return int64(n), true
+	case json.Number:
+		i, err := n.Int64()
+		return i, err == nil
+	}
+	return 0, false
+}
 func memClamp(v any, lo, hi, defaultValue int) int {
 	if v == nil {
 		return defaultValue
@@ -230,7 +326,8 @@ var memoryStates = map[string]bool{"active": true, "done": true, "paused": true,
 var memoryStop = strings.Fields("the and that this with from have will 我们 用户 已经 可以 一个 这个 进行 需要 系统 使用 什么 没有 就是 以及 时候")
 var memoryTokens = regexp.MustCompile(`[\p{L}\p{N}_-]{2,64}`)
 var memoryHan = regexp.MustCompile(`[\p{Han}]{2,}`)
-var memorySecret = regexp.MustCompile(`\b(?:sk-[A-Za-z0-9_-]{16,}|Bearer\s+[A-Za-z0-9_.-]{24,})`)
+var memoryNonHan = regexp.MustCompile(`[^\p{Han}]{2,64}`)
+var memorySecret = regexp.MustCompile(`\b(?:sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AIzaSy[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|(?:Bearer|Basic)\s+[A-Za-z0-9_+=/.-]{16,})`)
 
 func Terms(text string) []string {
 	counts := map[string]int{}
@@ -265,6 +362,9 @@ func Terms(text string) []string {
 					}
 				}
 			}
+		}
+		for _, part := range memoryNonHan.FindAllString(token, -1) {
+			add(part)
 		}
 	}
 	sort.SliceStable(order, func(i, j int) bool { return counts[order[i]] > counts[order[j]] })
@@ -456,7 +556,8 @@ func (s *Store) call(ctx context.Context, db memorySQL, a memoryRow, project, se
 		if err != nil {
 			return nil, err
 		}
-		if !memVisible(r, project) || memInt(a["expected_revision"]) != memInt(r["revision"]) {
+		expRev, okRev := memStrictInt(a["expected_revision"])
+		if !memVisible(r, project) || !okRev || expRev != memInt(r["revision"]) {
 			return nil, fmt.Errorf("记忆已变化或不存在，请先读取最新版本")
 		}
 		if id == "os-continuity" {
@@ -482,23 +583,23 @@ func (s *Store) call(ctx context.Context, db memorySQL, a memoryRow, project, se
 	case "transcript_append":
 		return s.transcriptAppend(ctx, db, a, project)
 	case "transcript_pending":
-		return s.transcriptPending(ctx, db, a)
+		return s.transcriptPending(ctx, db, a, project)
 	case "transcript_skip":
-		return s.transcriptSkip(ctx, db, a)
+		return s.transcriptSkip(ctx, db, a, project)
 	case "transcript_backlog":
-		return s.transcriptBacklog(ctx, db, a)
+		return s.transcriptBacklog(ctx, db, a, project)
 	case "fast_snapshot":
 		return s.fastSnapshot(ctx, db, project)
 	case "fast_append":
-		return s.fastAppend(ctx, db, a)
+		return s.fastAppend(ctx, db, a, project)
 	case "fast_organize":
 		return s.fastOrganize(ctx, db, a, project)
 	case "transcript_range":
-		return s.transcriptRange(ctx, db, a)
+		return s.transcriptRange(ctx, db, a, project)
 	case "transcript_history":
-		return s.transcriptHistory(ctx, db, a)
+		return s.transcriptHistory(ctx, db, a, project)
 	case "transcript_history_original":
-		return s.transcriptHistoryOriginal(ctx, db, a)
+		return s.transcriptHistoryOriginal(ctx, db, a, project)
 	case "diary_list":
 		return s.diaryList(ctx, db, a)
 	case "diary_read":
@@ -510,7 +611,7 @@ func (s *Store) call(ctx context.Context, db memorySQL, a memoryRow, project, se
 	case "dream_state":
 		return s.dreamState(ctx, db, project)
 	case "deep_search":
-		return s.deepSearch(ctx, db, a)
+		return s.deepSearch(ctx, db, a, project)
 	default:
 		return nil, fmt.Errorf("memory action: record/search/read/update/forget/plans/status/dream")
 	}
@@ -528,7 +629,8 @@ func (s *Store) write(ctx context.Context, db memorySQL, a memoryRow, project, s
 		if err != nil {
 			return nil, err
 		}
-		if !memVisible(old, project) || memInt(a["expected_revision"]) != memInt(old["revision"]) {
+		expRev, okRev := memStrictInt(a["expected_revision"])
+		if !memVisible(old, project) || !okRev || expRev != memInt(old["revision"]) {
 			return nil, fmt.Errorf("记忆已变化或不存在，请先读取最新版本")
 		}
 	}

@@ -11,6 +11,27 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+var currentUserSIDFn = func() string {
+	tok, err := windows.OpenCurrentProcessToken()
+	if err != nil {
+		return ""
+	}
+	defer tok.Close()
+	tu, err := tok.GetTokenUser()
+	if err != nil || tu == nil || tu.User.Sid == nil {
+		return ""
+	}
+	return tu.User.Sid.String()
+}
+
+var createShadowEventFn = func(manualReset, initialState uint32, name string) (windows.Handle, error) {
+	ptr, err := windows.UTF16PtrFromString(name)
+	if err != nil {
+		return 0, err
+	}
+	return windows.CreateEvent(nil, manualReset, initialState, ptr)
+}
+
 // MoveFile does not replace a name already claimed by another launcher.
 // Both paths are in the same cache directory on the same volume.
 func publishShadowImage(stage, target string) error {
@@ -29,16 +50,16 @@ func publishShadowImage(stage, target string) error {
 // only create a new event, initially unsignaled, and never waits. This closes
 // the gap between checking for a pending launch and removing the image.
 func holdShadowName(target string, pruning bool) (func(), error) {
-	id := sha256.Sum256([]byte(strings.ToLower(filepath.Clean(target))))
-	name, err := windows.UTF16PtrFromString(fmt.Sprintf("Global\\AieyraShadow-%x", id))
-	if err != nil {
-		return nil, err
-	}
+	sid := currentUserSIDFn()
+	id := sha256.Sum256([]byte(sid + "\x00" + strings.ToLower(filepath.Clean(target))))
 	signaled := uint32(1)
 	if pruning {
 		signaled = 0
 	}
-	h, err := windows.CreateEvent(nil, 1, signaled, name)
+	suffix := fmt.Sprintf("AieyraShadow-%x", id)
+	h, err := createShadowEventFn(1, signaled, "Global\\"+suffix)
+	// Access denied can mean a live owner in another session. A Local
+	// object cannot coordinate with that owner. Propagate the failure.
 	if h == 0 {
 		return nil, err
 	}

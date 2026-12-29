@@ -18,12 +18,38 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"io"
+	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 )
+
+const maxCustomCABytes = 4 << 20
+
+func hasControlChar(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+func isUnsafeLocalPath(p string) bool {
+	if p == "" || hasControlChar(p) {
+		return true
+	}
+	if len(p) >= 2 && (p[0] == '\\' || p[0] == '/') && (p[1] == '\\' || p[1] == '/') {
+		return true
+	}
+	if p == `\??` || p == `/??` || strings.HasPrefix(p, `\??\`) || strings.HasPrefix(p, `/??/`) || strings.HasPrefix(p, `\??/`) || strings.HasPrefix(p, `/??\`) {
+		return true
+	}
+	return false
+}
 
 // NewClient preserves streaming timeouts and refuses redirects so provider
 // credentials and request bodies never follow a server-selected destination.
@@ -32,11 +58,14 @@ func NewClient(timeout time.Duration) *http.Client {
 		timeout = 300 * time.Second
 	}
 	tr := &http.Transport{
-		Proxy:               http.ProxyFromEnvironment,
-		MaxIdleConns:        16,
-		IdleConnTimeout:     90 * time.Second,
-		TLSHandshakeTimeout: 15 * time.Second,
-		ForceAttemptHTTP2:   true,
+		Proxy:                 http.ProxyFromEnvironment,
+		DialContext:           (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		MaxIdleConns:          16,
+		MaxIdleConnsPerHost:   16,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   15 * time.Second,
+		ExpectContinueTimeout: time.Second,
+		ForceAttemptHTTP2:     true,
 	}
 	if tlsCfg := customCATLSConfig(); tlsCfg != nil {
 		tr.TLSClientConfig = tlsCfg
@@ -50,11 +79,28 @@ func NewClient(timeout time.Duration) *http.Client {
 
 func customCATLSConfig() *tls.Config {
 	caPath := strings.TrimSpace(os.Getenv("CODEX_CA_CERTIFICATE"))
-	if caPath == "" {
+	if isUnsafeLocalPath(caPath) {
 		return nil
 	}
-	pemData, err := os.ReadFile(caPath)
-	if err != nil || len(pemData) == 0 {
+	cleanPath := filepath.Clean(caPath)
+	if isUnsafeLocalPath(cleanPath) {
+		return nil
+	}
+	pre, err := os.Lstat(cleanPath)
+	if err != nil || !pre.Mode().IsRegular() || pre.Size() <= 0 || pre.Size() > maxCustomCABytes {
+		return nil
+	}
+	f, err := os.Open(cleanPath)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() || !os.SameFile(pre, st) || st.Size() <= 0 || st.Size() > maxCustomCABytes {
+		return nil
+	}
+	pemData, err := io.ReadAll(io.LimitReader(f, maxCustomCABytes+1))
+	if err != nil || len(pemData) == 0 || len(pemData) > maxCustomCABytes {
 		return nil
 	}
 	pool, err := x509.SystemCertPool()
@@ -72,7 +118,7 @@ func customCATLSConfig() *tls.Config {
 // excessive tail must not hold up delivery of an already validated answer.
 // The caller owns and closes the body.
 func FinishEventStream(resp *http.Response) {
-	if resp.ProtoMajor != 1 || resp.Close {
+	if resp == nil || resp.Body == nil || resp.ProtoMajor != 1 || resp.Close {
 		return
 	}
 	// For HTTP responses, closing the body interrupts a concurrent Read.
@@ -97,9 +143,11 @@ func WithStreamActivity(ctx context.Context, onRead func()) context.Context {
 
 type activityTransport struct{ http.RoundTripper }
 
+func (t activityTransport) Unwrap() http.RoundTripper { return t.RoundTripper }
+
 func (t activityTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	resp, err := t.RoundTripper.RoundTrip(req)
-	if read, ok := req.Context().Value(streamActivityKey{}).(func()); ok && err == nil && resp.StatusCode == http.StatusOK {
+	if read, ok := req.Context().Value(streamActivityKey{}).(func()); ok && read != nil && err == nil && resp != nil && resp.Body != nil && resp.StatusCode == http.StatusOK {
 		resp.Body = activityBody{resp.Body, read}
 	}
 	return resp, err
@@ -145,7 +193,11 @@ type TurnState struct {
 }
 
 func NewTurnState(initial string) *TurnState {
-	return &TurnState{value: strings.TrimSpace(initial)}
+	trimmed := strings.TrimSpace(initial)
+	if hasControlChar(trimmed) {
+		trimmed = ""
+	}
+	return &TurnState{value: trimmed}
 }
 
 func (t *TurnState) Get() string {
@@ -162,7 +214,7 @@ func (t *TurnState) Observe(v string) {
 		return
 	}
 	v = strings.TrimSpace(v)
-	if v == "" || strings.ContainsAny(v, "\r\n") {
+	if v == "" || hasControlChar(v) {
 		return
 	}
 	t.mu.Lock()
@@ -187,12 +239,18 @@ func TurnStateFromContext(ctx context.Context) *TurnState {
 }
 
 func ProviderHeaders(req *http.Request, apiKey string) {
-	req.Header.Set("User-Agent", "AieyraOS/0.1.24")
-	if strings.TrimSpace(apiKey) != "" {
-		req.Header.Set("Authorization", "Bearer "+apiKey)
+	if req == nil {
+		return
 	}
-	if req.URL.Hostname() == "opencode.ai" {
-		if id := SessionID(req.Context()); id != "" && !strings.ContainsAny(id, "\r\n") {
+	if req.Header == nil {
+		req.Header = make(http.Header)
+	}
+	req.Header.Set("User-Agent", "AieyraOS/0.1.24")
+	if trimmed := strings.TrimSpace(apiKey); trimmed != "" && !hasControlChar(trimmed) {
+		req.Header.Set("Authorization", "Bearer "+trimmed)
+	}
+	if req.URL != nil && strings.EqualFold(req.URL.Hostname(), "opencode.ai") {
+		if id := SessionID(req.Context()); id != "" && !hasControlChar(id) {
 			req.Header.Set("x-opencode-session", id)
 		}
 	}

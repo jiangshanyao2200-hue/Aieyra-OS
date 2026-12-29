@@ -32,7 +32,9 @@ guide = read("/api/office/guide")
 assert Path(health["source_root"]).resolve() == product.resolve()
 assert Path(guide["station_profile_dir"]).resolve() == root / "agents/stations"
 assert guide["origin"] == origin
-assert read("/api/watchdog")["station_recovery"]["delivery"] == "station_inbox"
+recovery=read("/api/watchdog")["station_recovery"]["delivery"]
+fixture_config=json.loads((root/"config/control.json").read_text(encoding="utf-8-sig"))
+assert recovery == ("station_inbox" if fixture_config.get("station_inbox_probes") is True else "passive")
 headers = {"Origin": origin, "Content-Type": "application/json", "X-Control-CSRF": read("/api/session")["csrf"]}
 
 
@@ -155,6 +157,18 @@ if len(sys.argv) == 4 and sys.argv[2] == "complete-worker":
         raise RuntimeError(f"worker idle receipt absent after {acknowledged} acknowledgements")
     print(json.dumps({"seat": station.p["seat_id"], "acknowledged": acknowledged, "detail_reviews": detail_reviews}))
     sys.exit(0)
+if len(sys.argv) == 3 and sys.argv[2] == "announce-worker":
+    # This fixture has no background lease. Only speak once the worker
+    # has actually reported on the ready canvas, after initial layout.
+    worker = cli.station_cli.Station(root / "agents/stations/aidebug-worker.json")
+    lead = cli.station_cli.Station(root / "agents/stations/aidebug-lead.json")
+    assert worker.client.url == lead.client.url == origin
+    worker.client.call("center/message", {"project":"os", "kind":"handoff",
+        "mentions":[lead.p["actor_id"]], "body":"AIDEBUG_PRIVATE_BODY", "brief":"画布记录已核对", "request_id":uuid4().hex})
+    print(json.dumps({"seat":worker.p["seat_id"]}))
+    sys.exit(0)
+
+
 if len(sys.argv) == 4 and sys.argv[2] == "report-active-worker":
     # A live peer reports progress while the separate probe seat is silent.
     station = cli.station_cli.Station(root / "agents/stations/aidebug-worker.json")
@@ -211,7 +225,9 @@ if sys.argv[2:] == ["channels"]:
         assert result["first_send"]=="accepted" and result["receipt"]=="awaiting_read" and result["communication"]=="on_demand"
         again=peer.post("office/self-test",host="generic",client=client)
         assert again["delivery_id"]==result["delivery_id"]
-        receipt=peer.receive(result["delivery_id"])
+        # Explicit self-tests are read from their receipt, outside normal work mail.
+        assert all(m["id"]!=result["delivery_id"] for m in peer.post("office/receive",native_session_id=peer.native)["messages"])
+        receipt=peer.post("office/receive",native_session_id=peer.native,id=result["delivery_id"])["receipt"]
         assert peer.post("office/ack",**receipt)["state"]=="acknowledged"
         checked=peer.post("office/self-test",host="generic",client=client)
         assert checked["receipt"]=="acknowledged" and checked["communication"]=="on_demand"
@@ -321,10 +337,19 @@ if sys.argv[2:] == ["lead-all"]:
 
 if sys.argv[2:] == ["fixed-duty"]:
     worker = Peer("arrival", "os", "接岗验证工位")
+    # This isolated office enables legacy inbox probes. Establish the same
+    # on-demand channel as the turn-end fixture before testing a work report.
+    check = worker.post("office/self-test", host="generic", client="agy", engineer="Agy")
+    assert check["communication"] == "on_demand" and check["inbound"] == "station_inbox"
+    receipt = worker.post("office/receive", native_session_id=worker.native, id=check["delivery_id"])["receipt"]
+    assert worker.post("office/ack", **receipt)["state"] == "acknowledged"
     for duty in ("maintainer", "center"):
         fixed = next(row for row in read("/api/local-stations?view=canvas")["fixed_stations"] if row["id"] == duty)
         manage("fixed-duty-assign", duty=duty, actor=worker.actor, version=fixed["version"])
     cli.adapter_cli.report_work(worker.station, worker.session, "running", "核对接岗画布", "", uuid4().hex)
+    current = next(s for s in read("/api/local-stations?view=canvas")["seats"] if s.get("actor_id") == worker.actor)
+    assert current["work_report_current"] and current["runtime"]["work_report"]["summary"] == "核对接岗画布", (
+        current.get("work_report_current"), current.get("presence", {}).get("state"))
     print(json.dumps({"actor":worker.actor}))
     sys.exit(0)
 
@@ -509,8 +534,6 @@ def archive(peer, project, relative, title, content, collection=None):
     return {"id": item["id"], "title": title, "name": file.name, "bytes": len(content), "sha": hashlib.sha256(content).hexdigest()}
 
 
-worker.station.client.call("center/message", {"project":"os", "kind":"handoff",
-    "mentions":[lead.actor], "body":"AIDEBUG_PRIVATE_BODY", "brief":"画布记录已核对", "request_id":uuid4().hex})
 attachment = archive(worker, "os", "档案/架构说明.txt", "Link 画布结构", b"selected station stays anchored\n", "设计文档")
 print(json.dumps({"worker":worker.seat, "other":other.seat, "actor":worker.actor, "current":current,
                   "history":history, "attachment":attachment, "office":health["office_id"],

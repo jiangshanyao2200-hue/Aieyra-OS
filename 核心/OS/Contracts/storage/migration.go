@@ -16,9 +16,14 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strings"
+	"unicode/utf8"
 )
 
 const MigrationReceiptFile = ".aieyra-migration-receipt.json"
+
+var migrationSHA = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
 // Migration records contain identities and a manifest digest, never payloads.
 // The source barrier persists after completion to prevent accidental reuse.
@@ -72,7 +77,7 @@ func ReadMigration(root, name string) (*Migration, error) {
 	var m Migration
 	d := json.NewDecoder(bytes.NewReader(b))
 	d.DisallowUnknownFields()
-	if len(b) > 8192 || d.Decode(&m) != nil || d.Decode(new(any)) != io.EOF || m.Schema != 1 || !profileID.MatchString(m.ID) || !profileID.MatchString(m.ProfileID) || (m.State != "copying" && m.State != "complete") || !filepath.IsAbs(m.SourceConfig) || !filepath.IsAbs(m.SourceRoot) || !filepath.IsAbs(m.Destination) || pathKey(m.SourceRoot) == pathKey(m.Destination) || (m.State == "complete" && len(m.InventorySHA) != 64) {
+	if len(b) > 8192 || !utf8.Valid(b) || d.Decode(&m) != nil || d.Decode(new(any)) != io.EOF || m.Schema != 1 || !profileID.MatchString(m.ID) || !profileID.MatchString(m.ProfileID) || (m.State != "copying" && m.State != "complete") || isUncOrDevicePath(m.SourceConfig) || isUncOrDevicePath(m.SourceRoot) || isUncOrDevicePath(m.Destination) || hasDotDotSegment(m.SourceConfig) || hasDotDotSegment(m.SourceRoot) || hasDotDotSegment(m.Destination) || !filepath.IsAbs(m.SourceConfig) || !filepath.IsAbs(m.SourceRoot) || !filepath.IsAbs(m.Destination) || pathKey(m.SourceRoot) == pathKey(m.Destination) || (m.State == "complete" && !migrationSHA.MatchString(m.InventorySHA)) {
 		return nil, fmt.Errorf("damaged migration metadata; originals retained")
 	}
 	return &m, nil
@@ -81,6 +86,12 @@ func ReadMigration(root, name string) (*Migration, error) {
 // ResolveConfig follows only a completed move whose destination independently
 // confirms the transaction and profile. It never redirects an admitted service.
 func ResolveConfig(config string) (string, error) {
+	if strings.TrimSpace(config) == "" {
+		return "", fmt.Errorf("configuration identity is required")
+	}
+	if err := CheckProfilePath(config); err != nil {
+		return "", err
+	}
 	current, err := filepath.Abs(config)
 	if err != nil {
 		return "", err

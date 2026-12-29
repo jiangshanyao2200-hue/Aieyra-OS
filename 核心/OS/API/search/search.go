@@ -24,6 +24,7 @@ import (
 	"github.com/aieyra/aieyra-os/contracts/protocol"
 	contract "github.com/aieyra/aieyra-os/contracts/search"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -56,14 +57,28 @@ type Client struct {
 
 func utf8Prefix(s string, n int) string { return contract.PrefixBytes(s, n) }
 
+func hasControlChar(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
 // Recognition requires an official origin and compatible protocol. An arbitrary
 // relay is not silently granted vendor capabilities or a different key origin.
 func Kind(s Config) string {
-	if strings.TrimSpace(s.APIKey) == "" {
+	key := strings.TrimSpace(s.APIKey)
+	if key == "" || hasControlChar(key) {
 		return ""
 	}
-	u, err := url.Parse(s.BaseURL)
-	if err != nil || u.Scheme != "https" || u.User != nil || (u.Port() != "" && u.Port() != "443") || u.RawQuery != "" || u.Fragment != "" {
+	base := strings.TrimSpace(s.BaseURL)
+	if base == "" || hasControlChar(base) || strings.ContainsAny(base, "#\\") {
+		return ""
+	}
+	u, err := url.Parse(base)
+	if err != nil || u.Scheme != "https" || u.User != nil || u.Opaque != "" || (u.Port() != "" && u.Port() != "443") || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
 		return ""
 	}
 	host := strings.ToLower(u.Hostname())
@@ -82,15 +97,53 @@ func Kind(s Config) string {
 	return ""
 }
 
+func validGeminiSearchModel(raw string) bool {
+	m := strings.TrimSpace(raw)
+	m = strings.TrimPrefix(m, "models/")
+	m = strings.TrimPrefix(m, "google/")
+	if m == "" || m == "." || m == ".." || len(m) > 128 {
+		return false
+	}
+	if strings.ContainsAny(m, "/\\?#% \t\r\n") {
+		return false
+	}
+	for _, r := range m {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+var defaultSearchTransport = &http.Transport{
+	Proxy:                 http.ProxyFromEnvironment,
+	DialContext:           (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+	ForceAttemptHTTP2:     true,
+	MaxIdleConns:          32,
+	MaxIdleConnsPerHost:   8,
+	IdleConnTimeout:       90 * time.Second,
+	TLSHandshakeTimeout:   15 * time.Second,
+	ExpectContinueTimeout: 1 * time.Second,
+}
+
 func New(s Config) Client {
-	w := Client{Kind: Kind(s), Model: s.Model, Key: s.APIKey, System: s.System, Client: &http.Client{Timeout: webSearchTimeout}}
+	w := Client{
+		Kind:   Kind(s),
+		Model:  s.Model,
+		Key:    s.APIKey,
+		System: s.System,
+		Client: &http.Client{
+			Timeout:   webSearchTimeout,
+			Transport: defaultSearchTransport,
+		},
+	}
 	w.Multimodal = s.Vision || strings.Contains(s.Model, "-vl") || strings.Contains(s.Model, "-omni")
 	for _, prefix := range []string{"qwen3.5-", "qwen3.6-", "qwen3.7-", "qwen3.8-"} {
 		w.Multimodal = w.Multimodal || strings.HasPrefix(s.Model, prefix)
 	}
 	// Do not redirect credential-bearing search requests to another origin.
 	w.Client.CheckRedirect = func(req *http.Request, via []*http.Request) error { return http.ErrUseLastResponse }
-	base := strings.TrimRight(s.BaseURL, "/")
+	base := strings.TrimRight(transport.NormalizeBaseURL(s.BaseURL), "/")
 	switch w.Kind {
 	case "deepseek":
 		w.Endpoint = DefaultBaseURL + "/anthropic/v1/messages"
@@ -99,7 +152,9 @@ func New(s Config) Client {
 	case "anthropic":
 		w.Endpoint = base + "/messages"
 	case "gemini":
-		w.Endpoint = base + "/models/" + url.PathEscape(s.Model) + ":generateContent"
+		if validGeminiSearchModel(s.Model) {
+			w.Endpoint = transport.Endpoint(base, protocol.ProtocolGoogle, s.Model, false)
+		}
 	case "qwen":
 		u, _ := url.Parse(base)
 		u.Path = "/api/v1/services/aigc/text-generation/generation"
@@ -136,6 +191,13 @@ func (w Client) Search(ctx context.Context, query string) (WebSearchResult, erro
 		r.FallbackReason = "native_search_unavailable"
 		return r, e
 	}
+	if w.Endpoint == "" {
+		return r, fmt.Errorf("搜索模型或接口地址无效")
+	}
+	key := strings.TrimSpace(w.Key)
+	if hasControlChar(key) {
+		return r, fmt.Errorf("搜索服务密钥格式无效")
+	}
 	body := w.Body(query)
 	data, _ := json.Marshal(body)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, w.Endpoint, bytes.NewReader(data))
@@ -148,11 +210,11 @@ func (w Client) Search(ctx context.Context, query string) (WebSearchResult, erro
 	}
 	switch w.Kind {
 	case "gemini":
-		req.Header.Set("x-goog-api-key", w.Key)
+		req.Header.Set("x-goog-api-key", key)
 	case "openai", "qwen":
-		req.Header.Set("Authorization", "Bearer "+w.Key)
+		req.Header.Set("Authorization", "Bearer "+key)
 	default:
-		req.Header.Set("x-api-key", w.Key)
+		req.Header.Set("x-api-key", key)
 		req.Header.Set("anthropic-version", "2023-06-01")
 	}
 	resp, err := w.Client.Do(req)
@@ -376,24 +438,33 @@ func ParseOpenAI(data []byte, r *WebSearchResult) error {
 	if json.Unmarshal(data, &p) != nil {
 		return fmt.Errorf("OpenAI搜索结果格式无效")
 	}
-	if p.Usage != nil && (p.Usage.InputTokens > 0 || p.Usage.OutputTokens > 0 || p.Usage.TotalTokens > 0) {
-		u := &protocol.Usage{
-			PromptTokens:     p.Usage.InputTokens,
-			CompletionTokens: p.Usage.OutputTokens,
-			TotalTokens:      p.Usage.TotalTokens,
+	if p.Usage != nil {
+		prompt := max(0, p.Usage.InputTokens)
+		completion := max(0, p.Usage.OutputTokens)
+		total := max(0, p.Usage.TotalTokens)
+		if prompt > 0 || completion > 0 || total > 0 {
+			u := &protocol.Usage{
+				PromptTokens:     prompt,
+				CompletionTokens: completion,
+				TotalTokens:      total,
+			}
+			if u.TotalTokens < u.PromptTokens+u.CompletionTokens {
+				u.TotalTokens = u.PromptTokens + u.CompletionTokens
+			}
+			if p.Usage.InputTokensDetails != nil && p.Usage.InputTokensDetails.CachedTokens != nil {
+				cached := *p.Usage.InputTokensDetails.CachedTokens
+				if cached >= 0 && cached <= u.PromptTokens {
+					u.PromptTokensDetails = &struct {
+						CachedTokens int `json:"cached_tokens"`
+					}{CachedTokens: cached}
+					u.PromptCacheHitTokens = cached
+					u.CacheHitKnown = true
+					u.PromptCacheMissTokens = u.PromptTokens - cached
+					u.CacheMissKnown = true
+				}
+			}
+			r.Usage = u
 		}
-		if u.TotalTokens == 0 {
-			u.TotalTokens = u.PromptTokens + u.CompletionTokens
-		}
-		if p.Usage.InputTokensDetails != nil && p.Usage.InputTokensDetails.CachedTokens != nil {
-			cached := *p.Usage.InputTokensDetails.CachedTokens
-			u.PromptTokensDetails = &struct {
-				CachedTokens int `json:"cached_tokens"`
-			}{CachedTokens: cached}
-			u.PromptCacheHitTokens = cached
-			u.CacheHitKnown = true
-		}
-		r.Usage = u
 	}
 	if p.Status != "completed" && p.Status != "incomplete" {
 		return fmt.Errorf("OpenAI搜索请求未完成")
@@ -429,6 +500,7 @@ func ParseGemini(data []byte, r *WebSearchResult) error {
 		UsageMetadata *struct {
 			PromptTokenCount        int  `json:"promptTokenCount"`
 			CandidatesTokenCount    int  `json:"candidatesTokenCount"`
+			ThoughtsTokenCount      *int `json:"thoughtsTokenCount"`
 			TotalTokenCount         int  `json:"totalTokenCount"`
 			CachedContentTokenCount *int `json:"cachedContentTokenCount"`
 		} `json:"usageMetadata"`
@@ -449,22 +521,33 @@ func ParseGemini(data []byte, r *WebSearchResult) error {
 	if json.Unmarshal(data, &p) != nil || len(p.Candidates) == 0 {
 		return fmt.Errorf("Gemini搜索结果格式无效")
 	}
-	if p.UsageMetadata != nil && (p.UsageMetadata.PromptTokenCount > 0 || p.UsageMetadata.CandidatesTokenCount > 0 || p.UsageMetadata.TotalTokenCount > 0) {
+	if p.UsageMetadata != nil && (p.UsageMetadata.PromptTokenCount > 0 || p.UsageMetadata.CandidatesTokenCount > 0 || p.UsageMetadata.TotalTokenCount > 0 || (p.UsageMetadata.ThoughtsTokenCount != nil && *p.UsageMetadata.ThoughtsTokenCount > 0)) {
+		prompt := max(0, p.UsageMetadata.PromptTokenCount)
+		completion := max(0, p.UsageMetadata.CandidatesTokenCount)
 		u := &protocol.Usage{
-			PromptTokens:     p.UsageMetadata.PromptTokenCount,
-			CompletionTokens: p.UsageMetadata.CandidatesTokenCount,
-			TotalTokens:      p.UsageMetadata.TotalTokenCount,
+			PromptTokens:     prompt,
+			CompletionTokens: completion,
+			TotalTokens:      max(0, p.UsageMetadata.TotalTokenCount),
 		}
-		if u.TotalTokens == 0 {
+		if p.UsageMetadata.ThoughtsTokenCount != nil && *p.UsageMetadata.ThoughtsTokenCount >= 0 {
+			thoughts := *p.UsageMetadata.ThoughtsTokenCount
+			u.CompletionTokens += thoughts
+			u.CompletionTokensDetails = &struct {
+				ReasoningTokens int `json:"reasoning_tokens"`
+			}{ReasoningTokens: thoughts}
+		}
+		if u.TotalTokens < u.PromptTokens+u.CompletionTokens {
 			u.TotalTokens = u.PromptTokens + u.CompletionTokens
 		}
-		if p.UsageMetadata.CachedContentTokenCount != nil {
+		if p.UsageMetadata.CachedContentTokenCount != nil && *p.UsageMetadata.CachedContentTokenCount >= 0 && *p.UsageMetadata.CachedContentTokenCount <= u.PromptTokens {
 			cached := *p.UsageMetadata.CachedContentTokenCount
 			u.PromptTokensDetails = &struct {
 				CachedTokens int `json:"cached_tokens"`
 			}{CachedTokens: cached}
 			u.PromptCacheHitTokens = cached
 			u.CacheHitKnown = true
+			u.PromptCacheMissTokens = u.PromptTokens - cached
+			u.CacheMissKnown = true
 		}
 		r.Usage = u
 	}
@@ -575,13 +658,17 @@ var errQwenNoSources = errors.New("Qwen没有返回搜索来源，不能确认�
 // web_search call itself, which is the receipt this tool requires. This runs
 // only after the native answer came back without sources.
 func (w Client) qwenResponsesSearch(ctx context.Context, query string, r *WebSearchResult) error {
+	key := strings.TrimSpace(w.Key)
+	if hasControlChar(key) {
+		return errQwenNoSources
+	}
 	body, _ := json.Marshal(map[string]any{"model": w.Model, "instructions": w.System, "input": []any{map[string]any{"role": "user", "content": query}}, "tools": []any{map[string]any{"type": "web_search"}}, "max_output_tokens": 1600, "store": false})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, w.Responses, bytes.NewReader(body))
 	if err != nil {
 		return errQwenNoSources
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+w.Key)
+	req.Header.Set("Authorization", "Bearer "+key)
 	resp, err := w.Client.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -597,7 +684,7 @@ func (w Client) qwenResponsesSearch(ctx context.Context, query string, r *WebSea
 	if err != nil || len(data) > webSearchMaxResponse || resp.StatusCode != http.StatusOK {
 		return errQwenNoSources
 	}
-	next := WebSearchResult{Query: r.Query, Provider: r.Provider}
+	next := WebSearchResult{Query: r.Query, Provider: r.Provider, Model: r.Model, Endpoint: w.Responses}
 	if ParseOpenAI(data, &next) != nil || len(next.Searches) == 0 || len(next.Searches[0].Results) == 0 {
 		return errQwenNoSources
 	}
@@ -636,24 +723,36 @@ func ParseAnthropic(data []byte, r *WebSearchResult) error {
 		return fmt.Errorf("搜索结果格式无效")
 	}
 	if payload.Usage != nil {
+		in := max(0, payload.Usage.InputTokens)
+		cacheCreate := max(0, payload.Usage.CacheCreationInputTokens)
+		out := max(0, payload.Usage.OutputTokens)
 		cached := 0
-		if payload.Usage.CacheReadInputTokens != nil {
+		cacheKnown := false
+		if payload.Usage.CacheReadInputTokens != nil && *payload.Usage.CacheReadInputTokens >= 0 {
 			cached = *payload.Usage.CacheReadInputTokens
+			cacheKnown = true
 		}
-		totalInput := payload.Usage.InputTokens + payload.Usage.CacheCreationInputTokens + cached
-		if totalInput > 0 || payload.Usage.OutputTokens > 0 || payload.Usage.ServerTools != nil {
+		var serverTools *protocol.ServerToolUse
+		if st := payload.Usage.ServerTools; st != nil && st.Search >= 0 && st.Fetch >= 0 && st.ImageSearch >= 0 && st.WebSearchRequests >= 0 && st.WebFetchRequests >= 0 {
+			cp := *st
+			serverTools = &cp
+		}
+		totalInput := in + cacheCreate + cached
+		if totalInput > 0 || out > 0 || serverTools != nil {
 			u := &protocol.Usage{
-				ServerTools:      payload.Usage.ServerTools,
+				ServerTools:      serverTools,
 				PromptTokens:     totalInput,
-				CompletionTokens: payload.Usage.OutputTokens,
-				TotalTokens:      totalInput + payload.Usage.OutputTokens,
+				CompletionTokens: out,
+				TotalTokens:      totalInput + out,
 			}
-			if payload.Usage.CacheReadInputTokens != nil {
+			if cacheKnown {
 				u.PromptTokensDetails = &struct {
 					CachedTokens int `json:"cached_tokens"`
 				}{CachedTokens: cached}
 				u.PromptCacheHitTokens = cached
 				u.CacheHitKnown = true
+				u.PromptCacheMissTokens = totalInput - cached
+				u.CacheMissKnown = true
 			}
 			r.Usage = u
 		}

@@ -31,8 +31,13 @@ export function setupOperations(navigation,doc=document,api=doc.defaultView.aiey
  const frames=new Map(),bonus=new Map(),sizes=new Map(),expanded=new Set(),folded=new Set(),grips=new Set();
  let detailKey='',inspectGrip=null;
  const clearInspectGrip=()=>{inspectGrip?.destroy();inspectGrip=null;};
+ const exitInspect=()=>{
+  if(!detailKey&&!world.contains(panel)&&!inspectGrip)return;
+  detailKey='';clearInspectGrip();panel.style.width='';panel.style.height='';delete panel.dataset.spatialCard;root.append(panel);
+ };
  const clearBoardGrips=()=>{for(const grip of grips)grip.destroy();grips.clear();};
- const point=e=>{const b=viewport.getBoundingClientRect();return {x:e.clientX-b.left,y:e.clientY-b.top};};
+ let wheelRect;
+ const point=(e,b=viewport.getBoundingClientRect())=>({x:e.clientX-b.left,y:e.clientY-b.top});
  const center=()=>({x:viewport.clientWidth/2,y:viewport.clientHeight/2});
  const min=.07,max=3.5;
  const bar=createCanvasToolbar(tools,{setControlIcon,zoom:magnify,fit:()=>focus(),min,max,fitLabel:'适应画布'});
@@ -81,7 +86,7 @@ export function setupOperations(navigation,doc=document,api=doc.defaultView.aiey
   saving=true;
   try{
    const res=await request({...req,revision});
-   board=res.board;if(!signal.aborted)render();return board;
+   board=res.board;if(!signal.aborted)render({preserveDrawer:true});return board;
   }catch(e){if(/已更新/.test(e.message))void refreshBoard(true);throw e;}
   finally{saving=false;if(waiting)wakeCanvas();}
  }
@@ -91,6 +96,10 @@ export function setupOperations(navigation,doc=document,api=doc.defaultView.aiey
  }
  function context(p){
   return {snapshot,error,readOnly:true,bonus:bonus.get(p?.id)||0,...editor,
+   approve:(...a)=>{exitInspect();return editor.approve(...a);},
+   servers:(...a)=>{exitInspect();return editor.servers(...a);},
+   edit:(...a)=>{exitInspect();return editor.edit(...a);},
+   help:(...a)=>{exitInspect();return editor.help(...a);},
    simulate:()=>{bonus.set(p.id,bonus.get(p.id)?0:snapshot.maxBonus);render();}};
  }
  async function currentRevision(revision){
@@ -173,12 +182,18 @@ export function setupOperations(navigation,doc=document,api=doc.defaultView.aiey
   if(dx||dy)camera.go({...c,x:c.x+dx,y:c.y+dy},200);
   if(motionAllowed(doc))panel.animate([{opacity:0,translate:'0 -8px'},{opacity:1,translate:'0 0'}],{duration:210});
  }
- function render(){
+ function render({preserveDrawer=false}={}){
   if(!board||signal.aborted)return;
   region.reset();
-  if(!panel.hidden)editor.hide();
-  clearInspectGrip();
+  const keepDrawer=preserveDrawer&&!detailKey&&!world.contains(panel);
+  if(!panel.hidden&&!keepDrawer)editor.hide();
+  if(!keepDrawer)clearInspectGrip();
   clearBoardGrips();
+  const validProjects=new Set(board.projects.map(p=>p.id));
+  const validWidgets=new Set(board.projects.flatMap(p=>p.widgets.map(w=>p.id+'/'+w.id)));
+  for(const k of [...folded])if(!validProjects.has(k))folded.delete(k);
+  for(const k of [...expanded])if(!validWidgets.has(k))expanded.delete(k);
+  for(const k of [...sizes.keys()])if(!validProjects.has(k)&&!validWidgets.has(k)&&!k.startsWith('inspect/'))sizes.delete(k);
   frames.clear();const tree=doc.createDocumentFragment();
   for(const p of board.projects){
    const frame=el('section','ops-frame');frame.dataset.project=p.id;frame.setAttribute('aria-label',p.name);frames.set(p.id,frame);
@@ -244,7 +259,7 @@ export function setupOperations(navigation,doc=document,api=doc.defaultView.aiey
    });
    board=res.board;
    if(watched&&!board.projects.some(p=>p.id===watched)){watched='';free=false;}
-   render();
+   render({preserveDrawer:force});
    if(added&&!free)focus(added);
    else if(changed&&changed.id===watched)fit(changed,false,true);
    if(changed&&free&&changed.id!==watched){
@@ -269,7 +284,7 @@ export function setupOperations(navigation,doc=document,api=doc.defaultView.aiey
    }
    return false;
   }finally{
-   if(!force)reading=false;
+   if(!force&&token===loadToken)reading=false;
    if(waiting&&!wake&&!reading&&active())wakeCanvas();
   }
  }
@@ -295,6 +310,7 @@ export function setupOperations(navigation,doc=document,api=doc.defaultView.aiey
  }
  button.addEventListener('click',()=>navigation.open(root.id,'运营',{viewKey:'operations'}),{signal});
  function change(){
+  wheelRect=null;
   const visible=active();
   button.setAttribute('aria-expanded',String(visible));
   clearInterval(timer);
@@ -307,7 +323,7 @@ export function setupOperations(navigation,doc=document,api=doc.defaultView.aiey
     void refreshBoard();
    },2200);
   }else{
-   ++loadToken;loading=false;waiting=false;win.clearTimeout(wake);wake=retry=0;button.removeAttribute('aria-current');pan.reset();region.clear();camera.cancel();
+   ++loadToken;loading=false;reading=false;waiting=false;win.clearTimeout(wake);wake=retry=0;button.removeAttribute('aria-current');pan.reset();region.clear();camera.cancel();
    if(!panel.hidden)editor.hide();
   }
  }
@@ -333,9 +349,13 @@ export function setupOperations(navigation,doc=document,api=doc.defaultView.aiey
   if(!active()||e.defaultPrevented||doc.querySelector('dialog:modal'))return;
   e.preventDefault();e.stopPropagation();
   if(pan.active||e.buttons||!viewport.contains(doc.elementFromPoint(e.clientX,e.clientY)))return;
-  const factor=canvasWheelFactor({deltaY:e.deltaY||e.deltaX,deltaMode:e.deltaMode},e.deltaY?viewport.clientHeight:viewport.clientWidth);
+  const page=e.deltaMode===2?(e.deltaY?viewport.clientHeight:viewport.clientWidth):undefined;
+  const factor=canvasWheelFactor({deltaY:e.deltaY||e.deltaX,deltaMode:e.deltaMode},page);
   if(factor===1||region.zoom(factor,e))return;
-  watched='';free=true;camera.zoom(factor,point(e),120);
+  // The world moves under a fixed viewport. Keep the hit test and pointer
+  // live, but measure the viewport origin just once per wheel sweep.
+  if(!wheelRect||!camera.moving)wheelRect=viewport.getBoundingClientRect();
+  watched='';free=true;camera.zoom(factor,point(e,wheelRect),120);
  },{capture:true,signal,passive:false});
  root.addEventListener('keydown',e=>{
   if(e.defaultPrevented||!active()||e.isComposing||e.altKey||e.ctrlKey||e.metaKey||doc.querySelector('dialog:modal'))return;
@@ -349,6 +369,7 @@ export function setupOperations(navigation,doc=document,api=doc.defaultView.aiey
  },{signal});
  let resizeFrame=0;
  const resize=new win.ResizeObserver(([row])=>{
+  wheelRect=null;
   win.cancelAnimationFrame(resizeFrame);
   if(!row.contentRect.width||!row.contentRect.height)return;
   resizeFrame=win.requestAnimationFrame(()=>{
@@ -362,5 +383,5 @@ export function setupOperations(navigation,doc=document,api=doc.defaultView.aiey
   });
  });
  resize.observe(viewport);change();
- return {close(){if(!panel.hidden)editor.hide();clearInspectGrip();clearBoardGrips();region.clear();win.clearInterval(timer);win.clearTimeout(wake);abort.abort();clearTimeout(notice);win.cancelAnimationFrame(resizeFrame);resize.disconnect();pan.destroy();bar.destroy();camera.cancel();}};
+ return {close(){abort.abort();if(!panel.hidden)editor.hide();clearInspectGrip();clearBoardGrips();region.clear();win.clearInterval(timer);win.clearTimeout(wake);clearTimeout(notice);win.cancelAnimationFrame(resizeFrame);resize.disconnect();pan.destroy();bar.destroy();camera.cancel();}};
 }

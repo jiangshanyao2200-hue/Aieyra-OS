@@ -41,125 +41,178 @@
 #system-windows :is([data-window=terminal],[data-window=environment]) .os-caption-project{
  visibility:hidden;inline-size:0;padding:0;border:0
 }
-/* 终端与程序标题共用窗口底色。最大化时底色由外层窗口承载。 */
+/* 终端采用极简单行标签栏：图标紧邻标签，项目/环境/历史收纳进 ⋯ 菜单。 */
 #system-windows .os-float[data-window=terminal][data-spatial-card]>.os-card-surface{
- --pc-rail:42px;--pc-left:calc(var(--launch-size,72px) / 2 + 74px);--pc-right:112px
+ --pc-rail:44px;--pc-left:calc(var(--launch-size,72px) / 2 + 24px);--pc-right:108px
 }
 #system-windows .os-float[data-window=terminal][data-card-variant=half-embed]>.os-card-surface{
- --pc-left:calc(var(--launch-size,72px) + 72px)
+ --pc-left:calc(var(--launch-size,72px) + 20px)
 }
-#system-windows .os-float[data-window=terminal][data-maximized=true]>.os-card-surface{--pc-left:96px}
+#system-windows .os-float[data-window=terminal][data-maximized=true]>.os-card-surface{--pc-left:52px}
+#system-windows .os-float[data-window=terminal] .os-caption strong{display:none}
 #system-windows .os-float[data-window=terminal][data-spatial-card] .os-caption{
  flex-basis:var(--pc-rail);min-height:var(--pc-rail);background:none;border:0
 }
 /* Share the caption's row without moving controls into the draggable header.
    Blank pixels, including gaps between fields, reach the actual OS caption. */
 #system-windows #system-terminal-view{margin-block-start:calc(0px - var(--pc-rail));pointer-events:none}
-#system-terminal-view .pc-pty-bar :is(button,select,.pc-pty-tabs),
-#system-terminal-view :is(.pc-empty,.pc-terminal,.pc-message,.pc-activity,.pc-confirm,.pc-wait){pointer-events:auto}
+#system-terminal-view .pc-pty-bar :is(button,select,.pc-pty-tabs,.pc-new-split),
+#system-terminal-view :is(.pc-empty,.pc-terminal,.pc-terminal-stage,.pc-term-footer,.pc-popover,.pc-message,.pc-activity,.pc-confirm,.pc-wait){pointer-events:auto}
 #system-terminal-view :is(.pc-message,.pc-activity){order:1}
 #system-terminal-view :is(.pc-confirm,.pc-wait){inset-block-start:var(--pc-rail)}
 #system-windows #system-terminal-view .pc-frame{
- --pc-mint:#98efd0;--pc-muted:#d4dfef;--pc-inset:clamp(10px,2cqw,24px);
- padding:0;gap:0;width:auto;color:#f2f6ff
+ --pc-mint:#7ef7d0;--pc-muted:#b9cadf;--pc-inset:clamp(12px,2cqw,22px);
+ padding:0;gap:0;width:auto;color:#f1f6ff
 }
-#system-terminal-view .pc-message:not([hidden]){padding:5px var(--pc-inset)}
+#system-terminal-view .pc-message:not([hidden]){padding:5px var(--pc-inset);background:#0c1424d9;font-size:12px}
 #system-terminal-view .pc-main[data-page=terminal]{
  padding:0;gap:0;min-width:0;border:0;border-radius:0;background:none;backdrop-filter:none;
- overflow-x:hidden;overscroll-behavior:contain
+ overflow:hidden;overscroll-behavior:contain
 }
 .pc-pty-bar{
- --pc-tab:82px;
- display:grid;align-items:center;flex:none;min-width:0;min-height:var(--pc-rail);box-sizing:border-box;
- grid-template-areas:"project system sessions status tools";
- grid-template-columns:fit-content(clamp(128px,18cqw,240px)) auto minmax(0,1fr) auto auto;
- gap:0 clamp(3px,.66cqw,10px);font-size:13px;
- padding:4px var(--pc-right) 4px var(--pc-left);border-bottom:1px solid #d1e7ff26
+ --pc-tab:106px;
+ position:relative;display:flex;align-items:center;justify-content:space-between;flex:none;
+ min-width:0;height:var(--pc-rail);min-height:var(--pc-rail);box-sizing:border-box;
+ gap:8px;font-size:12.5px;padding:0 var(--pc-right) 0 var(--pc-left);
+ border-bottom:1px solid #8ec8ff1c
 }
-#system-windows .pc-frame .pc-pty-bar .pc-head{
- grid-area:project;align-self:center;gap:1px;min-width:0;flex-wrap:nowrap
+.pc-pty-bar::after{
+ content:"";position:absolute;inset:auto 12% -1px;height:1px;pointer-events:none;
+ background:linear-gradient(90deg,transparent,#7ef7d052 28%,#7ec8ff40 72%,transparent)
 }
-.pc-pty-bar .pc-title{position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden}
-#system-windows .pc-frame .pc-pty-bar .pc-head :is(select,button.glass-select){
- max-width:calc(100% - 31px);min-width:0
-}
-.pc-pty-bar .pc-head .glass-select::before{
- content:"";background:var(--pc-mint);width:15px;height:13px;flex:none;
- clip-path:polygon(0 0,40% 0,53% 18%,100% 18%,100% 31%,0 31%,0 40%,100% 40%,100% 100%,0 100%)
-}
-.pc-pty-bar .pc-pty-target{grid-area:system;display:flex;align-items:center;min-width:0}
-.pc-pty-bar .pc-pty-target::before{content:"";background:#cad8ee36;width:1px;height:14px;margin-right:5px}
 .pc-frame .pc-pty-bar :is(button,select){
- min-height:32px;padding:4px 8px;white-space:nowrap;border:0;border-radius:6px;
- color:inherit;background:transparent;font-size:13px;line-height:1.35
+ min-height:28px;padding:3px 8px;white-space:nowrap;border:0;border-radius:7px;
+ color:inherit;background:transparent;font-size:12.5px;line-height:1.3
 }
-.pc-frame .pc-pty-bar button.glass-select{gap:8px}
-.pc-frame .pc-pty-bar .glass-select::after{flex-basis:5px;height:5px;opacity:.65}
-.pc-frame .pc-pty-bar .pc-add{font-size:18px;width:30px;flex:none;padding:0;color:var(--pc-muted)}
-.pc-frame .pc-pty-bar button:is(:hover,[aria-expanded=true]):enabled{background:#e7f3ff17;color:#fff}
-.pc-frame :is(.pc-pty-bar,.pc-empty) button:focus-visible{outline:2px solid var(--pc-mint);outline-offset:-2px}
+.pc-frame .pc-pty-bar button:is(:hover,[aria-expanded=true]):enabled{background:#e7f3ff16;color:#fff}
+.pc-frame :is(.pc-pty-bar,.pc-empty,.pc-term-footer) button:focus-visible{outline:2px solid var(--pc-mint);outline-offset:-2px}
 .pc-pty-sessions{
- grid-area:sessions;display:grid;align-items:center;grid-template-columns:minmax(0,1fr) auto;
- min-width:0;gap:4px
+ display:flex;align-items:center;flex:1 1 auto;min-width:0;gap:6px
 }
-/* The scroll port ends on a whole tab. Snap only the horizontal tab strip,
-   leaving PTY scrollback, Ctrl+wheel and the desktop camera untouched. */
+.pc-pty-tab-strip{
+ display:flex;align-items:center;gap:5px;min-width:0;max-width:100%
+}
+/* Snap only the horizontal tab strip, leaving PTY scrollback and canvas camera untouched. */
 .pc-pty-tabs{
- display:flex;position:relative;align-items:center;justify-self:start;overflow-x:auto;overflow-y:hidden;
- min-width:min(var(--pc-tab),100%);max-width:100%;max-width:round(down,100%,var(--pc-tab));
- overscroll-behavior-inline:contain;scroll-snap-type:x mandatory;scrollbar-width:none
+ display:flex;position:relative;align-items:center;gap:4px;overflow-x:auto;overflow-y:hidden;
+ min-width:0;max-width:100%;overscroll-behavior-inline:contain;scroll-snap-type:x mandatory;scrollbar-width:none
 }
 .pc-frame .pc-pty-bar .pc-pty-tab{
- display:flex;flex:0 0 var(--pc-tab);position:relative;align-items:center;justify-content:center;gap:6px;
- padding-inline:3px;scroll-snap-align:start;font:12px/1.2 "Cascadia Mono",Consolas,monospace;color:var(--pc-muted)
+ display:inline-flex;flex:0 0 auto;position:relative;align-items:center;gap:7px;
+ height:28px;padding:0 10px;border-radius:8px;scroll-snap-align:start;
+ font:550 12px/1 "Cascadia Code","Cascadia Mono",Consolas,monospace;color:var(--pc-muted);
+ border:1px solid transparent
 }
-.pc-pty-number{font-weight:600;color:inherit}
-.pc-pty-time{opacity:.86}
-.pc-pty-tab::after{
- content:"";position:absolute;inset:auto 9px 0;height:2px;border-radius:2px;background:var(--pc-mint);transform:scaleX(0)
+.pc-tab-dot{
+ width:6px;height:6px;border-radius:50%;flex:none;background:#798da8;opacity:.75
 }
-.pc-frame .pc-pty-tab[aria-selected=true]{color:var(--pc-mint);background:#8be8d009}
-.pc-pty-tab[aria-selected=true]::after{transform:scaleX(1)}
-.pc-pty-tab:is([data-state=live],[data-state=starting]) .pc-pty-number::before{
- content:"";display:inline-block;width:5px;height:5px;margin:0 6px 2px 0;border-radius:50%;background:var(--pc-mint)
+.pc-pty-tab:is([data-state=live],[data-state=starting]) .pc-tab-dot{
+ background:var(--pc-mint);opacity:1;box-shadow:0 0 8px #7ef7d0aa
 }
-.pc-pty-history{flex:none}
-.pc-pty-history .glass-select-value{position:absolute;width:1px;height:1px;clip-path:inset(50%)}
-.pc-pty-history .glass-select::before{content:"历史";color:var(--pc-muted);font-size:12px}
-.pc-live{
- grid-area:status;display:flex;align-items:center;gap:7px;justify-self:end;min-width:0;
- font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap;color:var(--pc-muted)
+.pc-pty-tab[data-state=ended] .pc-tab-dot{background:#ff94a2;opacity:.85}
+.pc-pty-number{font-weight:600;color:inherit;letter-spacing:.01em}
+.pc-frame .pc-pty-tab[aria-selected=true]{
+ color:#f2fffb;background:#7ef7d018;border-color:#7ef7d042;
+ box-shadow:inset 0 1px 0 #ffffff14
 }
-.pc-live::before{content:"";flex:none;width:6px;height:6px;border-radius:50%;background:currentColor;opacity:.85}
-.pc-live[data-state=live]{color:var(--pc-mint)}
-.pc-live[data-state=starting]{color:#ffe0a0}
-.pc-live[data-state=ended]{color:#ffb5b6}
-.pc-pty-tools{grid-area:tools;display:flex;align-items:center;justify-self:end;gap:3px}
-.pc-pty-tools button[hidden],.pc-pty-history[hidden]{display:none!important}
-.pc-pty-tools :is(#pc-start,#pc-stop){
- display:inline-flex;align-items:center;justify-content:center;min-width:32px;gap:7px;border:0
+.pc-frame svg.pc-ico{width:13px;height:13px;flex:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;fill:none}
+.pc-tab-ico[data-kind=pwsh],.pc-tab-ico[data-kind=ps]{color:#7ef7d0}
+.pc-tab-ico[data-kind=cmd]{color:#9ec5f8}
+.pc-tab-ico[data-kind=wsl]{color:#78b8ff}
+.pc-tab-ico[data-kind=debian]{color:#c9a8ff}
+.pc-tab-ico[data-kind=claude]{color:#ffd68a}
+.pc-tab-ico[data-kind=codex]{color:#7ff0e6}
+.pc-tab-ico[data-kind=gemini]{color:#b7c4ff}
+.pc-tab-close{
+ display:inline-grid;place-items:center;width:16px;height:16px;margin-right:-3px;border-radius:4px;
+ color:#9eb5d0;opacity:.68;cursor:pointer
 }
-.pc-pty-tools :is(#pc-start,#pc-stop)::before{content:"";flex:none;background:currentColor;width:9px;height:9px;border-radius:2px}
-.pc-pty-tools #pc-start::before{height:11px;border-radius:0;clip-path:polygon(0 0,100% 50%,0 100%)}
-.pc-pty-bar #pc-start:enabled,.pc-frame .pc-pty-bar button.pc-go-environment{color:var(--pc-mint)}
-.pc-pty-bar #pc-stop:enabled{color:#ffb2b3}
-.pc-pty-bar #pc-start:enabled:hover{background:#77ecb727}
-.pc-pty-bar #pc-stop:enabled:hover{background:#ff829128}
+.pc-tab-close svg.pc-ico{width:10px;height:10px;stroke-width:2}
+.pc-tab-close:hover{background:#ff839533;color:#ffd2d8;opacity:1}
+.pc-tab-close[hidden]{display:none!important}
+.pc-new-split{
+ display:inline-flex;align-items:center;flex:none;border-radius:8px;
+ border:1px solid #d7e8ff1a;background:#ffffff08;overflow:hidden
+}
+.pc-frame .pc-pty-bar .pc-new-tab{
+ display:inline-flex;align-items:center;justify-content:center;
+ width:26px;min-width:26px;min-height:26px;padding:0;
+ color:var(--pc-mint);border-radius:0
+}
+.pc-frame .pc-pty-bar .pc-launch-caret{
+ display:inline-flex;align-items:center;justify-content:center;
+ width:22px;min-width:22px;min-height:26px;padding:0;
+ color:var(--pc-muted);border-radius:0;border-left:1px solid #d7e8ff14
+}
+.pc-frame .pc-pty-bar .pc-launch-caret svg.pc-ico{width:11px;height:11px}
+.pc-frame .pc-pty-bar .pc-new-tab:hover:enabled,.pc-frame .pc-pty-bar .pc-launch-caret:hover:enabled{
+ background:#7ef7d022;color:#d6ffef
+}
+.pc-pty-tools{display:flex;align-items:center;flex:none;gap:3px}
+.pc-pty-tools button[hidden]{display:none!important}
+.pc-frame .pc-pty-bar .pc-tool-icon{
+ width:28px;min-width:28px;min-height:28px;padding:0;font-size:14px;
+ color:var(--pc-muted);border-radius:7px;display:inline-flex;align-items:center;justify-content:center
+}
+.pc-terminal-stage{
+ position:relative;flex:1 1 0;min-height:96px;min-width:0;display:flex;flex-direction:column;overflow:hidden;
+ background:linear-gradient(180deg,#0a1120cc 0%,#060b15de 100%)
+}
 .pc-terminal{
- flex:1 1 0;min-height:76px;min-width:0;padding:clamp(10px,1.6cqw,22px) var(--pc-inset) 10px;
+ flex:1 1 0;min-height:76px;min-width:0;padding:12px var(--pc-inset) 8px;
  line-height:normal;overflow:hidden;user-select:text;cursor:text
 }
+.pc-terminal[data-dragover=true]{
+ box-shadow:inset 0 0 0 2px #7ef7d08c;background:#7ef7d00f
+}
 .pc-terminal :is(.xterm,.xterm-viewport){background:transparent!important}
-.pc-terminal .xterm-rows{text-shadow:0 1px 2px #010712ba}
-.pc-terminal .xterm-viewport{scrollbar-width:thin;scrollbar-color:#d9e8ff42 transparent}
+.pc-terminal .xterm-rows{text-shadow:0 1px 2px #010611b0}
+.pc-terminal .xterm-viewport{scrollbar-width:thin;scrollbar-color:#cfe3ff36 transparent}
+/* Quiet 26px bottom micro-status bar (extra right padding clears floating resize grip) */
+.pc-term-footer{
+ display:flex;align-items:center;gap:7px;height:26px;flex:none;padding:0 24px 0 var(--pc-inset);
+ border-top:1px solid #d7e8ff14;background:#070c17e0;font-size:11px;color:#8fa6c6
+}
+.pc-foot-perf{
+ flex:none;font:10.5px/1.2 "Cascadia Mono",Consolas,monospace;font-variant-numeric:tabular-nums;
+ color:#88a4c6;white-space:nowrap;opacity:.88
+}
+.pc-foot-perf[data-state=live]{color:#7ef7d0cc}
+.pc-frame .pc-term-footer .pc-foot-cwd{
+ display:inline-flex;align-items:center;gap:5px;min-height:20px;padding:1px 6px;border:0;border-radius:5px;background:transparent;
+ color:#b9cde6;font:11px/1.2 "Cascadia Mono",Consolas,monospace;
+ overflow:hidden;max-width:44%
+}
+.pc-frame .pc-term-footer .pc-foot-cwd span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pc-frame .pc-term-footer .pc-foot-cwd svg.pc-ico{width:12px;height:12px;color:#7ec0ff}
+.pc-frame .pc-term-footer .pc-foot-cwd:hover{background:#ffffff12;color:#fff}
+.pc-foot-shell{
+ display:inline-flex;align-items:center;gap:4px;flex:none;padding:1px 7px;border-radius:5px;background:#7ef7d018;color:var(--pc-mint);
+ font:600 10px/1.3 "Cascadia Mono",Consolas,monospace
+}
+.pc-foot-shell svg.pc-ico{width:11px;height:11px}
+.pc-foot-shell[data-icon=wsl]{background:#78b8ff20;color:#8cc8ff}
+.pc-foot-shell[data-icon=debian]{background:#c9a8ff20;color:#d6beff}
+.pc-foot-right{margin-left:auto;display:flex;align-items:center;gap:6px;flex:none}
+.pc-foot-hint{opacity:.68;white-space:nowrap}
+.pc-frame .pc-term-footer .pc-foot-btn{
+ display:inline-flex;align-items:center;gap:4px;min-height:20px;padding:1px 7px;border:0;border-radius:5px;background:transparent;
+ color:#9fb5d3;font-size:11px;line-height:1.2
+}
+.pc-frame .pc-term-footer .pc-foot-btn svg.pc-ico{width:11px;height:11px}
+.pc-frame .pc-term-footer .pc-foot-btn:hover{background:#ffffff14;color:#fff}
+.pc-frame .pc-term-footer .pc-foot-ac[aria-pressed=true]{color:var(--pc-mint);background:#7ef7d014}
+.pc-frame .pc-term-footer .pc-foot-eyra{color:#b6d7ff}
+.pc-frame .pc-term-footer .pc-foot-eyra:hover{background:#89bdff24;color:#e8f3ff}
+/* Clean Empty Launchpad (shown when switching to an empty project or Debian without container) */
 .pc-empty{
  flex:1 0 auto;display:flex;flex-direction:column;justify-content:center;align-items:center;text-align:center;
- gap:8px;padding:20px var(--pc-inset) clamp(24px,6cqw,66px);
- background:radial-gradient(ellipse 290px 170px at 50% 43%,#5fd5c014,transparent)
+ gap:8px;padding:20px var(--pc-inset) clamp(24px,6cqw,60px);
+ background:radial-gradient(ellipse 320px 180px at 50% 42%,#5fd5c01c,transparent),linear-gradient(180deg,#0a1120cc 0%,#060b15de 100%)
 }
 .pc-prompt{
  position:relative;width:54px;height:36px;margin:0 0 6px;color:var(--pc-mint);
- filter:drop-shadow(0 0 14px #82f7d352)
+ filter:drop-shadow(0 0 14px #7ef7d05c)
 }
 .pc-prompt::before,.pc-prompt::after{content:"";position:absolute;bottom:2px;border-radius:2px}
 .pc-prompt::before{
@@ -167,48 +220,135 @@
  border:solid currentColor;border-width:4px 4px 0 0
 }
 .pc-prompt::after{right:0;width:23px;height:4px;background:#b2d7ff;transform-origin:left}
-.pc-frame .pc-empty h2{font:540 clamp(20px,3.1cqw,27px)/1.25 "Cascadia Mono",Consolas,monospace;letter-spacing:-.03em}
+.pc-frame .pc-empty h2{font:560 clamp(20px,3cqw,26px)/1.25 "Cascadia Code","Cascadia Mono",Consolas,monospace;letter-spacing:-.02em}
 .pc-frame .pc-empty small{color:var(--pc-muted);max-width:36em;text-wrap:pretty}
-.pc-empty .pc-pty-tools{margin-top:11px}
-.pc-frame .pc-empty .pc-pty-tools button:enabled{
- background:var(--pc-mint);color:#09231f;min-height:36px;padding:7px 22px;font-weight:600;border:0;border-radius:8px
+.pc-empty-actions{display:flex;align-items:center;gap:8px;margin-top:10px}
+.pc-frame .pc-empty .pc-empty-actions button:enabled{
+ background:var(--pc-mint);color:#08201c;min-height:36px;padding:7px 22px;font-weight:600;border:0;border-radius:9px
 }
-.pc-frame .pc-empty .pc-pty-tools button:enabled:hover{background:#b5f9e3}
-.pc-frame .pc-empty .pc-pty-tools button:focus-visible{outline-offset:3px}
-@container pc (width<980px){
- .pc-pty-bar{column-gap:3px;font-size:12px}
- .pc-pty-bar :is(#pc-start,#pc-stop) span{display:none}
- .pc-frame .pc-pty-bar :is(button,select){padding-inline:6px;font-size:12px}
- .pc-pty-bar .pc-pty-target::before{margin-right:2px}
- .pc-pty-bar .pc-head .glass-select::before{display:none}
+.pc-frame .pc-empty .pc-empty-actions button:enabled:hover{background:#b5fae4}
+.pc-quick-chips{
+ display:flex;flex-wrap:wrap;justify-content:center;gap:6px;margin-top:12px;max-width:460px
 }
-@container pc (width<790px){
- .pc-pty-bar{
-  grid-template-areas:". project system system ." "sessions sessions sessions status tools";
-  grid-template-columns:calc(var(--pc-left) - var(--pc-inset)) minmax(0,1fr) auto auto calc(var(--pc-right) - var(--pc-inset));
-  gap:4px;padding:5px var(--pc-inset) 4px
- }
- .pc-pty-bar[data-empty]{grid-template-areas:". project system .";grid-template-columns:calc(var(--pc-left) - var(--pc-inset)) minmax(0,1fr) auto calc(var(--pc-right) - var(--pc-inset))}
- .pc-pty-bar[data-empty] .pc-live{position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden}
- .pc-frame .pc-pty-bar .pc-pty-tools{justify-self:end}
- .pc-frame .pc-pty-bar .pc-pty-tools .pc-go-environment{padding-inline:4px}
- .pc-pty-bar .pc-pty-target{justify-self:end}
- .pc-empty{padding-block:12px 18px;gap:6px}
+.pc-frame .pc-empty .pc-quick-chip{
+ display:inline-flex;align-items:center;gap:6px;min-height:29px;padding:4px 12px;font-size:12px;
+ font-family:"Cascadia Code","Cascadia Mono",Consolas,monospace;
+ border-radius:999px;border:1px solid #d1e7ff26;background:#1018276e;color:var(--pc-muted)
 }
-@container system-program (width<590px){
- #system-windows .os-float[data-window=terminal] .os-caption strong{display:none}
- #system-terminal-view{--pc-left:54px;--pc-right:108px}
+.pc-frame .pc-empty .pc-quick-chip svg.pc-ico{width:13px;height:13px}
+.pc-frame .pc-empty .pc-quick-chip[data-icon=pwsh] svg.pc-ico{color:#7ef7d0}
+.pc-frame .pc-empty .pc-quick-chip[data-icon=cmd] svg.pc-ico{color:#9ec5f8}
+.pc-frame .pc-empty .pc-quick-chip[data-icon=wsl] svg.pc-ico{color:#78b8ff}
+.pc-frame .pc-empty .pc-quick-chip:hover:enabled{
+ border-color:#7ef7d075;background:#7ef7d020;color:#f4f9ff
 }
-@container pc (width<440px) or (790px<=width<830px){
- .pc-pty-bar{--pc-tab:42px}
- .pc-pty-bar .pc-pty-time,.pc-pty-bar .pc-pty-target::before{display:none}
- .pc-pty-bar .pc-live{display:block;text-align:end;white-space:normal;overflow-wrap:anywhere;max-width:10ch}
- .pc-pty-bar .pc-live::before{display:none}
- .pc-frame .pc-pty-bar button.glass-select{gap:6px}
+/* Frosted-glass popovers for + Launcher & ⋯ More Menu */
+.pc-popover{
+ position:absolute;z-index:20;display:flex;flex-direction:column;gap:4px;padding:6px;
+ width:min(286px,calc(100% - 20px));max-height:min(400px,calc(100% - 56px));overflow:auto;
+ border-radius:11px;border:1px solid #d7e8ff2e;background:#0d1524f0;
+ backdrop-filter:blur(24px) saturate(1.25);box-shadow:0 16px 40px #0307129c;color:#f1f6ff
+}
+.pc-pop-loading{padding:10px 12px;font-size:12px;color:var(--pc-muted)}
+.pc-pop-group{display:flex;flex-direction:column;gap:2px}
+.pc-pop-group+.pc-pop-group{margin-top:4px;padding-top:6px;border-top:1px solid #d7e8ff1a}
+.pc-pop-heading{padding:3px 8px;font-size:11px;letter-spacing:.03em;color:#93aac8;font-weight:540}
+.pc-frame .pc-popover .pc-pop-item{
+ display:flex;align-items:center;gap:10px;width:100%;min-height:33px;padding:5px 8px;
+ text-align:left;border:0;border-radius:7px;background:transparent;color:inherit;font-size:12.5px
+}
+.pc-frame .pc-popover .pc-pop-item:hover:enabled{background:#e7f3ff18}
+.pc-frame .pc-popover .pc-pop-item[data-ready=false]{opacity:.55}
+.pc-pop-badge{
+ display:inline-flex;align-items:center;justify-content:center;gap:5px;flex:none;min-width:60px;padding:3px 7px;border-radius:6px;
+ font:600 11px/1.3 "Cascadia Mono",Consolas,monospace;background:#7ef7d01f;color:var(--pc-mint)
+}
+.pc-pop-badge svg.pc-ico{width:12px;height:12px}
+.pc-pop-badge[data-kind=wsl]{background:#89bdff24;color:#a7d0ff}
+.pc-pop-badge[data-kind=container]{background:#c9a6ff24;color:#d8beff}
+.pc-pop-meta{display:flex;flex-direction:column;min-width:0;flex:1}
+.pc-pop-meta b{font-size:12.5px;font-weight:540;line-height:1.25}
+.pc-pop-meta small{font-size:11px;color:#9eb3cf;line-height:1.3;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pc-frame .pc-popover .pc-pop-action{justify-content:space-between}
+.pc-frame .pc-popover .pc-pop-action small{font-size:11px;color:#9eb3cf}
+.pc-frame .pc-popover .pc-pop-action[aria-checked=true] small{color:var(--pc-mint)}
+.pc-pop-field{
+ display:flex;align-items:center;gap:6px;padding:3px 6px;font-size:12px;color:#9db3cf
+}
+.pc-pop-field>span{flex:0 0 32px}
+.pc-frame .pc-pop-field :is(select,button.glass-select){
+ flex:1 1 0;min-width:0;min-height:28px;padding:3px 8px;font-size:12px;
+ border:1px solid #d7e8ff20;background:#08101ec4;border-radius:6px
+}
+.pc-frame .pc-pop-field .pc-pop-mini{
+ flex:none;width:28px;min-height:28px;padding:0;font-size:15px;border-radius:6px;
+ border:1px solid #d7e8ff20;background:#ffffff0d;color:var(--pc-mint)
+}
+/* IDE-style floating glass autocomplete popup */
+.pc-ac-popup{
+ position:absolute;z-index:18;display:flex;flex-direction:column;overflow:hidden;
+ border-radius:10px;border:1px solid #7ef7d042;background:#0c1424f2;
+ backdrop-filter:blur(20px) saturate(1.25);box-shadow:0 14px 34px #03071298;color:#eef4ff
+}
+.pc-ac-popup[hidden]{display:none!important}
+.pc-ac-list{display:flex;flex-direction:column;max-height:212px;overflow:auto;padding:4px}
+.pc-frame .pc-ac-item{
+ display:flex;align-items:center;gap:8px;width:100%;min-height:28px;padding:4px 8px;
+ border:0;border-radius:6px;background:transparent;color:inherit;text-align:left;font-size:12px
+}
+.pc-frame .pc-ac-item:hover,.pc-frame .pc-ac-item[aria-selected=true]{background:#7ef7d024;color:#fff}
+.pc-ac-kind{
+ flex:none;padding:1px 5px;border-radius:4px;font-size:10px;font-weight:600;
+ background:#91bcff24;color:#b2d4ff
+}
+.pc-ac-kind[data-kind=cmd]{background:#7ef7d022;color:#98efd0}
+.pc-ac-kind[data-kind=flag]{background:#ffd88a22;color:#ffe1a0}
+.pc-ac-kind[data-kind=dir]{background:#c9a6ff24;color:#dfc8ff}
+.pc-ac-kind[data-kind=branch]{background:#ff9eb524;color:#ffc0cf}
+.pc-ac-kind[data-kind=history]{background:#ffffff1a;color:#cbd7e8}
+.pc-ac-label{font-family:"Cascadia Code","Cascadia Mono",Consolas,monospace;font-weight:560;white-space:nowrap}
+.pc-ac-detail{
+ margin-left:auto;font-size:11px;color:#99afc9;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:52%
+}
+.pc-ac-foot{
+ padding:3px 9px;font-size:10px;color:#8fa6c4;border-top:1px solid #d7e8ff14;background:#070c17b0
+}
+/* Inline glass search bar (Ctrl+Shift+F) */
+.pc-search-bar{
+ position:absolute;top:8px;right:14px;z-index:19;display:flex;align-items:center;gap:4px;padding:4px 6px;
+ border-radius:9px;border:1px solid #d7e8ff2c;background:#0d1526f0;
+ backdrop-filter:blur(18px);box-shadow:0 8px 24px #04091480
+}
+.pc-search-bar[hidden]{display:none!important}
+.pc-frame .pc-search-input{
+ min-height:28px;width:min(210px,38vw);padding:3px 8px;font-size:12px;cursor:text;
+ border:1px solid #d7e8ff20;background:#070d1ac4;color:#f3f7ff;border-radius:6px
+}
+.pc-frame .pc-search-btn{
+ min-height:26px;min-width:26px;padding:2px 6px;font-size:12px;border:0;border-radius:5px;
+ background:transparent;color:var(--pc-muted)
+}
+.pc-frame .pc-search-btn[aria-pressed=true]{color:var(--pc-mint);background:#7ef7d01e}
+/* OSC 133 Command Block diagnostic HUD */
+.pc-block-hud{
+ position:absolute;right:14px;bottom:10px;z-index:17;display:flex;align-items:center;gap:6px;
+ padding:5px 8px 5px 10px;border-radius:999px;border:1px solid #ff919d45;background:#1b1220eb;
+ backdrop-filter:blur(16px);box-shadow:0 8px 22px #04091488;font-size:12px;color:#ffd0d4
+}
+.pc-block-hud[hidden]{display:none!important}
+.pc-block-label{font-variant-numeric:tabular-nums;white-space:nowrap}
+.pc-frame .pc-block-btn{
+ min-height:24px;padding:2px 9px;font-size:11px;border-radius:999px;border:1px solid #ffffff1c;
+ background:#ffffff12;color:#f4f7ff
+}
+.pc-frame .pc-block-eyra{background:#7ef7d026;border-color:#7ef7d055;color:#a8f7da;font-weight:600}
+.pc-frame .pc-block-close{padding:2px 6px;border:0;background:transparent;color:#cbb5bd}
+@container pc (width<560px){
+ .pc-foot-hint,.pc-foot-shell,.pc-foot-perf{display:none}
+ .pc-frame .pc-pty-bar .pc-pty-tab{padding:0 8px;gap:5px}
 }
 @media(prefers-reduced-motion:no-preference){
  body:not(.reduce-motion) .pc-prompt::after{animation:pc-prompt-ready 420ms var(--ui-ease,ease) both}
- body:not(.reduce-motion) .pc-pty-tab::after{transition:transform var(--ui-fast,160ms)}
 }
 @keyframes pc-prompt-ready{from{opacity:0;transform:scaleX(.15)}to{opacity:1;transform:scaleX(1)}}
 .pc-frame .pc-message[data-tone=success]{color:var(--ui-text-2)}
@@ -236,8 +376,11 @@
  body:not(.reduce-motion) .pc-frame .pc-main:not([data-page=terminal])>:is(.pc-summary,.pc-stats,.pc-actions){animation:desktop-enter var(--ui-enter,220ms) var(--ui-ease,ease)}
 }
 
-.pc-main summary::after{content:"＋";margin-left:12px}
-.pc-main details[open]>summary::after{content:"−"}
+.pc-main summary::after{
+ content:"";display:inline-block;width:6px;height:6px;margin:0 0 2px 10px;
+ border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(45deg);opacity:.65;transition:transform .16s ease
+}
+.pc-main details[open]>summary::after{transform:rotate(225deg);margin-bottom:0}
 
 .pc-frame .pc-activity{position:relative;z-index:6;padding:7px 14px;border-radius:var(--ui-radius-menu,7px);background:var(--ui-glass);justify-content:space-between}
 .pc-frame .pc-activity[hidden]{display:none!important}
@@ -256,9 +399,15 @@
 .pc-tier-text{flex:1 0 160px;overflow-wrap:anywhere}
 .pc-tier strong,.pc-project-system strong{font-size:15px;font-weight:560;display:block}
 .pc-tier small,.pc-project-system small{display:block;margin-top:4px;color:var(--ui-text-2);font-size:12px}
-.pc-project-system{display:grid;grid-template-columns:minmax(0,1fr);align-items:stretch}
-.pc-frame .pc-project-system .pc-summary{display:grid;gap:12px;grid-template-columns:42px minmax(118px,1fr) minmax(130px,max-content) auto;min-width:0}
+.pc-project-system{display:grid;grid-template-columns:minmax(0,1fr);align-items:stretch;gap:8px}
+.pc-frame .pc-project-system .pc-summary{display:grid;gap:12px;grid-template-columns:42px minmax(0,1fr);align-items:center;min-width:0}
 .pc-frame .pc-project-system .pc-summary>div:nth-child(2){overflow-wrap:anywhere}
+.pc-frame .pc-project-system .pc-live-actions[hidden]{display:none}
+.pc-frame .pc-project-system .pc-obs-sub[hidden]{display:none}
+.pc-frame .pc-project-system .pc-ops-row{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:10px 0 8px}
+.pc-frame .pc-project-system .pc-detail>.pc-actions{margin:6px 0}
+.pc-frame .pc-project-system .pc-detail{margin-left:54px}
+.pc-frame .pc-deb-ops{gap:8px}
 .pc-frame .pc-project-system .pc-stats{padding:8px 0}
 .pc-frame .pc-stats small{margin:0;font-size:12px;line-height:1.4}
 .pc-frame .pc-stats b{margin-top:2px;font-size:14px;line-height:1.4}
@@ -276,35 +425,90 @@
  .pc-frame .pc-project-system .pc-summary :is(select,button.glass-select){max-width:160px}
 }
 
-/* Three separate scopes, even when a user opens Environment in a small
-   desktop window. Details expand in place without an extra layer of glass. */
-.pc-window .pc-main[data-page=environment]{scrollbar-gutter:stable}
-.pc-native{--pc-tier-color:#89dfc3}
-.pc-debian{--pc-tier-color:#bdb0ff}
-.pc-project-system{--pc-tier-color:#93c8ff}
+/* Three calm observation-first bento cards for Environment: built for Eyra's
+   execution while keeping user checks & 1-click actions effortless and compact. */
+.pc-window .pc-main[data-page=environment]{scrollbar-gutter:stable;gap:10px;padding:2px 4px 4px 2px}
+.pc-native{--pc-tier-color:#7ef7d0}
+.pc-debian{--pc-tier-color:#c6b6ff}
+.pc-project-system{--pc-tier-color:#88c4ff}
+#system-windows .pc-main[data-page=environment] :is(.pc-tier,.pc-project-system){
+ border-radius:14px;padding:13px 15px;
+ background:linear-gradient(135deg,color-mix(in srgb,var(--pc-tier-color) 6%,#0d15258c),#0a101d66);
+ border:1px solid color-mix(in srgb,var(--pc-tier-color) 16%,rgba(255,255,255,.08));
+ box-shadow:inset 0 1px 0 rgba(255,255,255,.07)
+}
+#system-windows .pc-main[data-page=environment] .pc-native{
+ background:linear-gradient(135deg,color-mix(in srgb,#7ef7d0 10%,#0d152596),#0a111f74);
+ border-color:color-mix(in srgb,#7ef7d0 26%,rgba(255,255,255,.1))
+}
+#system-windows .pc-main[data-page=environment] .pc-tier+.pc-tier,
+#system-windows .pc-main[data-page=environment] .pc-tier+.pc-project-system{
+ border-top:1px solid color-mix(in srgb,var(--pc-tier-color) 20%,transparent)
+}
 .pc-main[data-page=environment] .pc-symbol{
- color:var(--pc-tier-color);border:0;background:none
+ color:var(--pc-tier-color);border:1px solid color-mix(in srgb,var(--pc-tier-color) 30%,transparent);
+ background:color-mix(in srgb,var(--pc-tier-color) 12%,transparent);
+ box-shadow:0 0 18px color-mix(in srgb,var(--pc-tier-color) 15%,transparent)
 }
 /* The project folder is a 32-unit drawing mounted in the shared 24-unit
    icon. Scale the path inside the SVG so the bottom and right strokes fit. */
 .pc-frame .pc-project-system .pc-symbol svg>path{
  transform-box:view-box;transform-origin:0 0;transform:scale(.75);vector-effect:non-scaling-stroke
 }
-/* --ui-edge is an inset shadow, not a border colour. */
-#system-windows .pc-main[data-page=environment] .pc-tier+.pc-tier,
-#system-windows .pc-main[data-page=environment] .pc-tier+.pc-project-system{
- border-top:1px solid color-mix(in srgb,var(--pc-tier-color) 22%,transparent)
+.pc-frame .pc-main[data-page=environment] .pc-project-system .pc-stats{border:0;gap:8px;padding:6px 0}
+.pc-frame .pc-main[data-page=environment] .pc-project-system .pc-stats[hidden]{display:none}
+.pc-frame .pc-main[data-page=environment] .pc-stats .pc-metric{
+ padding:6px 10px;border-radius:8px;background:#ffffff07;border:1px solid #ffffff0d
 }
-.pc-frame .pc-main[data-page=environment] .pc-project-system .pc-stats{border:0}
+.pc-frame .pc-main[data-page=environment] .pc-verify-meta{
+ color:var(--ui-text-3,#8ea3bf)
+}
+.pc-env-chips{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-top:5px}
+.pc-env-chip{
+ display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;
+ font-size:11px;line-height:1.4;color:#b7cae2;
+ background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.08)
+}
+.pc-env-chip svg.pc-ico{width:11px;height:11px;color:var(--pc-tier-color,#8cc4ff);flex:none}
+.pc-frame .pc-main[data-page=environment] button{display:inline-flex;align-items:center;justify-content:center;gap:5px}
+.pc-frame .pc-main[data-page=environment] button svg.pc-ico{width:13px;height:13px;flex:none}
 .pc-frame .pc-main[data-page=environment] button:not(.pc-primary){
- background:transparent;border-color:transparent;min-height:32px;padding:5px 10px
+ background:#ffffff0b;border:1px solid #ffffff16;border-radius:9px;min-height:31px;padding:4px 13px;font-size:12.5px
+}
+.pc-frame .pc-main[data-page=environment] button.pc-primary{
+ border-radius:9px;min-height:31px;padding:4px 14px;font-size:12.5px
+}
+.pc-frame .pc-main[data-page=environment] button.pc-env-pill{
+ color:#8cf8d6;border-color:#7ef7d045;background:#7ef7d018;font-weight:540
+}
+.pc-frame .pc-main[data-page=environment] button.pc-env-pill:hover:enabled{
+ background:#7ef7d02b;border-color:#7ef7d078;color:#c9ffed
+}
+.pc-frame .pc-main[data-page=environment] button.pc-env-soft{
+ color:color-mix(in srgb,var(--pc-tier-color,#9cc5fb) 72%,#ffffff);
+ border-color:color-mix(in srgb,var(--pc-tier-color,#9cc5fb) 32%,transparent);
+ background:color-mix(in srgb,var(--pc-tier-color,#9cc5fb) 12%,transparent)
+}
+.pc-frame .pc-main[data-page=environment] button.pc-env-soft:hover:enabled{
+ background:color-mix(in srgb,var(--pc-tier-color,#9cc5fb) 22%,transparent);
+ border-color:color-mix(in srgb,var(--pc-tier-color,#9cc5fb) 52%,transparent);color:#ffffff
 }
 .pc-frame .pc-main[data-page=environment] button:not(.pc-primary):enabled:is(:hover,[aria-expanded=true]){
- background:var(--ui-control-hover,#ffffff17)
+ background:var(--ui-control-hover,#ffffff1a);border-color:#ffffff2e
 }
 .pc-frame .pc-main[data-page=environment] button:focus-visible{outline:2px solid var(--ui-accent,#98efd0)}
-.pc-frame .pc-main[data-page=environment] .pc-tier-name .pc-stage::before{
- content:"";display:inline-block;width:5px;height:5px;margin:0 6px 2px 0;border-radius:50%;background:currentColor
+.pc-frame .pc-main[data-page=environment] .pc-ops-row :is(button.glass-select,select,.pc-add){
+ background:#ffffff08;border-color:#ffffff14;color:var(--ui-text-2);min-height:30px;font-size:12px
+}
+.pc-frame .pc-main[data-page=environment] .pc-tier-name :is(.pc-stage,.pc-env-badge){
+ display:inline-flex;align-items:center;padding:1px 8px;border-radius:999px;
+ background:#ffffff0f;font-size:11px;line-height:1.55;color:var(--ui-text-2)
+}
+.pc-frame .pc-main[data-page=environment] .pc-tier-name :is(.pc-stage,.pc-env-badge)[data-ready=true]{
+ background:#7ef7d01a;color:#92f7d5
+}
+.pc-frame .pc-main[data-page=environment] .pc-tier-name :is(.pc-stage,.pc-env-badge)::before{
+ content:"";display:inline-block;width:5px;height:5px;margin:0 5px 0 0;border-radius:50%;background:currentColor
 }
 .pc-tier-name,.pc-tier-actions,.pc-capacity-note{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
 .pc-frame .pc-tier .pc-tier-text{min-width:0}
@@ -336,10 +540,7 @@
  .pc-frame .pc-debian .pc-tier-text{flex-basis:190px}
 }
 @container pc (width<650px){
- .pc-frame .pc-project-system .pc-summary{grid-template-columns:42px 1fr minmax(128px,auto);gap:8px 10px}
- .pc-frame .pc-project-system .pc-summary .pc-head{grid-column:1/3;grid-row:2}
- .pc-frame .pc-project-system .pc-summary>.glass-select{grid-row:2;grid-column:3;justify-self:end;min-width:0;margin:0}
- .pc-frame .pc-project-system .pc-summary>div:nth-child(2){grid-column:2/4}
+ .pc-frame .pc-project-system .pc-detail{margin-left:0}
  .pc-frame .pc-project-system .pc-stats{grid-template-columns:1fr 1fr}
 }
 @container pc (width<434px){

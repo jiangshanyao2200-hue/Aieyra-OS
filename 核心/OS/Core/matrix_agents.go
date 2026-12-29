@@ -12,10 +12,12 @@ package CORE
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/aieyra/aieyra-os/CORE/internal/privatefile"
 	"github.com/aieyra/aieyra-os/CORE/sessionservice"
 	agentcontract "github.com/aieyra/aieyra-os/agent/contract"
 	"github.com/aieyra/aieyra-os/api/transport"
@@ -24,9 +26,11 @@ import (
 	centertool "github.com/aieyra/aieyra-os/tool/base/official/center"
 	fstools "github.com/aieyra/aieyra-os/tool/base/official/fs"
 	toolcontract "github.com/aieyra/aieyra-os/tool/contract"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -60,6 +64,7 @@ type AgentRecord struct {
 	MotherRepairNotice   *motherRepairNotice                `json:"mother_repair_notice,omitempty"`
 	Compactions          map[string]*conversationCompaction `json:"compactions,omitempty"`
 	CompactionRun        string                             `json:"compaction_run,omitempty"`
+	CenterBudget         *centerTurnBudget                  `json:"center_budget,omitempty"`
 	MotherTakeover       *motherTakeover                    `json:"mother_takeover,omitempty"`
 	Link                 *conversationLinkBinding           `json:"link,omitempty"`
 	LinkCancelled        bool                               `json:"link_cancelled,omitempty"`
@@ -173,7 +178,8 @@ type AgentManager struct {
 	wg                 sync.WaitGroup
 	unlock             func()
 	service            *SettingsService
-	providerHTTP       *http.Client // Shared connections only. Model settings and credentials stay per request.
+	providerHTTP       *http.Client                     // Shared connections only. Model settings and credentials stay per request.
+	visionCache        map[visionRouteKey]*visionResult // Probe evidence only, guarded by mu.
 	window             func(...string) error
 	windowHide         func() error
 	taskWindow         func(string, string) error
@@ -358,11 +364,115 @@ func validateAgentSessionRecord(id string, r AgentRecord) error {
 	return validatePackageInstance(r)
 }
 
+var refTypeCache sync.Map // map[reflect.Type]bool
+
+func typeHasRefs(t reflect.Type) bool {
+	if cached, ok := refTypeCache.Load(t); ok {
+		return cached.(bool)
+	}
+	has := computeTypeHasRefs(t, map[reflect.Type]bool{})
+	refTypeCache.Store(t, has)
+	return has
+}
+
+func computeTypeHasRefs(t reflect.Type, seen map[reflect.Type]bool) bool {
+	if seen[t] {
+		return true
+	}
+	switch t.Kind() {
+	case reflect.Ptr, reflect.Map, reflect.Slice, reflect.Interface, reflect.Chan, reflect.Func:
+		return true
+	case reflect.Array:
+		seen[t] = true
+		return computeTypeHasRefs(t.Elem(), seen)
+	case reflect.Struct:
+		seen[t] = true
+		for i := 0; i < t.NumField(); i++ {
+			if computeTypeHasRefs(t.Field(i).Type, seen) {
+				return true
+			}
+		}
+		return false
+	default:
+		return false
+	}
+}
+
+func deepCloneValue(v reflect.Value) reflect.Value {
+	if !v.IsValid() {
+		return v
+	}
+	t := v.Type()
+	if !typeHasRefs(t) {
+		return v
+	}
+	switch v.Kind() {
+	case reflect.Ptr:
+		if v.IsNil() {
+			return reflect.Zero(t)
+		}
+		cp := reflect.New(t.Elem())
+		cp.Elem().Set(deepCloneValue(v.Elem()))
+		return cp
+	case reflect.Slice:
+		if v.IsNil() {
+			return reflect.Zero(t)
+		}
+		n := v.Len()
+		cp := reflect.MakeSlice(t, n, n)
+		if !typeHasRefs(t.Elem()) {
+			reflect.Copy(cp, v)
+			return cp
+		}
+		for i := 0; i < n; i++ {
+			cp.Index(i).Set(deepCloneValue(v.Index(i)))
+		}
+		return cp
+	case reflect.Map:
+		if v.IsNil() {
+			return reflect.Zero(t)
+		}
+		cp := reflect.MakeMapWithSize(t, v.Len())
+		valHasRefs := typeHasRefs(t.Elem())
+		iter := v.MapRange()
+		for iter.Next() {
+			val := iter.Value()
+			if valHasRefs {
+				val = deepCloneValue(val)
+			}
+			cp.SetMapIndex(iter.Key(), val)
+		}
+		return cp
+	case reflect.Array:
+		cp := reflect.New(t).Elem()
+		for i := 0; i < v.Len(); i++ {
+			cp.Index(i).Set(deepCloneValue(v.Index(i)))
+		}
+		return cp
+	case reflect.Interface:
+		if v.IsNil() {
+			return reflect.Zero(t)
+		}
+		return deepCloneValue(v.Elem())
+	case reflect.Struct:
+		cp := reflect.New(t).Elem()
+		cp.Set(v)
+		for i := 0; i < t.NumField(); i++ {
+			if !cp.Field(i).CanSet() || !typeHasRefs(t.Field(i).Type) {
+				continue
+			}
+			cp.Field(i).Set(deepCloneValue(v.Field(i)))
+		}
+		return cp
+	default:
+		return v
+	}
+}
+
+// copyRecord performs a zero-JSON deep clone of AgentRecord so AgentManager.List
+// and Status never pay encoding/json marshal/unmarshal overhead while holding m.mu.
 func copyRecord(r AgentRecord) AgentRecord {
-	b, _ := json.Marshal(r)
-	var result AgentRecord
-	_ = json.Unmarshal(b, &result)
-	return result
+	return deepCloneValue(reflect.ValueOf(r)).Interface().(AgentRecord)
 }
 
 // Scheduling ancestry and explicit package supervision are separate authorities.
@@ -771,9 +881,16 @@ func (m *AgentManager) Create(ctx context.Context, owner string, spec AgentSpec)
 func (m *AgentManager) launchLocked(j *agentJob, message string, resume bool, attachments ...ComposerAttachment) {
 	j.finishing = false
 	attachments = append([]ComposerAttachment(nil), attachments...)
-	ctx, cancel := context.WithTimeout(m.ctx, time.Duration(j.record.Spec.TimeoutSeconds)*time.Second)
+	timeout := time.Duration(j.record.Spec.TimeoutSeconds) * time.Second
+	centerBudget := j.record.activeCenterBudget()
+	if centerBudget != nil {
+		timeout = min(timeout, time.Until(time.UnixMilli(centerBudget.DeadlineMS)))
+	}
+	ctx, cancel := context.WithTimeout(m.ctx, timeout)
 	j.cancel = cancel
 	done := j.done
+	jobID := j.record.ID
+	workspaceRole := j.record.Spec.WorkspaceRole
 	maintenanceOnly := j.record.CompactionRun != ""
 	m.wg.Add(1)
 	go func() {
@@ -783,7 +900,7 @@ func (m *AgentManager) launchLocked(j *agentJob, message string, resume bool, at
 		defer func() {
 			// Capture the finished generation before closing admission's done
 			// fence. A new turn must not replace the completion being reported.
-			r, e := m.Status(m.owner, j.record.ID)
+			r, e := m.Status(m.owner, jobID)
 			if !doneClosed {
 				close(done)
 			}
@@ -795,7 +912,11 @@ func (m *AgentManager) launchLocked(j *agentJob, message string, resume bool, at
 			}
 		}()
 		if ctx.Err() != nil {
-			m.finish(j, "cancelled", "", ctx.Err())
+			state := "cancelled"
+			if centerBudget != nil && ctx.Err() == context.DeadlineExceeded {
+				state = "timed_out"
+			}
+			m.finish(j, state, "", ctx.Err())
 			return
 		}
 		m.mu.Lock()
@@ -836,27 +957,29 @@ func (m *AgentManager) launchLocked(j *agentJob, message string, resume bool, at
 				state = "timed_out"
 			}
 		}
-		m.finish(j, state, result, err)
-		if m.workspace != nil && j.record.Spec.WorkspaceRole != "" {
+		committedState, committedErr := m.finish(j, state, result, err)
+		if m.workspace != nil && workspaceRole != "" {
 			text := result
-			if err != nil {
-				if record, e := m.Status(m.owner, j.record.ID); e == nil {
+			if committedErr != nil || committedState != "completed" {
+				if record, e := m.Status(m.owner, jobID); e == nil {
 					text = m.workspace.failureReport(record)
+				} else if committedErr != nil {
+					text = m.redact(committedErr.Error())
 				} else {
-					text = m.redact(err.Error())
+					text = "任务状态未成功保存，请检查档案后再继续。"
 				}
 			}
-			m.workspace.recordOutput(j.record.Spec.WorkspaceRole, text, state)
+			m.workspace.recordOutput(workspaceRole, text, committedState)
 		}
 	}()
 }
-func (m *AgentManager) finish(j *agentJob, state, result string, err error) {
+func (m *AgentManager) finish(j *agentJob, state, result string, err error) (string, error) {
 	if m.finishConversationMaintenance(j, err) {
-		return
+		return state, err
 	}
 	m.mu.Lock()
 	j.finishing = true
-	source := j.record
+	source := copyRecord(j.record)
 	spec, generation := source.Spec, source.Generation
 	shell := j.shell
 	m.mu.Unlock()
@@ -872,7 +995,7 @@ func (m *AgentManager) finish(j *agentJob, state, result string, err error) {
 		delivery = m.collectDelivery(spec, generation)
 	}
 	if spec.Kind == "conversation" && state == "completed" {
-		if e := m.saveConversationResult(j.record.ID, generation, m.redact(result)); e != nil {
+		if e := m.saveConversationResult(source.ID, generation, m.redact(result)); e != nil {
 			state = "persistence_failed"
 			err = fmt.Errorf("完整回复保存失败，原始会话档案保留: %w", e)
 		}
@@ -892,41 +1015,156 @@ func (m *AgentManager) finish(j *agentJob, state, result string, err error) {
 	if state != "completed" {
 		m.cancelWorkflowRunsLocked(j.record.ID)
 		for id, child := range m.jobs {
-			if (m.ownsLocked(j.record.ID, id) || delegatedPartnerTurnLocked(j.record, child.record)) && activeAgent(child.record.State) {
-				_ = m.cancelJobLocked(child)
+			delegatedPartner := delegatedPartnerTurnLocked(j.record, child.record)
+			if m.ownsLocked(j.record.ID, id) || delegatedPartner {
+				if activeAgent(child.record.State) {
+					_ = m.cancelJobLocked(child)
+				} else if !delegatedPartner {
+					m.cancelWorkflowRunsLocked(child.record.ID)
+					if child.shell != nil {
+						child.shell.CancelAll()
+					}
+				}
 			}
 		}
 	}
 	j.record.Result = utf8Prefix(m.redact(result), 64<<10)
 	j.record.Error = ""
 	j.record.Failure = classifyAgentFailure(err, baseURL)
+	if j.record.Failure != nil && j.record.Failure.Title != "" {
+		j.record.Failure.Title = m.redact(j.record.Failure.Title)
+	}
 	if err != nil {
 		j.record.Error = m.redact(err.Error())
 	}
 	if e := m.saveLocked(j); e != nil {
 		j.record.State = "persistence_failed"
 		j.record.Error = "Final state could not be saved; inspect the archive before resuming."
+		state = "persistence_failed"
+		err = e
 	}
+	return state, err
 }
 
 type cachedSnapshotConfig struct {
 	modTime  time.Time
 	size     int64
+	envHash  [32]byte
+	storedAt int64
 	settings *Settings
 	secrets  []string
 }
 
-var snapshotSettingsCache sync.Map
+const maxSnapshotSettingsCache = 16
+
+type boundedSnapshotCache struct {
+	mu      sync.Mutex
+	entries map[string]cachedSnapshotConfig
+	seq     atomic.Int64
+}
+
+func (c *boundedSnapshotCache) Load(key any) (any, bool) {
+	k, ok := key.(string)
+	if !ok {
+		return nil, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	v, exists := c.entries[k]
+	return v, exists
+}
+
+func (c *boundedSnapshotCache) Store(key, value any) {
+	k, ok := key.(string)
+	if !ok {
+		return
+	}
+	entry, ok := value.(cachedSnapshotConfig)
+	if !ok {
+		return
+	}
+	entry.storedAt = c.seq.Add(1)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		c.entries = map[string]cachedSnapshotConfig{}
+	}
+	if _, exists := c.entries[k]; !exists && len(c.entries) >= maxSnapshotSettingsCache {
+		var oldestKey string
+		var oldestSeq int64
+		for ek, ev := range c.entries {
+			if oldestKey == "" || ev.storedAt < oldestSeq {
+				oldestKey, oldestSeq = ek, ev.storedAt
+			}
+		}
+		if oldestKey != "" {
+			delete(c.entries, oldestKey)
+		}
+	}
+	c.entries[k] = entry
+}
+
+func (c *boundedSnapshotCache) Delete(key any) {
+	k, ok := key.(string)
+	if !ok {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.entries, k)
+}
+
+func (c *boundedSnapshotCache) Len() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.entries)
+}
+
+var snapshotSettingsCache boundedSnapshotCache
+
+func snapshotSettingsEnvFingerprint() [32]byte {
+	h := sha256.New()
+	for _, key := range []string{
+		"DEEPSEEK_API_KEY",
+		"DEEPSEEK_BASE_URL",
+		"AIEYRA_PROMPT_DIR",
+		"AIEYRA_RUNTIME_PROFILE",
+		"AIEYRA_RUNTIME_PROVIDER_IDENTITY",
+		"AIEYRA_RUNTIME_API_KEY",
+	} {
+		_, _ = h.Write([]byte(os.Getenv(key)))
+		_, _ = h.Write([]byte{0})
+	}
+	var sum [32]byte
+	copy(sum[:], h.Sum(nil))
+	return sum
+}
+
+func isTrivialPlaceholderSecret(key string) bool {
+	trimmed := strings.TrimSpace(key)
+	if len(trimmed) < 4 {
+		return true
+	}
+	switch strings.ToLower(trimmed) {
+	case "none", "null", "true", "false", "test", "dummy", "empty", "local", "ollama", "lm-studio", "lmstudio":
+		return true
+	}
+	return false
+}
 
 func settingsRedactionSecrets(s *Settings) []string {
-	if s == nil {
-		return nil
-	}
 	var keys []string
+	seen := map[string]bool{}
 	add := func(key string) {
-		if key != "" {
+		if !isTrivialPlaceholderSecret(key) && !seen[key] {
+			seen[key] = true
 			keys = append(keys, key)
 		}
+	}
+	add(os.Getenv("DEEPSEEK_API_KEY"))
+	add(os.Getenv("AIEYRA_RUNTIME_API_KEY"))
+	if s == nil {
+		return keys
 	}
 	add(s.APIKey)
 	for _, key := range s.APIKeyHistory {
@@ -947,15 +1185,85 @@ func settingsRedactionSecrets(s *Settings) []string {
 	return keys
 }
 
+func readExtraConfigSecrets(config string) []string {
+	if storage.CheckProfilePath(config) != nil {
+		return nil
+	}
+	f, err := privatefile.OpenSnapshot(config)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, (16<<20)+1))
+	if err != nil || len(data) > 16<<20 {
+		return nil
+	}
+	var raw struct {
+		UserConnectionDrafts map[string]struct {
+			APIKey string `json:"api_key"`
+		} `json:"user_connection_drafts"`
+		AieyraKeyDrafts map[string]struct {
+			APIKey string `json:"api_key"`
+		} `json:"aieyra_key_drafts"`
+		OfficialAccount struct {
+			SessionCookies json.RawMessage `json:"session_cookies"`
+		} `json:"official_account"`
+	}
+	if json.Unmarshal(data, &raw) != nil {
+		return nil
+	}
+	var out []string
+	add := func(v string) {
+		if !isTrivialPlaceholderSecret(v) {
+			out = append(out, v)
+		}
+	}
+	for _, d := range raw.UserConnectionDrafts {
+		add(d.APIKey)
+	}
+	for _, d := range raw.AieyraKeyDrafts {
+		add(d.APIKey)
+	}
+	if len(raw.OfficialAccount.SessionCookies) > 0 {
+		var cookieVal any
+		if json.Unmarshal(raw.OfficialAccount.SessionCookies, &cookieVal) == nil {
+			var collect func(any, int)
+			collect = func(v any, depth int) {
+				if depth > 6 {
+					return
+				}
+				switch x := v.(type) {
+				case string:
+					add(x)
+				case []any:
+					for _, item := range x {
+						collect(item, depth+1)
+					}
+				case map[string]any:
+					for k, item := range x {
+						lk := strings.ToLower(k)
+						if lk == "value" || lk == "cookie" || lk == "token" || lk == "session" {
+							collect(item, depth+1)
+						}
+					}
+				}
+			}
+			collect(cookieVal, 0)
+		}
+	}
+	return out
+}
+
 func loadSnapshotSettings(config string) (*Settings, []string, error) {
 	if err := ValidatePrivateProfile(config); err != nil {
 		return nil, nil, err
 	}
 	info, statErr := os.Stat(config)
+	envHash := snapshotSettingsEnvFingerprint()
 	if statErr == nil && time.Since(info.ModTime()) > 50*time.Millisecond {
 		if cached, ok := snapshotSettingsCache.Load(config); ok {
 			c := cached.(cachedSnapshotConfig)
-			if c.modTime.Equal(info.ModTime()) && c.size == info.Size() {
+			if c.modTime.Equal(info.ModTime()) && c.size == info.Size() && c.envHash == envHash {
 				return c.settings.Clone(), append([]string(nil), c.secrets...), nil
 			}
 		}
@@ -965,13 +1273,32 @@ func loadSnapshotSettings(config string) (*Settings, []string, error) {
 		return nil, nil, err
 	}
 	secrets := settingsRedactionSecrets(s)
+	seen := make(map[string]bool, len(secrets))
+	for _, k := range secrets {
+		seen[k] = true
+	}
+	for _, k := range readExtraConfigSecrets(config) {
+		if !seen[k] {
+			seen[k] = true
+			secrets = append(secrets, k)
+		}
+	}
 	if statErr == nil {
-		snapshotSettingsCache.Store(config, cachedSnapshotConfig{
-			modTime:  info.ModTime(),
-			size:     info.Size(),
-			settings: s.Clone(),
-			secrets:  append([]string(nil), secrets...),
-		})
+		if postInfo, postErr := os.Stat(config); postErr == nil &&
+			postInfo.ModTime().Equal(info.ModTime()) &&
+			postInfo.Size() == info.Size() &&
+			time.Since(postInfo.ModTime()) > 50*time.Millisecond &&
+			snapshotSettingsEnvFingerprint() == envHash {
+			snapshotSettingsCache.Store(config, cachedSnapshotConfig{
+				modTime:  postInfo.ModTime(),
+				size:     postInfo.Size(),
+				envHash:  envHash,
+				settings: s.Clone(),
+				secrets:  append([]string(nil), secrets...),
+			})
+		} else {
+			snapshotSettingsCache.Delete(config)
+		}
 	}
 	return s, secrets, nil
 }
@@ -1088,13 +1415,25 @@ func (m *AgentManager) sendGenerationScoped(ctx context.Context, owner, id, requ
 			}
 		}
 	}
-	if ctx != nil && ctx.Value(codingDispatchKey{}) == true {
-		origin, ok := conversationOrigin(ctx)
-		if !ok || ctx.Err() != nil || !m.observerDispatchAllowedLocked(origin, j.record) {
-			return AgentRecord{}, fmt.Errorf("观察者或项目执行状态已变化，请重新核对")
+	origin, internal := conversationOrigin(ctx)
+	partnerReopen := ctx != nil && ctx.Value(partnerDelegateReopenKey{}) == true
+	codingDispatch := ctx != nil && ctx.Value(codingDispatchKey{}) == true
+	var centerSeconds int
+	if partnerReopen || codingDispatch {
+		if !internal || ctx.Err() != nil || !m.partnerDispatchAllowedLocked(origin, j.record, codingDispatch) {
+			return AgentRecord{}, fmt.Errorf("委派人或搭档的执行状态已变化，请重新核对")
 		}
 		if activeAgent(j.record.State) {
-			return AgentRecord{}, fmt.Errorf("该项目的 Aria 正忙，请先核对当前任务")
+			if codingDispatch {
+				return AgentRecord{}, fmt.Errorf("该项目的 Aria 正忙，请先核对当前任务")
+			}
+			return AgentRecord{}, fmt.Errorf("Vex 正在执行第 %d 代，请等待完成或先取消后再发起新委派", j.record.Generation)
+		}
+		if !codingDispatch {
+			centerSeconds, _ = ctx.Value(centerBudgetKey{}).(int)
+			if centerSeconds < 30 || centerSeconds > 600 {
+				return AgentRecord{}, fmt.Errorf("Vex 委派需要 30 至 600 秒的执行预算")
+			}
 		}
 	}
 	if ctx != nil {
@@ -1217,10 +1556,7 @@ func (m *AgentManager) sendGenerationScoped(ctx context.Context, owner, id, requ
 			return AgentRecord{}, &composerSendRejection{TaskID: id, RequestID: request, Cause: e}
 		}
 	}
-	origin, internal := conversationOrigin(ctx)
-	partnerReopen := ctx != nil && ctx.Value(partnerDelegateReopenKey{}) == true
-	allowStoppedPartner := partnerReopen && j.record.Link == nil && (j.record.Spec.RequestID == "program/center_lab" || ctx.Value(codingDispatchKey{}) == true && pairedProgram(j.record) == "executor") &&
-		!activeAgent(j.record.State) && j.record.State != "cancelling"
+	allowStoppedPartner := partnerReopen && j.record.Link == nil
 	reviewProject := confirmedPlanReview(ctx, j.record, request)
 	if internal && j.record.MotherTakeover != nil && j.record.MotherTakeover.Generation == j.record.Generation {
 		return AgentRecord{}, fmt.Errorf("该失败代次已交接给母体，请回查交接结果")
@@ -1264,6 +1600,10 @@ func (m *AgentManager) sendGenerationScoped(ctx context.Context, owner, id, requ
 		return AgentRecord{}, fmt.Errorf("at most %d active agents; wait or cancel existing work", activeLimit)
 	}
 	previous := copyRecord(j.record)
+	prevTurn := j.conversationTurn
+	prevSettings := j.conversationSettings
+	prevRunStarted := j.runStarted.Load()
+	prevCheckpointStart := j.runCheckpointStart
 	if request := repairRunRequest(ctx); request != "" && j.record.Spec.WorkspaceRole == WorkspaceMatrix {
 		j.record.RepairRun = &motherRepairRun{Request: request, RequestBase: j.record.Requests, TokenBase: j.record.AccountedTokens}
 	} else if !internal {
@@ -1308,7 +1648,16 @@ func (m *AgentManager) sendGenerationScoped(ctx context.Context, owner, id, requ
 	j.record.Delivery = nil
 	j.record.Generation++
 	j.record.ChatRetryAttempt = 0
-	j.record.SubmittedAt = time.Now().UTC().Format(time.RFC3339Nano)
+	submitted := time.Now().UTC()
+	j.record.SubmittedAt = submitted.Format(time.RFC3339Nano)
+	j.record.CenterBudget = nil
+	if centerSeconds > 0 {
+		j.record.CenterBudget = &centerTurnBudget{
+			Generation: j.record.Generation,
+			DeadlineMS: submitted.Add(time.Duration(centerSeconds) * time.Second).UnixMilli(),
+			ToolLimit:  j.record.ToolTurns + centerToolRoundLimit,
+		}
+	}
 	j.record.CompletedAt = ""
 	j.record.RunTime = nil
 	j.runStarted.Store(0)
@@ -1335,6 +1684,10 @@ func (m *AgentManager) sendGenerationScoped(ctx context.Context, owner, id, requ
 	j.record.TurnHashes[request] = messageHash
 	if err := m.saveLocked(j); err != nil {
 		j.record = previous
+		j.conversationTurn = prevTurn
+		j.conversationSettings = prevSettings
+		j.runStarted.Store(prevRunStarted)
+		j.runCheckpointStart = prevCheckpointStart
 		return AgentRecord{}, err
 	}
 	j.done = make(chan struct{})
@@ -1426,6 +1779,48 @@ func (m *AgentManager) Wait(ctx context.Context, owner, id string, ms int) (Agen
 	return m.Status(owner, id)
 }
 
+// WaitUntil blocks in Go until the delegated worker reaches a terminal or
+// waiting_user state (or maxWait elapses, capped at 10 minutes). This spends
+// zero LLM tokens while waiting and wakes immediately on completion or cancel.
+func (m *AgentManager) WaitUntil(ctx context.Context, owner, id string, maxWait time.Duration) (AgentRecord, error) {
+	if next, actor := m.taskManager(owner, id); next != m {
+		return next.WaitUntil(ctx, actor, id, maxWait)
+	}
+	if maxWait <= 0 {
+		maxWait = 5 * time.Minute
+	}
+	if maxWait > 10*time.Minute {
+		maxWait = 10 * time.Minute
+	}
+	deadline := time.NewTimer(maxWait)
+	defer deadline.Stop()
+	ticker := time.NewTicker(400 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		m.mu.Lock()
+		if !m.ownsLocked(owner, id) {
+			m.mu.Unlock()
+			return AgentRecord{}, fmt.Errorf("agent not owned by caller")
+		}
+		j := m.jobs[id]
+		state := j.record.State
+		done := j.done
+		m.mu.Unlock()
+		if !activeAgent(state) || state == "waiting_user" {
+			return m.Status(owner, id)
+		}
+		select {
+		case <-done:
+			return m.Status(owner, id)
+		case <-ctx.Done():
+			return AgentRecord{}, ctx.Err()
+		case <-deadline.C:
+			return m.Status(owner, id)
+		case <-ticker.C:
+		}
+	}
+}
+
 type agentManagerKey struct{}
 type agentManagerContext struct {
 	manager *AgentManager
@@ -1478,7 +1873,7 @@ func (m *AgentManager) Call(ctx context.Context, owner string, data json.RawMess
 	if p.Action == "package" {
 		return m.packageAgentTool(ctx, owner, p.Command)
 	}
-	if p.ID != "" {
+	if p.ID != "" && isIDScopedAgentAction(p.Action) {
 		if next, actor := m.taskManager(owner, p.ID); next != m {
 			return next.Call(ctx, actor, data)
 		}
@@ -1503,13 +1898,7 @@ func (m *AgentManager) Call(ctx context.Context, owner string, data json.RawMess
 		if e != nil {
 			return nil, e
 		}
-		r := []map[string]any{}
-		for _, v := range s.APIProfiles {
-			if v.Enabled == nil || *v.Enabled {
-				r = append(r, map[string]any{"id": v.ID, "name": v.Name, "model": v.Model, "free": v.Free, "context_window": v.ContextWindow})
-			}
-		}
-		return r, nil
+		return conversationModelChoices(s), nil
 	case "create":
 		r, err := m.Create(ctx, owner, p.AgentSpec)
 		if err == nil {
@@ -1591,4 +1980,29 @@ func (m *AgentManager) Call(ctx context.Context, owner string, data json.RawMess
 		return map[string]any{"opened": err == nil, "presentation": mode}, err
 	}
 	return nil, fmt.Errorf("unknown agents action")
+}
+
+func isIDScopedAgentAction(action string) bool {
+	switch action {
+	case "events", "activity", "status", "result", "wait", "send", "cancel", "review", "hide_window", "open_window":
+		return true
+	default:
+		return false
+	}
+}
+
+// Only expose public chat metadata. The same pool backs the session menu
+// and project-local Iris bindings, including custom provider profiles.
+func conversationModelChoices(s *Settings) []map[string]any {
+	models := []map[string]any{}
+	if s == nil {
+		return models
+	}
+	for _, p := range s.APIProfiles {
+		if !chatModelProfile(s, p.ID) {
+			continue
+		}
+		models = append(models, map[string]any{"id": p.ID, "name": p.Name, "model": p.Model, "free": p.Free, "context_window": p.ContextWindow})
+	}
+	return models
 }

@@ -1,5 +1,5 @@
 /* AI-CHAIN: workspace.canvas -> lib.canvas | Keep menus and panels on the OS theme. */
-#workspace-module-view :is(.ws-menu.ws-glass,.ws-search.ws-glass,dialog.ws-library[open],dialog.ws-feedback-editor[open],.ws-map.ws-glass) {
+#workspace-module-view :is(.ws-menu.ws-glass,.ws-search.ws-glass,dialog.ws-library[open],dialog.ws-feedback-editor[open],.ws-map.ws-glass,.ws-cast-shelf.ws-glass) {
   color:var(--ui-text,#f0f5ff);
   background:var(--glass-sheen,none),color-mix(in srgb,var(--ui-glass,#141f30ed) 89%,var(--glass-tint,#192538cc));
   backdrop-filter:var(--glass-filter,blur(25px) saturate(135%));
@@ -28,12 +28,12 @@
 .ws-menu button.ws-section::before {content:"";position:absolute;left:8px;right:8px;top:-5px;border-top:var(--ws-edge)}
 #workspace-module-view .ws-menu.ws-submenu{min-width:164px;z-index:101}
 #workspace-module-view .ws-folder-title{
-  box-sizing:border-box;margin:0;inset-inline:0;padding-inline:clamp(4px,3cqw,12px);flex:none;
-  border-radius:15px 15px 0 0;color:var(--ui-text,inherit);background:color-mix(in srgb,var(--ui-glass,#172a47) 40%,transparent)
+  box-sizing:border-box;margin:0;padding-inline:clamp(4px,3cqw,12px);flex:none;
+  color:var(--ui-text,inherit);line-height:1.25
 }
 #workspace-module-view .ws-folder-title b{font-weight:550}
 #workspace-module-view .ws-folder-title button.ws-folder-menu{padding:4px;display:grid;place-items:center}
-.ws-folder-menu svg{display:block;width:16px;height:16px}
+.ws-folder-menu svg{display:block;width:16px;height:16px;max-width:100%;pointer-events:none}
 #workspace-module-view .ws-menu.ws-recycle-pop {
   width:min(354px,calc(100% - 16px));max-width:none;padding:13px;
   background:var(--glass-sheen,none),color-mix(in srgb,var(--ui-glass,#162237) 74%,transparent);
@@ -80,3 +80,45 @@
 }
 @keyframes ws-panel-in{from{opacity:.78;translate:0 3px}}
 @keyframes ws-bin-in{from{opacity:.78;translate:0 7px;scale:.97}}
+
+/* The project controls replace the picker in its original anchor. Keep them
+   scrollable when the sidebar is narrow or the editor occupies the viewport. */
+#workspace-module-view .ws-model-actions button.ws-iris-params{
+  display:flex;align-items:center;justify-content:space-between;gap:7px;width:100%;color:inherit
+}
+.ws-iris-params span,.ws-iris-parameter-panel small{color:var(--ws-soft);font-size:11px;line-height:1.5}
+.ws-iris-params span{margin-inline-start:auto;overflow:hidden;text-overflow:ellipsis}
+.ws-iris-params::after{content:"";width:5px;height:5px;flex:none;border:solid var(--ws-ink);border-width:1px 1px 0 0;rotate:45deg}
+.ws-iris-parameter-panel{
+  display:flex;flex-direction:column;gap:9px;min-height:0;min-width:0;overflow:auto;overscroll-behavior:contain;
+  scrollbar-width:thin;padding:4px 6px;font-size:12px;line-height:1.45;overflow-wrap:anywhere
+}
+.ws-iris-parameter-panel>*{flex:none}
+.ws-iris-parameter-panel strong{font-weight:550}
+.ws-iris-target{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.ws-iris-target:first-child{padding-bottom:7px;border-bottom:var(--ws-edge)}
+.ws-iris-target:first-child strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ws-iris-effort{display:flex;flex-wrap:wrap;gap:4px}
+#workspace-module-view .ws-iris-parameter-panel :is(.ws-iris-target,.ws-iris-effort) button{
+  font-size:12px;padding:5px 8px;max-width:100%;text-align:center
+}
+#workspace-module-view .ws-iris-effort .sm-seg-btn{flex:1 1 auto;background:color-mix(in srgb,currentColor 5%,transparent)}
+#workspace-module-view .ws-iris-effort .sm-seg-btn[aria-pressed=true]{
+  background:var(--ws-hover);color:var(--ws-ink);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--ws-ink) 42%,transparent)
+}
+#workspace-module-view .ws-iris-parameter-panel input:not([type=range]){
+  border:var(--ws-edge);border-radius:var(--ui-radius-control,5px);padding:4px 7px;user-select:text;
+  width:100%;background:color-mix(in srgb,currentColor 4%,transparent);font-variant-numeric:tabular-nums
+}
+#workspace-module-view .ws-iris-parameter-panel input.ws-iris-context{width:76px;text-align:right}
+#workspace-module-view .ws-iris-parameter-panel .sm-range{height:16px;width:100%;accent-color:var(--ws-ink);cursor:pointer}
+#workspace-module-view .ws-iris-parameter-panel .ws-iris-apply{padding-inline:15px;color:var(--ws-ink)}
+.ws-iris-parameter-panel .ws-model-actions{margin-top:0}
+.ws-iris-parameter-panel .ws-error{color:#ffa399}
+@container ws-model-menu (max-width:270px){
+  .ws-iris-parameter-panel{padding-inline:3px;gap:7px}
+  #workspace-module-view .ws-iris-parameter-panel input.ws-iris-context{width:62px}
+}
+@media (prefers-reduced-motion:no-preference) {
+  body:not(.reduce-motion) .ws-iris-parameter-panel{animation:ws-panel-in .16s var(--ui-ease,ease-out)}
+}

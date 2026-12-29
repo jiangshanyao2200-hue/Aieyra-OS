@@ -23,6 +23,10 @@ export const sources=[
 export function* list(dir,matching=localSource,excluded=simulatorPath){
  for(const entry of fs.readdirSync(dir,{withFileTypes:true}).sort((a,b)=>a.name.localeCompare(b.name))){
   const file=path.join(dir,entry.name);
+  if(entry.isSymbolicLink()){
+   if(file===excluded||ignored.has(entry.name))continue;
+   throw Error('源码目录禁止符号链接：'+rel(file));
+  }
   if(entry.isDirectory()&&file!==excluded&&!ignored.has(entry.name))yield* list(file,matching,excluded);
   else if(entry.isFile()&&matching.test(entry.name))yield file;
  }

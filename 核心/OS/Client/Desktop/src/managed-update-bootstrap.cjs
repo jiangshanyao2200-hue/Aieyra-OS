@@ -8,9 +8,12 @@
 // </AI-CHAIN>
 
 'use strict';
-const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto'),net=require('node:net');
-const f=require('./managed-update-files.cjs');
+const path=require('node:path'),crypto=require('node:crypto'),net=require('node:net');
+const f=require('./managed-update-files.cjs'),fs=f.diskFS;
 const io=fs.promises;
+const isPlainObject=v=>!!v&&typeof v==='object'&&!Array.isArray(v);
+const isUnsafePath=v=>typeof v!=='string'||!v||/[\x00-\x1f\x7f]/.test(v)||/^(?:\\\\|\/\/)/.test(v);
+const sameFsPath=(a,b)=>process.platform==='win32'?path.resolve(a).toLowerCase()===path.resolve(b).toLowerCase():path.resolve(a)===path.resolve(b);
 
 // Legacy helpers can only replace Core/Desktop and OS.exe. Promotion happens
 // after their committed receipt and pending-marker removal, never during health.
@@ -30,20 +33,35 @@ function committed(root,baseline){
  let receipt,plan;
  try{
   receipt=JSON.parse(f.read(privatePath(root,'.aieyra-updates/transaction.json'),1024*1024));
-  if(receipt.phase!=='committed'||!/^([a-z0-9][a-z0-9.-]{0,99})$/.test(receipt.release))return false;
+  if(!isPlainObject(receipt)||receipt.phase!=='committed'||typeof receipt.release!=='string'||!/^([a-z0-9][a-z0-9.-]{0,99})$/.test(receipt.release))return false;
   plan=JSON.parse(f.read(privatePath(root,`.aieyra-updates/${receipt.release}/apply.json`)));
  }catch(error){if(error.code==='ENOENT')return false;throw error;}
- return plan.phase==='committed'&&plan.release===receipt.release&&plan.version===baseline.version&&plan.sequence===baseline.sequence&&path.resolve(plan.root)===root&&!pending(root);
+ if(!isPlainObject(plan))return false;
+ return plan.phase==='committed'&&plan.release===receipt.release&&plan.version===baseline.version&&plan.sequence===baseline.sequence&&typeof plan.root==='string'&&!isUnsafePath(plan.root)&&sameFsPath(plan.root,root)&&!pending(root);
 }
 async function metadata(file){
- const stat=await io.lstat(file);if(!stat.isFile()||stat.isSymbolicLink()||stat.nlink>1)throw Error('补全文件不能通过链接读写');
- const hash=crypto.createHash('sha256');for await(const part of fs.createReadStream(file))hash.update(part);
- return {sha256:hash.digest('hex'),size:stat.size};
+ const stat=await io.lstat(file,{bigint:true});
+ if(!stat.isFile()||stat.isSymbolicLink()||stat.nlink>1n)throw Error('补全文件不能通过链接读写');
+ const fh=await io.open(file,fs.constants.O_RDONLY|(fs.constants.O_NOFOLLOW||0));
+ try{
+  const fst=await fh.stat({bigint:true});
+  if(!fst.isFile()||fst.dev!==stat.dev||fst.ino!==stat.ino||fst.nlink>1n)throw Error('补全文件不能通过链接读写');
+  const hash=crypto.createHash('sha256');
+  const buf=Buffer.allocUnsafe(256*1024);
+  let pos=0;
+  for(;;){
+   const {bytesRead}=await fh.read(buf,0,buf.length,pos);
+   if(!bytesRead)break;
+   hash.update(buf.subarray(0,bytesRead));
+   pos+=bytesRead;
+  }
+  return {sha256:hash.digest('hex'),size:Number(fst.size)};
+ }finally{await fh.close();}
 }
 async function current(root,name){try{return await metadata(f.plainPath(root,name));}catch(error){if(error.code==='ENOENT')return null;throw error;}}
 async function acquire(root){
  // 由内核持有互斥，进程崩溃后自动释放；不留下需要猜测存活时间的锁文件。
- const stat=fs.statSync(root,{bigint:true}),id=f.hash(`${stat.dev}:${stat.ino}`);
+ const stat=fs.lstatSync(root,{bigint:true});if(!stat.isDirectory()||stat.isSymbolicLink())throw Error('补全根目录不能是链接');const id=f.hash(`${stat.dev}:${stat.ino}`);
  const address=process.platform==='win32'?{path:'\\\\.\\pipe\\aieyra-os-bootstrap-'+id}:{host:'127.0.0.1',port:49152+parseInt(id.slice(0,8),16)%16384,exclusive:true};
  // Unix 使用兼容旧 Node 的本机端口；冲突只会延后补全，绝不夺取存活锁。
  const server=net.createServer(socket=>socket.destroy());server.unref();
@@ -64,6 +82,7 @@ function destinationParent(root,name){
  return current;
 }
 async function promoteBootstrap({root,publicKey,ioHooks={}}){
+ if(isUnsafePath(root))throw Error('补全根目录无效');
  root=path.resolve(root);
  if(pending(root))return {phase:'deferred',reason:'update_pending'};
  let envelope;
@@ -76,16 +95,23 @@ async function promoteBootstrap({root,publicKey,ioHooks={}}){
  if(pending(root))return {phase:'deferred',reason:'update_pending'};
  const identity=f.hash(envelope.payload),journalFile=privatePath(root,'.aieyra-updates/bootstrap.json',true);
  let journal;
- try{journal=JSON.parse(f.read(journalFile,1024*1024));}catch(error){if(error.code!=='ENOENT')throw error;}
+ try{
+  const parsed=JSON.parse(f.read(journalFile,1024*1024));
+  journal=isPlainObject(parsed)?parsed:null;
+ }catch(error){if(error.code!=='ENOENT')throw error;}
  // Recover only the exact temporary file named by our journal. A crash after
  // link() can leave two names for identical complete bytes; unlink temp first.
  if(journal?.temporary){
   if(!committed(root,baseline))return {phase:'deferred',reason:'awaiting_committed_update'};
   const {destination,temp}=journal.temporary;
-  if(journal.identity!==identity||!Object.values(f.BOOTSTRAP).includes(destination)||!new RegExp('^'+destination.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'\\.bootstrap-[a-f0-9]{32}\\.tmp$').test(temp))throw Error('补全恢复记录与签名不一致');
+  if(typeof journal.identity!=='string'||!/^[a-f0-9]{64}$/.test(journal.identity)||!Object.values(f.BOOTSTRAP).includes(destination)||!new RegExp('^'+destination.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'\\.bootstrap-[a-f0-9]{32}\\.tmp$').test(temp))throw Error('补全恢复记录与签名不一致');
   const parent=destinationParent(root,destination);
   const temporary=path.join(parent,path.basename(temp));
   try{const st=fs.lstatSync(temporary);if(st.isSymbolicLink()||!st.isFile())throw Error('补全临时文件类型无效');if(!committed(root,baseline))return {phase:'deferred',reason:'update_changed'};fs.unlinkSync(temporary);}catch(error){if(error.code!=='ENOENT')throw error;}
+  if(!committed(root,baseline))return {phase:'deferred',reason:'update_changed'};
+  delete journal.temporary;
+  privatePath(root,'.aieyra-updates/bootstrap.json');
+  f.atomicJSON(journalFile,journal);
  }
  const missing=[],conflicts=[];
  for(const row of baseline.bootstrap){
@@ -97,16 +123,15 @@ async function promoteBootstrap({root,publicKey,ioHooks={}}){
   const phase=conflicts.length?'conflict':'complete';
   // A crash can leave the final destination published before the journal is
   // settled. A stale temporary pointer would then block the next release.
-  if(journal?.identity===identity&&journal.phase==='installing'){
+  if(journal&&(journal.phase==='installing'||journal.temporary)){
    if(!committed(root,baseline))return {phase:'deferred',reason:'awaiting_committed_update',conflicts};
-   delete journal.temporary;
-   journal.phase=phase;journal.conflicts=conflicts;
+   journal={schema:1,identity,version:baseline.version,sequence:baseline.sequence,phase,installed:journal.identity===identity&&Array.isArray(journal.installed)?journal.installed:[],conflicts};
    f.atomicJSON(privatePath(root,'.aieyra-updates/bootstrap.json'),journal);
   }
   return {phase,installed:[],conflicts};
  }
  if(!committed(root,baseline))return {phase:'deferred',reason:'awaiting_committed_update',conflicts};
- fs.mkdirSync(path.dirname(journalFile),{recursive:true});privatePath(root,'.aieyra-updates/bootstrap.json',true);
+ privatePath(root,'.aieyra-updates/bootstrap.json',true);fs.mkdirSync(path.dirname(journalFile),{recursive:true});privatePath(root,'.aieyra-updates/bootstrap.json',true);
  journal={schema:1,identity,version:baseline.version,sequence:baseline.sequence,phase:'installing',installed:[],conflicts};
  f.atomicJSON(journalFile,journal);
  for(const row of missing){

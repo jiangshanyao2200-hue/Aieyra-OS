@@ -359,6 +359,7 @@ function switchingPane(){
   input,doc:{body,activeElement:{}},q:()=>button,
   crypto:require('node:crypto'),setTimeout:()=>1,clearTimeout(){},
   column:{clear(){}},participants:{paint(){}},station:{},mention:{},working:{},
+  showMembers(open){ctx.station.hidden=!open;},
   rememberPosition(){},autosize(){},paintMessages(){},paintWorking(){},paintStation(){},
   paintHead(){heading=ui.view().name;},report(e){throw e;},
   navigation:{is:()=>!!shown,open(k,title,opt){shown=opt.viewKey;}},
@@ -685,6 +686,87 @@ test('private double Enter leaves unrelated drafts independent on '+mode,async()
  assert.equal(pane.requests.length,1);
  assert.notEqual(pane.requests[0].request_id,id);
  pane.reply(id);assert.equal(pane.input.value,mode==='timeout'?text+'\n':text);
+});
+
+test('detached group starts from its own draft once even with overlapping visibility and recovers after a failed open',async()=>{
+ const source=fs.readFileSync(require.resolve('../../../Program/contacts/contacts-module.mjs'),'utf8');
+ const doc=Object.assign(new EventTarget(),{
+  body:{classList:{add(){}},dataset:{}},getElementById:()=>null
+ });
+ const banner={hidden:true};
+ doc.getElementById=id=>id==='notice'?banner:null;
+ const nav={is:id=>nav.current===id,current:''},pending=gate(),scopes=[];
+ let opens=0,visible;
+ const api={describe:async()=>({chatTarget:{kind:'group',id:'target'},placement:'detached',visible:true}),
+  onDrafts(){},onVisibility(fn){visible=fn;},sessionFocus(scope){scopes.push(scope);}};
+ const group={current:'target',resume(){},suspend(){},async open(id){
+  assert.equal(id,'target');
+  if(++opens===1){await pending.promise;throw Error('draft unavailable');}
+  nav.current='group-view';doc.dispatchEvent(new Event('workspace-view-change'));
+ }};
+ const mount=vm.runInNewContext(source.slice(source.indexOf('export async function mountContacts')+7)+'\nmountContacts',{
+  window:new EventTarget(),document:doc,Event,setupNavigation:()=>nav,contactChatLayout:{},
+  subscribeWindowTheme:()=>({refresh:async()=>{},close(){}}),
+  mountTarget:()=>({groups:group,store:{refresh(){assert.fail('redundant directory read');},suspend(){},resume(){}}})
+ });
+ const first=mount(api);
+ await settle();
+ visible({visible:true});visible({visible:true});
+ assert.equal(opens,1);assert.equal(scopes.length,0);
+ pending.resolve();await first;
+ assert.equal(banner.textContent,'draft unavailable');
+ assert.equal(scopes[0].roomMounted,true);
+ visible({visible:false});visible({visible:true});
+ await settle();
+ assert.equal(opens,2);
+ assert.equal(scopes.at(-1).id,'target');
+});
+
+test('contacts-module createDraftGuard preserves initial inert=false across overlapping prepare-drafts',async()=>{
+ const {createDraftGuard}=await import('../../../Program/contacts/contacts-module.mjs');
+ const body={inert:false};
+ const flush1=gate(),flush2=gate();
+ let calls=0;
+ const replies=[];
+ const onDrafts=createDraftGuard({
+  body,
+  flushDrafts:()=>++calls===1?flush1.promise:flush2.promise,
+  onError(){},
+  async groupDraft(p){replies.push(p);return {ok:p.id==='1'};}
+ });
+ // First prepare-drafts sets body.inert = true and blocks on flush1.
+ const first=onDrafts({type:'prepare-drafts',id:'1'});
+ assert.equal(body.inert,true);
+ // Overlapping second prepare-drafts arrives before flush1 settles (must preserve wasInert = false!).
+ const second=onDrafts({type:'prepare-drafts',id:'2'});
+ assert.equal(body.inert,true);
+ flush1.resolve();await first;
+ // Stale first completion must not unfreeze while second is active.
+ assert.equal(body.inert,true);
+ // Second finishes and receives ok:false -> resume('2') MUST restore body.inert = false (not freeze true!).
+ flush2.resolve();await second;
+ assert.equal(body.inert,false);
+ assert.deepEqual(replies.map(r=>[r.id,r.ok]),[['1',true],['2',true]]);
+ // Counterexample: explicit resume-drafts after a normal single prepare restores body.inert = false.
+ const flush3=gate();
+ const third=onDrafts({type:'prepare-drafts',id:'3'});
+ assert.equal(body.inert,true);
+ await onDrafts({type:'resume-drafts',id:'3'});
+ assert.equal(body.inert,false);
+ flush3.resolve();await third;
+});
+
+test('contacts editor promotes newly created contact before commitModels so retries never loop in create mode',()=>{
+ const source=fs.readFileSync(require.resolve('../../../Program/contacts/contacts.mjs'),'utf8');
+ const start=source.indexOf('if(!mine.contact){');
+ assert.ok(start>0,'missing create branch in contacts.mjs');
+ const block=source.slice(start,start+1600);
+ assert.match(block,/if\(options&&!options\.media\)await commitModels\('',true\);/);
+ assert.match(block,/const created=await store\.create\(/);
+ const createdIdx=block.indexOf('const created=await store.create(');
+ const promoteIdx=block.indexOf('mine.contact=created;');
+ const commitIdx=block.indexOf('await commitModels(created.id);');
+ assert.ok(createdIdx>=0&&promoteIdx>createdIdx&&commitIdx>promoteIdx,'mine.contact must be promoted between store.create and commitModels');
 });
 
 

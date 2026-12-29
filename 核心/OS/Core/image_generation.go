@@ -21,16 +21,32 @@ import (
 	"github.com/aieyra/aieyra-os/contracts/storage"
 	"github.com/aieyra/aieyra-os/tool/toolbox/official/imagegen"
 	"image"
-	"io"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"sync"
 )
 
 type imageGenTaskKey struct{}
 
 func ImageGenToolDefinition() ToolDefinition            { return imagegen.Definition(ImageGenManual()) }
-func readEditInput(path string) (imageEditInput, error) { return imagegen.ReadEditInput(path) }
+func readEditInput(path string) (imageEditInput, error) {
+	if !filepath.IsAbs(path) || isUNCOrDevicePath(path) {
+		return imageEditInput{}, fmt.Errorf("输入图片须为本机普通文件")
+	}
+	if err := checkOrdinaryLocalAncestors(path); err != nil {
+		return imageEditInput{}, fmt.Errorf("输入图片路径不允许包含符号链接或网络路径: %w", err)
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return imageEditInput{}, err
+	}
+	if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || storage.IsRedirectedEntry(path, info) {
+		return imageEditInput{}, fmt.Errorf("输入图片须为普通文件")
+	}
+	return imagegen.ReadEditInput(path)
+}
 func inspectGeneratedImage(data []byte) (string, error) { return imagegen.Inspect(data) }
 
 type generatedIndex struct {
@@ -41,25 +57,24 @@ type generatedIndex struct {
 var imageIndexLocks sync.Map
 
 func imageIndexLock(dir string) *sync.Mutex {
-	v, _ := imageIndexLocks.LoadOrStore(filepath.Clean(dir), &sync.Mutex{})
+	key := filepath.Clean(dir)
+	if runtime.GOOS == "windows" {
+		key = strings.ToLower(key)
+	}
+	v, _ := imageIndexLocks.LoadOrStore(key, &sync.Mutex{})
 	return v.(*sync.Mutex)
 }
 func readLegacyGeneratedIndex(dir string) (generatedIndex, error) {
 	index := generatedIndex{Version: 1, Images: []generatedImage{}}
-	f, err := os.Open(filepath.Join(dir, "index.json"))
+	raw, err := readBoundedGCFile(filepath.Join(dir, "index.json"), 8*1024*1024)
 	if errors.Is(err, os.ErrNotExist) {
 		return index, nil
 	}
 	if err != nil {
-		return index, err
-	}
-	defer f.Close()
-	raw, err := io.ReadAll(io.LimitReader(f, 8*1024*1024+1))
-	if err != nil {
-		return index, err
+		return index, fmt.Errorf("生成图片索引损坏，请保留 index.json 并恢复备份后重试；原图不会被删除")
 	}
 	index = generatedIndex{}
-	if len(raw) > 8*1024*1024 || json.Unmarshal(raw, &index) != nil || index.Version != 1 || index.Images == nil {
+	if json.Unmarshal(raw, &index) != nil || index.Version != 1 || index.Images == nil {
 		return index, fmt.Errorf("生成图片索引损坏，请保留 index.json 并恢复备份后重试；原图不会被删除")
 	}
 	return index, nil
@@ -82,12 +97,12 @@ func saveGeneratedImage(dir string, data []byte, item generatedImage) (generated
 	item.MIME = "image/" + format
 	cfg, _, _ := image.DecodeConfig(bytes.NewReader(data))
 	item.Width, item.Height = cfg.Width, cfg.Height
-	if old, err := os.ReadFile(item.Path); err == nil {
+	if old, err := readBoundedGCFile(item.Path, int64(len(data))); err == nil {
 		if !bytes.Equal(old, data) {
 			return item, fmt.Errorf("生成图片原件损坏，请保留文件并检查磁盘")
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return item, err
+		return item, fmt.Errorf("生成图片原件损坏，请保留文件并检查磁盘")
 	} else if err = privatefile.Write(item.Path, data); err != nil {
 		return item, err
 	}
@@ -98,7 +113,10 @@ func saveGeneratedImage(dir string, data []byte, item generatedImage) (generated
 		return item, err
 	}
 	meta := filepath.Join(entries, item.ID+".json")
-	if _, err := os.Stat(meta); err == nil {
+	if info, err := os.Lstat(meta); err == nil {
+		if !info.Mode().IsRegular() || storage.IsRedirectedEntry(meta, info) {
+			return item, fmt.Errorf("生成图片元数据异常，请保留文件并检查磁盘")
+		}
 		return item, nil
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return item, err

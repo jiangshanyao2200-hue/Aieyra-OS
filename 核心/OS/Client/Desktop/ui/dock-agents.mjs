@@ -14,7 +14,7 @@ import {createRoleRing,paintRoleRing,roleIdentity,ROLE_DEFAULTS} from '../../../
 import {agentStateLabel,workPhase} from './work-selection.mjs';
 
 export const DOCK_AGENT={leaveMs:260,codingBusyMs:1500,codingIdleMs:3000,codingErrorMs:20000};
-export const DOCK_TABS={home:'dock-home',browser:'browser-bubble',settings:'api-bubble',contacts:'dock-contacts',link:'dock-link',servers:'dock-servers',center:'dock-center',coding:'dock-coding',market:'dock-market',workspace:'dock-code',iris:'dock-workspace',operations:'dock-operations',together:'dock-together'};
+export const DOCK_TABS={home:'dock-home',browser:'browser-bubble',settings:'api-bubble',contacts:'dock-contacts',link:'dock-link',servers:'dock-servers',center:'dock-hub',coding:'dock-coding',market:'dock-market',workspace:'dock-code',iris:'dock-workspace',operations:'dock-operations',together:'dock-together'};
 const busy=state=>['queued','running','cancelling'].includes(state);
 const homeWorking=new Set(['thinking','tool','preparing','body','waiting','compacting','cancelling']);
 

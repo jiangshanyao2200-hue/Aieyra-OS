@@ -1,12 +1,17 @@
 // AI-CHAIN: contacts.session -> os.matrix-library | Explain a blocked grant without modifying the member draft. | browser | browser.entry
 export function explainGrants(ids,rows){
- const directory=new Map((rows||[]).map(row=>[row.id,row]));
+ const directory=new Map((Array.isArray(rows)?rows:[]).filter(row=>row&&typeof row.id==='string').map(row=>[row.id,row]));
  const blocked=new Map(),missing=new Set();
- for(const id of ids){
+ for(const raw of ids||[]){
+  const id=typeof raw==='string'?raw.trim():'';
+  if(!id)continue;
   const item=directory.get(id);
   if(!item){missing.add(id);continue;}
   if(!item.enabled)blocked.set(id,[id]);
-  else if(item.blockedBy?.length)blocked.set(id,item.blockedBy);
+  else if(Array.isArray(item.blockedBy)){
+   const deps=item.blockedBy.filter(dep=>typeof dep==='string'&&dep.trim());
+   if(deps.length)blocked.set(id,deps);
+  }
  }
  return {blocked,missing};
 }
@@ -15,18 +20,19 @@ export function bindGrantHints({api,doc,roleTools,grantList,labels,readState,sel
  notice.className='ce-grant-info';notice.hidden=true;notice.setAttribute('role','status');
  grantList.after(notice);
  let revision=0,report=null;
+ const splitIds=raw=>String(raw||'').split(',').map(s=>s.trim()).filter(Boolean);
  function paint(){
   const state=readState();
   if(!state||roleTools.hidden||!roleTools.open)return;
   const mode=state.toolMode;
   const controls=[...grantList.querySelectorAll('input')];
-  const ids=controls.flatMap(c=>c.value.split(','));
+  const ids=controls.flatMap(c=>splitIds(c.value));
   const chosen=new Set(mode==='all'?ids:mode==='none'?[]:selected());
   const {blocked,missing}=explainGrants(ids,report?.rows);
-  const title=id=>labels[id]||id;
+  const title=id=>(labels&&Object.prototype.hasOwnProperty.call(labels,id)&&labels[id])||id;
   const paused=new Set();
   for(const input of controls){
-   const names=input.value.split(','),base=input.closest('label');
+   const names=splitIds(input.value),base=input.closest?.('label');
    const off=names.filter(id=>blocked.has(id));
    const hint=new Set();
    for(const id of off){
@@ -37,10 +43,11 @@ export function bindGrantHints({api,doc,roleTools,grantList,labels,readState,sel
    }
    const reason=hint.size?'工具库已关闭'+[...hint].join('、'):'';
    if(reason){
-    base.dataset.restricted=off.length===names.length?'all':'part';
-    base.title=reason;input.setAttribute('aria-description',reason);
+    if(base){base.dataset.restricted=off.length===names.length?'all':'part';base.title=reason;}
+    input.setAttribute('aria-description',reason);
    }else{
-    delete base.dataset.restricted;base.removeAttribute('title');input.removeAttribute('aria-description');
+    if(base){delete base.dataset.restricted;base.removeAttribute('title');}
+    input.removeAttribute('aria-description');
    }
   }
   const unknown=[...missing].filter(id=>chosen.has(id));
@@ -63,5 +70,5 @@ export function bindGrantHints({api,doc,roleTools,grantList,labels,readState,sel
  const changed=e=>{if(e.detail?.source!=='contact')void read();};
  win?.addEventListener?.('os-tool-policy-changed',changed);
  function reset(){revision++;report=null;notice.hidden=true;notice.textContent='';delete roleTools.dataset.directory;}
- return {read,paint,reset,close(){reset();win?.removeEventListener?.('os-tool-policy-changed',changed);}};
+ return {read,paint,reset,close(){reset();win?.removeEventListener?.('os-tool-policy-changed',changed);notice.remove?.();}};
 }

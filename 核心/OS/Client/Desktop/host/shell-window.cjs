@@ -33,6 +33,12 @@ class ShellWindow extends EventEmitter {
   super();listen(electron.ipcMain);this.title=title;this.resizable=resizable;this.theme=theme;this.lastURL='';this.loadState={status:'idle',url:'',detail:''};
   const {BrowserWindow,WebContentsView}=electron;
   this.host=new BrowserWindow({title,width,height,minWidth,minHeight,parent,modal,resizable,maximizable:resizable,minimizable:!modal,show:false,frame:false,backgroundColor:'#08090b',autoHideMenuBar:true,...(icon?{icon}:{}),webPreferences:{preload:path.join(__dirname,'shell-window-preload.cjs'),contextIsolation:true,nodeIntegration:false,sandbox:true,offscreen}});
+  const blockHostNav=event=>event?.preventDefault?.();
+  this.host.webContents.setWindowOpenHandler?.(()=>({action:'deny'}));
+  this.host.webContents.on('will-navigate',blockHostNav);
+  this.host.webContents.on('will-redirect',blockHostNav);
+  this.host.webContents.on('will-frame-navigate',blockHostNav);
+  this.host.webContents.on('will-attach-webview',blockHostNav);
   this.view=new WebContentsView({webPreferences:{...webPreferences,offscreen}});this.view.setBackgroundColor(backgroundColor);
   this.webContents=this.view.webContents;this.host.contentView.addChildView(this.view);shells.add(this);
   let slowTimer=null,hostLoaded=false,failedLoad=false;
@@ -45,6 +51,7 @@ class ShellWindow extends EventEmitter {
    }
   };
   this._pushLoadState=pushLoadState;
+  this._resetFailed=()=>{failedLoad=false;};
   this._clearSlow=()=>{if(slowTimer){clearTimeout(slowTimer);slowTimer=null;}};
   this._armSlow=url=>{
    this._clearSlow();failedLoad=false;
@@ -64,9 +71,18 @@ class ShellWindow extends EventEmitter {
   const paintTheme=()=>{hostLoaded=true;if(!this.host.isDestroyed()){this.host.webContents.send('shell-window:theme',publicAppearance(theme?.read()));this.host.webContents.send('shell-window:status',this.loadState);}};
   const stopTheme=theme?.watch(paintTheme);this.host.webContents.on('did-finish-load',paintTheme);
   this.host.once('closed',()=>{this._clearSlow();stopTheme?.();shells.delete(this);if(!this.webContents.isDestroyed())this.webContents.close();this.emit('closed');});
-  this.webContents.on('did-start-navigation',(_e,url,inPlace,isMain)=>{if(isMain&&!inPlace&&/^https?:\/\//i.test(url)){this.lastURL=url;this._armSlow(url);}});
+  this.webContents.on('did-start-navigation',(_e,url,inPlace,isMain)=>{
+   if(!isMain||inPlace)return;
+   this._clearSlow();failedLoad=false;this.lastURL=url;
+   if(/^https?:\/\//i.test(url))this._armSlow(url);
+  });
   this.webContents.on('did-fail-load',(_e,code,desc,url,isMain)=>{
-   if(!isMain||code===-3)return;
+   if(!isMain)return;
+   if(code===-3){
+    this._clearSlow();
+    if(this.loadState.status==='loading')pushLoadState('ready','');
+    return;
+   }
    this._clearSlow();failedLoad=true;
    let host='';try{host=new URL(url||this.lastURL).hostname;}catch{}
    pushLoadState('error',(host?host+' ':'')+'暂时无法连接（'+(desc||('ERR '+code))+'）');
@@ -80,6 +96,7 @@ class ShellWindow extends EventEmitter {
  }
  get id(){return this.host.id;}
  loadURL(url){
+  this._clearSlow();this._resetFailed();
   this.lastURL=url;
   if(/^https?:\/\//i.test(String(url||'')))this._armSlow(url);
   return this.webContents.loadURL(url);

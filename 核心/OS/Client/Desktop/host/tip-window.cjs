@@ -8,7 +8,7 @@
 // </AI-CHAIN>
 
 'use strict';
-const path=require('node:path'),{pathToFileURL}=require('node:url');
+const path=require('node:path'),{pathToFileURL,fileURLToPath}=require('node:url');
 // 顶栏下面是原生视图，页面里画的提示框会被压住。这里用一个不抢焦点、不接鼠标的小窗来画。
 // 每个窗口一个提示小窗，量尺寸的通道共用一条。
 const {publicAppearance}=require('../../../Theme/runtime/projection.cjs');
@@ -17,9 +17,42 @@ const {previewCardData}=require('../ui/preview-card.mjs');
 const {tooltipRows,placeTopbarTip,placeMenuTip}=require('../ui/tooltip-content.mjs');
 const {createPopupPaint}=require('./popup-paint.cjs');
 const instances=new Map();let channel=null;
+function trustedTipSender(event,allowedRoots=null){
+ const sender=event?.sender;
+ if(!sender||sender.isDestroyed?.())return false;
+ if(sender.mainFrame&&event.senderFrame!==sender.mainFrame)return false;
+ const frameUrl=event.senderFrame?.url??sender.getURL?.();
+ if(typeof frameUrl!=='string'||!frameUrl)return false;
+ try{
+  const u=new URL(frameUrl);
+  if(u.protocol!=='file:')return false;
+  if(u.hostname&&u.hostname.toLowerCase()!=='localhost')return false;
+  const decodedPath=decodeURIComponent(u.pathname||'');
+  if(!decodedPath||/[\x00-\x1f\x7f]/.test(decodedPath)||/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(decodedPath)||!/\.html?$/i.test(decodedPath))return false;
+  if(Array.isArray(allowedRoots)&&allowedRoots.length){
+   let localPath;
+   try{localPath=fileURLToPath(u);}catch{return false;}
+   if(!localPath||/^[\\/]{2}/.test(localPath))return false;
+   const resolved=path.resolve(localPath);
+   const matched=allowedRoots.some(root=>{
+    if(typeof root!=='string'||!root)return false;
+    const base=path.resolve(root);
+    const rel=process.platform==='win32'?path.relative(base.toLowerCase(),resolved.toLowerCase()):path.relative(base,resolved);
+    return !!rel&&!rel.startsWith('..')&&!path.isAbsolute(rel);
+   });
+   if(!matched)return false;
+  }
+  return true;
+ }catch{return false;}
+}
 function listen(electron){
  if(channel)return;channel=electron.ipcMain;
- channel.handle('tip:size',(event,p)=>{for(const tip of instances.values())if(tip.owns(event.sender))return tip.sized(p);return {ok:false};});
+ channel.handle('tip:size',(event,p)=>{
+  if(!p||typeof p!=='object')return {ok:false};
+  if(event?.sender?.mainFrame&&event.senderFrame!==event.sender.mainFrame)return {ok:false};
+  for(const tip of instances.values())if(tip.owns(event.sender,event.senderFrame))return tip.sized(p);
+  return {ok:false};
+ });
 }
 function forget(win){instances.delete(win);if(!instances.size&&channel){channel.removeHandler('tip:size');channel=null;}}
 // AI-NODE: desktop.tip | 原生提示 | function createTipWindow | popups.tooltips
@@ -52,7 +85,7 @@ function createTipWindow({electron,win,offscreen=false,theme=null}){
   if(!closing){const exit={id:++sequence};closing=exit;view.webContents.setBackgroundThrottling(false);exit.timer=setTimeout(()=>{if(closing===exit)hidden();},500);exit.timer.unref?.();view.webContents.send('tip:frame',{id:exit.id,phase:'hide'});}
   return {ok:true};
  }
- function send(){if(pending&&loaded&&view&&!view.isDestroyed()){
+ function send(){if(pending&&loaded&&view&&!view.isDestroyed()&&!view.webContents.isDestroyed()){
   const frame={text:pending.text,layout:pending.layout,topbar:!!pending.topbar,fromMenu:pending.fromMenu,model:pending.model,preview:pending.preview,rows:pending.rows,appearanceTheme:publicAppearance(theme?.read())},signature=JSON.stringify(frame);
   if(signature===pending.sent)return;pending.sent=signature;pending.revision++;
   if(!presented)firstFrame.wait(view,pending.id,pending.revision);
@@ -63,8 +96,14 @@ function createTipWindow({electron,win,offscreen=false,theme=null}){
  function ensure(){
   if(view)return;
   view=new electron.BrowserWindow({parent:win,width:40,height:24,show:false,frame:false,resizable:false,movable:false,skipTaskbar:true,transparent:true,backgroundColor:'#00000000',hasShadow:false,focusable:false,webPreferences:{preload:path.join(__dirname,'tip-preload.cjs'),contextIsolation:true,nodeIntegration:false,sandbox:true,backgroundThrottling:true,offscreen}});
+  view.aieyraTipWindow=true;
   view.setIgnoreMouseEvents(true);
-  view.webContents.setWindowOpenHandler(()=>({action:'deny'}));view.webContents.on('will-navigate',event=>event.preventDefault());
+  view.webContents.setWindowOpenHandler(()=>({action:'deny'}));
+  const blockNav=event=>event.preventDefault();
+  view.webContents.on('will-navigate',blockNav);
+  view.webContents.on('will-redirect',blockNav);
+  view.webContents.on('will-frame-navigate',blockNav);
+  view.webContents.on('will-attach-webview',blockNav);
   const popup=view;
   popup.once('closed',()=>{if(view===popup){view=null;loaded=false;bounds=null;zoom=null;hide(true);}});
   view.webContents.on('did-finish-load',()=>{if(closed||view!==popup)return;loaded=true;send();});
@@ -73,7 +112,7 @@ function createTipWindow({electron,win,offscreen=false,theme=null}){
   void view.webContents.loadURL(url).catch(failed);
  }
  const sized=(p={})=>{
-  if(closed||win.isDestroyed())return {ok:false};
+  if(!p||typeof p!=='object'||closed||win.isDestroyed()||!view||view.isDestroyed())return {ok:false};
   if(p.hidden&&closing?.id===p.id){hidden();return {ok:true};}
   if(p.painted){
    return {ok:!!pending&&pending.id===p.id&&pending.revision===p.revision&&pending.layoutRevision===p.revision&&firstFrame.painted(view,p.id,p.revision)};
@@ -102,7 +141,7 @@ function createTipWindow({electron,win,offscreen=false,theme=null}){
   return {ok:true};
  };
  const dismiss=()=>hide(true);
- const onBlur=()=>{clearTimeout(blurTimer);if(Date.now()>=captureUntil)dismiss();else blurTimer=setTimeout(()=>{if(!win.isDestroyed()&&!win.isFocused())dismiss();},captureUntil-Date.now());};
+ const onBlur=()=>{clearTimeout(blurTimer);if(Date.now()>=captureUntil)dismiss();else{blurTimer=setTimeout(()=>{if(!win.isDestroyed()&&!win.isFocused())dismiss();},captureUntil-Date.now());blurTimer.unref?.();}};
  win.on('blur',onBlur);
  function close(){if(closed)return;closed=true;win.removeListener('blur',onBlur);win.removeListener('closed',close);stopTheme?.();hide(true);forget(win);for(const event of ['move','resize','hide','minimize'])win.removeListener(event,dismiss);if(view&&!view.isDestroyed())view.destroy();view=null;}
  for(const event of ['move','resize','hide','minimize'])win.on(event,dismiss);
@@ -110,7 +149,7 @@ function createTipWindow({electron,win,offscreen=false,theme=null}){
  const api={
   // offset：发起提示的视图在窗口里的位置；contents：它的缩放跟谁走。
   call(p={},{offset={x:0,y:0},contents=win.webContents,fromMenu=false}={}){
-   if(closed||win.isDestroyed())return {ok:false};
+   if(!p||typeof p!=='object'||closed||win.isDestroyed())return {ok:false};
    if(p.action==='capture-grace'){if(pending&&presented&&win.isFocused())captureUntil=Date.now()+1500;return {ok:true};}
    if(p.action==='hide')return hide(p.immediate===true);
    if(p.action==='show'){
@@ -126,7 +165,7 @@ function createTipWindow({electron,win,offscreen=false,theme=null}){
   state:()=>({text:pending?.text||'',module:pending?.preview?.module||null,visible:!!pending&&presented&&!!view&&!view.isDestroyed()&&view.isVisible()}),
   close,
  };
- instances.set(win,{api,sized,owns:sender=>!!view&&!view.isDestroyed()&&sender===view.webContents});
+ instances.set(win,{api,sized,owns:(sender,frame)=>!!view&&!view.isDestroyed()&&sender===view.webContents&&!!frame&&frame.url===url});
  listen(electron);
  return api;
 }
@@ -135,17 +174,21 @@ function createTipWindow({electron,win,offscreen=false,theme=null}){
 function locate(electron,sender){
  const walk=(view,x,y)=>{for(const child of view.children||[]){const b=child.getBounds(),at={x:x+b.x,y:y+b.y};if(child.webContents===sender)return at;const hit=walk(child,at.x,at.y);if(hit)return hit;}return null;};
  for(const win of electron.BrowserWindow.getAllWindows()){
-  if(win.isDestroyed())continue;
+  if(win.isDestroyed()||win.aieyraTipWindow)continue;
   if(win.webContents===sender)return {win,offset:{x:0,y:0}};
   const offset=walk(win.contentView,0,0);if(offset)return {win,offset};
  }
  return null;
 }
-function listenTips({electron,offscreen=false,theme=null}){
+function listenTips({electron,offscreen=false,theme=null,allowedRoots=null}){
  electron.ipcMain.handle('ui:tip',(event,p)=>{
+  if(!trustedTipSender(event,allowedRoots))return {ok:false};
   const found=locate(electron,event.sender);if(!found)return {ok:false};
   return createTipWindow({electron,win:found.win,offscreen,theme}).call(p,{offset:found.offset,contents:event.sender});
  });
- return ()=>electron.ipcMain.removeHandler('ui:tip');
+ return ()=>{
+  electron.ipcMain.removeHandler('ui:tip');
+  for(const tip of [...instances.values()])tip.api.close();
+ };
 }
 module.exports={createTipWindow,listenTips};

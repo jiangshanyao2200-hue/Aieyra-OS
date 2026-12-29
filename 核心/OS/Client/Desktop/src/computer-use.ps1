@@ -71,8 +71,9 @@ function Identity([IntPtr]$handle){
  $process=Get-Process -Id $processId
  $title=[Text.StringBuilder]::new(2048);[void][AgentWindow]::GetWindowText($handle,$title,$title.Capacity)
  $style=[AgentWindow]::GetWindowLong($handle,-20)
- @{pid=$processId;handle=$handle.ToInt64().ToString();path=[AgentWindow]::PathOf($processId);started=$process.StartTime.ToUniversalTime().Ticks.ToString();title=$title.ToString();window_state=@{visible=[AgentWindow]::IsWindowVisible($handle);foreground=([AgentWindow]::GetForegroundWindow() -eq $handle);no_activate=(($style -band 0x08000000) -ne 0);mouse_passthrough=(($style -band 0x80020) -eq 0x80020)}}
+ @{session=$process.SessionId;pid=$processId;handle=$handle.ToInt64().ToString();path=[AgentWindow]::PathOf($processId);started=$process.StartTime.ToUniversalTime().Ticks.ToString();title=$title.ToString();window_state=@{visible=[AgentWindow]::IsWindowVisible($handle);foreground=([AgentWindow]::GetForegroundWindow() -eq $handle);no_activate=(($style -band 0x08000000) -ne 0);mouse_passthrough=(($style -band 0x80020) -eq 0x80020)}}
 }
+$inputGate=$null;$ownsGate=$false;$dispatchStarted=$false
 try {
  $a=[Console]::In.ReadToEnd()|ConvertFrom-Json
  if($a.action -eq 'list'){
@@ -90,13 +91,28 @@ try {
  $handle=[IntPtr]([long]$a.identity.handle)
  function AssertTarget {
   $actual=Identity $handle
-  foreach($field in @('pid','handle','path','started')){
+  foreach($field in @('pid','handle','path','started','session')){
    if([string]$actual[$field] -ne [string]$a.identity.$field){throw 'Window identity changed; attach again'}
   }
   if(-not $actual.window_state.visible){throw 'Window is hidden; observe a visible target'}
   return $actual
  }
  $identity=AssertTarget
+ # The target may legitimately support a background semantic action, but a
+ # foreground change since the authorized observation invalidates that action.
+ function AssertInput {
+  $now=AssertTarget
+  if($a.observed_foreground -isnot [bool] -or $now.window_state.foreground -ne $a.observed_foreground){
+   throw 'focus_changed: target foreground changed; observe before resuming'
+  }
+ }
+ if($a.action -notin @('inspect','observe','screenshot')){
+  # Other host processes in this Windows session cannot dispatch concurrently.
+  $inputGate=[Threading.Mutex]::new($false,'Local\AieyraOS.DesktopInput.v1')
+  try{$ownsGate=$inputGate.WaitOne(0)}catch [Threading.AbandonedMutexException]{$ownsGate=$true;throw 'Previous input interrupted; inspect before resuming'}
+  if(-not $ownsGate){throw 'desktop_busy: input was not queued; inspect again'}
+  AssertInput
+ }
  [AgentInput]::Bind($handle,$identity.pid,$identity.started)
  $root=[Windows.Automation.AutomationElement]::FromHandle($handle)
  $capture=$null
@@ -124,6 +140,8 @@ try {
  }
  $pixel=($a.PSObject.Properties.Name -contains 'x') -or $a.action -in @('double_click','right_click','scroll','drag')
  if($a.action -eq 'focus'){
+  AssertInput
+  $dispatchStarted=$true
   if(-not [AgentInput]::Focus($handle)){throw 'Windows refused focus; no input dispatched'}
   @{ok=$true;performed='focus';identity=$identity;next='observe after focus'}|ConvertTo-Json -Depth 6 -Compress;exit 0
  }
@@ -134,6 +152,8 @@ try {
    [AgentInput]::Geometry($handle,$o.left,$o.top,$o.screen_width,$o.screen_height)
    $x=[int][Math]::Floor($o.left+[double]$a.x*$o.screen_width/$o.width);$y=[int][Math]::Floor($o.top+[double]$a.y*$o.screen_height/$o.height)
   }
+  AssertInput
+  $dispatchStarted=$true
   switch($a.action){
    'click' {if($a.element_id){throw 'Use either element_id or screenshot coordinates'};[AgentInput]::Click($handle,$x,$y,$false,1)}
    'double_click' {[AgentInput]::Click($handle,$x,$y,$false,2)}
@@ -165,21 +185,23 @@ try {
   switch($a.action){
    'click' {
     $pattern=$null
-    if($target.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$pattern)){$pattern.Invoke()}
-    elseif($target.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern,[ref]$pattern)){$pattern.Select()}
-    elseif($target.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern,[ref]$pattern)){$pattern.Toggle()}
-    elseif($target.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern,[ref]$pattern)){$pattern.Expand()}
-    elseif([AgentWindow]::IsButton([IntPtr]$target.Current.NativeWindowHandle)){[AgentWindow]::Message($handle,[IntPtr]$target.Current.NativeWindowHandle,245,$null)}
+    if($target.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$pattern)){AssertInput;$dispatchStarted=$true;$pattern.Invoke()}
+    elseif($target.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern,[ref]$pattern)){AssertInput;$dispatchStarted=$true;$pattern.Select()}
+    elseif($target.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern,[ref]$pattern)){AssertInput;$dispatchStarted=$true;$pattern.Toggle()}
+    elseif($target.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern,[ref]$pattern)){AssertInput;$dispatchStarted=$true;$pattern.Expand()}
+    elseif([AgentWindow]::IsButton([IntPtr]$target.Current.NativeWindowHandle)){AssertInput;$dispatchStarted=$true;[AgentWindow]::Message($handle,[IntPtr]$target.Current.NativeWindowHandle,245,$null)}
     else{throw 'Control has no supported semantic click pattern'}
    }
    'set_value' {
     $pattern=$null
-    if($target.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern,[ref]$pattern)){$pattern.SetValue([string]$a.value)}
-    elseif($target.TryGetCurrentPattern([Windows.Automation.RangeValuePattern]::Pattern,[ref]$pattern)){$pattern.SetValue([double]$a.value)}
-    elseif([AgentWindow]::IsEdit([IntPtr]$target.Current.NativeWindowHandle)){[AgentWindow]::Message($handle,[IntPtr]$target.Current.NativeWindowHandle,12,[string]$a.value)}
+    if($target.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern,[ref]$pattern)){AssertInput;$dispatchStarted=$true;$pattern.SetValue([string]$a.value)}
+    elseif($target.TryGetCurrentPattern([Windows.Automation.RangeValuePattern]::Pattern,[ref]$pattern)){AssertInput;$dispatchStarted=$true;$pattern.SetValue([double]$a.value)}
+    elseif([AgentWindow]::IsEdit([IntPtr]$target.Current.NativeWindowHandle)){AssertInput;$dispatchStarted=$true;[AgentWindow]::Message($handle,[IntPtr]$target.Current.NativeWindowHandle,12,[string]$a.value)}
     else{throw 'Control does not support setting a value'}
    }
    'keypress' {
+    AssertInput
+    $dispatchStarted=$true
     [AgentInput]::Ready($handle);$target.SetFocus()
     $key=[string]$a.key;if($key -eq 'SelectAll'){$key='Ctrl+A'};[AgentInput]::Press($handle,$key)
    }
@@ -215,4 +237,10 @@ try {
  $result=@{ok=$true;identity=$identity;elements=$rows;offset=$offset;limit=$limit;total=$elements.Count;has_more=($offset+$limit -lt $elements.Count -or $queue.Count -gt 0);traversal_capped=($queue.Count -gt 0)}
  if($capture){foreach($key in @('path','width','height','observation','next')){$result[$key]=$capture[$key]}}
  $result|ConvertTo-Json -Depth 8 -Compress
-}catch{[Console]::Out.WriteLine((@{ok=$false;error=$_.Exception.Message}|ConvertTo-Json -Compress));exit 1}
+}catch{
+ [Console]::Out.WriteLine((@{ok=$false;error=$_.Exception.Message;dispatched=if($dispatchStarted){$null}else{$false}}|ConvertTo-Json -Compress))
+ exit 1
+}finally{
+ if($ownsGate){$inputGate.ReleaseMutex()}
+ if($inputGate){$inputGate.Dispose()}
+}

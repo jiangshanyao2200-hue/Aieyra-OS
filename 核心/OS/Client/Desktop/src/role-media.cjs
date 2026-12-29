@@ -1,6 +1,28 @@
 'use strict';
 // AI-CHAIN: api.models -> desktop.ipc | Shared per-contact media selection for Settings and Sera | models | models.controls
 const fs=require('node:fs'),path=require('node:path');
+const {checkPath}=require('../../../Contracts/storage/ownership.cjs');
+const OPEN_NOFOLLOW_RDONLY=(fs.constants?.O_RDONLY??0)|(fs.constants?.O_NOFOLLOW||0)|(fs.constants?.O_NONBLOCK||0);
+const MAX_CONTACT_BYTES=1024*1024;
+function readOrdinaryContactJSON(full){
+ const st=fs.lstatSync(full,{bigint:true});
+ if(!st.isFile()||st.isSymbolicLink()||st.nlink>1n||st.size<=0n||st.size>BigInt(MAX_CONTACT_BYTES))return null;
+ const fd=fs.openSync(full,OPEN_NOFOLLOW_RDONLY);
+ try{
+  const fst=fs.fstatSync(fd,{bigint:true});
+  if(!fst.isFile()||fst.nlink>1n||fst.size<=0n||fst.size>BigInt(MAX_CONTACT_BYTES)||(st.ino!==0n&&fst.ino!==0n&&(fst.dev!==st.dev||fst.ino!==st.ino)))return null;
+  const chunks=[],buf=Buffer.allocUnsafe(Math.min(65536,Number(fst.size)+1));
+  let total=0;
+  for(;;){
+   const n=fs.readSync(fd,buf,0,Math.min(buf.length,MAX_CONTACT_BYTES+1-total),null);
+   if(n<=0)break;
+   total+=n;
+   if(total>MAX_CONTACT_BYTES)return null;
+   chunks.push(Buffer.from(buf.subarray(0,n)));
+  }
+  return JSON.parse(Buffer.concat(chunks,total).toString('utf8'));
+ }finally{fs.closeSync(fd);}
+}
 const artist='artist-default',kinds=['image','video'];
 const object=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
 const validID=id=>typeof id==='string'&&(id===artist||/^[a-f\d]{32}$/.test(id));
@@ -17,14 +39,18 @@ function contacts(file){
  const rows=[{id:'eyra',name:'Eyra',program:'eyra',inherits:false},{id:artist,name:'Iris · 画布绘图专家',program:artist,inherits:true}];
  if(!file)return rows;
  const dir=path.join(require('./paths.cjs').privatePath(file,'conversations'),'contacts');
+ try{checkPath(dir);}catch{return rows;}
+ let dirStat;
+ try{dirStat=fs.lstatSync(dir,{bigint:true});}catch(e){if(e.code==='ENOENT')return rows;throw e;}
+ if(dirStat.isSymbolicLink()||!dirStat.isDirectory())return rows;
  let files;
  try{files=fs.readdirSync(dir,{withFileTypes:true});}catch(e){if(e.code==='ENOENT')return rows;throw e;}
  for(const ent of files){
-  if(!ent.isFile()||!/^([a-f\d]{32})\.json$/.test(ent.name))continue;
+  if(ent.isSymbolicLink()||!ent.isFile()||!/^([a-f\d]{32})\.json$/.test(ent.name))continue;
   const id=ent.name.slice(0,-5);
   try{
-   const c=JSON.parse(fs.readFileSync(path.join(dir,ent.name),'utf8'));
-   if(c.deleted||c.builtin==='eyra'||(!c.program&&!c.name))continue;
+   const c=readOrdinaryContactJSON(path.join(dir,ent.name));
+   if(!c||typeof c!=='object'||Array.isArray(c)||c.deleted||c.builtin==='eyra'||(!c.program&&!c.name))continue;
    rows.push({id,name:String(c.name||c.program).slice(0,90),program:c.program||'',inherits:!c.defaults?.model_id});
   }catch{} // A damaged or concurrently removed contact cannot receive a write.
  }
@@ -38,9 +64,10 @@ function contact(file,id){
 function primary(s,kind){return kind==='image'?s.image_profiles?.[0]||'':s.video_profile||'';}
 function selections(s,role){
  const values={};
+ const row=s.role_media&&Object.hasOwn(s.role_media,role.id)?s.role_media[role.id]:null;
  for(const kind of kinds){
   const id=primary(s,kind);
-  values[kind]=role.id==='eyra'?(id?{mode:'custom',profile_id:id}:{mode:'off'}):s.role_media?.[role.id]?.[kind]??null;
+  values[kind]=role.id==='eyra'?(id?{mode:'custom',profile_id:id}:{mode:'off'}):(row&&Object.hasOwn(row,kind)?row[kind]:null);
  }
  return values;
 }

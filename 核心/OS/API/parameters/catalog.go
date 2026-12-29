@@ -10,6 +10,9 @@
 package parameters
 
 func setCatalogPath(body map[string]any, path []string, value any) {
+	if len(path) == 0 {
+		return
+	}
 	for _, part := range path[:len(path)-1] {
 		next, ok := body[part].(map[string]any)
 		if !ok {
@@ -19,6 +22,23 @@ func setCatalogPath(body map[string]any, path []string, value any) {
 		body = next
 	}
 	body[path[len(path)-1]] = value
+}
+
+func detachOptionValue(value any) any {
+	switch v := value.(type) {
+	case []any:
+		out := make([]any, len(v))
+		for i, item := range v {
+			out[i] = detachOptionValue(item)
+		}
+		return out
+	case []string:
+		return append([]string(nil), v...)
+	case map[string]any:
+		return CloneOptions(v)
+	default:
+		return value
+	}
 }
 
 // A reviewed provider/protocol owns its thinking fields, including defaults.
@@ -31,13 +51,25 @@ func ApplyCatalog(s Profile, body map[string]any, stream bool) bool {
 	for _, key := range []string{"reasoning", "thinking", "output_config", "reasoning_effort", "thinking_budget", "enable_thinking", "tool_stream"} {
 		delete(body, key)
 	}
+	if g, ok := body["generationConfig"].(map[string]any); ok {
+		delete(g, "thinkingConfig")
+	}
 	opts := CloneOptions(rule.Defaults)
 	if opts == nil {
 		opts = map[string]any{}
 	}
-	for _, spec := range rule.ParameterSpecs {
+	budgetProvided := false
+	var thinkingModeSpec *Spec
+	for i := range rule.ParameterSpecs {
+		spec := rule.ParameterSpecs[i]
+		if spec.Key == "thinking_mode" {
+			thinkingModeSpec = &rule.ParameterSpecs[i]
+		}
 		if value, has := s.Options[spec.Key]; has && ValidValue(spec, value) {
-			opts[spec.Key] = value
+			opts[spec.Key] = detachOptionValue(value)
+			if spec.Key == "reasoning_budget" {
+				budgetProvided = true
+			}
 			continue
 		}
 		if s.Adapter != "deepseek" {
@@ -62,15 +94,23 @@ func ApplyCatalog(s Profile, body map[string]any, stream bool) bool {
 	}
 	if rule.AlwaysThinking {
 		opts["reasoning_enabled"] = true
-		if _, has := opts["thinking_mode"]; has {
-			opts["thinking_mode"] = "enabled"
+		mode, has := opts["thinking_mode"]
+		if has || thinkingModeSpec != nil {
+			modeStr, _ := mode.(string)
+			if modeStr == "" || modeStr == "disabled" || (thinkingModeSpec != nil && !ValidValue(*thinkingModeSpec, mode)) {
+				if thinkingModeSpec != nil && !slicesHas(thinkingModeSpec.Values, "enabled") && slicesHas(thinkingModeSpec.Values, "adaptive") {
+					opts["thinking_mode"] = "adaptive"
+				} else {
+					opts["thinking_mode"] = "enabled"
+				}
+			}
 		}
 	}
 	if rule.StreamOnly && !stream {
 		opts["reasoning_enabled"] = false
 		opts["thinking_mode"] = "disabled"
 	}
-	if _, has := s.Options["reasoning_budget"]; has && !rule.IgnoreBudget {
+	if budgetProvided && !rule.IgnoreBudget {
 		delete(opts, "reasoning_effort")
 	}
 	if rule.IgnoreBudget {

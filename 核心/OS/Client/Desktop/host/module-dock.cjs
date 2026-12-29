@@ -5,10 +5,10 @@ const paths=require('../src/paths.cjs');
 const walk=['inventory','navigation','hub-profile','contact-lab'];
 const actions=['open','detach','dock','close','restart'];
 const board=['inspect','focus','trace','reset','search'];
-const queries=['find','module','context','impact','trace','city','subsystems','doctor'];
+const queries=['find','module','context','impact','trace','city','subsystems','doctor','telemetry','evidence_plan','heal_plan','review_digest','growth_status'];
 const readOnly=['console_errors','read_dom'];
 const steps=[...readOnly,'navigate','click','type','expand_chat','collapse_chat','hub_select','hub_search','hub_trace','hub_reset','frames_begin','frames_end'];
-const operations={hub:['surface','health'],settings:['sol-response'],link:['seats'],browser:['tabs'],servers:['list'],workspace:['projects'],'internal-link':['status']};
+const operations={hub:['surface','health'],settings:['sol-response'],link:['seats','surface'],browser:['tabs'],servers:['list'],workspace:['projects'],'internal-link':['status']};
 const schema=(properties={},required=[])=>({type:'object',properties,required});
 const oneOf=values=>({type:'string',enum:values});
 const string={type:'string'},bool={type:'boolean'};
@@ -37,7 +37,11 @@ function createHandlers({runtimeState,runtimeAction,runtimeHandoff,diagnostics,u
    if(!uiSense)throw Error('当前实例未提供态势');
    return uiSense();
   },
-  ui_walk:p=>{choice('action',p.action,walk);return uiWalk(p);},
+  ui_walk:p=>{
+   const action=choice('action',p.action,walk);
+   if(action!=='inventory')denyWrite();
+   return uiWalk(p);
+  },
   program_check:p=>{
    const args=resolve(p,true);
    choice('operation',p.operation,operations[args.module]);
@@ -45,17 +49,22 @@ function createHandlers({runtimeState,runtimeAction,runtimeHandoff,diagnostics,u
     choice('action',p.action??'inspect',board);
     if(p.action&&p.action!=='inspect')denyWrite();
    }
+   if(args.module==='link'&&args.operation==='surface'){
+    if(args.action!==undefined&&args.action!=='inspect'||Object.keys(args).some(k=>!['module','operation','action'].includes(k)))
+     throw Error('Link 工位仅支持固定只读检查');
+   }
    return programCheck(args);
   },
   program_capture:p=>programCapture(resolve(p)),
   module_action:p=>{
-   choice('action',p.action??'open',actions);
+   const action=choice('action',p.action??'open',actions);
+   if(['close','restart','dock'].includes(action))denyWrite();
    if(!p.module&&(!p.action||p.action==='open'))return runtimeAction(p);
    return runtimeAction(resolve(p));
   },
   ...(runtimeHandoff?{runtime_handoff:p=>runtimeHandoff(p.module?resolve(p):p)}:{}),
   presence:()=>({main_open:state().main_open!==false,frame:presence()}),
-  settings:()=>navigate('settings'),
+  settings:()=>{denyWrite();return navigate('settings');},
   ui_act:p=>{
    const action=choice('action',p.action,steps);
    if(!readOnly.includes(action))denyWrite();
@@ -74,11 +83,11 @@ function createHandlers({runtimeState,runtimeAction,runtimeHandoff,diagnostics,u
     runtime_handoff:schema({module,force:bool,upgrade:bool}),
     ui_act:schema({action:oneOf(steps),module,surface:oneOf(['home','hub','all']),key:string,selector:string,point:{type:'array',minItems:2,maxItems:2,items:{type:'number'}},
       text:{type:'string',maxLength:4096},submit:bool,limit:{type:'integer',minimum:1,maximum:100},...node},['action']),
-    hub_query:schema({action:oneOf(queries),query:string,nodeId:string,targets:{type:'array',maxItems:32,items:string}},['action']),
+    hub_query:schema({action:oneOf(queries),query:string,nodeId:string,targets:{type:'array',maxItems:32,items:string},view:oneOf(['all','requests','host','summary','alerts','config','blindspots','hygiene','full']),windowHours:{type:'integer',minimum:1,maximum:168},maxRows:{type:'integer',minimum:1,maximum:2000},limit:{type:'integer',minimum:1,maximum:50}},['action']),
    };
    return {ok:true,schema:'aieyra.desktop-dock.describe/1',protocol:'aieyra-module/1',
     handlers:Object.fromEntries(['ping',...Object.keys(handlers)].map(name=>[name,params[name]||schema()])),modules:catalog,
-    ui_walk:walk,program_check:matrix,module_action:actions,surface:board,ui_act:isolatedSandbox?steps:readOnly,hub_query:queries,
+    ui_walk:isolatedSandbox?walk:['inventory'],program_check:matrix,module_action:isolatedSandbox?actions:['open','detach'],surface:board,ui_act:isolatedSandbox?steps:readOnly,hub_query:queries,
     arguments:{navigate:['module'],click:['key | selector | point'],type:['text'],focus:['nodeId'],hub_select:['nodeId'],hub_trace:['nodeId'],
      hub_search:['query'],search:['query'],module:['nodeId'],trace:['nodeId'],impact:['nodeId'],find:['query'],city:['query']},
     isolated_sandbox:isolatedSandbox,write_actions_enabled:isolatedSandbox};

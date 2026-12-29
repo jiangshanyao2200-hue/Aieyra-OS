@@ -1,15 +1,15 @@
 import {createCanvasUpdate} from './canvas-update.mjs';
 import {createLinoSteps} from './lino-steps.mjs';
-const linoSteps=createLinoSteps();
 import {showPair,setupPairDetail} from './partners.mjs';
 import {setupProjectBoard,officeViewDenied} from './project-board.mjs';
 import {pairEvents} from './station-priority.mjs';
 import {createStationNote, createBriefLines, deskBrief, stationGlance, stationNoteData} from './station-glance.mjs';
 import {clearSpeech, setSpeechVisible, positionSpeech, presentSpeech, speechOffice, refreshSpeech} from './station-speech.mjs';
-import {clearDeliveries, positionDeliveries, refreshDeliveries, pauseDeliveries} from './delivery-activity.mjs';
+import {clearDeliveries, positionDeliveries, refreshDeliveries, pauseDeliveries, restoreDeliveryCaption} from './delivery-activity.mjs';
 import {createStationElement, appearanceOf, deskArt, groupDeskArt, pixelImage} from './desk-art.mjs';
 import {stationColor, deviceKind} from './station-status.mjs';
-import {stationScope,stationSlots,applyStationOrder,stationMap, layout, deskRoute, deskGroups, groupStatus, groupGrid, teamFootprint, officeViewport, overviewLevels} from './station-map.mjs';
+import {createStationProof} from './station-proof.mjs';
+import {stationScope,stationSlots,applyStationOrder,stationMap, layout, createDeskRouter, stationRoutes, deskGroups, groupStatus, groupGrid, teamFootprint, officeViewport, overviewLevels} from './station-map.mjs';
 import {simulation, fullTeam, demoUtterance} from './simulation.mjs';
 import {setupAccessCopy} from './access-guide.mjs';
 import {bindCloudOffice} from './cloud-office.mjs';
@@ -29,26 +29,19 @@ const briefs=createBriefLines();
 const world = $('world');
 world.style.setProperty('--team-width',teamFootprint.width+'px');
 world.style.setProperty('--team-height',teamFootprint.height+'px');
-const corner={width:224,height:64,panels:[$('station-board'),$('map-options')].filter(Boolean)};
+const corner={width:224,height:64,panels:[$('station-board')]};
 const wallpaper=mountWallpaper({api:window.linkDesktop,kind:'link',native:true,corner});
 const unbindAppearance = window.linkDesktop?.onAppearance?.(value => {
   if (value?.settings && value.fields) applyAppearance(document.body,value.settings,value.fields);
 });
 window.addEventListener('pagehide',()=>unbindAppearance?.(),{once:true});
-const options = $('map-options'), zoomTools = document.querySelector('.zoom-tools');
-const syncOptions = () => {
-  const hasVisibleOption = [...options.querySelectorAll('button')].some(b => !b.hidden);
-  $('map-more').hidden = !hasVisibleOption;
-};
-new MutationObserver(syncOptions).observe(options,{subtree:true,attributes:true,attributeFilter:['hidden']});
-options.addEventListener('click',event=>{if(event.target.closest('button')) options.hidePopover();});
-$('copy-access-more')?.addEventListener('click', () => $('copy-access')?.click());
+const zoomTools=document.querySelector('.zoom-tools');
 // Only standalone pages need a fallback. Two timers writing the same
 // visibility state made the left end of the project toolbar unreliable.
 if(!wallpaper){
   const boardPop = $('station-board');
   let cornerTimer = 0, cornerHover = false;
-  const popoverOpen = () => Boolean(boardPop?.matches(':popover-open') || options?.matches(':popover-open'));
+  const popoverOpen = () => Boolean(boardPop?.matches(':popover-open'));
   const showCorner = () => {
     clearTimeout(cornerTimer);
     zoomTools.dataset.corner = 'shown';
@@ -67,7 +60,7 @@ if(!wallpaper){
     const dx = window.innerWidth - event.clientX;
     const dy = window.innerHeight - event.clientY;
     const inBar = dx <= corner.width + 14 && dy <= corner.height + 14;
-    const inPop = Boolean(boardPop?.contains(event.target) || options?.contains(event.target));
+    const inPop = Boolean(boardPop?.contains(event.target));
     const hit = inBar || inPop || zoomTools.contains(event.target);
     if (hit && !cornerHover) { cornerHover = true; showCorner(); }
     else if (!hit && cornerHover) { cornerHover = false; hideCorner(); }
@@ -76,19 +69,30 @@ if(!wallpaper){
   document.addEventListener('pointerdown', senseCorner, {passive: true, capture: true});
   document.addEventListener('focusin', event => { if (zoomTools.contains(event.target)) showCorner(); });
   document.addEventListener('focusout', () => queueMicrotask(() => { if (!zoomTools.contains(document.activeElement)) hideCorner(); }));
-  for (const pop of [boardPop, options]) {
-    pop?.addEventListener('toggle', () => { if (popoverOpen()) showCorner(); else hideCorner(180); });
-  }
+  boardPop?.addEventListener('toggle',()=>{if(popoverOpen())showCorner();else hideCorner(180);});
   document.documentElement.addEventListener('pointerleave', () => { cornerHover = false; hideCorner(); });
 }
 const glance=seat=>stationGlance(seat.operator||seat,demo||online);
-const note=createStationNote(surface,popup,seat=>stationNoteData(seat,demo||online,
-  seat.rows?groupStatus(seat):stationStatus(seat)));
+const note=createStationNote(surface,popup,seat=>{
+  const data=stationNoteData(seat,demo||online,seat.rows?groupStatus(seat):stationStatus(seat));
+  const links=scopeLinks.get(seat.id);
+  if(links?.length && !seat.rows && !seat.team){
+    const rows=links.slice(0,3).map(edge=>{
+      const desk=seatNode(edge.a===seat.id?edge.b:edge.a)?.__data__;
+      const peer=desk?.occupantName||desk?.name||'项目工位';
+      const path=edge.paths[0], file=path==='*'?'整个项目':path.length>48?'…'+path.slice(-47):path;
+      return '与 '+peer+' 范围相交 · '+file+(edge.paths.length>1?' 等 '+edge.paths.length+' 项':'');
+    });
+    data.facts=[...rows,...(links.length>3?['其余 '+(links.length-3)+' 席见协作收件箱']:[]),...(data.facts||[data.channel])];
+  }
+  return data;
+});
 if (!window.linkDesktop?.osSeats) bindCloudOffice(window.linkDesktop);
 const publicArea=$('growth-office');
 let publicBounds=null,publicFrame=0;
 const publicOffice=bindGrowthOffice(window.linkDesktop,document,{
  createRoleRing,paintRoleRing,briefs,
+ overviewChanged(){if(overview&&map)drawGroups();},
  viewport:()=>layoutViewport||{width:surface.clientWidth-28,height:surface.clientHeight-130},
  closeStation:()=>pairs.close(true),refreshStation:()=>pairs.refresh(),resized(){
    // A login, a resized page and an incoming roster may land in one frame.
@@ -120,6 +124,8 @@ let follow=true,map,positions=new Map(),zones=[];
 let regions=[], overview=false, depth=2, clusterPose=null, mapCenter={x:0,y:0};
 let ordering = new Map((savedView?.order || []).map(([key,order,weights])=>[key,{order,weights:new Map(weights)}]));
 let layoutBasis='', pendingResize=false, layoutViewport;
+const projectLayout='collaboration',scopeLinks=new Map();
+surface.dataset.projectLayout=projectLayout;
 let inFlight = false, nextFrame = 0;
 let utterances=[], utteranceIndex=0, nextSpeech=0, lastFit='';
 const reduced=matchMedia('(prefers-reduced-motion: reduce)');
@@ -131,7 +137,18 @@ const stationLabels = {working:'工作中', idle:'待命', waiting:'等待确认
   offline:'连接已断开', lost:'失联', sync:'正在探测',deferred:'待回报',paused:'已暂停',unconfigured:'待配置'};
 const motionReduced=()=>reduced.matches||document.body.classList.contains('reduce-motion');
 let observedStations=null, activityTimer=0;
-const seatNode=id=>$('nodes').querySelector('[data-seat="'+CSS.escape(id)+'"]');
+// This index follows the local keyed join only. Public seats have a separate
+// identity space and may share the same account number.
+const seatElements=new Map();
+const seatNode=id=>seatElements.get(id);
+const stationProof=createStationProof(()=>({
+  snapshot:live,desks:map?.seats,nodes:seatElements,surface,online,demo,
+  visible:isVisible(),
+  stable:surface.dataset.view==='stations'&&!lift&&!camera.moving&&
+    !surface.matches('[data-stale],[data-moving],[data-dragging],[data-arranging]'),
+}));
+Object.defineProperty(window,Symbol.for('aieyra.link.station-proof'),{value:stationProof.read});
+window.addEventListener('pagehide',stationProof.clear,{once:true});
 // Preserve each mark's motion phase when it leaves the viewport.
 const visibleSeats=new IntersectionObserver(entries=>{
   for(const entry of entries)entry.target.toggleAttribute('data-offscreen',!entry.isIntersecting);
@@ -154,8 +171,9 @@ function cardFor(seat){
   const title=seat.name||'工位';
   const name=seat.occupantName||seat.name;
   const glanceData=glance(seat);
-  const status=seat.state==='idle'&&glanceData.statusDetail?.isRealFinish?'已收工':stationStatus(seat);
-  return {title:name||title,role:seat.duty||(name&&name!==title?title:''),status,
+  const status=seat.retainedDesk?'已离线':seat.state==='idle'&&glanceData.statusDetail?.isRealFinish?'已收工':stationStatus(seat);
+  const anchor=seat.treeRole==='root' ? (['core','leader'].includes(seat.role)?'项目领导':'共创主工位') : '';
+  return {title:name||title,role:anchor||seat.duty||(name&&name!==title?title:''),status,
     brief:glanceData.visibleTitle,detail:glanceData.brief,assigned:glanceData.assigned?glanceData.title:'',
     statusDetail:glanceData.statusDetail};
 }
@@ -172,7 +190,7 @@ const toolbar=createCanvasToolbar(zoomTools,{setControlIcon,min:minScale,max:max
 for(const [id,control] of Object.entries(toolbar.controls))control.id=id;
 let projectLevels=overviewLevels(1,minScale);
 const reveal=createLevelReveal(motionReduced);
-let lastScale, cachedSurfaceRect = null, moveSettleTimer = 0;
+let lastScale, cachedSurfaceRect = null, moveSettleTimer = 0, lastInReach;
 function markMoving() {
   if (surface.dataset.moving !== 'true') surface.dataset.moving = 'true';
   if(moveSettleTimer)return;
@@ -181,12 +199,31 @@ function markMoving() {
     if (camera.moving || surface.dataset.dragging === 'true') { moveSettleTimer=setTimeout(settle,90);return; }
     delete surface.dataset.moving;
     note.refresh();
+    stationProof.settled();
   };
   moveSettleTimer=setTimeout(settle,150);
 }
 const pairs=setupPairDetail(surface,note,motionReduced,{points:()=>positions,camera:()=>camera.state,portrait:()=>faceRect});
+// Update the camera for every input, but only paint the latest translation
+// in a frame. Release flushes synchronously before the next hit test.
+let panFrame=0;
+function flushPan(){
+  if(!panFrame)return;
+  cancelAnimationFrame(panFrame);
+  panFrame=0;
+  paintCamera(camera.state);
+}
 const camera=createCanvasCamera({min:minScale,max:maxScale,reduced:motionReduced,constrain:keepInReach,
-  paint({x,y,scale}){
+  paint(pose){
+    if(surface.dataset.dragging==='true'&&!camera.moving&&pose.scale===lastScale){
+      if(!panFrame)panFrame=requestAnimationFrame(flushPan);
+      return;
+    }
+    if(panFrame){cancelAnimationFrame(panFrame);panFrame=0;}
+    paintCamera(pose);
+  },
+});
+function paintCamera({x,y,scale}){
     world.style.transform = `translate(${x.toFixed(2)}px,${y.toFixed(2)}px) scale(${scale.toFixed(5)})`;
     if (camera.moving || surface.dataset.dragging === 'true') markMoving();
     const previous=depth;
@@ -196,36 +233,34 @@ const camera=createCanvasCamera({min:minScale,max:maxScale,reduced:motionReduced
       reveal.stop();
       const focused=surface.contains(document.activeElement)&&document.activeElement.closest('.seat,.desk-group');
       overview=depth!==2;
-      
       surface.dataset.view=['link','projects','stations'][depth];
       $('project-names').hidden=!overview;
       $('nodes').inert=overview;
+      publicArea.inert=overview;
       setSpeechVisible(!overview);
-      if(overview)pauseDeliveries();
       if(overview)drawGroups(previous);
       else if(previous!==2){
         const anchors=clusterPose?.anchors;
-        reveal.enter($('nodes').querySelectorAll('.seat-art'),true,el=>{
-          const id=el.parentElement.dataset.seat, p=positions.get(id)||mapCenter;
+        reveal.enter(world.querySelectorAll('#nodes .seat-art,#growth-office .gl-desk .seat-art'),true,el=>{
+          const desk=el.closest('.seat');
+          const id=(desk.classList.contains('gl-desk')?'public:':'')+desk.dataset.seat;
+          const p=positions.get(id)||clusterPose?.publicPoints?.get(id)||mapCenter;
           const anchor=anchors?.get(id);
           return {x:mapCenter.x+(anchor?.x||0)*(clusterPose?.k||1)/scale-p.x,y:mapCenter.y+(anchor?.y||0)*(clusterPose?.k||1)/scale-p.y};
         });
       }
       if(focused)surface.focus({preventScroll:true});
     }
+    if(!$('connection').hidden)placeConnection({x,y,scale});
     if(overview){if(viewChanged)pairs.close(true);positionGroups({x,y,scale});}
     else if(pairs.open)pairs.track();
 
     if(scale!==lastScale || viewChanged){
-      if (surface.classList.contains('large-team')) {
-        world.style.setProperty('--overview-label', Math.min(30,Math.max(15,11/scale)).toFixed(1)+'px');
-      }
       toolbar.update(scale);
       lastScale=scale;
     }
-    if (!camera.moving && surface.dataset.dragging!=='true')note.refresh();
-  },
-});
+    if (!surface.hasAttribute('data-moving'))note.refresh();
+}
 const point=({x,y})=>{
   const rect=cachedSurfaceRect || (cachedSurfaceRect = surface.getBoundingClientRect());
   return {x:x-rect.left,y:y-rect.top};
@@ -258,9 +293,12 @@ function finishSeat(commit){
  if(!g.moved)return;
  cancelAnimationFrame(g.tick);
  delete g.node.dataset.lifting;
- for(const t of g.targets)delete t.el.dataset.target;
+ for(const t of g.targets)if(t.allowed)delete t.el.dataset.target;
  const p=positions.get(g.seat);
  if(p)g.node.style.transform=deskTransform(p);
+ visiblePoints=null;
+ $('lines').style.removeProperty('clip-path');
+ placeRoutes(stableRouter);
  if(commit&&g.target&&g.basis===layoutBasis&&g.demo===demo&&g.node.isConnected&&
   stationScope(g.node.__data__)===g.scope&&stationScope(g.target.el.__data__)===g.scope){
   reorderSeat(g.seat,g.target.id,g.scope);
@@ -299,17 +337,32 @@ surface.addEventListener('pointerdown',e=>{
     const el=seatNode(s.id),pos=positions.get(s.id);
     if(!el||!pos||s.id===seat)continue;
     const allowed=stationScope(s)===scope;
-    if(allowed)el.dataset.target='open';
     g.targets.push({id:s.id,pos,allowed,el,w:el.offsetWidth,h:el.offsetHeight});
    }
+   // Read every hit box before styling targets. The outline is decorative.
+   for(const t of g.targets)if(t.allowed)t.el.dataset.target='open';
   }
   g.pos={x:g.start.x+dx/g.k,y:g.start.y+dy/g.k};
   const target=g.targets.find(t=>Math.abs(g.pos.x-t.pos.x)<=t.w/2&&Math.abs(g.pos.y-t.pos.y)<=t.h/2);
-  if(g.target&&g.target!==target)g.target.el.dataset.target='open';
-  g.target=target?.allowed?target:null;
-  if(g.target)g.target.el.dataset.target='selected';
-  node.dataset.lifting=target&&!target.allowed?'blocked':'true';
-  if(!g.tick)g.tick=requestAnimationFrame(()=>{g.tick=0;if(lift===g)node.style.transform=deskTransform(g.pos);});
+  const next=target?.allowed?target:null;
+  if(g.target!==next){
+   if(g.target)g.target.el.dataset.target='open';
+   g.target=next;
+   if(next)next.el.dataset.target='selected';
+  }
+  const state=target&&!target.allowed?'blocked':'true';
+  if(node.dataset.lifting!==state)node.dataset.lifting=state;
+  if(!g.tick)g.tick=requestAnimationFrame(()=>{
+   g.tick=0;if(lift!==g)return;
+   node.style.transform=deskTransform(g.pos);
+   visiblePoints??=new Map(positions);
+   visiblePoints.set(g.seat,g.pos);
+   // Other paths keep their lanes during a lift. A moving world-space
+   // cutout protects the portrait without routing the entire graph.
+   $('route-drag').firstElementChild.setAttribute('transform','translate('+g.pos.x+' '+g.pos.y+')');
+   $('lines').style.clipPath='url(#route-drag)';
+   placeRoutes(createDeskRouter(visiblePoints,publicDesks),g.seat);
+  });
  }
  window.addEventListener('pointermove',move,{signal});
  window.addEventListener('pointerup',ev=>{if(ev.pointerId===g.id){move(ev);finishSeat(true);}},{signal});
@@ -337,14 +390,15 @@ surface.addEventListener('keydown',e=>{
  const ids=stationSlots(map.seats,positions,scope);
  reorderSeat(id,ids[ids.indexOf(id)+(e.key==='ArrowLeft'?-1:1)],scope);
 });
-const pan=bindCanvasPan(surface,camera,{point,
+const pan=bindCanvasPan(surface,camera,{point,screenPixels:true,
   blocked:e=>!!e.target?.closest?.('.pair-detail,.seat,#growth-office button'),
   onStart(){cachedSurfaceRect = surface.getBoundingClientRect();},
   onMove(){follow=false;surface.dataset.dragging='true';markMoving();},
-  onEnd(){delete surface.dataset.dragging;},
+  onEnd(){flushPan();delete surface.dataset.dragging;},
 });
 // Link has one zoom target across the map, floating details and form controls.
 canvas.addEventListener('wheel',event=>{
+  if(event.target.closest('#station-board'))return;
   const detail=event.target.closest('.gl-pop-body');
   if(detail&&detail.scrollHeight>detail.clientHeight)return;
   // Docking, focus and global UI zoom can move the surface without resizing it.
@@ -371,27 +425,20 @@ function cancelPortraitRead(){
   if(portraitFrame)cancelAnimationFrame(portraitFrame);
   portraitFrame=0;
 }
-// The native window receives input across its full width, even in clear pixels.
-// Stack the groups first. If neither row fits, clear the portrait vertically.
 function placeTools(){
-  const inset=parseFloat(getComputedStyle(zoomTools).right);
+  const style=getComputedStyle(zoomTools),inset=parseFloat(style.right)||14;
+  const base=zoomTools.hasAttribute('data-corner')?14:inset;
   const w=surface.clientWidth,h=surface.clientHeight;
   const near=faceRect&&faceRect.bottom>h-inset-zoomTools.querySelector('.canvas-zoom').offsetHeight;
   const available=w-inset-(near?faceRect.right:inset);
-  const compactCopy = w < 460 || (near && available < 290);
-  const copyBtn = $('copy-access'), copyMore = $('copy-access-more');
-  if (copyBtn && copyMore) {
-    copyBtn.hidden = compactCopy;
-    copyMore.hidden = !compactCopy;
-    syncOptions();
-  }
   toolbar.fitWidth(available);
-  const lift=near&&zoomTools.offsetWidth>available ? Math.max(0,h-inset-faceRect.top) : 0;
+  const tw=zoomTools.offsetWidth,th=zoomTools.offsetHeight;
+  let lift=near&&tw>available ? Math.max(0,h-base-faceRect.top) : 0;
   // Measure when the controls or the portrait change, never on pointermove.
-  corner.width=Math.max(224,zoomTools.offsetWidth+28);
-  corner.height=Math.max(64,zoomTools.offsetHeight+28)+lift;
-  zoomTools.style.setProperty('--tools-lift',lift+'px');
-  canvas.style.setProperty('--tools-height',(zoomTools.offsetHeight+lift)+'px');
+  corner.width=Math.max(224,tw+28);
+  corner.height=Math.max(64,th+28)+lift;
+  if(zoomTools.style.getPropertyValue('--tools-lift')!==lift+'px')zoomTools.style.setProperty('--tools-lift',lift+'px');
+  canvas.style.setProperty('--tools-height',(th+lift)+'px');
 }
 let toolSizeFrame=0;
 const schedulePlaceTools=()=>{
@@ -400,6 +447,12 @@ const schedulePlaceTools=()=>{
 };
 const toolSize=new ResizeObserver(schedulePlaceTools);
 for(const group of zoomTools.children)toolSize.observe(group);
+const captionLayout=new MutationObserver(()=>{
+  restoreDeliveryCaption();
+  schedulePlaceTools();
+});
+captionLayout.observe($('activity'),{childList:true,characterData:true,subtree:true});
+captionLayout.observe(zoomTools,{attributes:true,attributeFilter:['style']});
 async function syncPortrait(){
   if(!window.linkDesktop?.avatarBounds||document.hidden)return;
   const ticket=++portraitRequest;
@@ -427,7 +480,7 @@ function measureFrame() {
   if(publicBounds){
     const {left,right,top,bottom}=publicBounds;
     // Include all loaded rows and the optional paging control in a fit.
-    points.push({x:left+96,y:top+78},{x:right-96,y:bottom-85});
+    points.push({x:left+96,y:(publicBounds.treeTop??top)+78},{x:right-96,y:bottom-85});
   }
   if(!points.length)return;
   const [x0,x1] = d3.extent([...points.flatMap(p=>[p.x-96,p.x+96]), ...zones.flatMap(z=>[z.left,z.left+z.width])]);
@@ -516,7 +569,8 @@ surface.addEventListener('keydown', e=>{
 window.addEventListener('pagehide', () => {
   cancelAnimationFrame(publicFrame);
   reveal.stop();camera.cancel();finishSeat(false);pan.reset();note.hide();visibleSeats.disconnect();briefs.disconnect();
-  toolSize.disconnect();toolbar.destroy();
+  captionLayout.disconnect();toolSize.disconnect();toolbar.destroy();
+  if(toolSizeFrame)cancelAnimationFrame(toolSizeFrame);
   if (demo) return;
   const order = [...ordering].map(([key,item])=>[key,item.order,[...item.weights]]);
   const {x,y,scale:k}=camera.state;
@@ -526,21 +580,69 @@ window.addEventListener('pagehide', () => {
 
 // Drive stations and their SVG paths from one frame. An interrupted
 // arrangement resumes at the last painted coordinates and never snaps back.
-let movingLayout=0,visiblePoints=null;
+let movingLayout=0,visiblePoints=null,stableRouter,publicDesks=[];
+function placeRoutes(router,only){
+ d3.select('#lines').selectAll('path').each(function(e){
+  if(only&&e.a!==only&&e.b!==only)return;
+  const d=router(e.a,e.b);
+  if(this.getAttribute('d')!==d)this.setAttribute('d',d);
+ });
+}
+
+const signals=new Set();
+let routesPending=false;
+function scheduleRoutes(){
+ if(routesPending)return;
+ routesPending=true;
+ queueMicrotask(()=>{if(routesPending)renderRoutes();});
+}
+function markInteraction(a,b,at,phase){
+ const age=Date.now()-at;
+ // Old captions stay readable without pretending the event just occurred.
+ if(age < -5000||age>=12000)return;
+ const signal={a,b,at,phase};
+ const recipient=phase!=='speech'&&seatNode(b);
+ if(recipient)recipient.dataset.receipt=phase;
+ if(a){signals.add(signal);scheduleRoutes();}
+ let ended=false;
+ function release(){
+  if(ended)return;
+  ended=true;
+  clearTimeout(timer);
+  if(recipient&&recipient.dataset.receipt===phase)delete recipient.dataset.receipt;
+  if(signals.delete(signal))scheduleRoutes();
+ }
+ const timer=setTimeout(release,Math.min(4200,12000-age));
+ return release;
+}
+function renderRoutes(){
+ routesPending=false;
+ if(!stableRouter)return;
+ const paths=stationRoutes(map.routes,signals);
+ d3.select('#lines').selectAll('path').data(paths,e=>JSON.stringify([e.a,e.b].sort())).join('path')
+   .each(function(e){
+     if(this.getAttribute('class')!==e.kind)this.setAttribute('class',e.kind);
+     if(e.phase){
+       if(this.dataset.phase!==e.phase)this.dataset.phase=e.phase;
+     }else if(this.dataset.phase)delete this.dataset.phase;
+   });
+ placeRoutes(visiblePoints?createDeskRouter(visiblePoints,publicDesks):stableRouter);
+}
 function finishArrangement(){
  if(!movingLayout)return;
  cancelAnimationFrame(movingLayout);movingLayout=0;visiblePoints=null;
  d3.select('#nodes').selectAll('.seat').each(function(s){
   const p=positions.get(s.id);if(p)this.style.transform=deskTransform(p);
  });
- d3.select('#lines').selectAll('path').attr('d',connector);
+ placeRoutes(stableRouter);
  delete surface.dataset.arranging;
+ stationProof.settled();
 }
 function deskTransform(p){return 'translate('+p.x+'px,'+p.y+'px) translate(-50%,-50%)';}
 function arrange(from,buttons){
  if(movingLayout)cancelAnimationFrame(movingLayout);
  movingLayout=0;visiblePoints=null;delete surface.dataset.arranging;
- if(!from.size||overview||motionReduced()||!isVisible()||positions.size>72)return;
+ if(!from.size||overview||motionReduced()||!isVisible()||positions.size>72||map.routes.length>64)return;
  const moving=[];
  buttons.each(function(s){
   const start=from.get(s.id),end=positions.get(s.id);
@@ -548,22 +650,19 @@ function arrange(from,buttons){
  });
  if(!moving.length)return;
  surface.dataset.arranging='true';
- const lines=d3.select('#lines').selectAll('path'),startAt=performance.now();
+ const startAt=performance.now();
  visiblePoints=new Map(positions);
  function frame(now){
   const progress=Math.max(0,Math.min(1,(now-startAt)/260));
   const t=1-(1-progress)**3;
   for(const {id,node,start,end} of moving){
-   const p={x:start.x+t*(end.x-start.x),y:start.y+t*(end.y-start.y)};
+   const p=progress===1?end:{...end,x:start.x+t*(end.x-start.x),y:start.y+t*(end.y-start.y)};
    visiblePoints.set(id,p);node.style.transform=deskTransform(p);
   }
-  lines.attr('d',e=>connector(e,visiblePoints));
-  if(map){
-   if(!demo)positionDeliveries(map.seats,(a,b)=>visiblePoints.has(a)&&visiblePoints.has(b)&&connector({a,b},visiblePoints),id=>visiblePoints.get(id));
-   positionSpeech(map.seats,(a,b)=>visiblePoints.has(a)&&visiblePoints.has(b)&&connector({a,b},visiblePoints));
-  }
+  // A third portrait can cross either of two stationary desks' paths.
+  placeRoutes(progress===1?stableRouter:createDeskRouter(visiblePoints,publicDesks));
   if(progress<1){movingLayout=requestAnimationFrame(frame);return;}
-  movingLayout=0;visiblePoints=null;delete surface.dataset.arranging;note.refresh();
+  movingLayout=0;visiblePoints=null;delete surface.dataset.arranging;note.refresh();stationProof.settled();
  }
  frame(startAt);
 }
@@ -592,21 +691,15 @@ const routeGaps=new ResizeObserver(()=>{
   if(typeof requestAnimationFrame!=='function'){applyRouteGaps();return;}
   if(!routeGapsFrame)routeGapsFrame=requestAnimationFrame(applyRouteGaps);
 });
-function connector(e,points) {
-  const coords=points instanceof Map?points:positions;
-  const a=coords.get(e.a), b=coords.get(e.b);
-  return deskRoute(a,b,e.kind);
-}
+const linoSteps=createLinoSteps(document);
 // Overview and station centres must use the *same* projection. Pulling an
 // overview towards screen centre made the visible Link icon point at empty
 // space when zooming back in. Guard the edges when recovering old views or
 // zooming through a gap, without interfering with an anchor over a desk.
 function keepInReach(pose){
   const {width:w,height:h}=cachedSurfaceRect||surface.getBoundingClientRect();
-  if(follow||!positions.size||!w||!h)return pose;
+  if(follow||(!positions.size&&!publicBounds)||!w||!h)return pose;
   const {x,y,scale}=pose;
-  if(publicBounds&&x+publicBounds.left*scale<w-20&&x+publicBounds.right*scale>20&&
-     y+publicBounds.top*scale<h-20&&y+publicBounds.bottom*scale>20)return pose;
   const level=levelAt(scale,depth,projectLevels);
   const edge=(v,length,pad)=>Math.min(length-pad,Math.max(pad,v))-v;
   if(level<2){
@@ -614,14 +707,20 @@ function keepInReach(pose){
     const dy=edge(y+mapCenter.y*scale,h,Math.min(h*.25,96));
     return {x:x+dx,y:y+dy,scale};
   }
+  if(publicBounds&&x+publicBounds.left*scale<w-20&&x+publicBounds.right*scale>20&&
+     y+publicBounds.top*scale<h-20&&y+publicBounds.bottom*scale>20)return pose;
   // Clamp continuously against the nearest mark. Waiting until its
   // last pixel disappears would make a slow drag jump back at the edge.
   const pad=Math.min(w*.12,h*.12,16*scale);
+  // One still-visible station is sufficient. Validate it in the current
+  // layout and fall back to the exact nearest-mark scan at the boundary.
+  const previous=positions.get(lastInReach);
+  if(previous&&!edge(x+previous.x*scale,w,pad)&&!edge(y+(previous.y-36)*scale,h,pad))return pose;
   let best=Infinity,nearest=pose;
-  for(const p of positions.values()){
+  for(const [id,p] of positions){
     const cx=x+p.x*scale,cy=y+(p.y-36)*scale;
     const dx=edge(cx,w,pad),dy=edge(cy,h,pad);
-    if(!dx&&!dy)return pose;
+    if(!dx&&!dy){lastInReach=id;return pose;}
     const distance=dx*dx+dy*dy;
     if(distance<best){best=distance;nearest={x:x+dx,y:y+dy,scale};}
   }
@@ -634,7 +733,12 @@ function drawGroups(previous=depth) {
   const holder=$('project-names');
   if(!overview||!map)return;
   const whole=depth===0;
-  const groups=deskGroups(regions,map.seats,whole);
+  const community=publicOffice.overviewRows();
+  const groups=deskGroups(regions,map.seats,whole,community);
+  const publicPoints=new Map(community.map(row=>[row.id,{
+    x:(publicBounds.left+publicBounds.right)/2+row.point.x,
+    y:publicBounds.top+row.point.y
+  }]));
   const layer=d3.select(holder).selectAll('article').data(groups,g=>JSON.stringify([g.whole,g.id])).join(enter=>{
     const node=enter.append('article').attr('class','desk-group').attr('tabindex','0').attr('role','listitem');
     node.each(function(g){
@@ -646,17 +750,19 @@ function drawGroups(previous=depth) {
     return node;
   });
   layer.each(function(g) {
-    const id=g.whole?'whole':g.team?'team':'project';
+    const id=g.whole?'whole':g.community?'community':g.team?'team':'project';
     const status=groupStatus(g);
+    const retained=g.rows.filter(s=>s.retainedDesk).length;
+    const count=retained?(g.count-retained)+' 个工位 · '+retained+' 离线':g.count+' 个工位';
+    const text=[g.name,count,status];
+    const stamp=JSON.stringify([id,g.id,g.state,...text]);
+    if(this.dataset.stamp===stamp)return;
+    this.dataset.stamp=stamp;
     this.dataset.project=g.id;this.dataset.kind=id;this.dataset.state=g.state;
     if(g.whole)this.dataset.program='link';
     else if(g.team)this.dataset.program='core';
-    const count=g.count+' 个工位';
-    const text=[g.name,count,status];
+    else delete this.dataset.program;
     this.setAttribute('aria-label',text.join('，'));
-    const stamp=JSON.stringify(text);
-    if(this.dataset.stamp===stamp)return;
-    this.dataset.stamp=stamp;
     this.querySelector('strong').textContent=g.name;
     this.querySelector('span').textContent=count;
     this.querySelector('small').textContent=status;
@@ -664,7 +770,7 @@ function drawGroups(previous=depth) {
   const {width,height}=cachedSurfaceRect||surface.getBoundingClientRect();
   const grid=groupGrid(groups.length,width,height,whole);
   if(!grid.length){clusterPose=null;return;}
-  clusterPose={whole,wrapper:holder,anchors:new Map()};
+  clusterPose={whole,wrapper:holder,anchors:new Map(),publicPoints};
   layer.each(function(g,i){
     const {dx,dy,size}=grid[i];
     const anchor={x:dx,y:dy};
@@ -680,7 +786,7 @@ function drawGroups(previous=depth) {
       if(previous===0)return {x:-anchor.x,y:-anchor.y};
       let x=0,y=0;
       for(const seat of group.rows){
-        const p=positions.get(seat.id)||mapCenter;
+        const p=positions.get(seat.id)||publicPoints.get(seat.id)||mapCenter;
         x+=p.x-mapCenter.x;y+=p.y-mapCenter.y;
       }
       const factor=camera.state.scale/(clusterPose.k*group.count);
@@ -702,22 +808,40 @@ function positionGroups({x,y,scale}) {
 }
 function geometryBasis(map,projects,organizations,viewport,office){
   return JSON.stringify([
-    viewport,office,
-    map.seats.map(s=>[s.id,s.permanent,s.role,s.actor_id,s.project_id,s.project,s.branch_id,s.fixed?.id]),
-    map.edges.map(e=>[e.a,e.b,e.kind]),
+    viewport,office,projectLayout,
+    map.seats.map(s=>[s.id,s.permanent,s.role,s.actor_id,s.project_id,s.project,s.branch_id,s.fixed?.id,s.treeRole,s.retainedDesk]),
+    map.edges.map(e=>[e.a,e.b,e.kind,e.paths,e.dependencies,e.sharedTasks]),
+    map.routes.map(e=>[e.a,e.b,e.kind]),
     projects.map(p=>[p.id,p.name]),
     (organizations||[]).map(o=>[o.id,o.name,o.core_actor,o.domains.map(d=>d.project)]),
   ]);
 }
 function draw(data = demo ? simulation(step,count) : live, restore, animateFit=true) {
   if(demo) data.contacts=demoContacts.values();
-  map=stationMap(data,demo||online,Date.now(),!demo);
+  map=stationMap(data,demo||online,Date.now(),!demo,false,false,publicOffice.hasMemberRoot(),!demo);
+  scopeLinks.clear();
+  let intersections=0;
+  if(online&&!demo)for(const edge of map.edges){
+    if(!edge.paths?.length)continue;
+    intersections++;
+    for(const id of [edge.a,edge.b]){
+      if(!scopeLinks.has(id))scopeLinks.set(id,[]);
+      scopeLinks.get(id).push(edge);
+    }
+  }
+  const inbox=$('open-inbox');
+  const inboxTitle=intersections?'协作收件箱 · '+intersections+' 组工位范围相交':'协作收件箱';
+  inbox.toggleAttribute('data-attention',intersections>0);
+  if(inbox.title!==inboxTitle)inbox.title=inboxTitle;
+  surface.toggleAttribute('data-stale',!online&&!demo);
+  const joined=map.seats.filter(s=>s.treeRole);
+  publicOffice.setTreeSummary(joined.length,joined.filter(s=>s.state==='working').length,0);
   surface.classList.toggle('large-team', map.seats.length >= 20);
   if(!pendingResize||!layoutViewport){
     layoutViewport=officeViewport(surface.clientWidth-28,surface.clientHeight-(narrow.matches ? 83 : 130),map.seats.length);
   }
   const viewport=layoutViewport;
-  const office=publicOffice.layout();
+  const office=publicOffice.layout(joined.length);
   const officeChanged=!publicBounds||publicBounds.bottom-publicBounds.top!==office.height||
     publicBounds.right-publicBounds.left!==office.width;
   const basis=geometryBasis(map,data.projects,data.organizations,viewport,office);
@@ -727,18 +851,26 @@ function draw(data = demo ? simulation(step,count) : live, restore, animateFit=t
   if(geometryChanged){
     finishSeat(false);
     if(recoverOrder){
-      ordering=layout({...map,edges:map.history},data.projects,viewport,data.organizations).ordering;
+      ordering=layout({...map,edges:map.history},data.projects,viewport,data.organizations,undefined,office,projectLayout).ordering;
       // The initial order recalls past neighbors; current links take priority on the first draw.
       for(const item of ordering.values())item.weights.clear();
     }
     if(officeChanged)finishArrangement();
-    ({positions,zones,regions,ordering,publicBounds}=layout(map,data.projects,viewport,data.organizations,ordering,office));
+    ({positions,zones,regions,ordering,publicBounds}=layout(map,data.projects,viewport,data.organizations,ordering,office,projectLayout));
     applyStationOrder(map.seats,positions,demo?demoOrders:stationOrders);
-    const points=[...positions.values()];
+    publicDesks=[];
+    if(publicBounds)for(const row of publicOffice.overviewRows()){
+      publicDesks.push({x:(publicBounds.left+publicBounds.right)/2+row.point.x,y:publicBounds.top+row.point.y,
+        half:row.point.half,rail:row.point.rail});
+    }
+    const points=[...positions.values(),...publicDesks];
+    stableRouter=createDeskRouter(positions,publicDesks);
     const mid=key=>points.length?(Math.min(...points.map(p=>p[key]))+Math.max(...points.map(p=>p[key])))/2:0;
     mapCenter={x:mid('x'),y:mid('y')};
     publicArea.style.left=((publicBounds.left+publicBounds.right)/2)+'px';
     publicArea.style.top=publicBounds.top+'px';
+    publicArea.toggleAttribute('data-tree',publicBounds.treeTop!=null);
+    publicArea.style.setProperty('--tree-offset',((publicBounds.treeTop??publicBounds.top)-publicBounds.top)+'px');
     layoutBasis=basis;
     routeGaps.disconnect();
     d3.select('#zones').selectAll('h2').data(zones,zone=>JSON.stringify([!!zone.organization,zone.id])).join('h2')
@@ -749,13 +881,15 @@ function draw(data = demo ? simulation(step,count) : live, restore, animateFit=t
         if(label.textContent!==zone.name)label.textContent=zone.name;
         routeGaps.observe(label);
       });
+    // A tree-only office has no separate project label to trigger ResizeObserver.
+    if(!routeGapsFrame)routeGapsFrame=requestAnimationFrame(applyRouteGaps);
   }
-  $('empty').hidden=demo||map.seats.length>0||!online;
-  syncOptions();
+  $('empty').toggleAttribute('hidden',demo||map.seats.length>0||office.ids.length>0||!online);
   const buttons=d3.select('#nodes').selectAll('.seat').data(map.seats,s=>s.id).join(enter=>{
     const b=enter.append(()=>createStationElement(document));
-    return b.each(function(){note.attach(this);visibleSeats.observe(this);});
+    return b.each(function(s){seatElements.set(s.id,this);note.attach(this);visibleSeats.observe(this);});
   },update=>update,exit=>exit.each(function(){
+    seatElements.delete(this.__data__.id);
     visibleSeats.unobserve(this);briefs.release(this.querySelector('.seat-brief'));
   }).remove());
   buttons.each(function(s){
@@ -767,18 +901,29 @@ function draw(data = demo ? simulation(step,count) : live, restore, animateFit=t
     const summary=deskBrief(s,displayedState,card.brief);
     const brief=summary===card.title||summary===card.role?'':summary;
     const line=card.assigned?'已派发　'+card.assigned:'';
-    const visual=JSON.stringify([pos.x,pos.y,s.id,s.role,s.permanent,s.fixed?.id,s.actor_id,s.project_id,s.project,s.branch_id,
-      displayedState,sig,card.title,card.role,status,brief,line,s.osSeat?.members,s.positions?.map(p=>[p.id,p.name])]);
+    const peerCount=!s.team&&scopeLinks.get(s.id)?.length||0;
+    const worker=!brief&&displayedState==='working'&&s.osSeat?.members?s.osSeat.summary||'':'';
+    // Swapping desks changes their anchors without changing their contents.
+    if(geometryChanged||!b.stationVisual)b.style.transform=deskTransform(pos);
+    const visual=JSON.stringify([s.id,s.role,s.permanent,s.fixed?.id,s.actor_id,s.project_id,s.project,s.branch_id,
+      displayedState,s.treeRole,s.retainedDesk,sig,card.title,card.role,status,brief,worker,line,peerCount,s.osSeat?.members,s.positions?.map(p=>[p.id,p.name])]);
     if(b.stationVisual===visual)return;
     b.stationVisual=visual;
     b.dataset.seat=s.id;
-    b.setAttribute('aria-keyshortcuts','Alt+ArrowLeft Alt+ArrowRight Alt+Home');
-    b.setAttribute('aria-description','同项目拖动换位，Alt 加左右键换位，Alt 加 Home 复位本组');
+    if(peerCount)b.dataset.sharedWith=String(peerCount);else delete b.dataset.sharedWith;
+    if(s.treeRole)b.dataset.treeRole=s.treeRole;else delete b.dataset.treeRole;
+    b.toggleAttribute('data-retained',!!s.retainedDesk);
+    if(stationScope(s)){
+      b.setAttribute('aria-keyshortcuts','Alt+ArrowLeft Alt+ArrowRight Alt+Home');
+      b.setAttribute('aria-description','同项目拖动换位，Alt 加左右键换位，Alt 加 Home 复位本组');
+    }else{
+      b.removeAttribute('aria-keyshortcuts');b.removeAttribute('aria-description');
+    }
     if(s.positions)b.dataset.duties=s.positions.map(p=>p.id).join(' ');
     else delete b.dataset.duties;
     if(s.permanent==null)delete b.dataset.permanent;else b.dataset.permanent=s.permanent;
     if(s.fixed?.id==null)delete b.dataset.duty;else b.dataset.duty=s.fixed.id;
-    b.style.transform=deskTransform(pos);b.dataset.role=s.role;
+    b.dataset.role=s.role;
     b.dataset.actor=s.actor_id || '';
     if(s.program)b.dataset.program=s.program;else delete b.dataset.program;
     b.dataset.project=s.project_id || s.project;
@@ -806,24 +951,23 @@ function draw(data = demo ? simulation(step,count) : live, restore, animateFit=t
     b.querySelector('.name span').textContent=card.title;
     b.querySelector('.name small').textContent=card.role;
     b.querySelector('.seat-state-label').textContent=status;
-    const worker=!brief&&displayedState==='working'&&s.osSeat?.members?s.osSeat.summary||'':'';
     b.querySelector('.seat-worker').textContent=worker;
     briefs.set(b.querySelector('.seat-brief'),brief);
     b.querySelector('.seat-project').textContent=line;
     b.toggleAttribute('data-assigned',!!card.assigned);
-    b.setAttribute('aria-label',[card.title,s.positions?.map(p=>p.name).join('、')||card.role,status,worker,brief,line].filter(Boolean).join('，'));
+    b.setAttribute('aria-label',[card.title,s.positions?.map(p=>p.name).join('、')||card.role,status,worker,brief,line,
+      peerCount&&'与 '+peerCount+' 席文件范围相交'].filter(Boolean).join('，'));
   });
-  if(geometryChanged)d3.select('#lines').selectAll('path').data(map.edges,e=>JSON.stringify([e.a,e.b])).join('path')
-    .attr('class',e=>e.kind).attr('d',connector);
+  if(!demo)positionDeliveries(map.seats,markInteraction);
+  positionSpeech(map.seats,markInteraction,seatElements);
+  if(geometryChanged)visiblePoints=null;
+  if(geometryChanged||routesPending)renderRoutes();
   if(geometryChanged&&!officeChanged)arrange(previousPoints,buttons);
-  if (!demo) positionDeliveries(map.seats,(a,b)=>positions.has(a) && positions.has(b) && connector({a,b}),
-    id=>positions.get(id));
   if(overview)drawGroups();
-  positionSpeech(map.seats,(a,b)=>positions.has(a)&&positions.has(b)&&connector({a,b}));
   note.refresh();
   pairs.refresh();
   if(!demo && online && !overview)presentSpeech(pairEvents(data.os_seats||[],map.seats));
-  const bounds=JSON.stringify([[...positions.values()],zones,publicBounds]);
+  const bounds=geometryChanged?JSON.stringify([[...positions.values()],zones,publicBounds]):lastFit;
   if (restore?.version===2 && restore.follow===false && restore.zoom) {
     const {x,y,k,depth:savedDepth}=restore.zoom;
     const frame=measureFrame();
@@ -840,7 +984,7 @@ function draw(data = demo ? simulation(step,count) : live, restore, animateFit=t
     }else fit();
   } else if(follow && !pairs.open && (!animateFit || bounds!==lastFit)) fit(animateFit&&Boolean(lastFit));
   lastFit=bounds;
-  surface.dataset.ready='true';
+  if(surface.dataset.ready!=='true')surface.dataset.ready='true';
 }
 function showStationEvents(stations, previous) {
   if (!previous) return;
@@ -869,7 +1013,17 @@ function showStationEvents(stations, previous) {
   const activity=$('activity');
   activity.textContent=messages.length>2 ? messages.slice(0,2).join('；')+' 等 '+messages.length+' 个工位' : messages.join('；');
   clearTimeout(activityTimer);
-  activityTimer=setTimeout(()=>{activity.textContent='';},6500);
+  activity.classList.remove('away');
+  const shown=activity.textContent;
+  activityTimer=setTimeout(()=>{
+    if(activity.textContent!==shown)return;
+    if(motionReduced()){activity.textContent='';return;}
+    activity.classList.add('away');
+    activityTimer=setTimeout(()=>{
+      if(activity.textContent===shown)activity.textContent='';
+      activity.classList.remove('away');
+    },200);
+  },6300);
 }
 function controls() {
   $('demo-bar').hidden=!demo;
@@ -887,8 +1041,11 @@ function syncDemoTimer(){
 }
 function changeMode(on) {
   if(on && !live.aidebug) return;
+  stationProof.clear();
   demo=on;note.hide();follow=true;pendingResize=false;step=1;playing=true;observedStations=null;
+  projectBoard.reset();
   clearTimeout(activityTimer);
+  $('activity').classList.remove('away');
   localStorage.setItem('link.aidebug.view',on?'simulation':'live');
   utterances=[];utteranceIndex=0;nextSpeech=0;lastFit='';clearSpeech();speechOffice(on?'':live.office_id);clearDeliveries();
   demoContacts.clear(); ordering=new Map();layoutBasis='';
@@ -949,11 +1106,30 @@ async function readProgramSeats(){
     return await Promise.race([sample,new Promise(resolve=>{timer=setTimeout(()=>resolve(null),1500);})]);
   }finally{clearTimeout(timer);}
 }
+// Keep recovery reachable when the title is panned away or the world is grouped.
+function placeConnection({x,y,scale}){
+  const node=$('connection'),title=publicArea.querySelector('.gl-title');
+  const cx=publicBounds&&x+(publicBounds.left+publicBounds.right)*scale/2;
+  const top=publicBounds&&y+(publicBounds.treeTop??publicBounds.top)*scale;
+  const inline=title&&publicBounds&&!overview&&scale>=.76&&
+    cx>=144*scale&&cx<=(cachedSurfaceRect?.width||surface.clientWidth)-144*scale&&top>=0&&
+    top+70*scale<(cachedSurfaceRect?.height||surface.clientHeight);
+  const host=inline?title:$('board');
+  if(node.parentElement!==host){
+    const focused=document.activeElement===$('retry');
+    host.append(node);
+    if(focused)$('retry').focus({preventScroll:true});
+  }
+}
 function connection(ok, label = '') {
   const node=$('connection');
   node.hidden=ok && !label;
-  node.querySelector('span').textContent=label || 'Link 服务暂不可用';
+  node.dataset.state=ok?'notice':'retrying';
+  const message=label||'本机 Link 正在重连';
+  const line=node.querySelector('span');
+  if(line.textContent!==message)line.textContent=message;
   $('retry').hidden=ok;
+  if(!node.hidden)placeConnection(camera.state);
 }
 
 // Attachment and placement are properties of this live canvas. An update
@@ -966,8 +1142,9 @@ async function refresh() {
   inFlight=true;
   void syncPortrait();
   try {
-    const [next,osSeats]=await Promise.all([
-      read('/api/local-stations?view=canvas'+(documentRevision ? '&revision='+encodeURIComponent(documentRevision) : '')),
+    const [{next,receivedAt},osSeats]=await Promise.all([
+      read('/api/local-stations?view=canvas'+(documentRevision ? '&revision='+encodeURIComponent(documentRevision) : ''))
+        .then(next=>{stationProof.clear();return {next,receivedAt:Date.now()};}),
       readProgramSeats(),
     ]);
     if(!['seats','projects','tasks','governance'].every(key=>Array.isArray(next?.[key])))
@@ -975,6 +1152,7 @@ async function refresh() {
     online=true;
     if(live.office_id && live.office_id!==next.office_id){
       // Never render another office's snapshot into the previous workspace.
+      clearDeliveries();
       projectBoard.disconnect(true);
       location.reload();return;
     }
@@ -1013,14 +1191,17 @@ async function refresh() {
       }
       canvas.dataset.runtimeId = live.runtime_id || '';
       canvas.dataset.lastPollAt = String(Date.now());
-      if(isVisible()&&!overview)void refreshDeliveries(read);
+      if(isVisible())stationProof.accept(receivedAt);
+      if(isVisible())void refreshDeliveries(read);
 
     }
   } catch (error) {
+    stationProof.clear();
     console.error('Link refresh',error.stack||error.message);
     delete canvas.dataset.runtimeId;
     online=false;connection(false);
     const denied=officeViewDenied(error);
+    if(denied)clearDeliveries();
     if(denied)live={office_id:live.office_id,seats:[],tasks:[],projects:[],governance:[],fixed_stations:[]};
     projectBoard.disconnect(denied);
     if(!demo) draw();
@@ -1077,14 +1258,13 @@ openSimulation();
 function visibilityChanged(){
   document.body.dataset.visible=String(isVisible());
   syncDemoTimer();
+  projectBoard.syncVisibility();
   clearInterval(refreshTimer);refreshTimer=0;
   if(isVisible()){
     void refresh();
     refreshTimer=setInterval(refresh,3000);
   }else{cancelPortraitRead();finishSeat(false);linoSteps.stop();
-    // Hiding the shared WebContentsView is not a dismissal. Keep the mounted
-    // conversation, selection and its idempotent send request together.
-    if(!document.querySelector('#pair-detail .gl-peer-form'))pairs.close(true);
+    pairs.close(true);
     pauseDeliveries();finishArrangement();reveal.stop();note.hide();camera.cancel();pan.reset();delete surface.dataset.dragging;
     for(const flash of document.querySelectorAll('.seat-arrival'))flash.getAnimations().forEach(a=>a.cancel());}
 }

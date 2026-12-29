@@ -8,7 +8,8 @@
 // </AI-CHAIN>
 
 'use strict';
-const fs=require('node:fs/promises'),path=require('node:path'),crypto=require('node:crypto');
+const fs=require('node:fs/promises'),{constants:fsConstants}=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
+const {TextDecoder}=require('node:util');
 const {ordinaryDirectory}=require('./attachment-references.cjs');
 const {acquireDraftWriteLock}=require('./draft-write-lock.cjs');
 const maxBytes=64*1024,revision=bytes=>crypto.createHash('sha256').update(bytes).digest('hex');
@@ -46,15 +47,35 @@ function createGroupDraftStore(config){
   queues.set(id,tail);pending.add(tracked);
   return tracked;
  }
+ async function assertOrdinaryLeafIfExists(file){
+  try{
+   const st=await fs.lstat(file,{bigint:true});
+   if(!st.isFile()||st.isSymbolicLink()||st.nlink>1n)throw Error('群聊草稿记录异常，原文件已保留。');
+  }catch(error){
+   if(error.code!=='ENOENT')throw error;
+  }
+ }
  async function currentOnce(id){
   const file=fileFor(id);await ordinaryDirectory(dir);
-  let bytes;
+  let bytes,handle=null;
   try{
-   const st=await fs.lstat(file);
-   if(!st.isFile()||st.isSymbolicLink()||st.size>maxRecordBytes)throw Error('群聊草稿记录异常，原文件已保留。');
-   bytes=await fs.readFile(file);
+   const st=await fs.lstat(file,{bigint:true});
+   if(!st.isFile()||st.isSymbolicLink()||st.nlink>1n||st.size>BigInt(maxRecordBytes))throw Error('群聊草稿记录异常，原文件已保留。');
+   handle=await fs.open(file,fsConstants.O_RDONLY|(fsConstants.O_NOFOLLOW||0)|(fsConstants.O_NONBLOCK||0));
+   const fst=await handle.stat({bigint:true});
+   if(!fst.isFile()||fst.nlink>1n||fst.size>BigInt(maxRecordBytes)||(st.ino!==0n&&fst.ino!==0n&&(fst.dev!==st.dev||fst.ino!==st.ino)))throw Error('群聊草稿记录异常，原文件已保留。');
+   const chunks=[],buf=Buffer.allocUnsafe(Math.min(65536,maxRecordBytes+1));let total=0;
+   for(;;){
+    const {bytesRead}=await handle.read(buf,0,Math.min(buf.length,maxRecordBytes+1-total),null);
+    if(bytesRead<=0)break;
+    total+=bytesRead;
+    if(total>maxRecordBytes)throw Error('群聊草稿记录异常，原文件已保留。');
+    chunks.push(Buffer.from(buf.subarray(0,bytesRead)));
+   }
+   bytes=Buffer.concat(chunks,total);
   }catch(error){if(error.code==='ENOENT')return {text:'',revision:'missing'};throw error;}
-  let saved;try{saved=JSON.parse(bytes.toString('utf8'));}catch{throw Error('群聊草稿内容损坏，原文件已保留。');}
+  finally{if(handle)await handle.close().catch(()=>{});}
+  let saved;try{saved=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));}catch{throw Error('群聊草稿内容损坏，原文件已保留。');}
   if(![1,2].includes(saved?.version)||saved.group_id!==id||typeof saved.text!=='string'||Buffer.byteLength(saved.text)>maxBytes)throw Error('群聊草稿格式无效，原文件已保留。');
   const fields=saved.version===2?submissionFields(saved.pending,saved.owner,saved.text):{};
   return {text:saved.text,revision:revision(bytes),...fields};
@@ -87,6 +108,8 @@ function createGroupDraftStore(config){
         catch(error){if(!isTransient(error)||attempt>=4)throw error;await pause(Math.min(160,20*2**attempt));continue;}
         if(live.revision!==expected)return conflictResult(live.revision);
        }
+       await ordinaryDirectory(dir);
+       await assertOrdinaryLeafIfExists(file);
        try{await fs.unlink(file);break;}
        catch(error){
         if(error.code==='ENOENT')break;
@@ -102,6 +125,8 @@ function createGroupDraftStore(config){
     const temp=path.join(dir,'.'+id+'.'+crypto.randomUUID()+'.tmp');let handle;
     try{
      handle=await fs.open(temp,'wx',0o600);await handle.writeFile(bytes);await handle.sync();await handle.close();handle=null;
+     await ordinaryDirectory(dir);
+     await assertOrdinaryLeafIfExists(file);
      for(let attempt=0;;attempt++){
       if(attempt>0){
        let live;

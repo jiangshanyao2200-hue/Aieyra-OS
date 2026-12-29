@@ -33,12 +33,35 @@ test('Iris links folders by durable ID rather than connecting two of their pictu
   assert.deepEqual(s.links,[{from:e,to:f.containerId}]);
 });
 
+test('Iris cannot create or cut hidden sibling links and keeps member and folder ports distinct',async()=>{
+  const {s,act,ctx,bind,h}=setup(4);
+  const pair=['A-001','A-002'],external=['A-001','A-004'],folder=['C-001','A-004'];
+  await act('link',pair);
+  const stale=bind('unlink',pair);
+  await act('group',[...pair,'A-003']);
+  await assert.rejects(runCanvas(ctx,stale),/变化/);
+  await assert.rejects(act('link',['A-001','A-003']),/同一容器/);
+  await assert.rejects(act('unlink',pair.toReversed()),/同一容器/);
+  await act('link',external);
+  await act('link',folder);
+  const visible=async()=>(await projectView(s)).view.links;
+  assert.deepEqual(await visible(),[external,folder]);
+  await act('unlink',external);
+  assert.deepEqual(await visible(),[folder]);
+  await act('dissolve',['C-001']);
+  assert.deepEqual(await visible(),[pair]);
+  assert(h.undo());assert.deepEqual(await visible(),[folder]);
+  assert(h.redo());assert.deepEqual(await visible(),[pair]);
+  await act('unlink',pair.toReversed());
+  assert.deepEqual(s.links,[]);
+});
+
 test('Iris and the bin restore a complete or partially removed container by its original number',async()=>{
   const {s,cards,ctx,h,bind,act}=setup(6);
+  await act('link',['A-001','A-003']);
   const ids=cards.slice(0,5).map(p=>p.placementId),f=makeFolder(s,ids,'镜头');
   const addr='C-001';
   f.size={width:790,height:475};layoutFolder(s,f);
-  await act('link',['A-001','A-003']);
   await act('grade',['A-003'],{value:'SSR'});
   s.reference={...reference(s,cards[5]),related:[reference(s,cards[2])]};
   let clears=0;
@@ -62,6 +85,7 @@ test('Iris and the bin restore a complete or partially removed container by its 
   assert.equal(s.folders[0].name,'更新的镜头');
   assert.deepEqual(s.folders[0].ids,ids);assert.deepEqual(s.folders[0].size,f.size);
   assert.equal(s.placements.length,6);assert.equal(s.bin.length,0);assert.equal(s.links.length,1);
+  assert.equal((await projectView(s)).view.links,undefined);
   assert.equal(s.artifacts[cards[2].artifactId].versions[0].grade,'SSR');
   h.undo();assert.equal(s.bin.length,4);assert.deepEqual(s.selected,[]);h.redo();
   assert.deepEqual(s.folders[0].ids,ids);assert.equal(s.bin.length,0);
@@ -231,4 +255,150 @@ test('desktop rechecks the captured canvas after the model replies and never cha
   const result=await invoke();
   assert.match(await runCanvas(ctx,result),/C-001/);
   assert.equal(s.folders[0].ids.length,2);
+});
+
+test('Iris explains selected wire geometry using the same route and a non-mutating preview',async()=>{
+  const {s,cards}=setup(4);
+  const [a,obstacle,b]=cards;
+  s.selected=[a.placementId];
+  s.links=[{from:a.placementId,to:b.placementId,fromSide:'left',toSide:'right'}];
+  s.irisTurns=[{prompt:'为什么这条线绕这么远？先比较布局和端口'}];
+  assert.equal(irisWorkflowFor(s.irisTurns[0].prompt),'compose');
+  assert.equal(canvasChoice(s,s.irisTurns[0].prompt),null);
+  assert.equal(canvasRequest(s.irisTurns[0].prompt),false);
+  assert.equal(canvasRequest('把 A-001 和 A-003 连线'),true);
+  const before=structuredClone(s.links);
+  const {view,wireStamp}=await projectView(s);
+  const evidence=view.wire_inspection;
+  assert.deepEqual(evidence.focus,['A-001']);
+  assert.equal(evidence.read_only,true);
+  const [lane]=evidence.lanes;
+  assert.deepEqual([lane.from,lane.to],['A-001','A-003']);
+  assert.deepEqual(lane.current.ports,['left','right']);
+  assert(lane.current.turns>lane.alternative.turns);
+  assert(lane.current.length>lane.alternative.length);
+  assert(lane.alternative.outline.length>2);
+  assert(lane.alternative.overlaps.some(x=>x.code==='A-002'&&x.at_percent>=0&&x.at_percent<=100));
+  assert(!JSON.stringify(view).includes(a.placementId));
+  assert(!JSON.stringify(view).includes(wireStamp));
+  assert.doesNotMatch(JSON.stringify(evidence),/local.png|artifactId|placementId|containerId/);
+  assert.deepEqual(s.links,before);
+  obstacle.y+=500;
+  const after=(await projectView(s)).view.wire_inspection.lanes[0];
+  assert.deepEqual(after.current.outline,lane.current.outline);
+  assert.deepEqual(after.alternative.outline,lane.alternative.outline);
+  assert(!after.alternative.overlaps.some(x=>x.code==='A-002'));
+  s.camera.scale=1.8;
+  assert.equal((await projectView(s)).view.wire_inspection.zoom,1.8);
+  s.irisTurns[0].prompt='分析 A-999 的连线';
+  assert.deepEqual((await projectView(s)).view.wire_inspection.missing,['A-999']);
+  assert.equal((await projectView(s)).view.wire_inspection.lanes.length,0);
+  s.irisTurns[0].prompt='说说这张图片';
+  assert.equal((await projectView(s)).view.wire_inspection,undefined);
+});
+
+test('projected lanes preserve real members, distinguish hidden internal edges and guard port edits',async()=>{
+  const {s,cards,act,ctx,bind}=setup(5);
+  await act('link',['A-001','A-002']);
+  await act('link',['A-001','A-003']);
+  await act('link',['A-002','A-003']);
+  const f=makeFolder(s,cards.slice(0,2).map(p=>p.placementId));
+  s.irisTurns=[{prompt:'只检查 C-001 的连线和端口'}];
+  const {view}=await projectView(s);
+  const {lanes,hidden_internal}=view.wire_inspection;
+  assert.equal(hidden_internal,1);
+  assert.equal(lanes.length,1);
+  assert.deepEqual([lanes[0].from,lanes[0].to,lanes[0].edge_count],['C-001','A-003',2]);
+  assert.deepEqual(lanes[0].edges.map(e=>e.from),['A-001','A-002']);
+  assert.equal(s.links.length,3);
+  const pending=()=>bind('unlink',['A-001','A-003']);
+  const old=pending();s.links[1].fromSide='left';
+  await assert.rejects(runCanvas(ctx,old),/变化/);
+  const moved=pending();f.width+=10;
+  await assert.rejects(runCanvas(ctx,moved),/变化/);
+  const changed=pending();f.ids.reverse();
+  await assert.rejects(runCanvas(ctx,changed),/变化/);
+  assert.equal(s.links.length,3);
+  cards[2].domainId='other';
+  const scoped=(await projectView(s)).view.wire_inspection;
+  assert.equal(scoped.lanes.length,0);
+  assert(!JSON.stringify(scoped).includes('A-003'));
+});
+
+test('wire inspection reaches the Iris turn without pixels, write privileges or stale replies',async()=>{
+  const {s,cards,act}=setup(3);
+  await act('link',['A-001','A-003']);
+  const id='iris-'+crypto.randomUUID();
+  s.irisTurns=[{id,prompt:'分析 A-001 和 A-003 的连线为何绕远',state:'thinking'}];
+  s.irisModel='chat';s.model={profile_id:'paint',model_id:'img',config_revision:2};
+  let during=()=>({text:'已核对端口'});
+  const agent=createIrisAgent({
+    store:{catalog:async()=>({current:s.projectId}),scene:async()=>structuredClone(s),read:()=>assert.fail('no image')},
+    orders:{active:new Map(),models:async()=>({access:{enabled:true},models:[{...s.model,ready:true}],iris_models:[{id:'chat'}]})},
+    imageCall:async q=>{
+      assert.equal(q.board.read_only,true);assert.equal(q.can_draw,false);
+      assert(!q.preview&&!q.previews&&!q.require_image);
+      assert.equal(q.board.wire_inspection.lanes.length,1);
+      assert(!JSON.stringify(q.board).includes(cards[0].placementId));
+      return during();
+    }
+  });
+  const invoke=()=>agent.invoke('iris_turn',{projectId:s.projectId,id});
+  assert.equal((await invoke()).text,'已核对端口');
+  during=()=>({tool:{name:'iris_canvas',operation:'unlink',targets:['A-001','A-003']}});
+  await assert.rejects(invoke(),/不执行/);
+  during=()=>{s.links[0].toSide='right';return {text:'旧回执'};};
+  await assert.rejects(invoke(),/变化/);
+  during=()=>{cards[2].x++;return {text:'旧布局'};};
+  await assert.rejects(invoke(),/变化/);
+  assert.equal(s.links.length,1);
+});
+
+test('wire evidence prioritizes a distant peer and preserves the bounded card window',async()=>{
+  const {s,cards}=setup(84);
+  const folder=makeFolder(s,cards.slice(0,66).map(c=>c.placementId));
+  s.selected=folder.ids.slice();
+  s.links=[{from:cards[60].placementId,to:cards[83].placementId}];
+  s.irisTurns=[{prompt:'看看这条线为什么绕远'}];
+  const {view}=await projectView(s);
+  assert.equal(view.cards.length,48);
+  assert.deepEqual(view.wire_inspection.focus,['C-001']);
+  assert.equal(view.wire_inspection.partial,true);
+  const [lane]=view.wire_inspection.lanes;
+  assert.deepEqual([lane.from,lane.to],['C-001','A-084']);
+  assert.deepEqual([lane.edges[0].from,lane.edges[0].to],['A-061','A-084']);
+});
+
+test('Iris includes off-list obstacles and earlier branches without exposing additional addresses',async()=>{
+  const {s,cards}=setup(51);
+  const [a,b]=cards;
+  a.x=0;b.x=2000;
+  for(const p of cards.slice(2))p.y=4000;
+  const obstacle=cards[49],peer=cards[50];
+  obstacle.x=1000;obstacle.y=a.y;
+  s.links=[{from:a.placementId,to:b.placementId}];
+  s.irisTurns=[{prompt:'分析 A-001 和 A-002 的连线'}];
+  const inspect=async()=> (await projectView(s)).view.wire_inspection;
+  const data=await inspect();
+  assert.equal(data.partial,true);
+  const line=data.lanes[0].current;
+  assert.equal(line.overlaps_count,1);
+  assert.deepEqual(line.overlaps,[]);
+  assert.equal(line.unlisted_overlaps,1);
+  assert(!JSON.stringify(data).includes('A-050'));
+  obstacle.domainId='other';
+  assert.equal((await inspect()).lanes[0].current.overlaps_count,0);
+  // An earlier lane sharing the other socket changes the control points,
+  // even when its first picture is beyond Iris's 48-card reply window.
+  b.y+=400;peer.x=0;
+  const plain=(await inspect()).lanes[0].current;
+  s.links.unshift({from:peer.placementId,to:b.placementId});
+  // Use the bounded set directly to reproduce an exhausted context.
+  const {inspectWires}=await import('../Program/workspace/wire-inspection.mjs');
+  const codes=new Map([[a.placementId,'A-001'],[b.placementId,'A-002']]);
+  const one=inspectWires(s,codes,['A-001']).report.lanes[0].current;
+  codes.set(peer.placementId,'A-051');
+  const both=inspectWires(s,codes,['A-001']).report.lanes[0].current;
+  assert.notDeepEqual(both.outline,plain.outline);
+  assert.deepEqual(one.outline,both.outline);
 });

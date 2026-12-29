@@ -1,6 +1,10 @@
 'use strict';
 // AI-CHAIN: desktop.ipc -> operations.canvas | Project aggregates only | operations | operations.snapshot
-const fs=require('node:fs/promises'),path=require('node:path');
+const fs=require('node:fs/promises'),{constants:fsc}=require('node:fs'),path=require('node:path');
+const {checkPath}=require('../../Contracts/storage/ownership.cjs');
+const isUncOrDevicePath=p=>typeof p==='string'&&/^(?:[\\/]{2}|[\\/]\?\?(?:[\\/]|$))/.test(p);
+const hasControlOrTraversal=p=>typeof p!=='string'||!p.trim()||/[\x00-\x1f\x7f]/.test(p)||isUncOrDevicePath(p)||p.replaceAll('\\','/').split('/').includes('..');
+const samePath=(a,b)=>process.platform==='win32'?a.toLowerCase()===b.toLowerCase():a===b;
 const label=(value,limit=70)=>{
  if(typeof value!=='string'||!value||value.length>limit||!/^[a-zA-Z0-9+. /_-]+$/u.test(value))throw Error('数据名称不正确');
  return value;
@@ -28,15 +32,27 @@ function project(data){
 async function readPortfolio(dir){
  let h;
  try {
+  if(hasControlOrTraversal(dir))throw Error('路径异常');
+  checkPath(dir);
   const name=path.resolve(dir,'new-api.json');
-  if((await fs.realpath(name)).toLowerCase()!==name.toLowerCase())throw Error('路径异常');
-  h=await fs.open(name,'r');
-  const stats=await h.stat();
-  if(!stats.isFile()||stats.size>128*1024)throw Error('快照不可用');
-  const raw=Buffer.alloc(128*1024+1);
-  const {bytesRead}=await h.read(raw,0,raw.length,0);
-  if(bytesRead!==stats.size)throw Error('文件变化');
-  return {ok:true,data:project(JSON.parse(raw.toString('utf8',0,bytesRead)))};
+  if(hasControlOrTraversal(name))throw Error('路径异常');
+  checkPath(name);
+  const lst=await fs.lstat(name,{bigint:true});
+  if(!lst.isFile()||lst.isSymbolicLink()||lst.nlink>1n||lst.size>128n*1024n)throw Error('快照不可用');
+  if(!samePath(await fs.realpath(name),name))throw Error('路径异常');
+  h=await fs.open(name,fsc.O_RDONLY|(fsc.O_NOFOLLOW||0)|(fsc.O_NONBLOCK||0));
+  const stats=await h.stat({bigint:true});
+  if(!stats.isFile()||stats.nlink>1n||stats.dev!==lst.dev||stats.ino!==lst.ino||stats.size>128n*1024n)throw Error('快照不可用');
+  const maxBytes=128*1024,chunks=[];let total=0;const buf=Buffer.allocUnsafe(Math.min(65536,maxBytes+1));
+  for(;;){
+   const {bytesRead}=await h.read(buf,0,Math.min(buf.length,maxBytes+1-total),null);
+   if(!bytesRead)break;
+   total+=bytesRead;
+   if(total>maxBytes)throw Error('快照不可用');
+   chunks.push(Buffer.from(buf.subarray(0,bytesRead)));
+  }
+  if(BigInt(total)!==stats.size)throw Error('文件变化');
+  return {ok:true,data:project(JSON.parse(Buffer.concat(chunks,total).toString('utf8')))};
  }catch(e){return {ok:false,error:e.code==='ENOENT'?'尚未导入本机运营数据':'快照格式异常，请重新采集'};}
  finally{if(h)await h.close().catch(()=>{});}
 }

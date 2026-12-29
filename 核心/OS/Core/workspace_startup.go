@@ -14,6 +14,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"time"
@@ -195,9 +196,13 @@ func (w *Workspace) prepareStartup(ctx context.Context, settings *Settings, epoc
 				return Message{}, "", fmt.Errorf("启动整理超出模型窗口；原始记录已保留")
 			}
 			started := time.Now()
-			uCtx := withoutRequestRetry(c)
-			answer, usage, e := completeAgent(uCtx, New(snapshot), snapshot, req, nil)
-			w.recordStartupUsage(usageScope, snapshot, "startup_compact", time.Since(started), usage, req, answer)
+			uCtx, trace := startModelRequestTrace(withoutRequestRetry(c), started)
+			var pool *http.Client
+			if w.manager != nil {
+				pool = w.manager.providerHTTP
+			}
+			answer, usage, e := completeAgentObserved(uCtx, newModelClient(snapshot, pool), snapshot, req, nil, trace.observe)
+			w.recordStartupUsage(uCtx, usageScope, snapshot, "startup_compact", time.Since(started), trace, e, usage, req, answer)
 			return answer, answer.FinishReason, e
 		})
 		if compactErr != nil {
@@ -296,11 +301,12 @@ func (w *Workspace) startupStatusLocked() map[string]any {
 	return map[string]any{"state": state, "error": w.startupError}
 }
 
-func (w *Workspace) recordStartupUsage(scope string, settings *Settings, kind string, duration time.Duration, usage *Usage, input []Message, output Message) {
+func (w *Workspace) recordStartupUsage(ctx context.Context, scope string, settings *Settings, kind string, duration time.Duration, trace *modelRequestTrace, requestErr error, usage *Usage, input []Message, output Message) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	// Charge even if the user cancels or replaces the connection during a call.
-	w.recordBackgroundUsageLocked(scope, settings, estimateUsage(agentUsage(len(w.greetingUsage)+1, kind, duration, usage), input, output))
+	// Charge even if the user cancels or replaces the connection during a call;
+	// zero-output errors/cancels stay usage_status=unknown without phantom estimates.
+	w.recordBackgroundUsageLocked(scope, settings, finalizeModelUsage(ctx, agentUsage(len(w.greetingUsage)+1, kind, duration, usage), settings, trace.snapshot(), trace.attempt(), requestErr, trace.sawPartial(), input, nil, output, usage))
 }
 
 func startupCompactCut(messages []Message, limit int) int {

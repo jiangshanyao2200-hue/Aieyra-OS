@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"os"
 	"os/exec"
@@ -142,26 +143,53 @@ func verifyMatrixFile(file string, size int64, digest string) error {
 
 const matrixShort = 10 * time.Second
 
+var matrixImportCommand = matrixCommand
+
+type countingHashReader struct {
+	r io.Reader
+	h hash.Hash
+	n int64
+}
+
+func (c *countingHashReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	if n > 0 {
+		c.n += int64(n)
+		_, _ = c.h.Write(p[:n])
+	}
+	return n, err
+}
+
 func matrixImport(ctx context.Context, engine matrixEngine, file string) (string, error) {
+	return matrixImportVerified(ctx, engine, file, 89228801, matrixBaseSHA)
+}
+
+func matrixImportVerified(ctx context.Context, engine matrixEngine, file string, expectedSize int64, expectedSHA string) (string, error) {
 	if !matrixDigest.MatchString(engine.binding()) {
 		return "", errors.New("无法确认导入镜像的资料目录")
 	}
-	if err := verifyMatrixBase(file); err != nil {
+	if err := verifyMatrixFile(file, expectedSize, expectedSHA); err != nil {
 		return "", err
 	}
 	// Import by stdin also works with a managed WSL daemon. No paths, sockets or
-	// account data are copied to the imported image.
+	// account data are copied to the imported image. Hash the exact streamed bytes
+	// to prevent TOCTOU swaps between verifyMatrixFile and docker image import.
 	f, err := os.Open(file)
 	if err != nil {
 		return "", err
 	}
 	defer f.Close()
-	id, err := matrixCommand(ctx, 3*time.Minute, f, engine.argv("image", "import", "--change", "LABEL io.aieyra.debian="+matrixBaseSHA, "--change", "LABEL "+matrixHostLabel+"="+engine.binding(), "--change", "CMD [\"/bin/sh\"]", "-")...)
+	stream := &countingHashReader{r: io.LimitReader(f, expectedSize+1), h: sha256.New()}
+	id, err := matrixImportCommand(ctx, 3*time.Minute, stream, engine.argv("image", "import", "--change", "LABEL io.aieyra.debian="+expectedSHA, "--change", "LABEL "+matrixHostLabel+"="+engine.binding(), "--change", "CMD [\"/bin/sh\"]", "-")...)
 	if err != nil {
 		return "", err
 	}
 	if !matrixDigest.MatchString(strings.TrimPrefix(id, "sha256:")) {
 		return "", errors.New("Debian 导入未返回有效镜像编号")
+	}
+	if stream.n != expectedSize || hex.EncodeToString(stream.h.Sum(nil)) != expectedSHA {
+		_, _ = engine.run(context.WithoutCancel(ctx), matrixShort, "image", "rm", "-f", id)
+		return "", errors.New("Debian 安装包在导入期间发生变化，已清理未认证镜像")
 	}
 	return id, nil
 }

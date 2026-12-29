@@ -137,6 +137,16 @@ class LocalSwitch:
             if not db.execute("SELECT 1 FROM switch_migrations WHERE name='station-chat'").fetchone():
                 db.execute("UPDATE office_delivery_index SET stamp=-1")
             self.reconcile_deliveries(db)
+            # Expire stale/self internal health probes so is_check=1 rows never linger as pending=1.
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='actors'").fetchone():
+                db.execute("""UPDATE office_delivery_index SET pending=0
+                    WHERE is_check=1 AND pending!=0 AND (source=target OR sent_at<? OR EXISTS(
+                        SELECT 1 FROM actors a WHERE a.id=office_delivery_index.target AND a.revoked=1))""",
+                    (time.time() - 600,))
+            else:
+                db.execute("""UPDATE office_delivery_index SET pending=0
+                    WHERE is_check=1 AND pending!=0 AND (source=target OR sent_at<?)""",
+                    (time.time() - 600,))
             db.execute("""INSERT OR IGNORE INTO station_chat_order(id) SELECT id FROM (
                 SELECT id,created FROM messages UNION ALL SELECT id,created FROM station_chat_deliveries)
                 ORDER BY created,id""")
@@ -180,18 +190,25 @@ class LocalSwitch:
         accepted = timestamp("accepted_at")
         presented = timestamp("first_presented") or timestamp("presented")
         ack = timestamp("acknowledged") if row.get("state") == "acknowledged" else None
+        is_check = bool(row.get("check") or row.get("status_check"))
         pending = row.get("delivery_mode") == "station_inbox" and row.get("state") in ("awaiting_read","presented")
         # 1 is visible in the inbox. 2 waits for a real receipt from a window.
         if (row.get("state") in ("submitting","accepted") and not row.get("status_check")
                 and (row.get("message_body") or row.get("window_body"))):
             pending = 2
+        if is_check and (row["source"] == row["target"] or sent < time.time() - 600):
+            pending = 0
         with (nullcontext(db) if db is not None else self.db()) as conn:
+            if is_check and pending == 1:
+                conn.execute("""UPDATE office_delivery_index SET pending=0
+                    WHERE target=? AND is_check=1 AND pending=1 AND delivery_id!=? AND sent_at<=?""",
+                    (row["target"], row["id"], sent))
             conn.execute("""INSERT OR REPLACE INTO office_delivery_index
                 (delivery_id,source,target,sent_at,accepted_at,presented_at,acknowledged_at,brief,last_event,
                  native,binding_version,pending,priority,is_check,stamp,request_id,task) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (row["id"],row["source"],row["target"],sent,accepted,presented,ack,row.get("brief"),max(sent,accepted or 0,presented or 0,ack or 0),
                  row.get("native_session_id"),row.get("binding_version"),pending,row.get("priority"),
-                 bool(row.get("check") or row.get("status_check")),stamp,row.get("request_id"),row.get("task")))
+                 is_check,stamp,row.get("request_id"),row.get("task")))
             if not (row.get("check") or row.get("status_check") or row.get("priority")=="silent" or
                     row["source"]==row["target"] or row.get("state") in ("failed","submitting")):
                 body = row.get("message_body") or row.get("inbox_body") or row.get("ledger_body")
@@ -224,8 +241,9 @@ class LocalSwitch:
             return {"deliveries":[dict(row) for row in rows], "as_of":now}
 
     def inbox(self, actor, binding):
-        address = (actor,binding["native_session_id"],binding.get("version"))
+        address = (actor,binding["native_session_id"],binding.get("version"),time.time()-600)
         where = """ FROM office_delivery_index d WHERE pending=1 AND target=? AND native=? AND binding_version=?
+                    AND NOT (d.is_check=1 AND (d.source=d.target OR d.sent_at<?))
                     AND NOT EXISTS (SELECT 1 FROM inactive_office_deliveries i WHERE i.delivery_id=d.delivery_id)"""
         with self.db() as db:
             db.execute("BEGIN")
@@ -413,7 +431,16 @@ class LocalSwitch:
         if mode == "auto":
             mode = None if module else ("turn_end" if client == "agy" else "manual")
         manual=bool(mode or not module or self.office.app.foreground_only)
-        if self.office.app.local_link:
+        codex = host == "codex"
+        # Updating station metadata never needs a delivery. In particular,
+        # don't replace a verified receipt on a reconnect of the same window.
+        registration = value.get("register_only") is True
+        if registration:
+            state, reason = "not_requested", None
+        elif codex and manual:
+            state = "adapter_required"
+            reason = "foreground_only" if self.office.app.foreground_only else "adapter_missing_or_invalid"
+        elif self.office.app.local_link:
             # The same join reuses the same message. Changing route or explicitly
             # asking to retest creates a new challenge without fabricating a read.
             request = (
@@ -448,24 +475,38 @@ class LocalSwitch:
                 db.execute("INSERT OR REPLACE INTO station_channels VALUES(?,?,?,?)", (actor,stamp,client,mode))
             elif host:
                 db.execute("DELETE FROM station_channels WHERE actor=?", (actor,))
-            previous=db.execute("SELECT delivery,state,reason FROM station_link_test WHERE actor=?",(actor,)).fetchone()
-            if previous and previous["delivery"]==delivery and previous["state"]=="degraded":
-                state,reason="degraded",previous["reason"]
-            db.execute(
-                "INSERT OR REPLACE INTO station_link_test VALUES(?,?,?,?,?,?)",
-                (actor, stamp, revision, delivery, state, reason),
-            )
+            if not registration:
+                previous=db.execute("SELECT delivery,state,reason FROM station_link_test WHERE actor=?",(actor,)).fetchone()
+                if previous and previous["delivery"]==delivery and previous["state"]=="degraded":
+                    state,reason="degraded",previous["reason"]
+                db.execute(
+                    "INSERT OR REPLACE INTO station_link_test VALUES(?,?,?,?,?,?)",
+                    (actor, stamp, revision, delivery, state, reason),
+                )
             if engineer or host:
                 db.execute(
                     """INSERT INTO station_identity VALUES(?,?,?) ON CONFLICT(actor) DO UPDATE SET
                               engineer=coalesce(excluded.engineer,engineer),host=coalesce(excluded.host,host)""",
                     (actor, engineer.strip() if engineer else None, host),
                 )
+        if registration:
+            return {"visible_stations":visible, "communication":"on_demand",
+                    "first_send":"not_requested", "receipt":"not_requested", "inbound":"station_inbox",
+                    **({"channel":{"client":client,"receive_mode":mode}} if mode else {})}
+        realtime = bool(delivery and not manual and state=="acknowledged" and
+                        self.verified_window(actor,binding,module))
+        repair = {}
+        if codex and not realtime:
+            waiting = state in ("accepted","submitting")
+            reason = reason or ("window_receipt_pending" if waiting else "window_receipt_unverified")
+            repair = {"adapter_required":True, "repair_command":
+                      ("aieyra-link.cmd inbox --ack -" if waiting else
+                       f"aieyra-link.cmd join --project {peer['project']} --host codex --repair-adapter")}
         return {
             "visible_stations": visible,
             "outbound": "received" if delivery else "failed",
-            "communication": "realtime" if delivery and not manual and state=="acknowledged" and
-                self.verified_window(actor,binding,module) else "on_demand",
+            "communication": "realtime" if realtime else "on_demand",
+            **repair,
             "first_send": "accepted" if delivery else "failed",
             "receipt":state,
             **({"channel":{"client":client, "receive_mode":mode}} if mode else {}),
@@ -486,15 +527,17 @@ class LocalSwitch:
                 r["actor"]: dict(r)
                 for r in db.execute("SELECT * FROM station_link_test")
             } if include_link_tests else {}
+            # switch_peer_contact contains acknowledged link checks only.
+            # Keep that diagnostic history out of the interaction graph.
             contacts = [
                 {
                     "source": r["sender"],
                     "target": r["target"],
-                    "reason": r["reason"],
+                    "kind": "delivery",
+                    "reason": "原生投递",
                     "at": r["at"],
                 }
-                for r in db.execute("SELECT *, '原生投递' AS reason FROM switch_contact UNION ALL "
-                                    "SELECT *, '跨工位消息已读' AS reason FROM switch_peer_contact")
+                for r in db.execute("SELECT sender,target,at FROM switch_contact")
             ]
         for s in seats:
             actor = s.get("actor_id")
@@ -625,7 +668,7 @@ class LocalSwitch:
                             json.dumps(binding_stamp(destination))
                             if destination
                             else None,
-                            priority,
+                            priority or "normal",
                         ),
                     )
         self.wake.set()
@@ -681,9 +724,10 @@ class LocalSwitch:
 
         if peer and not app.agent_access.is_leader(peer, project):
             raise Problem("task_dispatch_leader_required", "由项目负责人发布工单。", 403)
-        from os_scope import accepts
-        if not accepts(project):
-            raise Problem("project_scope_denied", "此办公室负责 Aieyra OS 项目。", 403)
+        from os_scope import accepts, collaborates
+        if not collaborates(app,project) or (peer and project!=peer["project"] and
+                not (accepts(project) and accepts(peer["project"]))):
+            raise Problem("project_scope_denied", "请在本人已登记的项目内协作。", 403)
         registry = app.registry()
         project_entry = next((row for row in registry["projects"] if row["id"] == project), None)
         if not project_entry:
@@ -743,7 +787,7 @@ class LocalSwitch:
             reason = "office_target_unbound" if state == "failed" else None
             db.execute("INSERT INTO switch_requests(sender,request_id,fingerprint,brief) VALUES(?,?,?,?)", (sender, rid, "task-publish", brief))
             db.execute("""INSERT INTO switch_items(id,sender,request_id,target,project,binding,body,state,reason,
-                created,updated,target_binding,priority) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'urgent')""", (
+                created,updated,target_binding,priority) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'normal')""", (
                 item_id, sender, rid, target, project, json.dumps(source), body, state, reason, now, now,
                 json.dumps(binding_stamp(destination)) if destination else None,
             ))
@@ -939,7 +983,7 @@ class LocalSwitch:
             description = description[:2000-len(reference)] + reference
             db.execute("""INSERT INTO task_report_notices(id,task,actor,credential,body,brief,priority,next_try,sequence)
                           VALUES(?,?,?,?,?,?,?,0,?)""", (notice_key,task_id,actor["id"],peer["id"],description,brief,
-                          "urgent" if task["status"]=="blocked" else "normal",task["version"]))
+                          "normal",task["version"]))
             recorded = True
         try:
             task = self.office.app.hub.client.call(peer["identity"], "/v1/task-verify" if verify else "/v1/task-report",
@@ -1095,13 +1139,16 @@ class LocalSwitch:
                         "target": row["target"],
                         "body": row["body"],
                         **({"brief":row["brief"]} if row["brief"] else {}),
-                        **({"priority":row["priority"]} if row["priority"] else {}),
+                        **({"priority":row["priority"]} if row["priority"] and not row["task_id"] else {}),
                     },
                     False,
                     expected_target=json.loads(row["target_binding"])
                     if row["target_binding"]
                     else {},
                     registered_only=True,
+                    # Old assignment rows were marked urgent automatically. A retry
+                    # must respect any original receipt without initiating a wakeup.
+                    default_priority="normal" if row["task_id"] else None,
                     assignment=row["task_id"],
                 )
                 state, reason = result["state"], result.get("reason")

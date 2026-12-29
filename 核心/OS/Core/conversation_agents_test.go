@@ -303,3 +303,79 @@ func TestConversationImageCallHandlesMissingJobWithoutPanicOrLockLeak(t *testing
 		cm.mu.Unlock()
 	}
 }
+
+func TestConversationConfigureAndSessionModelRejectLinkMemberAndInvalidTitle(t *testing.T) {
+	m, dir := matrixTestManager(t, func(w http.ResponseWriter, r *http.Request) {
+		fixtureAnswer(w, "chat", "ok", nil)
+	})
+	h := NewWorkspaceHost(m.config, "", "")
+	defer h.Close()
+	v, err := h.conversationCall(context.Background(), rawJSON(map[string]any{
+		"action":     "create",
+		"request_id": "cfg-root",
+		"model_id":   "local-model",
+		"workdir":    dir,
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := v.(AgentRecord)
+	cm, err := h.conversationManager()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Spawn a read-only Core Link member linked to root's contact.
+	spec := root.Spec
+	spec.ProfileID = root.ID
+	spec.RequestID = "cfg-link-child"
+	spec.Task = ""
+	member, err := cm.Create(context.WithValue(conversationPermissions(context.Background()), conversationLinkCreateKey{}, conversationLinkBinding{Scope: root.ID, Parent: root.ID}), cm.owner, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Read-only link member must NOT configure shared contact or session_model.
+	if _, err := h.conversationCall(context.Background(), rawJSON(map[string]any{
+		"action":   "configure",
+		"id":       member.ID,
+		"revision": member.ConversationRevision,
+		"title":    "Hijacked",
+	})); err == nil {
+		t.Fatal("link member was allowed to configure shared contact")
+	}
+	if _, err := h.conversationCall(context.Background(), rawJSON(map[string]any{
+		"action":   "session_model",
+		"id":       member.ID,
+		"revision": member.ConversationRevision,
+		"model_id": "local-model",
+	})); err == nil {
+		t.Fatal("link member was allowed to call session_model")
+	}
+	// Whitespace-only or overlong title must fail without bumping revision or splitting contact/session state.
+	for _, badTitle := range []string{"   ", strings.Repeat("a", contactNameLimit+1)} {
+		if _, err := h.conversationCall(context.Background(), rawJSON(map[string]any{
+			"action":   "configure",
+			"id":       root.ID,
+			"revision": root.ConversationRevision,
+			"title":    badTitle,
+		})); err == nil {
+			t.Fatalf("invalid title %q was accepted", badTitle)
+		}
+	}
+	afterBad, err := cm.Status(cm.owner, root.ID)
+	if err != nil || afterBad.ConversationRevision != root.ConversationRevision {
+		t.Fatalf("failed configure mutated revision: before=%d after=%d err=%v", root.ConversationRevision, afterBad.ConversationRevision, err)
+	}
+	// Counterexample: valid rename on private conversation succeeds and keeps contact & session aligned.
+	if _, err := h.conversationCall(context.Background(), rawJSON(map[string]any{
+		"action":   "configure",
+		"id":       root.ID,
+		"revision": root.ConversationRevision,
+		"title":    "Aligned Name",
+	})); err != nil {
+		t.Fatalf("valid rename failed: %v", err)
+	}
+	afterGood, err := cm.Status(cm.owner, root.ID)
+	if err != nil || afterGood.Spec.Title != "Aligned Name" || afterGood.ConversationRevision <= root.ConversationRevision {
+		t.Fatalf("valid rename did not commit cleanly: %+v err=%v", afterGood, err)
+	}
+}

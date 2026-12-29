@@ -157,6 +157,8 @@ type Settings struct {
 	ModelContextWindow   int               `json:"model_context_window,omitempty"`
 	CompactAtTokens      *int              `json:"compact_at_tokens,omitempty"`
 	ModelVision          bool              `json:"model_vision,omitempty"`
+	// A private request can carry one verified route. Never persist or clone it.
+	verifiedVision visionRouteKey
 	// —— API 配置 ——
 	APIKey               string   `json:"api_key"`
 	APIProtocol          string   `json:"api_protocol,omitempty"`
@@ -703,6 +705,7 @@ func (s *Settings) Clone() *Settings {
 		return nil
 	}
 	cp := *s
+	cp.verifiedVision = visionRouteKey{}
 	if s.VisionEnabled != nil {
 		on := *s.VisionEnabled
 		cp.VisionEnabled = &on

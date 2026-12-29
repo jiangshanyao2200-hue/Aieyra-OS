@@ -43,3 +43,17 @@ test('SOCKS5 profile credentials stay encrypted through unavailable storage and 
  assert.throws(()=>store.create({profile:'s4',proxy:'socks4://user:pass@example.test:1080'}));
  assert.throws(()=>store.create({profile:'oversize',proxy:'socks5://'+encodeURIComponent('甲'.repeat(86))+':pass@example.test:1080'}));
 });
+test('aieyra-account cannot be edited via mixed-case profile aliases while normal aliases still update',t=>{
+ const {dir,store}=fixture(t);
+ store.ensure({profile:'aieyra-account',label:'官方账号'});
+ const accountFile=path.join(dir,'profiles','aieyra-account.json');
+ const before=fs.readFileSync(accountFile,'utf8');
+ for(const alias of ['aieyra-account','AIEYRA-ACCOUNT','Aieyra-Account']){
+  assert.throws(()=>store.update(alias,{label:'被篡改',proxy:'http://127.0.0.1:9999'}),/不可编辑/);
+ }
+ assert.equal(fs.readFileSync(accountFile,'utf8'),before);
+ store.create({profile:'work',label:'工作'});
+ const updated=store.update('WORK',{label:'工作重命名',proxy:''});
+ assert.equal(updated.id,'work');
+ assert.equal(store.read('work').label,'工作重命名');
+});

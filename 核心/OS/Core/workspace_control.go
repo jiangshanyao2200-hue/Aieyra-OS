@@ -154,10 +154,27 @@ func (w *Workspace) controlEvents(args json.RawMessage) (any, error) {
 		return nil, err
 	}
 	w.mu.Lock()
-	id := w.state.Roles[WorkspaceMatrix]
-	w.mu.Unlock()
-	if id == "" {
-		return map[string]any{"events": []any{}, "cursor": 0, "has_more": false}, nil
+	var path string
+	if s := w.contextSessionLocked(); s != nil && s.Archive != "" {
+		path = w.contextArchivePath(s.Archive)
 	}
-	return w.manager.events(filepath.Join(w.manager.dir, "sessions", id+".jsonl"), p.Cursor, p.Limit)
+	id := w.state.Roles[WorkspaceMatrix]
+	if path == "" && id != "" {
+		w.manager.mu.Lock()
+		if job := w.manager.jobs[id]; job != nil && job.archive != nil && job.archive.Path != "" {
+			path = job.archive.Path
+		}
+		w.manager.mu.Unlock()
+		if path == "" {
+			path = filepath.Join(w.manager.dir, "sessions", id+".jsonl")
+		}
+	}
+	w.mu.Unlock()
+	if path == "" {
+		if p.Cursor < 0 || p.Limit < 0 || p.Limit > 100 {
+			return nil, fmt.Errorf("invalid event cursor or limit (1..100)")
+		}
+		return map[string]any{"events": []json.RawMessage{}, "next_cursor": int64(0), "has_more": false}, nil
+	}
+	return w.manager.events(path, p.Cursor, p.Limit)
 }

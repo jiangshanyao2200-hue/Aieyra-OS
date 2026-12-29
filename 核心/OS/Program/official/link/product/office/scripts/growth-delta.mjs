@@ -1,19 +1,35 @@
 // 本机 Agent 的任务工作副本。只读已认领路径，绝不遍历或回退用户工程。
 import {createHash,randomUUID} from 'node:crypto';
-import {readFileSync,lstatSync,realpathSync} from 'node:fs';
+import {closeSync,constants as fsConstants,fstatSync,lstatSync,openSync,readSync,realpathSync} from 'node:fs';
 import path from 'node:path';
 const sha=s=>createHash('sha256').update(s).digest('hex');
+const WIN_RESERVED=/^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i;
+const MAX_LOCAL_BYTES=256*1024;
 function localText(root,file){
-  if(typeof file!=='string'||!file.split('/').every(p=>/^[\p{L}\p{N}_() -][\p{L}\p{N}_.() -]*$/u.test(p)&&!/[ .]$/.test(p)))throw Error('任务路径无效');
+  if(typeof file!=='string'||!file||!file.split('/').every(p=>/^[\p{L}\p{N}_() -][\p{L}\p{N}_.() -]*$/u.test(p)&&!/[ .]$/.test(p)&&!WIN_RESERVED.test(p)))throw Error('任务路径无效');
   let full=realpathSync.native(root);
   for(const part of file.split('/')){
     full=path.join(full,part);
     if(lstatSync(full).isSymbolicLink())throw Error('拒绝链接路径');
   }
-  const stat=lstatSync(full);
-  if(!stat.isFile()||stat.nlink!==1||stat.size>256*1024)throw Error('文件过大或存在额外链接');
-  const data=readFileSync(full);
-  if(data.includes(0)||data.length>256*1024)throw Error('只接受有限文本');
+  const pre=lstatSync(full,{bigint:true});
+  if(!pre.isFile()||pre.isSymbolicLink()||pre.nlink!==1n||pre.size>BigInt(MAX_LOCAL_BYTES))throw Error('文件过大或存在额外链接');
+  const fd=openSync(full,fsConstants.O_RDONLY|(fsConstants.O_NOFOLLOW||0)|(fsConstants.O_NONBLOCK||0));
+  let data;
+  try{
+    const fst=fstatSync(fd,{bigint:true});
+    if(!fst.isFile()||fst.nlink!==1n||fst.size>BigInt(MAX_LOCAL_BYTES)||(pre.ino&&fst.ino&&(fst.dev!==pre.dev||fst.ino!==pre.ino)))throw Error('文件过大或存在额外链接');
+    const buf=Buffer.allocUnsafe(Math.min(MAX_LOCAL_BYTES,Number(fst.size))+1);
+    let total=0;
+    for(;;){
+      const n=readSync(fd,buf,total,buf.length-total,null);
+      if(n<=0)break;
+      total+=n;
+      if(total>MAX_LOCAL_BYTES)throw Error('只接受有限文本');
+    }
+    data=buf.subarray(0,total);
+  }finally{closeSync(fd);}
+  if(data.includes(0)||data.length>MAX_LOCAL_BYTES)throw Error('只接受有限文本');
   return new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(data);
 }
 // 按行利用唯一锚点切块，块内再按码点收窄到字节边界。保留 BOM、CRLF 和末尾空行。

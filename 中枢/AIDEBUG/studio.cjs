@@ -19,7 +19,12 @@ module.exports=async({home,probe,config,handlers,size,check,picture,core})=>{
   const pt=await wire.evaluate(home,()=>({x:innerWidth-7,y:innerHeight-7}));
   await call({op:'hover',...pt,ms:240});
  };
+ const revealTools=async()=>{
+  if(await view(()=>document.querySelector('.ws-tools-toggle')?.getAttribute('aria-expanded')==='false'))
+   await call({op:'click',selector:'.ws-tools-toggle',ms:270});
+ };
  const click=async(selector,ms=300)=>{
+  if(['.ws-fold','.ws-model','.ws-agent-model'].includes(selector))await revealTools();
   if(selector==='[data-workspace-reset]')await corner();
   return call({op:'click',selector,ms});
  };
@@ -30,6 +35,7 @@ module.exports=async({home,probe,config,handlers,size,check,picture,core})=>{
  async function returnToIris(){
    if(!await query('.ws-studio'))await click('.ws-artist');
    await view(()=>document.querySelector('.workspace-viewport').focus({preventScroll:true}));await key('Home');await delay(360);
+   await revealTools();
    await wire.waitFor('Iris 的对话控件回到可点击区域',()=>view(()=>
      ['.ws-model','.ws-fold'].every(selector=>{
        const button=document.querySelector(selector),box=button?.getBoundingClientRect();
@@ -45,7 +51,8 @@ module.exports=async({home,probe,config,handlers,size,check,picture,core})=>{
    for(const name of ['keydown','keyup'])node.dispatchEvent(new KeyboardEvent(name,{key,...mod,bubbles:true,cancelable:true}));
  },{key,mod});
  const clickLabel=(selector,term)=>view(([selector,term])=>{
-   const el=Array.from(document.querySelectorAll(selector)).find(b=>b.textContent.includes(term));
+   const options=Array.from(document.querySelectorAll(selector));
+   const el=options.find(b=>b.textContent.trim()===term)||options.find(b=>b.textContent.includes(term));
    if(!el)throw Error('看不到操作 '+term);el.click();
  },[selector,term]);
  const diagnostics=()=>view(()=>({
@@ -173,18 +180,20 @@ module.exports=async({home,probe,config,handlers,size,check,picture,core})=>{
    const names=(json.tools||[]).map(t=>t.function?.name||t.name);
    const seen=content.toString(),id='iris-probe-'+irisRequests.length;
    const review=seen.includes('请比较两张图片的构图')&&!names.includes('iris_image');
-   const autoReview=seen.includes('出图后核对。')&&!names.includes('iris_image');
+   // Only the current delivery turn is automatic. Prior replies may be in the history.
+   const latest=seen.slice(seen.lastIndexOf('用户本轮消息'));
+   const autoReview=/^用户本轮消息\\n(?:已完成绘图且已放到画布。|请向用户交付本次成图|首图 .+? 是刚完成的作品)/.test(latest)&&!names.includes('iris_image');
    const draw=names.includes('iris_image')&&!review&&!autoReview;
    const prompt=JSON.parse(content.toString()).messages?.at(-1)?.content;
    const question=(typeof prompt==='string'?prompt:prompt?.at(-1)?.text)||'本地绘图测试';
-   const latest=seen.slice(seen.lastIndexOf('用户本轮消息'));
-   const message=autoReview?'检查结果已返回。':latest.includes('本轮图片的版本号')?'本轮图片的版本号见引用。':
+   const message=autoReview?'已交付到画布。':latest.includes('本轮图片的版本号')?'本轮图片的版本号见引用。':
      latest.includes('三分法')?'**构图**中的三分法。\n\n- 选择主体\n- 安排留白':'**构图**很清楚。\n\n- 第一张更明亮\n- 第二张更安静';
    const description=question.split('\n用户本轮消息\n').at(-1).slice(-1200);
    const movement=names.includes('iris_canvas')&&seen.slice(seen.lastIndexOf('用户本轮消息')).match(/工具验收：(放大|移除|恢复)容器 (C-\d+)/);
    const operation=movement&&({'放大':'resize','移除':'remove','恢复':'restore'})[movement[1]];
-   const call=draw||operation;
-   const topic=operation?{name:'iris_canvas',arguments:JSON.stringify({operation,targets:[movement[2]],...(operation==='resize'?{scale:1.35}:{})})}:
+   const cast=names.includes('iris_character')&&latest.includes('从角色库取出澄光的第二张');
+   const call=draw||operation||cast;
+   const topic=cast?{name:'iris_character',arguments:JSON.stringify({index:1,sample:2})}:operation?{name:'iris_canvas',arguments:JSON.stringify({operation,targets:[movement[2]],...(operation==='resize'?{scale:1.35}:{})})}:
       {name:'iris_image',arguments:JSON.stringify({prompt:'Iris 绘图描述 · '+description})};
    irisRequests.push({id,draw,review,autoReview,names,pixels:/image_url|input_image/.test(seen)});
    res.writeHead(200,{'content-type':'application/json'});
@@ -202,13 +211,15 @@ module.exports=async({home,probe,config,handlers,size,check,picture,core})=>{
    if(faultRoute.respond)return faultRoute.respond(req,res);
    const index=requests.length,edit=req.url.endsWith('/edits');
    requests.push({edit,path:req.url,length:content.length,hasInput:content.includes(Buffer.from('PNG'))});
+   if(index===0&&firstOrderGate)await firstOrderGate;
+   if(index===2&&thirdOrderGate)await thirdOrderGate;
    if(index===3&&deferFirst)await deferFirst;
    await delay(index===0?1250:index>2?550:1420);
    res.writeHead(200,{'content-type':'application/json'});
    res.end(JSON.stringify({data:[{b64_json:images[(index+2)%images.length]}],usage:{input_tokens:7,output_tokens:12,total_tokens:19}}));
  });
  await new Promise((resolve,reject)=>server.once('error',reject).listen(0,'127.0.0.1',resolve));
- let deferFirst=null;
+ let firstOrderGate=null,thirdOrderGate=null,deferFirst=null;
  let sequence=0,projectId,restoreProbe,trashGuard,recovered,restoredOrders=[],coordinateCopy='';
  const clipboard=[];let external,externalReads=0;
  handlers.set('copyText',async p=>{coordinateCopy=p.text;sequence++;return {ok:true};});
@@ -287,7 +298,7 @@ module.exports=async({home,probe,config,handlers,size,check,picture,core})=>{
     foreign:!!document.querySelector('#attachment-drop-hint')?.checkVisibility()
    }));
    assert.equal(over.foreign,false);
-   assert.equal(over.target,selector==='.ws-artist'?'artist':selector==='.ws-area'?'artist-area':'workspace');
+   assert.equal(over.target,selector==='.ws-artist'?'artist':selector==='.ws-artist-text'?'artist-chat':selector==='.ws-area'?'artist-area':'workspace');
    const shot=await picture();
    await send('drop');dragging=false;
    const trace=await view(()=>({...window.__studioDrop.trace,
@@ -340,7 +351,7 @@ module.exports=async({home,probe,config,handlers,size,check,picture,core})=>{
    await fixture();
    await click('.ws-artist');await expect('.ws-artist-text');await delay(380);
    phase('拖入嵌套目录，按目录名建立常展开图片容器');
-   const directory=await drop('.ws-artist',0,0,[0,1],true);
+   const directory=await drop('.ws-artist-text',0,0,[0,1],true);
    const cards=await wire.waitFor('两张不同的参考图',async()=>{
      const p=(await project()).scene?.placements;
      return p?.length===2&&p;
@@ -348,6 +359,11 @@ module.exports=async({home,probe,config,handlers,size,check,picture,core})=>{
    const grouped=(await project()).scene.folders;
    assert.equal(grouped.length,1);assert.equal(grouped[0].name,directory.files[0][0]);assert.equal(grouped[0].open,true);
    assert.deepEqual(grouped[0].ids,cards.map(p=>p.placementId));
+   // Dropping a folder on the composer explicitly attaches its images.
+   // Clear both through the real controls before the text-only draft case.
+   assert.equal(await view(()=>document.querySelectorAll('.ws-ref-item').length),2);
+   for(let i=0;i<2;i++)await click('.ws-ref-item:last-child button:last-child');
+   assert.equal(await view(()=>document.querySelectorAll('.ws-ref-item').length),0);
    phase('中断后恢复正常文字和显式引用');
    const card=i=>'.ws-card[data-placement="'+cards[i].placementId+'"]';
    const mention=i=>cardAction(card(i),'@ 引用图片');
@@ -527,30 +543,40 @@ module.exports=async({home,probe,config,handlers,size,check,picture,core})=>{
    await expect('.ws-studio');
    const ready=await view(()=>({focus:document.activeElement.className,rect:document.querySelector('.ws-studio').getBoundingClientRect().toJSON()}));
    assert(ready.focus.includes('ws-artist-text'),JSON.stringify(ready));
-   phase('Iris 对话铺满工作区，阅读列跟随外观，画布不预留聊天分区');
+   phase('Iris 在左侧与画布并排，顶部只读用量，输入区分别选择对话和生图模型');
+   assert(await query('.ws-tools-toggle[aria-expanded=false]'));
+   assert(!await query('.ws-mention')&&!await query('.ws-agent-model'));
+   assert(await view(()=>!document.querySelector('.ws-studio .ws-template-button')&&!document.querySelector('.ws-studio').textContent.includes('提示词模板')));
+   await revealTools();await expect('.ws-mention');
    const chatFrame=()=>view(()=>{
      const layer=document.querySelector('.iris-chat-layer[data-open=true]'),dock=layer.querySelector('.ws-studio');
      const area=document.querySelector('.workspace-viewport').getBoundingClientRect();
      const reader=dock.getBoundingClientRect(),fold=layer.querySelector('.ws-fold').getBoundingClientRect();
-     const veil=layer.querySelector('.chat-layer-veil'),style=getComputedStyle(dock);
-     const error=Math.max(...[layer,veil].flatMap(el=>{
-       const b=el.getBoundingClientRect();
-       return ['left','right','top','bottom'].map(side=>Math.abs(b[side]-area[side]));
-     }));
-     const max=parseFloat(style.getPropertyValue('--chat-max'))||800;
-     return {error,width:reader.width,desired:Math.min(max,area.width-88),edge:area.right-fold.right,top:fold.top-area.top,
-       flat:!parseFloat(style.borderTopLeftRadius)&&style.boxShadow==='none',world:document.querySelector('.workspace-world').childElementCount,
-       legacy:!!document.querySelector('.ws-region,.ws-area,.ws-splitter,.ws-timeline'),shared:!!dock.querySelector('.ws-studio-head .ws-mini .role-ring')};
+     const error=Math.max(...['left','top','bottom'].map(side=>Math.abs(reader[side]-area[side])));
+     const picker=dock.querySelector('.ws-agent-model').getBoundingClientRect(),input=dock.querySelector('.ws-write').getBoundingClientRect();
+     const grip=dock.querySelector('[role=separator][aria-orientation=vertical]');
+     const shelf=document.querySelector('.workspace-world>.ws-cast-shelf:not([hidden])');
+     return {error,width:reader.width,desired:Math.max(320,Math.round(area.width/3)),
+       fold:fold.left>=picker.right&&fold.right<=reader.right+1,
+       aligned:Math.abs(dock.querySelector('.ws-mention').getBoundingClientRect().left-input.left)<6&&picker.top>=input.bottom-1&&Number(grip?.getAttribute('aria-valuenow'))===Math.round(reader.width),
+       controls:dock.querySelectorAll('.ws-model-row button').length,topModel:!!document.querySelector('#model-display:not([hidden])'),
+       sidebar:dock.classList.contains('agent-sidebar')&&!layer.querySelector('.chat-layer-veil'),
+       world:document.querySelector('.workspace-world').childElementCount,shelf:!!shelf&&getComputedStyle(shelf).visibility!=='hidden',
+       legacy:!!document.querySelector('.ws-region,.ws-area,.ws-splitter,.ws-timeline'),shared:!dock.querySelector('.agent-conversation-head')&&
+         !!dock.querySelector('.agent-conversation-body .chat-viewport')&&getComputedStyle(dock.querySelector('.ws-write'),'::after').height==='2px'};
    });
-   const verifyFrame=f=>assert(f.error<=1&&f.flat&&f.width>=f.desired-1&&Math.abs(f.edge-16)<=1&&Math.abs(f.top-16)<=1,JSON.stringify(f));
+   const verifyFrame=f=>assert(f.error<=1&&f.sidebar&&f.fold&&f.aligned&&f.controls===2&&!f.topModel&&Math.abs(f.width-f.desired)<=1,JSON.stringify(f));
    const frame=await chatFrame();verifyFrame(frame);
-   assert(!frame.legacy&&frame.shared&&!frame.world,JSON.stringify(frame));
+   assert(!frame.legacy&&frame.shared&&frame.shelf&&frame.world===1,JSON.stringify(frame));
+   await view(()=>document.querySelector('.agent-sidebar-resize').focus());
+   await key('ArrowRight');assert.equal((await chatFrame()).width,frame.width+8);
+   await key('Enter');verifyFrame(await chatFrame());
    await click('.ws-fold');assert(!await query('.ws-studio'));
    await click('.ws-artist');await expect('.ws-artist-text');
-   await expect('.ws-agent-model:enabled');
+   await revealTools();await expect('.ws-agent-model:enabled');
    const smart=await view(()=>{
      const row=document.querySelector('.ws-send-row'),send=row.querySelector('.ws-primary');
-     const r=send.getBoundingClientRect(),m=row.querySelector('.ws-template-button').getBoundingClientRect();
+     const r=send.getBoundingClientRect(),m=row.querySelector('.ws-tools-toggle').getBoundingClientRect();
      return {mode:!row.querySelector('.ws-mode'),send:send.getAttribute('aria-label'),
        trailing:row.lastElementChild===send&&r.left>=m.right-1,disabled:send.disabled,
        title:row.querySelector('.ws-mode')?.title||''};
@@ -558,6 +584,12 @@ module.exports=async({home,probe,config,handlers,size,check,picture,core})=>{
    assert.deepEqual(smart,{mode:true,send:'发送消息',trailing:true,disabled:true,title:''});
    await click('.ws-agent-model');await expect('.ws-agent-option');
    assert(await view(()=>document.querySelector('.ws-agent-list .ws-request')?.textContent.includes('Iris')));
+   const insideSidebar=()=>view(()=>{
+     const menu=document.querySelector('.ws-model-list').getBoundingClientRect();
+     const editor=document.querySelector('.ws-write').getBoundingClientRect();
+     return Math.abs(menu.left-editor.left-2)<2&&menu.right<=editor.right+1&&menu.bottom<=editor.top;
+   });
+   assert(await insideSidebar());
    await key('Escape');
    phase('只保留 Iris 入口，原草稿不受影响');
    await type('预览草稿');await checkIris();await type('');
@@ -573,7 +605,7 @@ module.exports=async({home,probe,config,handlers,size,check,picture,core})=>{
    try{
     for(const background of ['#fafbff','#111725']){
      await tint(background);await corner();
-     const targets=await view(()=>['.ws-artist','.ws-artist-text','[data-workspace-reset]'].map(selector=>{
+     const targets=await view(()=>['.ws-fold','.ws-artist-text','[data-workspace-reset]'].map(selector=>{
       const el=document.querySelector(selector),rect=el.getBoundingClientRect();
       return {selector,visible:el.checkVisibility()&&rect.top>=0&&rect.bottom<=innerHeight&&rect.left>=0&&rect.right<=innerWidth,
        hit:el.contains(document.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2))};
@@ -621,6 +653,7 @@ module.exports=async({home,probe,config,handlers,size,check,picture,core})=>{
       options:options.map(n=>n.dataset.capability),focus:document.activeElement?.className};
    });
    assert(menu.within&&menu.opaque&&menu.focus.includes('ws-model-option'),JSON.stringify(menu));
+   assert(await insideSidebar());
    assert.deepEqual(menu.options,Array(5).fill('unverified'));
    const available=await view(()=>[...document.querySelectorAll('.ws-model-option:not(:disabled) .ws-model-name')].map(n=>n.textContent));
    assert.deepEqual(available.slice().sort(),['deepseek-v4-pro','image-model','gpt-5.4','dall-e-3','image-alternate'].sort());
@@ -641,7 +674,7 @@ module.exports=async({home,probe,config,handlers,size,check,picture,core})=>{
    await delay(390);assert.notEqual(await camera(),worldBefore);assert.deepEqual(await pose(),narrow);
    const growth={narrow,shot:await picture()};
    await size.set(1180);await returnToIris();await view(()=>document.querySelector('.ws-artist-text').focus({preventScroll:true}));
-   const opening=await picture();await click('.ws-artist');
+   const opening=await picture();await click('.ws-fold');
    assert(!await query('.ws-studio'));assert(await query('.ws-artist[data-draft=true]'));
    phase('旧工作团队已退役，Iris 在原画布直接编辑资料');
    await click('#dock-sessions',420);await click('#sd-tab-people');
@@ -705,9 +738,9 @@ module.exports=async({home,probe,config,handlers,size,check,picture,core})=>{
    team.drag={start,moved,restored:await anchor()};
    await click('.ws-artist',350);await expect('.ws-artist-text');
    assert.equal(await view(()=>document.querySelector('.ws-artist-text').value),'海风与薄雾');
-   assert.equal(await view(()=>document.querySelector('.ws-studio .ws-artist img.role-face')?.naturalWidth),192);
+   assert.equal(await view(()=>document.querySelector('.iris-chat-layer .ws-mini[hidden] .ws-artist img.role-face')?.naturalWidth),192);
    assert(await view(()=>document.activeElement===document.querySelector('.ws-artist-text')&&document.querySelectorAll('.ws-studio').length===1));
-   await type('');await click('.ws-artist');
+   await type('');await click('.ws-fold');
    await click('[data-workspace-reset]');
    const motion=await view(async()=>{
      const avatar=document.querySelector('.ws-artist');
@@ -749,14 +782,14 @@ module.exports=async({home,probe,config,handlers,size,check,picture,core})=>{
    await cardAction('.ws-card[data-placement]','存档');await expect('.ws-submenu');
    await click('.ws-submenu button',180);await expect('.ws-cast-save');
    await wire.waitFor('角色存档表单展开后保存按钮可点击',()=>view(()=>{
-     const el=document.querySelector('.ws-cast-save'),panel=el?.closest('.ws-cast-plane');
+     const el=document.querySelector('.ws-cast-save'),panel=el?.closest('.ws-cast-editor');
      if(!panel||panel.getAnimations({subtree:true}).some(a=>a.effect?.target?.contains(el)&&(a.pending||a.playState==='running')))return false;
      const b=el.getBoundingClientRect();
      return el.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2));
    }),4000);
    await click('.ws-cast-save',120);
    assert(await view(()=>document.querySelector('.ws-cast-sheet .ws-library-error').textContent.includes('补充')));
-   await click('.ws-cast-plane [data-window-action=close]',160);
+   await click('.ws-cast-editor .ws-cast-foot button:first-child',160);
    await view(()=>document.querySelector('.workspace-viewport').focus({preventScroll:true}));
    phase('只允许复制，外部替换剪贴板后优先粘贴新图');
    await key('x',{ctrlKey:true});await delay(100);
@@ -865,18 +898,13 @@ module.exports=async({home,probe,config,handlers,size,check,picture,core})=>{
    assert.equal(await view(()=>document.querySelectorAll('.ws-card.is-selected').length),1);
    assert.equal(await view(()=>document.querySelectorAll('.ws-card[data-placement]').length),2);
    const imported=await picture();
-   phase('从图片节点连线，拖拽、撤销与重做共享同一组端点');
+   phase('容器已表达图片归属，内部不重复连线');
    const secondNode='.ws-card[data-placement="'+unshifted[1].id+'"]';
    await view(sel=>document.querySelector(sel+' .ws-link-port[data-side="right"]').click(),img);
    await click(secondNode);
-   await expect('.ws-wire .ws-wire-line');
-   const linked=await wire.waitFor('连线入档',async()=>(await project()).scene.links?.[0],3400);
-   assert.deepEqual(linked,{from:unshifted[0].id,to:unshifted[1].id,fromSide:'right',toSide:'left'});
-   artistDrag.cable=await picture();
-   await key('z',{ctrlKey:true});await delay(200);assert(!await query('.ws-wire'));
-   await key('y',{ctrlKey:true});await expect('.ws-wire');
-   await view(()=>document.querySelector('.ws-wire-hit').dispatchEvent(new MouseEvent('click',{bubbles:true,clientX:510,clientY:302})));
-   await clickLabel('.ws-menu button','断开连线');await delay(150);assert(!await query('.ws-wire'));
+   await wire.waitFor('同容器提示',async()=>(await diagnostics()).note?.includes('同一容器'),2500);
+   assert(!await query('.ws-wire'));
+   assert.equal((await project()).scene.links?.length||0,0);
    phase('多图自动建立常展开图片容器，支持地图、独立缩放与撤销');
    await expect('.ws-folder.is-open');
    const contained=await project();
@@ -919,11 +947,15 @@ module.exports=async({home,probe,config,handlers,size,check,picture,core})=>{
    });
    const chrome=()=>view(()=>{
      const frame=document.querySelector('.ws-folder'),r=frame.getBoundingClientRect();
-     const menu=frame.querySelector('.ws-folder-menu').getBoundingClientRect();
+     const title=frame.querySelector('.ws-folder-title').getBoundingClientRect();
+     const button=frame.querySelector('.ws-folder-menu'),menu=button.getBoundingClientRect();
+     const top=frame.clientTop*r.width/frame.offsetWidth;
+     const aligned=Math.abs(title.top-r.top-top)<1&&title.height<=32.5&&menu.top>=title.top-.5&&menu.bottom<=title.bottom+.5;
+     const menuHit=button.contains(document.elementFromPoint(menu.x+menu.width/2,menu.y+menu.height/2));
      const corner=frame.querySelector('.ws-folder-grip[data-axis=both]'),grip=corner.getBoundingClientRect();
      const hit=corner.contains(document.elementFromPoint(grip.x+grip.width/2,grip.y+grip.height/2));
      return {width:r.width,grip:grip.width,gripHeight:grip.height,hit,number:frame.querySelector('.ws-container-number').getBoundingClientRect().height,
-       fits:menu.right<=r.right&&menu.left>=r.left&&menu.bottom<=r.bottom};
+       fits:aligned&&menuHit&&menu.right<=r.right&&menu.left>=r.left&&menu.bottom<=r.bottom};
    });
    const initialChrome=await chrome();
    // At normal container sizes the corner grip stays 24 CSS pixels on both axes.
@@ -1014,6 +1046,22 @@ module.exports=async({home,probe,config,handlers,size,check,picture,core})=>{
    phase('恢复后解散容器，直接按 Ctrl+Z 撤销解散');
    await view(()=>document.querySelector('.ws-folder-title').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,clientX:365,clientY:270})));
    await clickLabel('.ws-menu button','解散图片容器');assert(!await query('.ws-folder'));
+   phase('移出容器后仍可连线、撤销、重做和断开');
+   await view(([a,b])=>{
+     document.querySelector(a+' .ws-link-port[data-side="right"]').click();
+     document.querySelector(b+' .ws-link-port[data-side="left"]').click();
+   },[img,secondNode]);
+   await expect('.ws-wire .ws-wire-line');
+   const linked=await wire.waitFor('连线入档',async()=>(await project()).scene.links?.[0],3400);
+   assert.deepEqual(linked,{from:unshifted[0].id,to:unshifted[1].id,fromSide:'right',toSide:'left'});
+   artistDrag.cable=await picture();
+   await key('z',{ctrlKey:true});await delay(200);assert(!await query('.ws-wire'));
+   await key('y',{ctrlKey:true});await expect('.ws-wire');
+   await view(()=>document.querySelector('.ws-wire-hit').dispatchEvent(new MouseEvent('click',{bubbles:true,clientX:510,clientY:302})));
+   await clickLabel('.ws-menu button','断开连线');await delay(150);assert(!await query('.ws-wire'));
+   // Return to the original group, undoing disconnect, connect, then dissolve.
+   await key('z',{ctrlKey:true});await expect('.ws-wire');
+   await key('z',{ctrlKey:true});await delay(200);assert(!await query('.ws-wire'));
    await key('z',{ctrlKey:true});await expect('.ws-folder');
    await expect('.ws-folder.is-open');
    phase('Iris 移走已引用的容器，解除引用后按同一个 C 编号恢复所有图片');
@@ -1063,14 +1111,8 @@ module.exports=async({home,probe,config,handlers,size,check,picture,core})=>{
    assert.equal(requests.length,0);
    await click(first);
    phase('右键顶栏存整个容器，在角色库建立文件夹并管理样图');
-   assert(await view(()=>{
-     const launch=document.querySelector('.ws-cast-launch'),r=launch.getBoundingClientRect();
-     const avatar=document.querySelector('.ws-studio .ws-artist'),a=avatar.getBoundingClientRect();
-     return (r.right<=a.left||r.bottom<=a.top)&&[launch,avatar].every(el=>{
-       const b=el.getBoundingClientRect();
-       return el.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2));
-     });
-   }),'角色库与 Iris 不重叠');
+   assert(await view(()=>!!document.querySelector('.workspace-world>.ws-cast-shelf:not([hidden])')&&
+    !document.querySelector('.ws-cast-launch,.ws-cast-plane')),'角色库应直接位于画布，不能有旧入口或悬浮窗');
    await view(()=>document.querySelector('.ws-folder-title').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,clientX:365,clientY:270})));
    await expect('.ws-container-menu');
    await click('.ws-container-menu [aria-haspopup=menu]',160);await expect('.ws-submenu');
@@ -1085,20 +1127,33 @@ module.exports=async({home,probe,config,handlers,size,check,picture,core})=>{
    await wire.waitFor('样图可见',()=>view(()=>document.querySelector('.ws-cast-hero img').naturalWidth>0),4500);
    artistDrag.archiveEditor=await picture();
    await click('.ws-cast-save');await expect('.ws-cast-face');
+   await click('.ws-fold',320);
+   await view(()=>document.querySelector('.workspace-viewport').focus({preventScroll:true}));
+   await key('g',{ctrlKey:true});await expect('.ws-goto:not([hidden])');
+   await view(()=>document.querySelector('.ws-goto').value='角色库');await key('Enter');await delay(360);
+   assert(await view(()=>{
+     const shelf=document.querySelector('.ws-cast-shelf'),avatar=document.querySelector('.ws-artist');
+     const r=shelf.getBoundingClientRect(),a=avatar.getBoundingClientRect();
+     return (r.right<=a.left||r.left>=a.right||r.bottom<=a.top||r.top>=a.bottom)&&[shelf,avatar].every(el=>{
+       const b=el.getBoundingClientRect();return el.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2));
+     });
+   }),'角色库与 Iris 不重叠');
    await click('.ws-cast [aria-label="新建文件夹"]');await expect('.ws-cast-ask input');
    await view(()=>document.querySelector('.ws-cast-ask input').value='主角');
    await click('.ws-cast-ask .ws-primary');await expect('.ws-cast-empty');
    await click('.ws-cast-folder:first-child');await click('.ws-cast-face');
    await view(()=>document.querySelector('.ws-cast-sheet select').selectedIndex=1);
    await click('.ws-cast-save');await expect('.ws-cast-face');
-   assert.equal(await view(()=>document.querySelector('.ws-cast-main strong').textContent),'主角');
+   assert.equal(await view(()=>document.querySelector('.ws-cast-folder[aria-pressed=true] span').textContent),'主角');
    assert(await view(()=>{
      const search=document.querySelector('.ws-cast-search');
      const center=el=>{const r=el.getBoundingClientRect();return r.top+r.height/2;};
      return Math.abs(center(search.querySelector('svg'))-center(search.querySelector('input')))<2;
    }),'搜索框与图标同一行');
-   artistDrag.characters=await picture();
-   await click('.ws-cast-plane [data-window-action=close]');
+   await delay(300);artistDrag.characters=await picture();
+   await view(()=>document.querySelector('.workspace-viewport').focus({preventScroll:true}));
+   await key('ArrowLeft',{altKey:true});await delay(320);
+   await click('.ws-artist',330);await expect('.ws-artist-text');
    await click(first);
    phase('卡片编号与粘贴引用');
    const menu=await cardAction(first,'复制编号');
@@ -1215,11 +1270,20 @@ module.exports=async({home,probe,config,handlers,size,check,picture,core})=>{
      await view(()=>{const b=document.querySelector('.ws-send-row .ws-primary');b.click();b.click();});
    };
    phase('连续点击只发单一次，收起仍然完成');
-   await send('把山峰改成远景');
-   await expect('.ws-artist[data-state=active]');
-   await click('.ws-artist');await expect('.ws-artist[data-state=active]');
-   const working=await picture();
+   // The compact avatar is hidden while the conversation is expanded.
+   // Keep only this loopback response pending until we observe it folded.
+   let releaseOrder,working;
+   firstOrderGate=new Promise(resolve=>{releaseOrder=resolve;});
+   try{
+    await send('把山峰改成远景');
+    await wire.waitFor('首单到达本地图片服务',()=>requests.length>0,8000);
+    assert.equal(requests.length,1);
+    await click('.ws-fold');await expect('.ws-artist[data-state=active]');
+    working=await picture();
+    assert.equal(requests.length,1);
+   }finally{releaseOrder();firstOrderGate=null;}
    await expect('.ws-artist[data-state=ready]','收起后收到图');
+   assert.equal(requests.length,1);
    await click('.ws-artist');
    const second='.ws-card.ws-stack:not([data-origin])[data-version="v2"]';
    await expect(second);
@@ -1235,29 +1299,47 @@ module.exports=async({home,probe,config,handlers,size,check,picture,core})=>{
        .catch(async()=>{throw Error(JSON.stringify(await diagnostics()));});
    const v3=await picture();
    phase('独立生成的占位卡不避让自己的工作区，完成后原位呈现');
-   await click('.ws-ref button:last-child');await send('蓝紫色天空中的斜月');
-   const pending=await wire.waitFor('工作区内的占位',()=>view(()=>{
-    const node=document.querySelector('.ws-queue');
-    if(!node)return;
-    const area=document.querySelector('.workspace-viewport');
-    if(area.getAnimations().some(a=>a.playState==='running'))return;
-    const a=node.getBoundingClientRect(),r=area.getBoundingClientRect();
-    const dock=document.querySelector('.ws-studio').getBoundingClientRect();
-    return {left:a.x,top:a.y,inside:a.x>=r.x&&a.y>=r.y&&a.right<=r.right+1&&a.bottom<=r.bottom+1,
-      visible:a.left>dock.right&&a.right<=innerWidth+1&&a.bottom<=innerHeight};
-   }),3000);
-   assert(pending.inside&&pending.visible,JSON.stringify(pending));
-   pending.shot=await picture();
+   await click('.ws-ref button:last-child');
+   let releaseThird,pending;
+   thirdOrderGate=new Promise(resolve=>{releaseThird=resolve;});
+   try{
+    await send('画一张蓝紫色天空中的斜月');
+    await wire.waitFor('独立生成请求到达本地服务',()=>requests.length>=3,8000);
+    assert.equal(requests[2].edit,false);
+    pending=await wire.waitFor('工作区内的占位',()=>view(()=>{
+     const node=document.querySelector('.ws-queue');
+     if(!node)return;
+     const area=document.querySelector('.workspace-viewport');
+     if(area.querySelector('.workspace-world[data-scaling]')||area.getAnimations().some(a=>a.playState==='running'))return;
+     const a=node.getBoundingClientRect(),r=area.getBoundingClientRect();
+     const dock=document.querySelector('.ws-studio').getBoundingClientRect();
+     return {left:a.x,top:a.y,inside:a.x>=r.x&&a.y>=r.y&&a.right<=r.right+1&&a.bottom<=r.bottom+1,
+       visible:a.left>dock.right&&a.right<=innerWidth+1&&a.bottom<=innerHeight};
+    }),3000);
+    assert(pending.inside&&pending.visible,JSON.stringify(pending));
+    pending.shot=await picture();
+   }finally{releaseThird();thirdOrderGate=null;}
    await wire.waitFor('独立生成',()=>view(()=>document.querySelectorAll('.ws-receipt[data-state=completed]').length===3),6000)
        .catch(async()=>{throw Error(JSON.stringify(await diagnostics()));});
-   await delay(430);
-   const data=await project(),versions=Object.values(data.scene.artifacts).find(a=>a.versions.length===3)?.versions;
+   const data=await wire.waitFor('三张交付和落点均已存档',async()=>{
+    const saved=await project();
+    return saved.jobs.length===3&&saved.jobs.every(j=>j.output&&saved.scene.placed[j.id])&&saved;
+   },6000);
+   const versions=Object.values(data.scene.artifacts).find(a=>a.versions.length===3)?.versions;
    phase('中枢按原项目、原订单和原图核对交付');
    const delivery=(await original({action:'orderActivity'})).value;
    const proof=delivery.delivery;
    assert.equal(delivery.projectId,data.current);
    assert.equal(proof?.stage,'reopened',JSON.stringify(proof));
    assert.equal(proof.iris,true);
+   // Exercise the desktop adapter and the same contract used by task tracing.
+   // This fixture stays isolated, never promoted to daily usage.
+   const {createOrderFeed,workspaceOperation}=await import('./order-telemetry.mjs');
+   const {operationFlow}=await import('../../核心/OS/Client/Desktop/ui/operation-evidence.mjs');
+   let operation;
+   const feed=createOrderFeed(async()=>delivery,orders=>{operation=workspaceOperation(orders);});
+   try{await feed.start();}finally{feed.stop();}
+   assert.equal(operationFlow(operation)?.state,'observed','原订单重开后中枢未取得完整读回证据');
    const savedJob=data.jobs.find(j=>j.id===proof.id),placed=data.scene.placed[proof.id];
    const deliveredVersion=data.scene.artifacts[placed.artifactId].versions.find(v=>v.versionId===placed.versionId);
    assert.equal(deliveredVersion.requestId,proof.id);
@@ -1275,8 +1357,8 @@ module.exports=async({home,probe,config,handlers,size,check,picture,core})=>{
    assert.equal(authors.length,management.length+sources.length);assert(authors.every(name=>name.trim()&&name!=='构思'));
    for(const {id,model} of sources)assert.equal(model,data.jobs.find(j=>j.id===id).model.model_id);
    await view(()=>[...document.querySelectorAll('.ws-job-more')].at(-1).click());
-   await expect('.ws-request');
-   const counters=await view(()=>document.querySelector('.ws-request').textContent);
+   await expect('.ws-menu .ws-request');
+   const counters=await view(()=>document.querySelector('.ws-menu .ws-request').textContent);
    assert.match(counters,/输入 7 +输出 12/);
    await key('Escape');await delay(120);
    assert.equal(versions?.length,3);
@@ -1298,7 +1380,7 @@ module.exports=async({home,probe,config,handlers,size,check,picture,core})=>{
    await expect('.ws-cast-sheet textarea');
    assert.equal(await view(()=>document.querySelector('.ws-cast-sheet textarea').value),prompt);
    assert.equal(await view(()=>document.querySelectorAll('.ws-cast-sample').length),1);
-   await click('.ws-cast-plane [data-window-action=close]');
+   await click('.ws-cast-editor .ws-cast-foot button:first-child');
    assert.equal(versions[1].parentVersionId,'v1');assert.equal(versions[2].parentVersionId,'v2');
    assert.equal(data.scene.placements[2].activeVersionId,'v1');
    assert.deepEqual(requests.map(r=>r.edit),[true,true,false]);
@@ -1376,7 +1458,7 @@ module.exports=async({home,probe,config,handlers,size,check,picture,core})=>{
    await clickLabel('.ws-library footer button','保存模板');
    await wire.waitFor('模板固定引用 v3',async()=>(await project()).scene.templates?.[0]?.refs[0]?.versionId==='v3',4200);
    assert.equal(requests.length,3);
-   await click('.ws-template-button');
+   await view(()=>document.querySelector('.workspace-viewport').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:786,clientY:256})));
    await clickLabel('.ws-menu button','提示词模板');await expect('.ws-library-list .ws-primary');
    await click('.ws-library-list .ws-primary');
    assert(await view(()=>document.querySelector('.ws-artist-text').value.includes('保留白塔轮廓和水面')&&document.querySelector('.ws-ref-item').textContent.includes('SR')));
@@ -1447,7 +1529,10 @@ module.exports=async({home,probe,config,handlers,size,check,picture,core})=>{
     if(!c||p.scene.reference?.versionId!=='v3'||!Object.values(p.scene.drafts||{}).includes('待调整远景的光线'))return false;
     const live=await view(()=>{
      const m=new DOMMatrixReadOnly(document.querySelector('.workspace-world').style.transform);
-     return {x:m.e,y:m.f,scale:m.a};
+     // Saved coordinates omit the screen-space conversation pane.
+     const viewport=document.querySelector('.workspace-viewport');
+     const pane=parseFloat(viewport.style.getPropertyValue('--ws-sidebar'))||0;
+     return {x:m.e-pane,y:m.f,scale:m.a};
     });
     return ['x','y','scale'].every(k=>Math.abs(c[k]-live[k])<.001)&&p;
    },6000);
@@ -1457,18 +1542,70 @@ module.exports=async({home,probe,config,handlers,size,check,picture,core})=>{
    const b=await project();
    assert.notEqual(a.current,b.current);assert.equal(b.scene?.placements?.length||0,0);
    phase('独立项目拖回整张角色卡，保留所有参考图');
-   await click('.ws-cast-launch');await expect('.ws-cast-face');
-   const dragCast=await view(()=>{
-     const r=document.querySelector('.ws-cast-face').getBoundingClientRect();
-     return {x:r.x+r.width/2,y:r.y+r.height/2,destX:innerWidth*.57,destY:innerHeight*.52};
-   });
-   const scaleCast=home.getZoomFactor();
-   const castPoint=t=>({x:Math.round((dragCast.x+(dragCast.destX-dragCast.x)*t)*scaleCast),
-     y:Math.round((dragCast.y+(dragCast.destY-dragCast.y)*t)*scaleCast)});
-   home.sendInputEvent({type:'mouseMove',...castPoint(0)});await delay(45);
-   home.sendInputEvent({type:'mouseDown',button:'left',clickCount:1,...castPoint(0)});
-   for(let j=1;j<=12;j++){home.sendInputEvent({type:'mouseMove',modifiers:['leftButtonDown'],...castPoint(j/12)});await delay(18);}
-   home.sendInputEvent({type:'mouseUp',button:'left',clickCount:1,...castPoint(1)});
+   await expect('.workspace-world>.ws-cast-shelf .ws-cast-face');
+   const toggle='.ws-cast-tile button.ws-cast-count';
+   await expect(toggle);
+   if(await view(sel=>document.querySelector(sel).getAttribute('aria-expanded')==='false',toggle))await click(toggle);
+   await wire.waitFor('角色封面和两张样图载入',()=>view(()=>{
+    const tile=document.querySelector('.ws-cast-tile'),line=tile?.closest('.ws-cast-line');
+    const face=tile?.querySelector('.ws-cast-face img'),samples=[...line?.querySelectorAll('.ws-cast-samples .ws-cast-part img')||[]];
+    return face?.naturalWidth>0&&samples.length===2&&samples.every(img=>img.naturalWidth>0);
+   }),5000);
+   const dragFrom=async(selector,mode)=>{
+     const r=await view(selector=>{
+       const el=document.querySelector(selector),r=el.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;
+       const area=document.querySelector('.workspace-viewport').getBoundingClientRect();
+       if(!el.contains(document.elementFromPoint(x,y)))throw Error('角色素材被挡住 '+selector);
+       return {x,y,destX:area.x+area.width*.61,destY:area.y+area.height*.48};
+     },selector);
+     if(mode==='inside'){r.destX=r.x+12;r.destY=r.y+6;}
+     if(mode==='chat'){
+       const to=await view(()=>{const a=document.querySelector('.ws-artist').getBoundingClientRect();return {x:a.x+a.width/2,y:a.y+a.height/2};});
+       r.destX=to.x;r.destY=to.y;
+     }
+     const scale=home.getZoomFactor(),at=t=>({x:Math.round((r.x+(r.destX-r.x)*t)*scale),
+       y:Math.round((r.y+(r.destY-r.y)*t)*scale)});
+     home.sendInputEvent({type:'mouseMove',...at(0)});await delay(45);
+     home.sendInputEvent({type:'mouseDown',button:'left',clickCount:1,...at(0)});
+     for(let j=1;j<=12;j++){home.sendInputEvent({type:'mouseMove',modifiers:['leftButtonDown'],...at(j/12)});await delay(18);}
+     await expect('.ws-cast-ghost');
+     if(mode==='cancel')await key('Escape');
+     home.sendInputEvent({type:'mouseUp',button:'left',clickCount:1,...at(1)});
+     await delay(175);
+     assert(!await query('.ws-cast-ghost,.ws-cast-editor[open]'));
+     return r;
+   };
+   for(const mode of ['inside','cancel','chat']){
+     await dragFrom('.ws-cast-face',mode);
+     assert(!await query('.ws-card,.ws-folder'),'取消或未投到画布时不应放入素材');
+   }
+   await size.set(760);await delay(430);
+   const castNarrow=await picture();
+   const initialCamera=await view(()=>document.querySelector('.workspace-world').style.transform);
+   await dragFrom('.ws-cast-part:nth-child(2)');
+   await expect('.ws-card');await delay(330);
+   const oneCast=(await project()).scene;
+   assert.equal(oneCast.placements.length,1);assert.equal(oneCast.folders.length,0);
+   assert.equal(oneCast.artifacts[oneCast.placements[0].artifactId].versions[0].characterPrompt,'短发，深蓝色上衣');
+   assert.equal(await view(()=>document.querySelector('.workspace-world').style.transform),initialCamera);
+   const sampleDrop=await picture();
+   await key('z',{ctrlKey:true});await wire.waitFor('单张样图可撤销',async()=>!await query('.ws-card'),3500);
+   phase('画布缩放后容器和样图使用同一套坐标，再拖一张不偏离指针');
+   const shelfWidth=()=>view(()=>document.querySelector('.ws-cast-shelf').getBoundingClientRect().width);
+   const widthAtReset=await shelfWidth();
+   await key('-');await delay(330);
+   assert(Math.abs((await shelfWidth())/widthAtReset-.8)<.01);
+   const dropPoint=await dragFrom('.ws-cast-part:first-child');
+   await expect('.ws-card');await delay(350);
+   const distance=await view(({destX,destY})=>{
+     const r=document.querySelector('.ws-card').getBoundingClientRect();
+     return Math.hypot(r.x+r.width/2-destX,r.y+r.height/2-destY);
+   },dropPoint);
+   assert(distance<6,'缩放后落点偏差 '+distance);
+   await key('z',{ctrlKey:true});await wire.waitFor('撤销后保留库内样图',async()=>!await query('.ws-card')&&await query('.ws-cast-face'),3500);
+   await key('0');await delay(320);
+   await size.set(1180);await delay(420);
+   await dragFrom('.ws-cast-face');
    await expect('.ws-folder');await delay(480);
    const placedCast=await project();
    assert.equal(placedCast.scene.folders[0].ids.length,2);
@@ -1478,6 +1615,20 @@ module.exports=async({home,probe,config,handlers,size,check,picture,core})=>{
    await key('z',{ctrlKey:true});await wire.waitFor('一次撤销整张角色卡',async()=>!await query('.ws-folder')&&!await query('.ws-card'),4000);
    phase('长会话上翻时迟到回执不抢阅读位置');
    const reading=await longThread(b.current);
+   phase('Iris 仅从本轮角色库取第二张样图，不发送图片或下绘图单');
+   const pick='从角色库取出澄光的第二张样图放到画布';
+   await type(pick);await expect('.ws-send-row .ws-primary:enabled');await click('.ws-send-row .ws-primary');
+   const picked=await wire.waitFor('Iris 完成选取',async()=>{
+     const s=(await project()).scene,t=s.irisTurns?.at(-1);
+     if(t?.prompt===pick&&t.state==='failed')throw Error(t.reply);
+     return t?.prompt===pick&&t.state==='answered'&&s;
+   },9000);
+   assert.deepEqual(irisRequests.at(-1).names,['iris_character']);
+   assert(!irisRequests.at(-1).pixels);assert.equal(picked.placements.length,1);
+   assert.equal(picked.artifacts[picked.placements[0].artifactId].versions[0].file,oneCast.artifacts[oneCast.placements[0].artifactId].versions[0].file);
+   const irisSelection=await picture();
+   await view(()=>document.querySelector('.workspace-viewport').focus({preventScroll:true}));
+   await key('z',{ctrlKey:true});await wire.waitFor('撤销 Iris 取用',async()=>!(await project()).scene.placements.length,4000);
    phase('旧项目主记录截断，切回时只重放本地恢复记录');
    const dir=path.join(privatePath(config,'programs'),'workspace','projects',a.current);
    const main=path.join(dir,'scene.json'),raw=await fs.readFile(main);
@@ -1513,7 +1664,7 @@ module.exports=async({home,probe,config,handlers,size,check,picture,core})=>{
    assert.equal(rating.grade,'SR');assert.equal(rating.rating,undefined);assert.equal(rating.comment,comment);
    assert.equal(requests.length,3);
    const done=await picture();
-   return {done,delivery:afterRestore.delivery.stage,characterDrop,emptyOther:true,restored:restored.placements.length,replayed:0,reading,recovered,restoredOrders,
+   return {done,delivery:afterRestore.delivery.stage,characterDrop,sampleDrop,castNarrow,irisSelection,dropDistance:distance,emptyOther:true,restored:restored.placements.length,replayed:0,reading,recovered,restoredOrders,
     mode:restored.irisMode,grade:rating.grade,comment:rating.comment,refVersion:restored.reference.versionId};
   });
   // AI-CHECK: studio.navigation | function | high
@@ -1539,7 +1690,11 @@ module.exports=async({home,probe,config,handlers,size,check,picture,core})=>{
    await type(inspect);await click('.ws-send-row .ws-primary');
    await wire.waitFor('只读检查得到回复',async()=>{
      const turn=(await project()).scene.irisTurns?.at(-1);
-     return turn?.prompt===inspect&&turn.state==='answered'&&turn.reply?.includes('看不到图片')&&!turn.reply.includes('更明亮');
+     if(turn?.prompt!==inspect||turn.state!=='answered')return false;
+     assert.match(turn.status||'',/看不到图片/);
+     assert.equal(turn.reply??'','');
+     return view(()=>[...document.querySelectorAll('.ws-receipt[data-state=answered] .ws-request')]
+      .some(el=>el.textContent.includes('看不到图片')&&!el.textContent.includes('更明亮')));
    },9000);
    assert.equal(irisRequests.length,prior);
    assert.equal(requests.length,3);assert(await query('.ws-ref img'));
@@ -1600,7 +1755,7 @@ module.exports=async({home,probe,config,handlers,size,check,picture,core})=>{
    await picture();await type('允许后再绘图');
    await click('.ws-model');await clickLabel('.ws-menu button','允许本项目绘图');
    await expect('.ws-send-row .ws-primary:enabled');
-   await click('.ws-artist');await delay(430);
+   await click('.ws-fold');await delay(430);
    phase('重载桌面渲染进程的页面并复用项目文件');
    const saved=(await project()).scene;
    await wire.bounded('重开桌面页面',()=>new Promise(resolve=>{home.once('did-finish-load',resolve);home.reload();}),10000);
@@ -1688,9 +1843,11 @@ module.exports=async({home,probe,config,handlers,size,check,picture,core})=>{
     if(turns.some(t=>t.state==='failed'))throw Error(turns.at(-1).reply);
     return turns.length===2&&turns.every(t=>s.placed[t.orderId])&&turns[1].review?.state;
    },17000);
-   assert(['seen','unavailable'].includes(batch));
+   assert(['seen','delivered','unavailable'].includes(batch));
    assert.equal(requests.length,before+2);
-   assert(await query('.ws-receipt[data-state=reviewed]'));
+   if(batch==='unavailable'){
+    assert(await view(()=>[...document.querySelectorAll('.ws-receipt .ws-request')].some(n=>n.textContent.includes('本次未完成画面核对'))));
+   }else assert(await query('.ws-receipt[data-state=reviewed]'));
    const receipts=await view(request=>({
     prompts:[...document.querySelectorAll('.ws-thread .chat-entry.user .chat-text')].filter(n=>n.innerText.trim()===request).length,
     orders:[...document.querySelectorAll('.ws-thread .ws-receipt .ws-order-model')].filter(n=>/[12]\/2/.test(n.innerText)).length
@@ -1698,7 +1855,7 @@ module.exports=async({home,probe,config,handlers,size,check,picture,core})=>{
    assert.deepEqual(receipts,{prompts:1,orders:2});
    const checked=await picture();
    phase('收起绘图工作区并检查 60 秒无空转');
-   await click('.ws-artist',500);
+   await click('.ws-fold',500);
    assert(!await query('.ws-studio'));assert(!await query('.ws-area'));
    const idle=await require('./workspace-rest.cjs')(view,'folded');
    return {...idle,frames:idle.work,other:idle.all-idle.work,foldedDrop,parallel,batch,checked,receipts};

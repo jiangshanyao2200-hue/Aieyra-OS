@@ -17,6 +17,7 @@ import (
 	"github.com/aieyra/aieyra-os/api/catalog"
 	"github.com/aieyra/aieyra-os/contracts/protocol"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -34,23 +35,63 @@ type Hooks struct {
 }
 type Generator func(context.Context, protocol.ImageRequest, Hooks) ([]byte, error)
 
-var museImageSlots sync.Map
+var (
+	museImageSlots        sync.Map
+	defaultImageTransport = &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		DialContext:           (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          32,
+		MaxIdleConnsPerHost:   8,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   15 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+	}
+)
+
+func isLoopbackImageHost(host string) bool {
+	h := strings.Trim(strings.ToLower(strings.TrimSpace(host)), "[]")
+	if h == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
+}
+
+func hasHeaderControlChars(v string) bool {
+	for _, r := range v {
+		if r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
+}
 
 func NewGenerator(baseURL, apiKey string, client *http.Client, inspect func([]byte) (string, error)) (Generator, error) {
 	if inspect == nil {
 		return nil, fmt.Errorf("image output validator is required")
 	}
+	if hasHeaderControlChars(apiKey) {
+		return nil, fmt.Errorf("invalid image provider api key")
+	}
 	u, err := url.Parse(strings.TrimRight(strings.TrimSpace(baseURL), "/"))
 	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" {
 		return nil, fmt.Errorf("invalid image provider URL")
 	}
+	if u.Scheme == "http" && !isLoopbackImageHost(u.Hostname()) {
+		return nil, fmt.Errorf("plaintext http image provider URL requires loopback host")
+	}
 	u.Path = strings.TrimRight(u.Path, "/")
 	u.RawPath = ""
 	endpoint := u.String()
-	transport := http.Client{Timeout: 5 * time.Minute}
+	transport := http.Client{
+		Timeout:   5 * time.Minute,
+		Transport: defaultImageTransport,
+	}
 	if client != nil {
 		transport = *client
 	}
+	transport.Jar = nil
 	if transport.Timeout == 0 {
 		transport.Timeout = 5 * time.Minute
 	}
@@ -83,19 +124,23 @@ func NewGenerator(baseURL, apiKey string, client *http.Client, inspect func([]by
 			}
 		}
 		if catalog.VerifiedGateway(baseURL) {
-			if catalog.CanvasNativeSize(input.Model) {
+			if catalog.CanvasNativeSize(input.Model) || catalog.CanvasNativeSize(input.ProtocolModel) {
 				if input.Size != "" && input.Size != "auto" {
 					input.Prompt += "\nRequested framing: " + input.Size + "."
 				}
 				input.Size = ""
 			}
-			if catalog.NativeImageOutput(input.Model) {
+			if catalog.NativeImageOutput(input.Model) || catalog.NativeImageOutput(input.ProtocolModel) {
 				// These channels generate natively. GPT-specific fields are not part of their wire contract.
 				input.Quality, input.OutputFormat, input.Background, input.Moderation, input.InputFidelity = "", "", "", "", ""
 				input.OutputCompression = nil
 			}
 		}
-		body, contentType, err := requestBody(input)
+		var (
+			body        []byte
+			contentType string
+			err         error
+		)
 		if capability.Muse {
 			prompt := input.Prompt
 			if input.Size != "auto" && input.Size != "" {
@@ -103,6 +148,8 @@ func NewGenerator(baseURL, apiKey string, client *http.Client, inspect func([]by
 			}
 			body, err = json.Marshal(map[string]any{"model": input.Model, "prompt": prompt, "n": 1, "response_format": "url"})
 			contentType = "application/json"
+		} else {
+			body, contentType, err = requestBody(input)
 		}
 		if err != nil {
 			return nil, err
@@ -117,6 +164,9 @@ func NewGenerator(baseURL, apiKey string, client *http.Client, inspect func([]by
 		}
 		req.Header.Set("Content-Type", contentType)
 		if requestID := hooks.RequestID; requestID != "" {
+			if hasHeaderControlChars(requestID) {
+				return nil, fmt.Errorf("图片请求编号包含非法控制字符")
+			}
 			req.Header.Set("X-Client-Request-Id", requestID)
 			req.Header.Set("X-Request-ID", requestID)
 		}
@@ -137,7 +187,11 @@ func NewGenerator(baseURL, apiKey string, client *http.Client, inspect func([]by
 		}
 		defer response.Body.Close()
 		if response.StatusCode < 200 || response.StatusCode >= 300 {
-			return nil, &protocol.ImageProviderError{Message: fmt.Sprintf("图片接口返回 HTTP %d", response.StatusCode), Unknown: response.StatusCode >= 500 || response.StatusCode == 408}
+			_, _ = io.CopyN(io.Discard, response.Body, 4096)
+			// A 3xx redirect (blocked by CheckRedirect), 408 timeout, or 5xx may
+			// follow upstream acceptance; mark Unknown so paid jobs are never auto-replayed.
+			unknown := response.StatusCode >= 500 || response.StatusCode == 408 || (response.StatusCode >= 300 && response.StatusCode < 400)
+			return nil, &protocol.ImageProviderError{Message: fmt.Sprintf("图片接口返回 HTTP %d", response.StatusCode), Unknown: unknown}
 		}
 		data, err := io.ReadAll(io.LimitReader(response.Body, PaidResponseByteLimit+1))
 		if err != nil || len(data) > PaidResponseByteLimit {

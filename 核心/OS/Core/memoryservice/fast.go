@@ -47,8 +47,8 @@ func (s *Store) transcriptAppend(ctx context.Context, db memorySQL, a memoryRow,
 		if !transcriptRole(role) {
 			return nil, fmt.Errorf("不支持的原文角色")
 		}
-		pos := memInt(r["pos"])
-		if pos < 0 {
+		pos, okPos := memStrictInt(r["pos"])
+		if !okPos || pos < 0 {
 			return nil, fmt.Errorf("原文位置无效")
 		}
 		owner, err := memoryOne(ctx, db, "SELECT scope FROM transcript_scopes WHERE session=?", key)
@@ -181,7 +181,7 @@ func (s *Store) fastSnapshot(ctx context.Context, db memorySQL, scope string) (a
 	if err != nil {
 		return nil, err
 	}
-	rows, err := memoryRows(ctx, db, "SELECT * FROM (SELECT id,created,content,source,first_at,last_at FROM fast_memory WHERE kind='segment' AND status='active' ORDER BY id DESC LIMIT ?) ORDER BY id ASC", fastSnapshotSegment)
+	rows, err := memoryRows(ctx, db, "SELECT * FROM (SELECT f.id,f.created,f.content,f.source,f.first_at,f.last_at FROM fast_memory f LEFT JOIN transcript_scopes o ON o.session=f.session WHERE f.kind='segment' AND f.status='active' AND (o.scope IN ('global',?) OR o.scope IS NULL) ORDER BY f.id DESC LIMIT ?) ORDER BY id ASC", scope, fastSnapshotSegment)
 	if err != nil {
 		return nil, err
 	}
@@ -192,10 +192,20 @@ func (s *Store) fastSnapshot(ctx context.Context, db memorySQL, scope string) (a
 	return memoryRow{"ok": true, "version": memInt(state["version"]), "pinned": memString(pinned["content"]), "segments": segments}, nil
 }
 
-func (s *Store) fastAppend(ctx context.Context, db memorySQL, a memoryRow) (any, error) {
+func (s *Store) fastAppend(ctx context.Context, db memorySQL, a memoryRow, scope string) (any, error) {
 	key, err := memClean(a["key"], 200, "会话键", true)
 	if err != nil {
 		return nil, err
+	}
+	if scope == "" {
+		scope = "global"
+	}
+	owner, err := memoryOne(ctx, db, "SELECT scope FROM transcript_scopes WHERE session=?", key)
+	if err != nil {
+		return nil, err
+	}
+	if owner != nil && owner["scope"] != "global" && owner["scope"] != scope {
+		return nil, fmt.Errorf("原文会话属于其它项目")
 	}
 	body := strings.TrimSpace(memString(a["content"]))
 	if body == "" {
@@ -206,8 +216,9 @@ func (s *Store) fastAppend(ctx context.Context, db memorySQL, a memoryRow) (any,
 	if err != nil {
 		return nil, err
 	}
-	first, last := memInt(a["first_pos"]), memInt(a["last_pos"])
-	if first < 0 || last < first {
+	first, okFirst := memStrictInt(a["first_pos"])
+	last, okLast := memStrictInt(a["last_pos"])
+	if !okFirst || !okLast || first < 0 || last < first {
 		return nil, fmt.Errorf("记忆段范围无效")
 	}
 	// 同一事务内查重：主/潜意识或重试覆盖同一原文时，活跃段只留一份。
@@ -249,13 +260,16 @@ func (s *Store) transcriptCover(ctx context.Context, db memorySQL, key string, c
 }
 
 // 找一段上次（或更早）会话里还没整理进记忆段的原文：最旧的会话先来，原文按字数从尾部往前取。
-func (s *Store) transcriptPending(ctx context.Context, db memorySQL, a memoryRow) (any, error) {
+func (s *Store) transcriptPending(ctx context.Context, db memorySQL, a memoryRow, scope string) (any, error) {
 	current, err := memClean(a["exclude_prefix"], 200, "当前会话", true)
 	if err != nil {
 		return nil, err
 	}
+	if scope == "" {
+		scope = "global"
+	}
 	limit := memClamp(a["limit_chars"], 2000, 400000, PendingDefault)
-	pending, err := memoryOne(ctx, db, "SELECT s.session,s.covered,max(t.pos) last_pos FROM transcript_sessions s JOIN transcript t ON t.session=s.session AND t.pos>=s.covered WHERE substr(s.session,1,length(?))<>? GROUP BY s.session ORDER BY s.started ASC LIMIT 1", current, current)
+	pending, err := memoryOne(ctx, db, "SELECT s.session,s.covered,max(t.pos) last_pos FROM transcript_sessions s JOIN transcript t ON t.session=s.session AND t.pos>=s.covered LEFT JOIN transcript_scopes o ON o.session=s.session WHERE substr(s.session,1,length(?))<>? AND (o.scope IN ('global',?) OR o.scope IS NULL) GROUP BY s.session ORDER BY s.started ASC LIMIT 1", current, current, scope)
 	if err != nil {
 		return nil, err
 	}
@@ -268,11 +282,14 @@ func (s *Store) transcriptPending(ctx context.Context, db memorySQL, a memoryRow
 		return nil, err
 	}
 	out, used, omitted := []memoryRow{}, 0, 0
-	for _, r := range rows {
+	for i, r := range rows {
 		n := len([]rune(memString(r["content"]))) + 16
 		if used+n > limit && len(out) > 0 {
-			omitted++
-			continue
+			// Stop at the first overflow so the returned tail stays strictly
+			// contiguous; continuing past a large row would create a hole that
+			// gets permanently skipped when transcriptCover advances.
+			omitted = len(rows) - i
+			break
 		}
 		used += n
 		out = append(out, r)
@@ -284,25 +301,38 @@ func (s *Store) transcriptPending(ctx context.Context, db memorySQL, a memoryRow
 }
 
 // 以前各次会话里还没整理的原文一共有多少（不含当前会话）：启动时据此决定要不要整理。
-func (s *Store) transcriptBacklog(ctx context.Context, db memorySQL, a memoryRow) (any, error) {
+func (s *Store) transcriptBacklog(ctx context.Context, db memorySQL, a memoryRow, scope string) (any, error) {
 	current, err := memClean(a["exclude_prefix"], 200, "当前会话", true)
 	if err != nil {
 		return nil, err
 	}
-	row, err := memoryOne(ctx, db, "SELECT count(*) n,coalesce(sum(length(t.content)),0) chars FROM transcript_sessions s JOIN transcript t ON t.session=s.session AND t.pos>=s.covered WHERE substr(s.session,1,length(?))<>?", current, current)
+	if scope == "" {
+		scope = "global"
+	}
+	row, err := memoryOne(ctx, db, "SELECT count(*) n,coalesce(sum(length(t.content)),0) chars FROM transcript_sessions s JOIN transcript t ON t.session=s.session AND t.pos>=s.covered LEFT JOIN transcript_scopes o ON o.session=s.session WHERE substr(s.session,1,length(?))<>? AND (o.scope IN ('global',?) OR o.scope IS NULL)", current, current, scope)
 	if err != nil {
 		return nil, err
 	}
 	return memoryRow{"ok": true, "rows": memInt(row["n"]), "chars": memInt(row["chars"])}, nil
 }
 
-func (s *Store) transcriptSkip(ctx context.Context, db memorySQL, a memoryRow) (any, error) {
+func (s *Store) transcriptSkip(ctx context.Context, db memorySQL, a memoryRow, scope string) (any, error) {
 	key, err := memClean(a["key"], 200, "会话键", true)
 	if err != nil {
 		return nil, err
 	}
-	covered := memInt(a["covered"])
-	if covered < 0 {
+	if scope == "" {
+		scope = "global"
+	}
+	owner, err := memoryOne(ctx, db, "SELECT scope FROM transcript_scopes WHERE session=?", key)
+	if err != nil {
+		return nil, err
+	}
+	if owner != nil && owner["scope"] != "global" && owner["scope"] != scope {
+		return nil, fmt.Errorf("原文会话属于其它项目")
+	}
+	covered, okCov := memStrictInt(a["covered"])
+	if !okCov || covered < 0 {
 		return nil, fmt.Errorf("原文位置无效")
 	}
 	return memoryRow{"ok": true}, s.transcriptCover(ctx, db, key, covered, s.now())

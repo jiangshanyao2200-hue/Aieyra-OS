@@ -56,6 +56,46 @@ class StaticEdgeTests(unittest.TestCase):
                 note = json.loads(db.execute("select data from changes where id=?", (update["batch"],)).fetchone()[0])
                 self.assertEqual(note["affected"]["page.html"], ["tokens.css","ui.css","page.html"])
 
+    def test_root_gomod_chain_contract_and_mixed_cjk_source_context(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, state = Path(tmp)/"repo", Path(tmp)/"state"
+            (root/"pkg").mkdir(parents=True)
+            (root/"核心"/"OS"/"Contracts").mkdir(parents=True)
+            (root/"go.mod").write_text("module example.com/app\n", encoding="utf8")
+            (root/"pkg"/"helper.go").write_text("package pkg\nfunc RenderPulse() {}\n", encoding="utf8")
+            (root/"main.go").write_text('package main\nimport "example.com/app/pkg"\nfunc main() {}\n', encoding="utf8")
+            (root/"核心"/"OS"/"Contracts"/"code-chains.json").write_text('{"schema":"aieyra.code-chains/1"}', encoding="utf8")
+            atlas.scan(root, state)
+            with closing(atlas.connect(state, root)) as db:
+                edges = [tuple(r) for r in db.execute("select caller,dependency from source_edges order by caller,dependency")]
+                self.assertIn(("main.go", "pkg/helper.go"), edges)
+                contract = db.execute("select document from source_chain_contract where id=1").fetchone()
+                self.assertIsNotNone(contract)
+                self.assertIn("aieyra.code-chains/1", contract[0])
+                # Mixed CJK + ASCII query must extract helper.go / RenderPulse and return callers.
+                ctx = atlas.source_context(db, "排查helper.go和RenderPulse的调用链")
+                self.assertEqual(ctx["state"], "indexed")
+                self.assertTrue(any(f["path"] == "pkg/helper.go" and "main.go" in f["callers"] for f in ctx["files"]))
+
+    def test_python_dot_import_and_js_commented_imports(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, state = Path(tmp)/"proj", Path(tmp)/"state"
+            (root/"mod").mkdir(parents=True)
+            (root/"mod"/"helper.py").write_text("def work():\n    return 1\n", encoding="utf8")
+            (root/"mod"/"app.py").write_text("from . import helper\n", encoding="utf8")
+            (root/"real.mjs").write_text("export const x = 1;\n", encoding="utf8")
+            (root/"fake.mjs").write_text("export const y = 2;\n", encoding="utf8")
+            (root/"entry.mjs").write_text(
+                "// import './fake.mjs';\n/* import './fake.mjs'; */\nimport './real.mjs';\n",
+                encoding="utf8",
+            )
+            atlas.scan(root, state)
+            with closing(atlas.connect(state, root)) as db:
+                edges = [tuple(r) for r in db.execute("select caller,dependency from source_edges")]
+                self.assertIn(("mod/app.py", "mod/helper.py"), edges)
+                self.assertIn(("entry.mjs", "real.mjs"), edges)
+                self.assertNotIn(("entry.mjs", "fake.mjs"), edges)
+
 
 if __name__ == "__main__":
     unittest.main()

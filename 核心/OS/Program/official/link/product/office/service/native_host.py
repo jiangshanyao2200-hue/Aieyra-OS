@@ -31,8 +31,41 @@ ID = re.compile(r'^[A-Za-z0-9_-]{8,80}$')
 PROBE_TIMEOUT = 15
 
 
+class ReadOnlyCodexConnection(CodexConnection):
+    """Keep only the writer-conflict signal before RPC errors are redacted."""
+    def receive(self, deadline):
+        frame = super().receive(deadline)
+        if (isinstance(frame, dict) and frame.get("id") == self.sequence
+                and "method" not in frame and isinstance(frame.get("error"), dict)
+                and "already has an active writer" in str(frame["error"].get("message", "")).lower()):
+            raise WakeError("codex_active_writer")
+        return frame
+
+    def call(self, method, params):
+        if method not in ("initialize", "thread/read", "thread/turns/list"):
+            raise WakeError("native_read_only_probe")
+        result = super().call(method, params)
+        if method == "thread/read":
+            thread = result.get("thread") or {}
+            if isinstance(thread, dict) and thread.get("id") == params["threadId"]:
+                status = thread.get("status") or {}
+                self.tui_unloaded = (isinstance(status, dict) and status.get("type") == "notLoaded"
+                                     and thread.get("originator") == "codex-tui")
+        elif method == "thread/turns/list" and getattr(self, "tui_unloaded", False):
+            turns = result.get("data")
+            if isinstance(turns, list) and turns and isinstance(turns[0], dict) and turns[0].get("status") == "inProgress":
+                # No lock was probed by writing. Distinguish suspicion from a
+                # confirmed writer error reported by the native transport.
+                raise WakeError("codex_tui_writer_unconfirmed")
+        return result
+
+
+def writer_conflict(error):
+    return str(error) == "codex_active_writer" or "already has an active writer" in str(error).lower()
+
+
 # @chain-region read_codex_state | calls: ID.fullmatch, Path, Path(executable).is_absolute, Path(executable).is_file, WakeError, client.call, client.call('thread/read', {'threadId': native_id, 'includeTurns': False}).get, client.close …
-def read_codex_state(executable, native_id, connection=CodexConnection, *, connection_config=None, include_turn=False):
+def read_codex_state(executable, native_id, connection=ReadOnlyCodexConnection, *, connection_config=None, include_turn=False):
     if not isinstance(native_id, str) or not ID.fullmatch(native_id):
         raise WakeError('invalid_native_id')
     options = {}
@@ -76,7 +109,7 @@ def read_codex_state(executable, native_id, connection=CodexConnection, *, conne
                 turn = turns[0] if turns else {}
             except (WakeError, OSError, subprocess.SubprocessError, ValueError, TypeError, LookupError, AttributeError) as error:
                 # Only the start time is optional after thread/read confirmed the active binding.
-                if kind != 'active' or (isinstance(error, WakeError) and str(error) not in (
+                if writer_conflict(error) or kind != 'active' or (isinstance(error, WakeError) and str(error) not in (
                         'native_timeout', 'native_connection_closed', 'native_event_limit', 'native_response_limit',
                         'native_receipt_invalid', 'native_rpc_rejected', 'native_frame_invalid')):
                     raise
@@ -92,6 +125,10 @@ def read_codex_state(executable, native_id, connection=CodexConnection, *, conne
                 'at': datetime.now(timezone.utc).isoformat(), 'silence_seconds': 0,
                 **({'reason': 'native_turn_metadata_unavailable'} if metadata_missing else {}),
                 **({'turn_started_at': started} if type(started) in (int, float) and 0 < started <= time.time()+60 else {})}
+    except (WakeError, OSError, ValueError) as error:
+        if writer_conflict(error):
+            raise WakeError("codex_active_writer") from None
+        raise
     finally:
         client.close()
 
@@ -176,7 +213,8 @@ class NativeHostObserver:
                     value = {**value, 'state': 'stale'}
             except (WakeError, OSError, subprocess.SubprocessError, ValueError, LookupError, TypeError,
                     AttributeError, SyntaxError) as error:
-                reason = str(error) if isinstance(error, WakeError) else 'native_status_unavailable'
+                reason = ('codex_active_writer' if writer_conflict(error) else
+                          str(error) if isinstance(error, WakeError) else 'native_status_unavailable')
                 value = {'host': 'codex', 'state': 'stale' if self.binding_probe else 'unknown', 'source': 'native_host',
                          'at': datetime.now(timezone.utc).isoformat(), 'reason': reason}
             with self.lock:

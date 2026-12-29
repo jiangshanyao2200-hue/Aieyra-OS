@@ -8,7 +8,7 @@
 // </AI-CHAIN>
 
 import {setupNavigation} from '../../Client/Desktop/ui/navigation.mjs';
-import {setupContacts,createContactStore,confirmDialog} from './contacts.mjs';
+import {setupContacts,createContactStore,confirmDialog,openGrowthProfile} from './contacts.mjs';
 import {setupGroups} from '../../Client/Desktop/ui/groups.mjs';
 import {createGrowthRoom} from './growth-room.mjs';
 import {contactChatLayout} from '../../Client/Desktop/ui/chat-layout.mjs';
@@ -20,13 +20,34 @@ function mountTarget(api,navigation,target,options){
  const onBack=()=>void api.closeWindow();
  document.body.dataset.roomWindow=target.kind;
  if(target.kind==='growth'){
-  const growthRoom=createGrowthRoom(api,document,{...options,navigation,onBack});
+  const growthRoom=createGrowthRoom(api,document,{...options,navigation,onBack,onPerson:openGrowthProfile});
   return {growthRoom,flushDrafts:growthRoom.flushDraft,close:()=>growthRoom.destroy()};
  }
  const store=createContactStore(api,options);
  const groups=setupGroups(api,navigation,{...options,store,onBack,confirm:confirmDialog});
  const unsubscribe=store.subscribe(groups.paintCurrentFace);
  return {store,groups,flushDrafts:groups.flushDrafts,close(){unsubscribe();groups.close();store.close();}};
+}
+export function createDraftGuard({body,flushDrafts,onError,groupDraft}){
+ let closing=null;
+ function resume(id){
+  if(closing?.id!==id)return;
+  body.inert=closing.wasInert;closing=null;
+ }
+ return async event=>{
+  if(event.type==='resume-drafts'){resume(event.id);return;}
+  if(event.type!=='prepare-drafts')return;
+  closing={id:event.id,wasInert:closing?closing.wasInert:body.inert};body.inert=true;
+  let ok=false;
+  try{await flushDrafts();ok=true;}catch(error){
+   onError(error);
+   resume(event.id);
+  }
+  try{
+   const reply=await groupDraft({action:'prepared',id:event.id,ok});
+   if(reply?.ok===false)resume(event.id);
+  }catch{resume(event.id);}
+ };
 }
 export async function mountContacts(api){
  document.body.classList.add('contacts-module');
@@ -51,46 +72,41 @@ export async function mountContacts(api){
   notice(text);banner.dataset.groupGone='true';
   goneTimer=window.setTimeout(clearGroupGone,2400);
  }
- let profile=(await api.profile()).profile||{};
- const descriptor=await api.describe(),chatTarget=descriptor.chatTarget;
- let roomState='',lastScope='';
- const contacts=mountTarget(api,navigation,chatTarget,{profile:()=>profile,onError:notice,onGroupGone,onColumnChange:clearGroupGone,onRoomState:state=>{roomState=state;syncFocus();}});
- function syncFocus(){
+ let profile={},contacts,roomState='',lastScope='';
+ const theme=subscribeWindowTheme(api,document.body,{chat:contactChatLayout,onProfile:value=>{
+  profile=value;
+  if(contacts){contacts.refreshAppearance?.();document.dispatchEvent(new Event('chat-profile-changed'));}
+ }});
+ const [descriptor]=await Promise.all([api.describe(),theme.refresh().catch(error=>notice(error.message))]);
+ const chatTarget=descriptor.chatTarget;
+ let mounting=!!chatTarget,wasVisible=chatTarget?descriptor.visible:undefined;
+ contacts=mountTarget(api,navigation,chatTarget,{profile:()=>profile,onError:notice,onGroupGone,onColumnChange:clearGroupGone,onRoomState:state=>{roomState=state;syncFocus();}});
+ function syncFocus(roomMounted=false){
+  if(mounting)return;
   const visible=document.body.dataset.visible!=='false';
   const scope=visible&&navigation.is('group-view')?{kind:'group',id:contacts.groups.current}:
    visible&&navigation.is('growth-room-view')&&roomState==='live'?{kind:'growth'}:{kind:'contacts'};
   const key=scope.kind+(scope.id||'');
   if(key===lastScope)return;
-  lastScope=key;void api.sessionFocus?.(scope);
+  lastScope=key;void api.sessionFocus?.(roomMounted?{...scope,roomMounted:true}:scope);
  }
- let closing=null;
- function resume(id){
-  if(closing?.id!==id)return;
-  document.body.inert=closing.wasInert;closing=null;
- }
- const stopDrafts=contacts.flushDrafts&&api.onDrafts(async event=>{
-  if(event.type==='resume-drafts'){resume(event.id);return;}
-  if(event.type!=='prepare-drafts')return;
-  closing={id:event.id,wasInert:document.body.inert};document.body.inert=true;
-  let ok=false;
-  try{await contacts.flushDrafts();ok=true;}catch(error){
+ const stopDrafts=contacts.flushDrafts&&api.onDrafts(createDraftGuard({
+  body:document.body,
+  flushDrafts:()=>contacts.flushDrafts(),
+  onError(error){
    const dismiss=notice(error.message);
    contacts.growthRoom?.trackDraftNotice(error,dismiss);
-   resume(event.id);
-  }
-  try{
-   const reply=await api.groupDraft({action:'prepared',id:event.id,ok});
-   if(reply?.ok===false)resume(event.id);
-  }catch{resume(event.id);}
- });
+  },
+  groupDraft:payload=>api.groupDraft(payload)
+ }));
  const stopVisibility=api.onVisibility?.(({visible})=>{
+  if(visible===wasVisible)return;
+  wasVisible=visible;
   document.body.dataset.visible=String(visible);
   syncFocus();
   if(visible){
    contacts.store?.resume();contacts.groups?.resume();
-   if(chatTarget?.kind==='growth'&&!contacts.growthRoom.isOpen)contacts.growthRoom.open();
-   else if(!navigation.current&&chatTarget?.kind==='group')void contacts.groups.open(chatTarget.id).catch(e=>notice(e.message));
-   else if(!navigation.current&&!chatTarget)navigation.open('contacts-view','联系人');
+   if(!mounting)void openTarget();
   }else{
    contacts.store?.suspend();contacts.groups?.suspend();
   }
@@ -104,14 +120,21 @@ export async function mountContacts(api){
   if(!navigation.current)void api.closeWindow();
  });
  document.body.dataset.placement=descriptor.placement;
- const theme=subscribeWindowTheme(api,document.body,{chat:contactChatLayout,onProfile:value=>{
-  profile=value;contacts.refreshAppearance?.();document.dispatchEvent(new Event('chat-profile-changed'));
- }});await theme.refresh();
  const stopState=api.onState?.(s=>{document.body.dataset.placement=s.placement;});
- if(chatTarget?.kind==='growth')contacts.growthRoom.open();
- else if(chatTarget?.kind==='group'){
-  try{await contacts.store.refresh();await contacts.groups.open(chatTarget.id);}
-  catch(error){notice(error.message);}
- }else navigation.open('contacts-view','联系人');
  window.addEventListener('beforeunload',()=>{clearGroupGone();stopDrafts?.();stopVisibility?.();stopState?.();contacts.close();theme.close();},{once:true});
+ async function openTarget(){
+  try{
+   if(chatTarget?.kind==='growth'){
+    if(!contacts.growthRoom.isOpen)contacts.growthRoom.open();
+   }else if(!navigation.current){
+    // createContactStore already refreshes in the background. The room reads
+    // its own draft and members without waiting on a second directory scan.
+    if(chatTarget?.kind==='group')await contacts.groups.open(chatTarget.id);
+    else navigation.open('contacts-view','联系人');
+   }
+  }catch(error){notice(error.message);}
+ }
+ await openTarget();
+ mounting=false;
+ if(chatTarget)syncFocus(true);
 }

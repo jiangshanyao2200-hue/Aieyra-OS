@@ -126,19 +126,38 @@ def read_json(path):
 
 
 # @chain-region atomic | calls: Path, json.dumps, os.chmod, os.fsync, os.replace, path.parent.mkdir, path.with_name, stream.fileno …
-def atomic(path, value):
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + "." + uuid.uuid4().hex + ".tmp")
+def _replace_durable(src, dst):
+    for attempt in range(5):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if os.name != "nt" or attempt >= 4:
+                raise
+            time.sleep(0.02 * (2 ** attempt))
+
+
+def _write_exclusive_bytes(target, data):
+    target = Path(target)
+    if target.is_symlink():
+        raise Error("refusing_symlink_target")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(target.name + "." + uuid.uuid4().hex + ".tmp")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
     try:
-        with tmp.open("x", encoding="utf-8", newline="\n") as stream:
-            os.chmod(tmp, 0o600)
-            stream.write(json.dumps(value, ensure_ascii=False, indent=2) + "\n")
+        fd = os.open(tmp, flags, 0o600)
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(tmp, path)
+        _replace_durable(tmp, target)
     finally:
         tmp.unlink(missing_ok=True)
+
+
+def atomic(path, value):
+    payload = (json.dumps(value, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    _write_exclusive_bytes(path, payload)
 
 
 # @chain-region lock | calls: Error, fcntl.flock, msvcrt.locking, path.open, path.parent.mkdir, stream.fileno, stream.flush, stream.seek …
@@ -670,6 +689,7 @@ class Station:
             or not re.fullmatch(r"[a-f0-9]{64}", stream_epoch)
         ):
             raise Error("invalid_resume_stream_epoch")
+        welcome = None
         with lock(self.state_dir / "station.lock"):
             seat = self.seat()
             binding = seat.get("station_binding") or {}
@@ -792,7 +812,7 @@ class Station:
                     }
                     atomic(self.state_file, state)
                     try:
-                        session = self.client.call(
+                        connected = self.client.call(
                             "connect",
                             {
                                 "request_id": state["request_id"],
@@ -802,7 +822,9 @@ class Station:
                                 "native_session_id": native,
                                 **recovery,
                             },
-                        )["session"]
+                        )
+                        session = connected["session"]
+                        welcome = connected.get("participation")
                     except Error as error:
                         if recovery and error.status in (400, 401, 403, 404, 409):
                             # A definitive rejection leaves the previous evidence intact.
@@ -911,7 +933,13 @@ class Station:
                 # Chat availability must not turn an established connection into a failure.
                 history = None
                 coordination = {"status": "unavailable", "code": error.code}
+            if not welcome and resume:
+                try:
+                    welcome = self.client.call("office/participation").get("participation")
+                except Error:
+                    pass
             result = {
+                **({"participation":welcome} if welcome else {}),
                 "status": "connected",
                 "project": self.p["project"],
                 "transport_session_id": sid,
@@ -1124,6 +1152,13 @@ class Station:
             if action == "finish"
             else self.ensure(native, action == "work", coordination_read=coordination_read)
         )
+        if event in ("sessionStart","SessionStart","PostCompact") and not result.get("participation") and result.get("status")=="connected":
+            try:
+                welcome=self.client.call("office/participation").get("participation")
+                if welcome:
+                    result={"participation":welcome,**result}
+            except Error:
+                pass
         output = {}
         if host == "claude" and event in (
             "SessionStart",
@@ -1458,7 +1493,7 @@ def configure(station, remove=False):
         updated = {"host": p["host"], "key": key, "files": {}}
         for rel in sorted(set(contributions) | set(text_parts) | set(manifest["files"])):
             target = root / rel
-            if not target.resolve().is_relative_to(root):
+            if target.is_symlink() or not target.resolve().is_relative_to(root):
                 raise Error("configuration_path_escapes_project")
             before = target.read_bytes() if target.exists() else None
             text_before = before.decode("utf-8-sig") if before is not None else ""
@@ -1534,14 +1569,24 @@ def configure(station, remove=False):
                 }
             )
         atomic(backup / "journal.json", {"changes": journal})
-        for target, before, after in changes:
-            if (target.read_bytes() if target.exists() else None) != before:
-                raise Error("configuration_changed_during_install")
-            target.parent.mkdir(parents=True, exist_ok=True)
-            tmp = target.with_name(target.name + "." + uuid.uuid4().hex + ".tmp")
-            tmp.write_bytes(after)
-            os.replace(tmp, target)
-        atomic(manifest_path, updated if not remove else {"files": {}})
+        applied = []
+        try:
+            for target, before, after in changes:
+                if target.is_symlink() or (target.read_bytes() if target.exists() else None) != before:
+                    raise Error("configuration_changed_during_install")
+                _write_exclusive_bytes(target, after)
+                applied.append((target, before))
+            atomic(manifest_path, updated if not remove else {"files": {}})
+        except Exception:
+            for target, before in reversed(applied):
+                try:
+                    if before is None:
+                        target.unlink(missing_ok=True)
+                    else:
+                        _write_exclusive_bytes(target, before)
+                except OSError:
+                    pass
+            raise
         return {
             "status": "uninstalled" if remove else "configured",
             "host": p["host"],

@@ -122,3 +122,40 @@ func TestDefinitionSupportsPrivateEmptyOverride(t *testing.T) {
 		}
 	}
 }
+
+func TestRejectsCaseInsensitiveAndDuplicateKeyBypasses(t *testing.T) {
+	calls := 0
+	service := Service[int]{
+		Start: func(context.Context, contract.Command) int { calls++; return 1 },
+		Input: func(context.Context, contract.Input) int { calls++; return 1 },
+		Read:  func(context.Context, contract.Read) int { calls++; return 1 },
+	}
+	bypassPayloads := []struct {
+		tool string
+		raw  string
+	}{
+		{"terminal", `{"action":"wait","session_id":7,"Terminate":true}`},
+		{"terminal", `{"action":"wait","session_id":7,"Chars":"echo hi\n","Press_Enter":true}`},
+		{"terminal", `{"action":"wait","session_id":7,"Timeout_Ms":5}`},
+		{"terminal", `{"Action":"stop","session_id":7}`},
+		{"terminal", `{"action":"wait","session_id":7,"action":"stop"}`},
+		{"terminal", `{"action":"wait","session_id":7,"session_id":8}`},
+		{"write_stdin", `{"Session_ID":7,"Terminate":true}`},
+		{"write_stdin", `{"session_id":7,"terminate":false,"terminate":true}`},
+		{"exec_command", `{"Cmd":"echo hi"}`},
+		{"read_shell_output", `{"Session_ID":7}`},
+	}
+	for _, tc := range bypassPayloads {
+		if _, err := Execute(context.Background(), call(tc.tool, tc.raw), service); err == nil {
+			t.Fatalf("bypass accepted for %s: %s", tc.tool, tc.raw)
+		}
+	}
+	if calls != 0 {
+		t.Fatalf("bypass reached service %d times", calls)
+	}
+	// Counterexample: nested uppercase env variable names must remain valid.
+	got, err := Execute(context.Background(), call("terminal", `{"action":"exec","cmd":"echo ok","env":{"UPPER_CASE_VAR":"1"}}`), service)
+	if err != nil || got != 1 {
+		t.Fatalf("nested env uppercase key rejected: got=%d err=%v", got, err)
+	}
+}

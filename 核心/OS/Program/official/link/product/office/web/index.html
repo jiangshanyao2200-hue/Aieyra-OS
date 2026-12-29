@@ -25,19 +25,20 @@
     <div id="surface" class="canvas-surface" data-local-zoom tabindex="0" aria-label="工位画布">
       <div id="world">
         <svg width="0" height="0" aria-hidden="true" style="position:absolute"><defs><clipPath id="route-labels" clipPathUnits="userSpaceOnUse"><path clip-rule="evenodd" fill-rule="evenodd"/></clipPath></defs></svg>
+        <svg width="0" height="0" aria-hidden="true" style="position:absolute"><defs>
+          <clipPath id="route-drag" clipPathUnits="userSpaceOnUse"><path clip-rule="evenodd" d="M-100000 -100000H100000V100000H-100000Z M-66 -94H66V18H-66Z"/></clipPath>
+        </defs></svg>
         <svg id="lines" aria-hidden="true"></svg>
-        <svg id="delivery-lines" aria-hidden="true" style="display:none"><defs><marker id="delivery-tip" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 8 4 0 8z"/></marker></defs><path class="delivery-route" pathLength="1" marker-end="url(#delivery-tip)"/><path class="delivery-pin"/></svg>
         <div id="zones"></div>
         <div id="nodes" role="list" aria-label="当前工位"></div>
-        <section id="growth-office" aria-label="艾拉共创团队"></section>
+        <section id="growth-office" aria-label="Aieyra OS 共创"></section>
       </div>
       <div id="project-names" aria-label="汇总工位" role="list" hidden></div>
       <div id="portrait-space" aria-hidden="true" hidden></div>
       <aside id="station-note" role="group" hidden></aside>
     </div>
 
-    <div id="map-options" popover aria-label="更多画布操作">
-      <button type="button" id="copy-access-more" hidden><i data-icon="copy" aria-hidden="true"></i>复制接入命令</button>
+    <div hidden>
       <button type="button" id="simulate" aria-pressed="false" hidden><i data-icon="flask-conical" aria-hidden="true"></i>模拟工位</button>
       <button type="button" id="cloud-open" aria-haspopup="dialog" hidden><i data-icon="network" aria-hidden="true"></i>远端协作</button>
     </div>
@@ -78,40 +79,36 @@
       <button id="exit-demo" class="icon" aria-label="退出模拟" title="退出模拟"><i data-icon="x"></i></button>
     </div>
     <section id="empty" hidden><i data-icon="network"></i><h2>暂无本地工位</h2><button id="empty-copy">复制接入命令</button></section>
-    <section id="connection" hidden><span role="status"></span><button id="retry">重试</button></section>
+    <span id="connection" hidden><span role="status" aria-atomic="true"></span><button type="button" id="retry" aria-label="重新连接本机 Link">重试</button></span>
     <!-- AI-NODE: link.sharing | Link 只读项目动态与公开实况 | #station-board | link.sharing -->
     <section id="station-board" popover aria-label="项目动态">
       <header>
         <div class="feed-head-top">
-          <strong>项目动态</strong>
+          <button type="button" id="feed-view" class="board-view" aria-pressed="true">项目动态</button>
+          <button type="button" id="inbox-view" class="board-view" aria-pressed="false">协作收件箱</button>
           <span id="share-project-label" hidden></span>
           <select id="share-project" aria-label="选择项目" hidden></select>
         </div>
-        <div id="share-presence" class="feed-presence" aria-label="在场成员" hidden></div>
-        <p id="share-summary" class="feed-summary"></p>
       </header>
       <div id="share-banner" class="feed-banner" role="status" hidden></div>
-      <button type="button" id="share-jump-new" class="feed-new-pill" hidden>有新动态</button>
+      <div id="collaboration-inbox" tabindex="0" aria-label="公开收件状态与文件交接" hidden></div>
       <div id="share-list" tabindex="0" aria-label="项目公开动态"></div>
-      <details id="share-more" class="feed-more" hidden>
-        <summary>项目成员与构建细节</summary>
-        <div id="share-build" hidden><span>构建</span><span></span></div>
-        <div id="share-members"></div>
-      </details>
-      <footer>
-        <small id="share-health" role="status"></small>
-      </footer>
     </section>
     <div class="zoom-tools canvas-toolbar" role="group" aria-label="画布与项目工具">
-      <div class="link-corner-actions" role="group" aria-label="项目操作">
+      <div class="link-corner-actions" role="group" aria-label="协作概览">
+        <button class="ui-icon-button" type="button" id="open-growth" aria-label="共创工作台与群聊" title="共创工作台与群聊" aria-controls="growth-details" aria-expanded="false" hidden>
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.8 20v-1a6.2 5 0 0 1 12.4 0v1M16 5a3.5 3.5 0 0 1 0 6.5m1.5 3.1c2.3.7 3.7 2.4 3.7 4.4v1"/></svg>
+        </button>
+        <button class="ui-icon-button" type="button" id="open-inbox" popovertarget="station-board" aria-label="协作收件箱" title="协作收件箱">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M3 13.5 6.5 5h11L21 13.5v5.75H3zM3 13.5h5.5l1.5 2h4l1.5-2H21M9 9h6"/></svg>
+        </button>
         <button class="ui-icon-button" type="button" id="open-share" popovertarget="station-board" aria-label="项目动态" title="项目动态">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="m3 8 9-5 9 5-9 5zM3 12l9 5 9-5M3 16l9 5 9-5"/></svg>
         </button>
         <button class="ui-icon-button" type="button" id="copy-access" aria-label="复制接入命令" title="复制接入命令"><i data-icon="copy" aria-hidden="true"></i></button>
-        <button class="ui-icon-button" type="button" id="map-more" title="更多操作" aria-label="更多操作" popovertarget="map-options" hidden><i data-icon="layout-grid" aria-hidden="true"></i></button>
       </div>
     </div>
-    <p id="activity" role="status"></p>
+    <p id="activity" role="status" class="link-announcement"></p>
     <section id="access-fallback" hidden aria-label="接入命令">
       <label for="access-command">手动复制接入命令</label>
       <button class="icon" id="close-access" type="button" aria-label="关闭接入命令" title="关闭接入命令"><i data-icon="x"></i></button>

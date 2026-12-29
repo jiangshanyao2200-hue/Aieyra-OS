@@ -9,8 +9,8 @@
     },
     "Desktop/ui/app-shell.css": {
       "path": "核心/OS/Client/Desktop/ui/app-shell.css",
-      "size": 6527,
-      "sha256": "b9fa204e8993b4c01472588124ad827b87bb7810f525c41d9b67e598a0034f9a"
+      "size": 6283,
+      "sha256": "336fb6bf341832a6b7419a5a65fd90a39d0fbafa2bcf53836f58377b4dbf4bbf"
     },
     "Desktop/ui/app-shell.mjs": {
       "path": "核心/OS/Client/Desktop/ui/app-shell.mjs",
@@ -24,13 +24,13 @@
     },
     "Desktop/ui/image-crop.css": {
       "path": "核心/OS/Client/Desktop/ui/image-crop.css",
-      "size": 5463,
-      "sha256": "f52f3b300f4159533295d1c2f04f8c5f6a1d48979054a5d21bf316b223205f41"
+      "size": 6406,
+      "sha256": "758ad33852577ccbd16353c5fb376446d8e12abaedc8a8a1e0c259a3a5b95f7b"
     },
     "Desktop/ui/image-crop.mjs": {
       "path": "中枢/UI/image-crop.mjs",
-      "size": 6419,
-      "sha256": "0de7e6d0fd40bdd080f314e1504f4759f66325e36cd2506dff4f381c4e55acbc"
+      "size": 6990,
+      "sha256": "55e12adec427c6aacc71a0ad68d2524aca6c272a327712c0b6c174223e0f76f8"
     },
     "Desktop/ui/markdown.mjs": {
       "path": "核心/OS/Client/Desktop/ui/markdown.mjs",
@@ -69,8 +69,8 @@
     },
     "Desktop/ui/tooltip.mjs": {
       "path": "核心/OS/Client/Desktop/ui/tooltip.mjs",
-      "size": 15063,
-      "sha256": "a54f1df9e1554a3156fcb23d0094146230fe2d1bcd66a70c78a1ac7b347d7a4a"
+      "size": 15501,
+      "sha256": "b94d14b6a17e5a554a12998bfe1a09a763c0ffa44c6fc21c9c8d65e4066875ad"
     },
     "Desktop/ui/appearance.mjs": {
       "path": "核心/OS/Client/Desktop/ui/appearance.mjs",
@@ -104,8 +104,8 @@
     },
     "Desktop/ui/tidy-range.mjs": {
       "path": "核心/OS/Client/Desktop/ui/tidy-range.mjs",
-      "size": 6193,
-      "sha256": "5d73441a4f6d6f4559d4d3bf3203ac7257006c7318ac01de7d0155e1f9eac50f"
+      "size": 6511,
+      "sha256": "02e1313ee6ad561121e97451932c968caff49df1e5601750c2519cf681c7a60c"
     }
   }
 }

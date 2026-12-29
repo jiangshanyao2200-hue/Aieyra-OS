@@ -9,14 +9,13 @@
 
 import {programForView} from './program-agent-surface.mjs';
 import {bindDialog,bindMenuKeys,bindMenuPointerFocus,positionTopbarMenu,topbarMenuGeometry} from './interaction.mjs';
-import {displayModelName} from './model-ui.mjs';
+import {displayModelName,sessionModelChoices} from './model-ui.mjs';
 import {usageReadouts} from './status.mjs';
 import {animateUI,cancelMotion,motionAllowed,observeMotion} from './motion.mjs';
 import {setModelTooltip,setTooltipRows,hideModelTooltip} from './tooltip.mjs';
-import {modelCardData} from './model-card.mjs';
 import {officialWindow} from './model-context.mjs';
 
-// Measure the four readouts together: stable rotation without an oversized blank slot.
+// Measure the readouts together: stable rotation without an oversized blank slot.
 export function setupStatusIndicators(doc=document){
  const win=doc.defaultView,root=doc.getElementById('session-indicators'),usage=doc.getElementById('usage-anchor'),model=doc.getElementById('model-display');
  const emptyOrbit=doc.createElementNS('http://www.w3.org/2000/svg','circle');emptyOrbit.setAttribute('class','model-empty-orbit');emptyOrbit.setAttribute('cx','12');emptyOrbit.setAttribute('cy','12');emptyOrbit.setAttribute('r','8');model.querySelector('svg')?.append(emptyOrbit);
@@ -29,20 +28,20 @@ export function setupStatusIndicators(doc=document){
  const sizeLabels=usage.querySelector('.status-readout');
  sizeLabels.setAttribute('aria-hidden','true');sizeLabels.hidden=false;
  let measured='',modelWidth=176;
- let data=null,values=null,contentKey='',index=0,timer=0,fitFrame=0,closed=false,held=false,expanded=false,wide=false,scope='';
+ let data=null,values=null,contentKey='',index=0,timer=0,fitFrame=0,closed=false,held=false,wide=false,scope='';
  const shown=()=>!closed&&!doc.hidden&&doc.body.dataset.visible!=='false';
  const visible=()=>!closed&&!doc.hidden&&doc.body.dataset.visible!=='false'&&(!root.checkVisibility||root.checkVisibility({checkVisibilityCSS:true}));
  function measureWidths(){
-  const modelStyle=win.getComputedStyle(name),modelText=displayModelName(data.model);
+  const modelStyle=win.getComputedStyle(name),modelText=name.textContent;
   const signature=JSON.stringify([modelText,...typography.map(k=>modelStyle[k])]);
   if(signature!==measured){measured=signature;modelWidth=Math.min(210,textWidth([modelText],modelStyle)+52);root.style.setProperty('--model-width',Math.max(64,modelWidth)+'px');}
  }
  function paintLayout(){
-  model.dataset.wide=model.parentElement.dataset.wide=String(wide);model.dataset.expanded=String(wide&&(expanded||!motionAllowed(doc)));
+  model.dataset.wide=model.parentElement.dataset.wide=String(wide);model.dataset.expanded=String(wide);
  }
  function paint(animate=false){
   if(!data)return;
-  root.dataset.unconfigured=String(!!data.unconfigured);model.disabled=false;usage.disabled=false;
+  root.dataset.unconfigured=String(!!data.unconfigured);model.disabled=model.hidden;usage.disabled=false;
   const item=values.items[index];
   total.textContent='';total.hidden=true;delete total.dataset.tip;
   current.textContent=item.label+' '+item.value;delete current.dataset.tip;current.dataset.metric=item.key;
@@ -59,9 +58,7 @@ export function setupStatusIndicators(doc=document){
   if(timer||!data||data.unconfigured||!visible()||held||!motionAllowed(doc))return;
   timer=win.setTimeout(()=>{
    timer=0;if(data?.unconfigured||!visible()||held||!motionAllowed(doc))return;
-   index=(index+1)%4;
-   // 模型名称胶囊放慢节奏（每轮换两次统计再优雅收展一次），避免与统计同步频繁跳动
-   if(index%2===0)expanded=!expanded;
+   index=(index+1)%values.items.length;
    paint(true);schedule();
   },4200);
  }
@@ -85,7 +82,8 @@ export function setupStatusIndicators(doc=document){
   // The model button, gap and percentage readout need up to 166 CSS px.
   // Keep this decision independent of the collapsed readout's current size.
   root.dataset.iconsOnly=String(available<168);
-  wide=win.innerWidth>=1050&&available>=usage.offsetWidth+modelWidth+16;
+  // Usage rotates independently. Keep the selected model visible whenever it fits.
+  wide=root.dataset.iconsOnly!=='true'&&available>=usage.offsetWidth+modelWidth+16;
   paintLayout();schedule();
  }
  // Core snapshots update the readouts immediately. Their layout reads belong
@@ -97,13 +95,16 @@ export function setupStatusIndicators(doc=document){
  const enter=()=>{held=true;stop();},leave=()=>{held=root.contains(doc.activeElement);if(!held)schedule();};
  const focus=()=>{held=true;stop();},blur=()=>win.queueMicrotask(()=>{held=root.matches(':hover')||root.contains(doc.activeElement);if(!held)schedule();});
  root.addEventListener('pointerenter',enter);root.addEventListener('pointerleave',leave);root.addEventListener('focusin',focus);root.addEventListener('focusout',blur);
- const resize=win.ResizeObserver?new win.ResizeObserver(requestFit):null;resize?.observe(root.parentElement);const dock=doc.getElementById('desktop-dock');if(dock)resize?.observe(dock);
+ const resize=win.ResizeObserver?new win.ResizeObserver(requestFit):null;resize?.observe(root.parentElement);// Sign-in, alerts and module controls change independently of viewport size.
+ for(const id of ['desktop-dock','account-status','system-slot','module-bell']){
+  const peer=doc.getElementById(id);if(peer)resize?.observe(peer);
+ }
  win.addEventListener('resize',resume);doc.addEventListener('visibilitychange',resume);doc.addEventListener('workspace-theme-change',invalidate);doc.fonts?.addEventListener('loadingdone',invalidate);const stopMotion=observeMotion(doc,resume);
  return {update(value){
   if(closed)return;
   const changed=scope!==value.scope,next=usageReadouts(value.usage,value.context),key=JSON.stringify([value.model||'',value.title||'当前会话',!!value.active,!!value.unconfigured,next]);
   scope=value.scope;data=value;values=next;
-  if(changed){index=0;expanded=false;stop();}else if(value.unconfigured)stop();
+  if(changed||index>=values.items.length){index=0;stop();}else if(value.unconfigured)stop();
   // Stream phases can refresh the titlebar while every displayed metric stays
   // unchanged. Geometry is invalidated separately by size, theme and font events.
   if(changed||key!==contentKey){contentKey=key;paint();requestFit();}
@@ -136,7 +137,7 @@ export function setupSessionStatus(api,navigation,{doc=document,home=()=>null,ch
  transition.setAttribute('role','status');doc.body.append(transition);
  let pendingModel=null,fadeTimer=0;
  function hideTransition(){
-  win.clearTimeout(fadeTimer);transition.hidden=true;pendingModel=null;
+  win.clearTimeout(fadeTimer);fadeTimer=0;transition.hidden=true;pendingModel=null;
  }
  function drawTransition(){
   const t=pendingModel;if(!t)return;
@@ -151,7 +152,7 @@ export function setupSessionStatus(api,navigation,{doc=document,home=()=>null,ch
   fadeTimer=win.setTimeout(()=>{fadeTimer=0;hideTransition();},3400);
  }
  function switched(label,owner,actor,project){
-  hideTransition();fadeTimer=0;
+  hideTransition();
   const busy=!!actor?.generation&&['running','queued','waiting_user','cancelling'].includes(actor.state);
   transition.hidden=false;transition.textContent=busy?'下轮切至 '+label:'已切换至 '+label;
   pendingModel={owner:key(scope),label,actor:actor||{},busy};
@@ -173,7 +174,7 @@ export function setupSessionStatus(api,navigation,{doc=document,home=()=>null,ch
  // AI-CHAIN: topbar.usage -> lib.model-tip | 用量区模型浮卡
  setModelTooltip(button,currentModel);
  async function refreshModels(){
-  if(closed||paused||poolRead||modelPool||Date.now()<poolRetry||!api.onboard)return;
+  if(closed||paused||view?.program==='iris'||poolRead||modelPool||Date.now()<poolRetry||!api.onboard)return;
   const mine=poolEpoch;poolRead=api.onboard({action:'pool',op:'view'});
   try{const result=check(await poolRead);if(!closed&&!paused&&mine===poolEpoch){modelPool=result.models||[];setModelTooltip(button,currentModel);}}
   catch{if(!closed&&!paused&&mine===poolEpoch)poolRetry=Date.now()+30000;}finally{poolRead=null;}
@@ -183,7 +184,7 @@ export function setupSessionStatus(api,navigation,{doc=document,home=()=>null,ch
  function publish(){
   if(closed||paused||scope.kind==='directory')return;
   restoreIndicators();
-  if(scope.kind==='home'){const h=home();if(!h||h.session_id!==scope.id)return;view={...h,id:h.session_id,title:'Eyra',kind:'home',roles:[...(h.roles||[]),...(children?.id===(h.link?.scope||scope.id)?children.roles:[])],context:h.roles?.find(r=>r.role==='matrix')?.context,model_target:h.session_id};}
+  if(scope.kind==='home'){const h=home();if(!h||h.session_id!==scope.id)return;const childMatch=children?.id===(h.link?.scope||scope.id)?children:null;view={...h,id:h.session_id,title:'Eyra',kind:'home',roles:[...(h.roles||[]),...(childMatch?childMatch.roles:[])],...(childMatch?.outcomes?{outcomes:childMatch.outcomes}:{}),context:h.roles?.find(r=>r.role==='matrix')?.context,model_target:h.session_id};}
   const value=view||{id:scope.id,session_id:scope.id,kind:scope.kind,program:scope.kind==='program'?programForView(navigation.current):'',title:'会话',roles:[],model_name:'',ready:false,configured:false};
   changed(value);drawTransition();setModelTooltip(button,currentModel);void refreshModels();doc.dispatchEvent(new win.CustomEvent('aieyra:session-status',{detail:value}));
  }
@@ -208,23 +209,31 @@ export function setupSessionStatus(api,navigation,{doc=document,home=()=>null,ch
  // neither the fixed artist label nor a Home session identifies its ledger.
  async function readIrisOwner(projectId,mine){
   try{
-   const result=check(await api.workspaceCanvas({action:'models',projectId}));
+   const result=check(await api.workspaceCanvas({action:'iris_usage',projectId}));
    if(closed||paused||epoch!==mine||view?.projectId!==projectId)return;
    const owner=result?.value?.owner;
    if(owner?.project_id!==projectId||owner.actor_id!=='artist-default'||!owner.session_id)throw Error('无法定位 Iris 当前会话');
-   view={...view,usage_scope:owner.session_id};publish();
-  }catch(error){if(!closed&&!paused&&epoch===mine&&view?.projectId===projectId)notice(error.message);}
+   const {summary,context}=result.value;
+   lastError='';
+   if(view.usage_scope===owner.session_id&&JSON.stringify([summary,context])===JSON.stringify([view.usageSummary,view.context]))return;
+   view={...view,session_id:owner.session_id,usage_scope:owner.session_id,usageSummary:summary,context};publish();
+  }catch(error){if(!closed&&!paused&&epoch===mine&&view?.projectId===projectId&&error.message!==lastError){lastError=error.message;notice(error.message);}}
  }
  function navigate(event){
-  if(navigation.is('contacts-module-view')||navigation.is('contacts-view')||navigation.is('growth-room-view'))return clearSelection();
   const program=programForView(navigation.current);
-  if(program==='iris'){
+  // Iris has its own canvas picker. Other programs share the session picker,
+  // including Nova in the main and detached Hub windows.
+  const usageOnly=program==='iris';
+  button.hidden=button.disabled=usageOnly;
+  if(indicators)indicators.dataset.usageOnly=String(usageOnly);
+  if(navigation.is('contacts-module-view')||navigation.is('contacts-view')||navigation.is('growth-room-view'))return clearSelection();
+  if(usageOnly){
    const projectId=navigation.projectId||doc.getElementById('workspace-module-view')?.dataset.projectId;
    if(scope.kind==='program'&&scope.id==='iris'&&view?.projectId===projectId&&view)return;
    epoch++;cancelOpening();if(dialog.open)dialog.close();
-   clearTimeout(timer);scope={kind:'program',id:'iris'};
+   clearTimeout(timer);pending=false;lastError='';hideTransition();scope={kind:'program',id:'iris'};
    view={...scope,session_id:'iris',program:'iris',projectId,title:'Iris',roles:[],ready:true,model_name:''};
-   publish();if(projectId&&api.workspaceCanvas)void readIrisOwner(projectId,epoch);return;
+   publish();if(projectId&&api.workspaceCanvas)void refresh();return;
   }
   if(program){
    // The projection can publish its durable session earlier in this same navigation event.
@@ -244,6 +253,10 @@ export function setupSessionStatus(api,navigation,{doc=document,home=()=>null,ch
    // the active page can supply a program name for the Core binding.
    const program=selected.kind==='program'?programForView(navigation.current):'';
    if(selected.kind==='program'&&!program)return;
+   if(program==='iris'){
+    if(view?.projectId&&api.workspaceCanvas)await readIrisOwner(view.projectId,mine);
+    return;
+   }
    if(program==='coding'){
     const binding=check(await api.conversation({action:'program',program:'coding'}));if(mine!==epoch||closed||paused)return;
     view={id:binding.binding.scope_id,session_id:binding.binding.scope_id,kind:'group',program:'coding',title:'Coding',configured:binding.configured,ready:binding.configured,roles:[],model_name:''};
@@ -268,11 +281,11 @@ export function setupSessionStatus(api,navigation,{doc=document,home=()=>null,ch
    lastError='';publish();
   }
   catch(e){if(mine===epoch&&!closed&&!paused){view=null;publish();if(e.message!==lastError)notice(e.message);lastError=e.message;}}
-  finally{if(loadingEpoch===mine){loadingEpoch=-1;if(!closed&&!paused&&scope.id){timer=setTimeout(refresh,pending?0:1500);pending=false;}}}
+  finally{if(loadingEpoch===mine){loadingEpoch=-1;if(!closed&&!paused&&scope.id){timer=setTimeout(refresh,pending?0:view?.program==='iris'?6000:1500);pending=false;}}}
  }
  const dialog=doc.createElement('dialog');dialog.className='session-model-menu ui-menu ui-topbar-menu';dialog.setAttribute('aria-label','切换当前会话模型');doc.body.append(dialog);
  let opening=false,saving=false,openEpoch=0,nativeRequest='';
- function cancelOpening(){openEpoch++;opening=false;if(nativeRequest){void api.sessionModelMenu?.({action:'dismiss',request_id:nativeRequest}).catch(()=>{});nativeRequest='';button.setAttribute('aria-expanded','false');}}
+ function cancelOpening(){openEpoch++;opening=false;button.setAttribute('aria-busy','false');if(nativeRequest){void api.sessionModelMenu?.({action:'dismiss',request_id:nativeRequest}).catch(()=>{});nativeRequest='';button.setAttribute('aria-expanded','false');}}
  button.classList.add('ui-topbar-trigger');button.setAttribute('aria-expanded','false');
  const dialogLife=bindDialog(dialog,{opener:button,onClose:()=>button.setAttribute('aria-expanded','false')});
  const stopMenu=bindMenuKeys(dialog,{items:()=>dialog.querySelectorAll('button')});
@@ -289,6 +302,9 @@ export function setupSessionStatus(api,navigation,{doc=document,home=()=>null,ch
  win.addEventListener('resize',scheduleModels);win.visualViewport?.addEventListener('resize',scheduleModels);win.visualViewport?.addEventListener('scroll',scheduleModels);
  const menuSize=win.ResizeObserver?new win.ResizeObserver(scheduleModels):null;menuSize?.observe(doc.getElementById('session-indicators')||button);
  async function presentModels(mine,request){
+  // Reopening the picker supersedes the last acknowledgement, but a queued
+  // handoff still owns its stop action until that generation finishes.
+  if(pendingModel&&!pendingModel.busy)hideTransition();
   hideModelTooltip(doc,true);
   if(!api.sessionModelMenu){dialogLife.show();positionModels();button.setAttribute('aria-expanded','true');dialog.querySelector('[aria-pressed=true]')?.focus({preventScroll:true});hideModelTooltip(doc);return;}
   // Menus own a native top layer. A DOM modal would hide the entire program
@@ -319,21 +335,36 @@ export function setupSessionStatus(api,navigation,{doc=document,home=()=>null,ch
    await runOp({op:'context',id:profileId,key:'compact_at_tokens',value:changes.compact_at_tokens,mode:'custom'});
   }
  }
+ async function menuPool(){
+  if(modelPool)return {models:modelPool};
+  if(!api.onboard)return null;
+  // Metadata supplies the optional parameter editor. The session service owns
+  // the selectable IDs and can still switch models while settings are offline.
+  let timeout;
+  try{
+   const result=await Promise.race([poolRead||api.onboard({action:'pool',op:'view'}),
+    new Promise(resolve=>{timeout=setTimeout(resolve,350);})]);
+   if(result?.ok!==false&&Array.isArray(result?.models))return result;
+  }catch{}finally{clearTimeout(timeout);}
+  return modelPool?{models:modelPool}:null;
+ }
  async function openModels(){
-  if(navigation.current==='workspace-module-view'){
-   if(api.openIrisModels){await api.openIrisModels();return;}
-   doc.dispatchEvent(new CustomEvent('iris-chat-open'));
-   doc.getElementById('workspace-module-view')?.querySelector('.ws-agent-model:not(:disabled)')?.click();
-   return;
-  }
-  if(navigation.current==='hub-view')return;
+  if(button.hidden||button.disabled)return;
   if(closed||paused||saving||!scope.id)return;if(opening){cancelOpening();return;}if(dialog.open){dialog.close();return;}opening=true;
   const mine=epoch,request=++openEpoch,program=scope.kind==='program'?programForView(navigation.current):'',owner=program==='coding'?{kind:'group',id:view?.id||scope.id}:{...scope};
   try{
    if(scope.kind==='program'&&!program)return;
    const source=program?programSelection(program,program!=='coding'):{action:'session_usage',id:owner.id};
-   if(!source)return;
-   const [models,status,pool]=await Promise.all([api.conversation({action:'models'}),api.conversation(source),api.onboard?api.onboard({action:'pool',op:'view'}):null]);if(mine!==epoch||request!==openEpoch||closed||paused)return;check(models);check(status);
+   if(!source){
+    if(program==='workspace')notice('请先选择编程项目，再切换会话模型');
+    return;
+   }
+   // The home binding comes from its live snapshot. A usage ledger read
+   // contributes nothing to that binding and must not block this menu.
+   button.setAttribute('aria-busy','true');
+   const [models,status,pool]=await Promise.all([api.conversation({action:'models'}),owner.kind==='home'?null:api.conversation(source),menuPool()]);
+   if(mine!==epoch||request!==openEpoch||closed||paused)return;
+   button.setAttribute('aria-busy','false');check(models);check(status);
    if(pool?.models){modelPool=pool.models;setModelTooltip(button,currentModel);}
    let current=program?status.contact:owner.kind==='home'?home():status.sessions?.find(s=>s.id===owner.id),roleDefault=null;
    if(program&&program!=='coding'){
@@ -352,9 +383,10 @@ export function setupSessionStatus(api,navigation,{doc=document,home=()=>null,ch
    const active=current.model_id,binding={...owner,target:current.model_target||owner.id,revision:current.revision,expected_model:active};
    const title=doc.createElement('p');title.textContent=roleDefault?'Cota 默认模型':'当前会话';dialog.replaceChildren(title);
    const inheritLabel=roleDefault||program&&status.contact?.model_inherited?'跟随 Eyra':'使用角色默认模型';
-   for(const model of [...(owner.kind==='home'?[]:[{id:'',name:inheritLabel}]),...models.filter(m=>{const p=pool?.models?.find(p=>p.id===m.id);return p?.enabled!==false;})]){
-    const poolEntry=model.id?pool?.models?.find(p=>p.id===model.id):null;
-    const option=doc.createElement('button');option.type='button';option.textContent=model.name||model.model||model.id;option.setAttribute('aria-pressed',String(model.id===((program!=='coding'||roleDefault)&&current.model_inherited||(!program||program==='coding'&&!roleDefault)&&current.model_override===false?'':active)));
+   const inherited=(program!=='coding'||roleDefault)&&current.model_inherited||(!program||program==='coding'&&!roleDefault)&&current.model_override===false;
+   const choices=sessionModelChoices(models,{active:inherited?'':active,pool:pool?.models,inheritLabel:owner.kind==='home'?'':inheritLabel});
+   for(const {model,poolEntry,card,label,selected} of choices){
+    const option=doc.createElement('button');option.type='button';option.textContent=label;option.setAttribute('aria-pressed',String(selected));
     option.onclick=async(paramChanges)=>{if(saving||mine!==epoch||closed||paused)return;saving=true;for(const b of dialog.querySelectorAll('button'))b.disabled=true;
      try{
       if(model.id&&paramChanges&&(paramChanges.thinking||Number.isSafeInteger(paramChanges.compact_at_tokens))){
@@ -367,14 +399,14 @@ export function setupSessionStatus(api,navigation,{doc=document,home=()=>null,ch
        if(source.project_id&&source.project_id!==programSelection(program)?.project_id)throw Error('当前项目已切换，请重新选择');
        if(program&&program!=='coding')check(await api.conversation({action:'session_model',id:binding.target,model_id:model.id,revision:binding.revision,...(source.project_id?{project_id:source.project_id}:{})}));
        else check(await api.sessionModel({...binding,model_id:model.id}));
-       if(mine===epoch&&!closed&&!paused&&active!==model.id)switched(model.name||model.model||model.id||'角色默认模型',owner,actor,source.project_id);
+       if(mine===epoch&&!closed&&!paused&&active!==model.id)switched(label,owner,actor,source.project_id);
       }
-      if(mine===epoch&&!closed&&!paused){dialog.close();modelPool=null;await refreshModels();await refresh();if(mine===epoch&&!closed&&!paused)doc.dispatchEvent(new win.CustomEvent('aieyra:model-changed',{detail:{program,model_id:model.id}}));}
+      if(mine===epoch&&!closed&&!paused){dialog.close();modelPool=null;void refreshModels();void refresh();doc.dispatchEvent(new win.CustomEvent('aieyra:model-changed',{detail:{program,model_id:model.id}}));}
      }
      catch(e){if(mine===epoch&&!closed&&!paused){dialog.close();notice(e.message);void refresh();}}finally{saving=false;if(mine===epoch&&!closed&&!paused)for(const b of dialog.querySelectorAll('button'))b.disabled=false;}
     };
     if(model.id){
-     option.modelCard=modelCardData(poolEntry||model);
+     option.modelCard=card;
      setModelTooltip(option,option.modelCard);
      if(poolEntry){
       const maxWin=officialWindow(poolEntry)||0;
@@ -392,9 +424,11 @@ export function setupSessionStatus(api,navigation,{doc=document,home=()=>null,ch
     }
     dialog.append(option);
    }
-   if(!models.length)dialog.append(modelSettingsButton('添加模型'));
+   // The inherited default has no model ID. Keep that choice, but still
+   // offer setup when the pool has no enabled chat models.
+   if(!choices.some(({model})=>model.id))dialog.append(modelSettingsButton('添加模型'));
    await presentModels(mine,request);
-  }catch(e){if(mine===epoch&&request===openEpoch&&!closed&&!paused)notice(e.message);}finally{if(request===openEpoch)opening=false;}
+  }catch(e){if(mine===epoch&&request===openEpoch&&!closed&&!paused)notice(e.message);}finally{if(request===openEpoch){opening=false;button.setAttribute('aria-busy','false');}}
  }
  function modelSettingsButton(label){
   const button=doc.createElement('button');button.type='button';button.textContent=label;
@@ -411,7 +445,7 @@ export function setupSessionStatus(api,navigation,{doc=document,home=()=>null,ch
  // Keep keyboard events bubbling: closing the menu restores focus here, and
  // the workspace still needs Ctrl+Enter to open the composer.
  const programChanged=event=>{
-  const p=event.detail;if(closed||paused||!p||p.program==='contacts'||p.program!==programForView(navigation.current))return;
+  const p=event.detail;if(closed||paused||!p||p.program==='iris'||p.program==='contacts'||p.program!==programForView(navigation.current))return;
   if(p.project_id&&p.project_id!==programSelection(p.program)?.project_id)return;
   const next={kind:'program',id:p.session?.id||p.contact.id};
   if(key(next)!==key(scope)){scope=next;epoch++;cancelOpening();children=null;if(dialog.open)dialog.close();}
@@ -423,9 +457,13 @@ export function setupSessionStatus(api,navigation,{doc=document,home=()=>null,ch
  const focus=api.onSessionFocus?.(value=>{
   if(closed||paused||!navigation.is('contacts-module-view'))return;
   if(value?.kind==='group'&&value.id)select({kind:'group',id:value.id});
-  else if(value?.kind==='growth'||value?.kind==='contacts')clearSelection();
+  else if(!value||value.kind==='growth'||value.kind==='contacts')clearSelection();
  });
  const stopSettings=api.onSettingsChanged?.(()=>{modelPool=null;poolRetry=0;poolEpoch++;void refreshModels();});
+ const usageChanged=event=>{
+  if(view?.program==='iris'&&view.projectId===event.detail?.projectId)void refresh();
+ };
+ doc.addEventListener('iris-usage-change',usageChanged);
  const projectChanged=()=>{if(navigation.is('workspace-module-view'))navigate();};
  const codeProjectChanged=()=>{
   if(closed||!navigation.is('code-module-view'))return;
@@ -442,8 +480,7 @@ export function setupSessionStatus(api,navigation,{doc=document,home=()=>null,ch
   resume(){
    if(closed||!paused)return;
    paused=false;poolRetry=0;publish();
-   if(view?.program==='iris'&&view.projectId&&!view.usage_scope&&api.workspaceCanvas)void readIrisOwner(view.projectId,epoch);
    void refresh();
   },
-  close(){if(closed)return;restoreIndicators();hideTransition();transition.remove();closed=true;paused=true;epoch++;poolEpoch++;cancelOpening();pending=false;clearTimeout(timer);if(menuFrame){win.cancelAnimationFrame?.(menuFrame);menuFrame=0;}focus?.();stopSettings?.();doc.removeEventListener('aieyra:program-agent',programChanged);doc.removeEventListener('workspace-project-change',projectChanged);doc.removeEventListener('code-project-change',codeProjectChanged);doc.removeEventListener('workspace-view-change',navigate);doc.removeEventListener('visibilitychange',refresh);doc.removeEventListener('pointerdown',cancelPending,true);doc.removeEventListener('keydown',cancelPending,true);win.removeEventListener('resize',scheduleModels);win.visualViewport?.removeEventListener('resize',scheduleModels);win.visualViewport?.removeEventListener('scroll',scheduleModels);menuSize?.disconnect();button.onclick=null;button.onkeydown=null;button.setAttribute('aria-expanded','false');stopMenu();stopPointer();dialogLife.destroy();dialog.remove();},start(){if(!closed&&!paused){navigate();void refresh();}}};
+  close(){if(closed)return;restoreIndicators();hideTransition();transition.remove();closed=true;paused=true;epoch++;poolEpoch++;cancelOpening();pending=false;clearTimeout(timer);if(menuFrame){win.cancelAnimationFrame?.(menuFrame);menuFrame=0;}focus?.();stopSettings?.();doc.removeEventListener('aieyra:program-agent',programChanged);doc.removeEventListener('iris-usage-change',usageChanged);doc.removeEventListener('workspace-project-change',projectChanged);doc.removeEventListener('code-project-change',codeProjectChanged);doc.removeEventListener('workspace-view-change',navigate);doc.removeEventListener('visibilitychange',refresh);doc.removeEventListener('pointerdown',cancelPending,true);doc.removeEventListener('keydown',cancelPending,true);win.removeEventListener('resize',scheduleModels);win.visualViewport?.removeEventListener('resize',scheduleModels);win.visualViewport?.removeEventListener('scroll',scheduleModels);menuSize?.disconnect();button.onclick=null;button.onkeydown=null;button.setAttribute('aria-expanded','false');stopMenu();stopPointer();dialogLife.destroy();dialog.remove();},start(){if(!closed&&!paused){navigate();if(view?.program!=='iris')void refresh();}}};
 }

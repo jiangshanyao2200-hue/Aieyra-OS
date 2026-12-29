@@ -370,6 +370,7 @@ function buttonHint(id,label,shortcut='',keys=shortcut.replace('Ctrl+','Control+
  if(keys&&button.getAttribute('aria-keyshortcuts')!==keys)button.setAttribute('aria-keyshortcuts',keys);
 }
 function paint(s){
+ globalThis.paintBrowserOverview?.(s,command);
  const preview=s.plugin?.development?.preview;
  for(const key of ['address','find']){
   const variable='--browser-'+key+'-width';

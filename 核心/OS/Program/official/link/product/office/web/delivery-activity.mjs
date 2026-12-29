@@ -1,107 +1,158 @@
-import {primaryStations} from './station-map.mjs';
+import {currentInteraction,primaryStations} from './station-map.mjs';
 
 const phases = [
-  ['sent_at','已发出'], ['accepted_at','宿主已接收'], ['presented_at','本人已取件'], ['acknowledged_at','本人已签收'],
+  ['sent_at','已发出 · 待取件'], ['accepted_at','已接纳 · 待取件'],
+  ['presented_at','已取件 · 待签收'], ['acknowledged_at','已签收'],
 ];
-const layer = document.getElementById('delivery-lines');
-const route = layer.querySelector('path.delivery-route');
-const arrival = layer.querySelector('.delivery-pin');
+const caption = document.getElementById('activity');
 const lifetime = 600_000;
-let seats = new Map(), rows = new Map(), pending = [], active, timer, initialized = false, inFlight = false;
-let signature = '', routeFor, pointFor, generation = 0;
+let seats = new Map(), rows = new Map(), pending = [], active, timer, inFlight;
+let feedback, release, current, notice;
 
-function latest(row) { return phases.findLast(([key])=>row[key]); }
-function drawRoute() {
-  const row = active && rows.get(active.id);
-  const from = row && seats.get(row.source), to = row && seats.get(row.target);
-  const local = to && (!from || from.id === to.id) && pointFor?.(to.id);
-  const d = from && to && from.id !== to.id && routeFor?.(from.id,to.id);
-  layer.style.display = d || local ? '' : 'none';
-  layer.toggleAttribute('data-local', !!local);
-  if (!d && !local) return;
-  if (local) {
-    // Same station or external sender. A small incoming chevron moves
-    // to a tick only on acknowledgement. Never draw a self-loop.
-    arrival.setAttribute('transform','translate('+(local.x+45)+' '+(local.y-68)+')');
-    arrival.setAttribute('d',active.phase==='acknowledged_at'?'M-9 0l6 6L9 -7':'M-7 -5l7 6 7-6 M-7 2l7 6 7-6');
+// The only text allowed from a canvas delivery is the sender's public brief.
+// Don't retain the response, display an actor ID, or fall back to a private body.
+function delivery(row, now) {
+  if (!row || typeof row.delivery_id !== 'string' || !row.delivery_id || !seats.has(row.target) ||
+      'body' in row || row.is_check || row.check || row.status_check || row.priority === 'silent') return;
+  const stage = phases.findLast(([key])=>Number.isFinite(row[key]) && row[key] > 0);
+  if (!stage) return;
+  const [phase,label] = stage, at = row[phase]*1000;
+  if (now-at >= lifetime || at > now+5000) return;
+  const brief = typeof row.brief === 'string' ?
+    [...row.brief.replace(/\s+/gu,' ').trim()].slice(0,120).join('') : '';
+  return {id:row.delivery_id,source:row.source,target:row.target,phase,label,at,brief};
+}
+
+function nameOf(seat) { return seat?.occupantName || seat?.name || '工位'; }
+function part(type,text) {
+  const el=document.createElement('span');
+  el.className='delivery-'+type;
+  el.textContent=text;
+  return el;
+}
+
+// Station arrivals and access confirmations own this same safe area first.
+// Restoring our own node leaves their timers, and speech at the desks, alone.
+export function restoreDeliveryCaption() {
+  if (!notice || caption.textContent || caption.classList.contains('away')) return;
+  if (current && seats.has(current.target) && Date.now()-current.at < lifetime) caption.replaceChildren(notice);
+}
+
+function show(row) {
+  const target = seats.get(row?.target);
+  if (!target) {
+    notice?.remove();
+    notice = current = null;
     return;
   }
-  arrival.setAttribute('d','M-6 0L0 -6L6 0L0 6Z');
-  route.setAttribute('d',d);
-  if (active.phase !== 'sent_at') {
-    const end = route.getPointAtLength(route.getTotalLength());
-    arrival.setAttribute('transform','translate('+end.x+' '+end.y+')');
-  }
+  const source = seats.get(row.source);
+  const from = source ? nameOf(source) : row.source==='owner' ? '本机' : '工位通知';
+  const time=new Date(row.at);
+  const clock=[time.getHours(),time.getMinutes()].map(n=>String(n).padStart(2,'0')).join(':');
+  const next=part('activity','');
+  next.dataset.phase=row.phase;
+  const line=part('meta','');
+  line.append(part('time',clock),part('from',from),part('arrow','→'),part('to',nameOf(target)),part('stage',row.label));
+  next.append(line);
+  if (row.brief) next.append(part('brief',row.brief));
+  if (notice?.parentNode===caption) notice.replaceWith(next);
+  current=row;
+  notice=next;
+  restoreDeliveryCaption();
 }
 
+// Only the active receipt owns a visual state. Older receipts can still
+// be read in the caption without being replayed as present activity.
+function drawRoute() {
+  release?.();release=null;
+  const row=active&&rows.get(active.id);
+  if(!row||!feedback)return;
+  const from=seats.get(row.source),to=seats.get(row.target);
+  if(!to||to.binding_invalid||row.at<(to.started||0))return;
+  if(from&&from.id!==to.id&&!currentInteraction(from,to,row.at))return;
+  const stop=feedback(from&&from.id!==to.id?from.id:null,to.id,row.at,row.phase);
+  if(typeof stop==='function')release=stop;
+}
+
+function stopRoute(){
+  active=null;
+  release?.();release=null;
+}
+
+// Replay recent deliveries newest first, once each at their actual latest
+// stage. Keep the newest caption at rest until it leaves the ten-minute feed.
 function play() {
   clearTimeout(timer);
-  active = null;
-  while (pending.length && !active) {
-    const event = pending.shift();
-    if (rows.has(event.id) && Date.now() - event.at * 1000 < lifetime) active = event;
+  stopRoute();
+  const now=Date.now();
+  for(const [id,row] of rows)if(now-row.at>=lifetime||!seats.has(row.target))rows.delete(id);
+  while (pending.length && !active) active=rows.get(pending.shift());
+  const row=active || rows.values().next().value;
+  if(current!==row)show(row);
+  if(!row)return;
+  const left=row.at+lifetime-now;
+  if(!active){
+    timer=setTimeout(play,left);
+    return;
   }
   drawRoute();
-  if (!active) return;
-  const row = rows.get(active.id);
-  const sent = active.phase==='sent_at';
-  layer.dataset.phase = active.phase;
-  layer.dataset.delivery = active.id;
-  const local=layer.hasAttribute('data-local');
-  for (const el of [route,arrival]) el.getAnimations().forEach(animation=>animation.cancel());
-  if (!matchMedia('(prefers-reduced-motion: reduce)').matches && !document.body.classList.contains('reduce-motion')) {
-    if (sent && !local) route.animate([{strokeDashoffset:'1'}, {strokeDashoffset:'0'}],{duration:1000,easing:'ease-out'});
-    else arrival.animate([{opacity:.25},{opacity:1},{opacity:.5}],{duration:900});
-  }
-  timer = setTimeout(play,sent && row.brief ? Math.min(7000,Math.max(3200,row.brief.length*100)) : 1200);
+  timer=setTimeout(play,Math.min(left, Math.max(4200,row.brief.length*90)));
 }
 
-export function positionDeliveries(stations, connector, point) {
-  seats = primaryStations(stations);
-  routeFor = connector;
-  pointFor = point;
-  drawRoute();
+export function positionDeliveries(stations, observer) {
+  const before=seats,previous=feedback;
+  seats=primaryStations(stations);
+  feedback=observer;
+  if(current && !seats.has(current.target))return play();
+  if(current && [current.source,current.target].some(id=>nameOf(before.get(id))!==nameOf(seats.get(id))))show(current);
+  if(active&&(previous!==feedback||[active.source,active.target].some(id=>{
+    const a=before.get(id),b=seats.get(id);
+    return a?.id!==b?.id||a?.started!==b?.started||a?.binding_invalid!==b?.binding_invalid;
+  })))drawRoute();
 }
 
-// Delivery flashes are ephemeral. Receipts live on the server. On a
-// hidden surface release both the timer and the animations immediately.
-export function pauseDeliveries() {
-  generation++;
-  pending=[];active=null;
+// A hidden or replaced office must not accept a late response. Clearing the
+// snapshot also means the first read on return can show the same receipt.
+export function pauseDeliveries(){
+  inFlight?.abort();
+  inFlight=null;
+  pending=[];
+  rows.clear();
   clearTimeout(timer);
-  for(const el of [route,arrival])el.getAnimations().forEach(a=>a.cancel());
-  layer.style.display='none';
-  layer.removeAttribute('data-delivery');
+  stopRoute();
+  show(null);
 }
+
 export function clearDeliveries(){
   pauseDeliveries();
-  rows.clear();initialized=false;signature='';
+  seats.clear();
+  feedback=null;
 }
 
 export async function refreshDeliveries(read) {
-  if (inFlight) return;
-  inFlight = true;
-  const turn = generation;
+  if(inFlight || document.hidden)return;
+  const request=inFlight=new AbortController();
   try {
-    const data = await read('/api/canvas-deliveries');
-    if (turn !== generation) return;
-    const visible = data.deliveries.filter(r=>seats.has(r.target) && latest(r));
-    visible.sort((a,b)=>b[latest(b)[0]]-a[latest(a)[0]] || a.delivery_id.localeCompare(b.delivery_id));
-    const key = JSON.stringify(visible.map(r=>[r.delivery_id,r.brief,...phases.map(([p])=>r[p])]));
-    if (initialized && key===signature) return;
-    const events = [];
+    const data=await read('/api/canvas-deliveries',{signal:request.signal});
+    if (request!==inFlight || document.hidden || !Array.isArray(data?.deliveries))return;
+    const now=Date.now(),next=new Map(),events=[];
+    const visible=data.deliveries.map(r=>delivery(r,now)).filter(Boolean)
+      .sort((a,b)=>b.at-a.at || a.id.localeCompare(b.id));
     for (const row of visible) {
-      const old = rows.get(row.delivery_id);
-      if (!initialized) continue;
-      for (const [phase] of phases) if (row[phase] && !old?.[phase]) {
-        events.push({id:row.delivery_id,phase,at:row[phase]});
-      }
+      if(next.has(row.id))continue;
+      const old=rows.get(row.id);
+      if(old && old.phase===row.phase && old.at===row.at && old.brief===row.brief &&
+          old.source===row.source && old.target===row.target) next.set(row.id,old);
+      else {next.set(row.id,row);events.push(row.id);}
     }
-    initialized = true;
-    signature = key;
-    rows = new Map(visible.map(r=>[r.delivery_id,r]));
-    pending=pending.concat(events.sort((a,b)=>a.at-b.at)).slice(-64);
-    if (!active || !rows.has(active.id)) play();
-  } catch { /* Keep the last known deliveries until the next office poll. */ }
-  finally { inFlight = false; }
+    rows=next;
+    // Coalesce rapid transitions. A batch cannot queue a stale stage behind a
+    // receipt, or make a fresh dispatch wait behind minutes of old animations.
+    pending=[...new Set([...events,...pending])].filter(id=>rows.has(id)).slice(0,6);
+    if(events.length || current && !rows.has(current.id))play();
+  } catch (error) {
+    if(request===inFlight && [401,403,404,410].includes(error?.status))clearDeliveries();
+  } finally {
+    if(request===inFlight)inFlight=null;
+  }
 }

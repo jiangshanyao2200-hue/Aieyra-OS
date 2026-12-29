@@ -137,3 +137,59 @@ func TestPaidReceiptUsageDoesNotTrustUnknownOriginsOrMuseEstimates(t *testing.T)
 		t.Fatal("partial usage became known", got)
 	}
 }
+
+func TestPaidRecoveryBlocksCrossOriginPrivateAndLoopbackSSRF(t *testing.T) {
+	inspect := func([]byte) (string, error) { return "png", nil }
+	blocked := []string{
+		"https://127.0.0.1:17936/secret.png",
+		"https://169.254.169.254/latest/meta-data/",
+		"https://10.0.0.1/img.png",
+		"https://192.168.1.10/img.png",
+		"https://100.64.0.1/img.png",
+		"https://[::1]/img.png",
+		"https://[::ffff:127.0.0.1]/img.png",
+		"https://localhost/img.png",
+		"https://service.internal/img.png",
+	}
+	for _, target := range blocked {
+		called := false
+		raw := []byte(fmt.Sprintf(`{"data":[{"url":%q}]}`, target))
+		_, err := Recover(context.Background(), raw, Recovery{
+			BaseURL:        "https://provider.example.com/v1",
+			Model:          "image",
+			Inspect:        inspect,
+			BeforeDownload: func() error { called = true; return nil },
+		})
+		if err == nil || called {
+			t.Fatalf("SSRF target %s was not rejected before admission (called=%v err=%v)", target, called, err)
+		}
+	}
+	tr := safeImageTransport(nil, "provider.example.com").(*http.Transport)
+	if tr.Proxy != nil || !tr.DisableKeepAlives || tr.DialTLSContext != nil {
+		t.Fatal("safeImageTransport must clear Proxy/DialTLSContext and disable keep-alives")
+	}
+	if _, err := tr.DialContext(context.Background(), "tcp", "127.0.0.1:443"); err == nil {
+		t.Fatal("safeImageTransport dialed loopback IP for foreign host")
+	}
+	if _, err := tr.DialContext(context.Background(), "tcp", "169.254.169.254:443"); err == nil {
+		t.Fatal("safeImageTransport dialed link-local metadata IP")
+	}
+	for _, extraBlocked := range []string{
+		"https://0.0.0.1/img.png",
+		"https://192.0.0.1/img.png",
+		"https://198.18.0.1/img.png",
+		"https://240.0.0.1/img.png",
+		"https://255.255.255.255/img.png",
+		"https://[64:ff9b::169.254.169.254]/img.png",
+		"https://[2001:db8::1]/img.png",
+	} {
+		if _, err := Recover(context.Background(), []byte(fmt.Sprintf(`{"data":[{"url":%q}]}`, extraBlocked)), Recovery{
+			BaseURL:        "https://provider.example.com/v1",
+			Model:          "image",
+			Inspect:        inspect,
+			BeforeDownload: func() error { t.Fatalf("blocked URL reached admission: %s", extraBlocked); return nil },
+		}); err == nil {
+			t.Fatalf("extended SSRF IP was not blocked: %s", extraBlocked)
+		}
+	}
+}

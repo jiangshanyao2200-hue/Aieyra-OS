@@ -171,19 +171,35 @@ func (u *Usage) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &w); err != nil {
 		return err
 	}
-	*u = Usage{ServerTools: w.ServerTools, Safety: w.Safety, PromptTokens: w.PromptTokens, CompletionTokens: w.CompletionTokens, TotalTokens: w.TotalTokens}
-	if w.PromptCacheHitTokens != nil {
+	var serverTools *ServerToolUse
+	if st := w.ServerTools; st != nil && st.Search >= 0 && st.Fetch >= 0 && st.ImageSearch >= 0 && st.WebSearchRequests >= 0 && st.WebFetchRequests >= 0 {
+		cp := *st
+		serverTools = &cp
+	}
+	var safety *int
+	if w.Safety != nil && *w.Safety >= 0 {
+		v := *w.Safety
+		safety = &v
+	}
+	*u = Usage{
+		ServerTools:      serverTools,
+		Safety:           safety,
+		PromptTokens:     max(0, w.PromptTokens),
+		CompletionTokens: max(0, w.CompletionTokens),
+		TotalTokens:      max(0, w.TotalTokens),
+	}
+	if w.PromptCacheHitTokens != nil && *w.PromptCacheHitTokens >= 0 {
 		u.PromptCacheHitTokens, u.CacheHitKnown = *w.PromptCacheHitTokens, true
 	}
-	if w.PromptCacheMissTokens != nil {
+	if w.PromptCacheMissTokens != nil && *w.PromptCacheMissTokens >= 0 {
 		u.PromptCacheMissTokens, u.CacheMissKnown = *w.PromptCacheMissTokens, true
 	}
-	if d := w.PromptTokensDetails; d != nil && d.CachedTokens != nil {
+	if d := w.PromptTokensDetails; d != nil && d.CachedTokens != nil && *d.CachedTokens >= 0 {
 		u.PromptTokensDetails = &struct {
 			CachedTokens int `json:"cached_tokens"`
 		}{*d.CachedTokens}
 	}
-	if d := w.CompletionTokensDetails; d != nil && d.ReasoningTokens != nil {
+	if d := w.CompletionTokensDetails; d != nil && d.ReasoningTokens != nil && *d.ReasoningTokens >= 0 {
 		u.CompletionTokensDetails = &struct {
 			ReasoningTokens int `json:"reasoning_tokens"`
 		}{*d.ReasoningTokens}

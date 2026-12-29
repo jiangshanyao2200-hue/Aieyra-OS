@@ -14,8 +14,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/aieyra/aieyra-os/CORE/modules"
+	agentcontract "github.com/aieyra/aieyra-os/agent/contract"
 )
 
 type packageRuntimeKey struct{}
@@ -45,19 +47,41 @@ func (r packageRuntimeContext) program(ctx context.Context, raw json.RawMessage)
 	if r.manager.packageProgram == nil {
 		return nil, fmt.Errorf("this client has no Program host; use a Desktop host for this dependency")
 	}
+	// Reject keys that collide under Go's json.Unmarshal EqualFold matching (e.g.
+	// Unicode long-s U+017F folding onto ASCII 's'), which could otherwise shadow
+	// host-injected expected_digest or request_id after map re-serialization.
+	argKeys := make([]string, 0, len(p.Arguments))
+	for k := range p.Arguments {
+		for _, reserved := range []string{"id", "expected_digest", "request_id"} {
+			if k != reserved && strings.EqualFold(k, reserved) {
+				return nil, fmt.Errorf("ambiguous Program argument key")
+			}
+		}
+		for _, prev := range argKeys {
+			if strings.EqualFold(prev, k) {
+				return nil, fmt.Errorf("duplicate folded Program argument key")
+			}
+		}
+		argKeys = append(argKeys, k)
+	}
 	var id string
 	if json.Unmarshal(p.Arguments["id"], &id) != nil || id == "" {
 		return nil, fmt.Errorf("Program identity is required")
 	}
-	i := r.record.Instance
-	if i == nil {
-		r.manager.mu.Lock()
-		if parent := r.manager.jobs[r.record.Parent]; parent != nil {
-			i = copyRecord(parent.record).Instance
-		}
+	var i *agentcontract.Instance
+	r.manager.mu.Lock()
+	self := r.manager.jobs[r.record.ID]
+	if self == nil || self.record.DeletionPending || self.record.LinkCancelled || !activeAgent(self.record.State) || self.record.State == "cancelling" || self.finishing || self.record.Generation != r.record.Generation {
 		r.manager.mu.Unlock()
+		return nil, fmt.Errorf("Agent is no longer active for Program access")
 	}
-	if i == nil || !slices.Contains(i.Current.Definition.Runtime.Programs, id) {
+	if self.record.Instance != nil {
+		i = copyRecord(self.record).Instance
+	} else if parent := r.manager.jobs[self.record.Parent]; parent != nil && activeAgent(parent.record.State) && !parent.record.DeletionPending && !parent.record.LinkCancelled && parent.record.State != "cancelling" && !parent.finishing {
+		i = copyRecord(parent.record).Instance
+	}
+	r.manager.mu.Unlock()
+	if i == nil || i.Disabled || i.Current.Definition.Runtime == nil || !slices.Contains(i.Current.Definition.Runtime.Programs, id) {
 		return nil, fmt.Errorf("Program is not declared by this Agent")
 	}
 	digest := i.Current.Dependencies[id]

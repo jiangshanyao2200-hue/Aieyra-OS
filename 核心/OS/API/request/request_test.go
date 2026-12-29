@@ -215,3 +215,38 @@ func TestNativeReplayRepairsLegacyIDsAndCombinesResults(t *testing.T) {
 		t.Fatal(google)
 	}
 }
+
+func TestBuildNativePreserves64BitIntegersInSameOriginAndCrossOriginToolCalls(t *testing.T) {
+	const big = "9007199254740993"
+	const rounded = "9007199254740992"
+	for _, proto := range []string{request.ProtocolMessages, request.ProtocolGoogle} {
+		nativeJSON := `[{"type":"tool_use","id":"call_1","name":"lookup","input":{"id":` + big + `}}]`
+		if proto == request.ProtocolGoogle {
+			nativeJSON = `[{"functionCall":{"id":"call_1","name":"lookup","args":{"id":` + big + `}}}]`
+		}
+		for _, sameOrigin := range []bool{true, false} {
+			provider := "other"
+			if sameOrigin {
+				provider = "fixture"
+			}
+			messages := []protocol.Message{
+				{Role: "user", Content: "check"},
+				{
+					Role:          "assistant",
+					Provider:      provider,
+					ToolCalls:     []protocol.ToolCall{{ID: "call_1", Function: protocol.FunctionCall{Name: "lookup", Arguments: `{"id":` + big + `}`}}},
+					NativeContent: json.RawMessage(nativeJSON),
+				},
+				{Role: "tool", ToolCallID: "call_1", Name: "lookup", Content: "ok"},
+			}
+			body := request.BuildNative(request.Profile{Protocol: proto, Provider: "fixture", Model: "m", OutputLimit: 64}, messages, false, nil)
+			raw, err := json.Marshal(body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Contains(raw, []byte(big)) || bytes.Contains(raw, []byte(rounded)) {
+				t.Fatalf("proto=%s sameOrigin=%v corrupted 64-bit integer: %s", proto, sameOrigin, raw)
+			}
+		}
+	}
+}

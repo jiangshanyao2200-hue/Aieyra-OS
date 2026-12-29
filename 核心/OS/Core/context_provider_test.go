@@ -203,3 +203,23 @@ func TestContextProviderPACMigrationHydratesFullSummary(t *testing.T) {
 		t.Fatal("provider version not pinned")
 	}
 }
+
+func TestSwitchContextProviderAllowsEmptyNewSessionWithoutENOENT(t *testing.T) {
+	m, dir := matrixTestManager(t, func(w http.ResponseWriter, r *http.Request) {
+		fixtureAnswer(w, "fixture", "reply", nil)
+	})
+	w := modeWorkspace(t, m.config, dir, HostOS)
+	// Brand-new session has not written any messages yet (archive .jsonl does not exist on disk).
+	contextTestAction(t, w, "new", map[string]any{"title": "empty-new"})
+	contextTestAction(t, w, "provider", map[string]any{"provider": structured.Reference})
+	w.mu.Lock()
+	a, err := w.contextArchiveLocked()
+	w.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := a.read()
+	if err != nil || r.ContextProvider == nil || r.ContextProvider.Provider != structured.Reference {
+		t.Fatalf("empty-session provider switch did not persist provider: %+v err=%v", r, err)
+	}
+}

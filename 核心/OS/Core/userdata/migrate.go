@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"time"
 
@@ -65,8 +66,8 @@ func migrate(ctx context.Context, config, destination string, hooks migrationHoo
 	if err != nil {
 		return fail(err)
 	}
-	if strings.TrimSpace(destination) == "" {
-		return fail(fmt.Errorf("migration destination is required"))
+	if err := rejectUnsafeRawPath(destination); err != nil {
+		return fail(fmt.Errorf("migration destination is required: %w", err))
 	}
 	destination, err = filepath.Abs(destination)
 	if err != nil {
@@ -347,8 +348,15 @@ func migrate(ctx context.Context, config, destination string, hooks migrationHoo
 
 func samePath(a, b string) bool { return strings.EqualFold(filepath.Clean(a), filepath.Clean(b)) }
 func overlaps(a, b string) bool {
+	norm := func(p string) string {
+		c := filepath.Clean(p)
+		if runtime.GOOS == "windows" {
+			return strings.ToLower(c)
+		}
+		return c
+	}
 	inside := func(parent, child string) bool {
-		r, e := filepath.Rel(parent, child)
+		r, e := filepath.Rel(norm(parent), norm(child))
 		return e == nil && (r == "." || r != ".." && !strings.HasPrefix(r, ".."+string(filepath.Separator)) && !filepath.IsAbs(r))
 	}
 	return inside(a, b) || inside(b, a)
@@ -396,7 +404,7 @@ func readJournal(root string) (*transferJournal, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !st.Mode().IsRegular() || st.Size() > 64<<20 {
+	if storage.IsRedirectedEntry(file, st) || !st.Mode().IsRegular() || st.Size() > 64<<20 {
 		return nil, fmt.Errorf("invalid transfer journal")
 	}
 	f, err := os.Open(file)
@@ -404,6 +412,10 @@ func readJournal(root string) (*transferJournal, error) {
 		return nil, err
 	}
 	defer f.Close()
+	fst, err := f.Stat()
+	if err != nil || !fst.Mode().IsRegular() || !os.SameFile(st, fst) || fst.Size() > 64<<20 {
+		return nil, fmt.Errorf("invalid transfer journal")
+	}
 	var j transferJournal
 	d := json.NewDecoder(io.LimitReader(f, (64<<20)+1))
 	d.DisallowUnknownFields()
@@ -419,12 +431,16 @@ func sourceReader(entry transferFile, locked map[string]*os.File) (io.Reader, fu
 	if err := ordinary(entry.Source); err != nil {
 		return nil, nil, err
 	}
+	lst, err := os.Lstat(entry.Source)
+	if err != nil || storage.IsRedirectedEntry(entry.Source, lst) || !lst.Mode().IsRegular() {
+		return nil, nil, fmt.Errorf("source file changed during migration")
+	}
 	f, err := os.Open(entry.Source)
 	if err != nil {
 		return nil, nil, err
 	}
 	st, err := f.Stat()
-	if err != nil || !st.Mode().IsRegular() || st.Size() != entry.Bytes || st.ModTime().UnixNano() != entry.Modified {
+	if err != nil || !st.Mode().IsRegular() || !os.SameFile(lst, st) || st.Size() != entry.Bytes || st.ModTime().UnixNano() != entry.Modified {
 		f.Close()
 		return nil, nil, fmt.Errorf("source file changed during migration")
 	}
@@ -450,6 +466,13 @@ func fileHash(file string) (string, int64, error) {
 	if err := ordinary(file); err != nil {
 		return "", 0, err
 	}
+	lst, err := os.Lstat(file)
+	if err != nil {
+		return "", 0, err
+	}
+	if storage.IsRedirectedEntry(file, lst) || !lst.Mode().IsRegular() {
+		return "", 0, fmt.Errorf("destination is not a regular file")
+	}
 	f, err := os.Open(file)
 	if err != nil {
 		return "", 0, err
@@ -459,7 +482,7 @@ func fileHash(file string) (string, int64, error) {
 	if err != nil {
 		return "", 0, err
 	}
-	if !st.Mode().IsRegular() {
+	if !st.Mode().IsRegular() || !os.SameFile(lst, st) {
 		return "", 0, fmt.Errorf("destination is not a regular file")
 	}
 	h := sha256.New()
@@ -524,11 +547,86 @@ func copyEntry(root string, entry transferFile, locked map[string]*os.File) erro
 	if err != nil {
 		return err
 	}
-	if err = os.Chtimes(temp.Name(), time.Unix(0, entry.Modified), time.Unix(0, entry.Modified)); err != nil {
+	modTime := time.Unix(0, entry.Modified)
+	if err = os.Chtimes(temp.Name(), modTime, modTime); err != nil {
 		return err
 	}
-	// Publishing with link is atomic and never replaces an existing file.
-	return os.Link(temp.Name(), target)
+	return publishMigrationFile(temp.Name(), target, 0600|fs.FileMode(entry.Mode)&0100, modTime)
+}
+
+var linkMigrationFile = os.Link
+
+// Publishing with hard-link is atomic and never replaces an existing file. On
+// filesystems without hard-link support (FAT32/exFAT/SMB), stage in an
+// owner-private temp file in the destination directory and publish exclusively
+// via RenameExclusive (falling back to CreateExclusive if needed) so neither
+// inherited Windows ACLs nor truncated partial targets are ever exposed.
+func publishMigrationFile(tempPath, target string, mode fs.FileMode, modTime time.Time) error {
+	if err := ordinary(target); err != nil {
+		return err
+	}
+	err := linkMigrationFile(tempPath, target)
+	if err == nil || os.IsExist(err) {
+		return err
+	}
+	src, openErr := os.Open(tempPath)
+	if openErr != nil {
+		return openErr
+	}
+	defer src.Close()
+	srcStat, statErr := src.Stat()
+	if statErr != nil || !srcStat.Mode().IsRegular() {
+		return fmt.Errorf("temporary migration file is not a regular file")
+	}
+	stage, stageErr := privatefile.CreateTemporary(filepath.Dir(target))
+	if stageErr != nil {
+		return stageErr
+	}
+	stagePath := stage.Name()
+	defer os.Remove(stagePath)
+	_, copyErr := io.Copy(stage, src)
+	if copyErr == nil {
+		copyErr = stage.Chmod(mode)
+	}
+	if copyErr == nil {
+		copyErr = stage.Sync()
+	}
+	if closeErr := stage.Close(); copyErr == nil {
+		copyErr = closeErr
+	}
+	if copyErr != nil {
+		return copyErr
+	}
+	if chErr := os.Chtimes(stagePath, modTime, modTime); chErr != nil {
+		return chErr
+	}
+	renErr := privatefile.RenameExclusive(stagePath, target)
+	if renErr == nil || os.IsExist(renErr) {
+		return renErr
+	}
+	if _, seekErr := src.Seek(0, io.SeekStart); seekErr != nil {
+		return seekErr
+	}
+	dst, createErr := privatefile.CreateExclusive(target, mode)
+	if createErr != nil {
+		return createErr
+	}
+	_, copyErr = io.Copy(dst, src)
+	if copyErr == nil {
+		copyErr = dst.Sync()
+	}
+	if closeErr := dst.Close(); copyErr == nil {
+		copyErr = closeErr
+	}
+	if copyErr != nil {
+		_ = os.Remove(target)
+		return copyErr
+	}
+	if chErr := os.Chtimes(target, modTime, modTime); chErr != nil {
+		_ = os.Remove(target)
+		return chErr
+	}
+	return nil
 }
 func verifyDestination(root string, inv inventory) error {
 	allowed := map[string]bool{".": true, lockName: true, journalName: true, storage.ProfileMarker: true, storage.OriginsFile: true, storage.MigrationReceiptFile: true}
@@ -538,11 +636,11 @@ func verifyDestination(root string, inv inventory) error {
 		}
 		target := filepath.Join(root, filepath.FromSlash(entry.Target))
 		if entry.Directory {
-			st, err := os.Stat(target)
+			st, err := os.Lstat(target)
 			if err != nil {
 				return err
 			}
-			if !st.IsDir() {
+			if storage.IsRedirectedEntry(target, st) || !st.IsDir() {
 				return fmt.Errorf("destination directory replaced")
 			}
 			continue
@@ -611,6 +709,9 @@ func CancelMigration(config, destination string) error {
 	source, err := storage.Inspect(config)
 	if err != nil {
 		return err
+	}
+	if err := rejectUnsafeRawPath(destination); err != nil {
+		return fmt.Errorf("migration destination is required: %w", err)
 	}
 	destination, err = filepath.Abs(destination)
 	if err != nil {

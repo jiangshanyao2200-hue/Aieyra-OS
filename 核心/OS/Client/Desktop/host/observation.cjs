@@ -21,7 +21,7 @@ function scopedArguments(binding,args={}){
 function createObservationHub({read,createPresentation,interval=300,setTimer=setTimeout,clearTimer=clearTimeout}){
  const tasks=new Map(),listeners=new Map();let timer=null,closed=false,busy=false;
  const wanted=()=>[...listeners.values()].filter(v=>v.visible&&!v.settled);
- function schedule(){if(!closed&&timer===null&&wanted().length)timer=setTimer(()=>{timer=null;void poll();},interval);}
+ function schedule(){if(!closed&&timer===null&&wanted().length)timer=setTimer(()=>{timer=null;void poll().catch(()=>{});},interval);}
  function packet(state,binding){
   if(!state?.snapshot)return {status:state?.error?'error':'loading',error:state?.error||''};
   if(!matches(state.snapshot,binding))return {status:'stale',error:'这个观察窗口所属的任务轮次已结束；可从当前光圈打开新的进展。'};
@@ -47,7 +47,8 @@ function createObservationHub({read,createPresentation,interval=300,setTimer=set
     }catch(error){state.error=String(error.message);}
     if(closed)break;
     for(const value of wanted().filter(v=>v.binding.task_id===task)){
-     const frame=packet(state,value.binding);value.notify(frame);
+     const frame=packet(state,value.binding);
+     try{value.notify(frame);}catch{}
      if(frame.status==='stale'||frame.status==='ready'&&!['queued','running','waiting_user','cancelling'].includes(frame.snapshot.roles.find(r=>r.id===value.binding.agent_id)?.state))value.settled=true;
     }
    }
@@ -55,7 +56,7 @@ function createObservationHub({read,createPresentation,interval=300,setTimer=set
  }
  return {
   subscribe(id,binding,notify){if(closed||!validBinding(binding))throw Error('无效观察窗口任务');listeners.set(id,{binding:{...binding},notify,visible:false});},
-  visible(id,value){const item=listeners.get(id);if(!item||closed)return;item.visible=!!value;item.settled=false;if(value){item.notify(packet(tasks.get(item.binding.task_id),item.binding));void poll();}else if(!wanted().length&&timer!==null){clearTimer(timer);timer=null;}},
+  visible(id,value){const item=listeners.get(id);if(!item||closed)return;item.visible=!!value;item.settled=false;if(value){try{item.notify(packet(tasks.get(item.binding.task_id),item.binding));}catch{}void poll().catch(()=>{});}else if(!wanted().length&&timer!==null){clearTimer(timer);timer=null;}},
   unsubscribe(id){listeners.delete(id);if(!wanted().length&&timer!==null){clearTimer(timer);timer=null;}for(const task of tasks.keys())if(![...listeners.values()].some(v=>v.binding.task_id===task))tasks.delete(task);},
   frame(id){const value=listeners.get(id);return value?packet(tasks.get(value.binding.task_id),value.binding):{status:'loading'};},
   assertScope(id,args){const value=listeners.get(id);if(!value||!value.visible||!matches(tasks.get(value.binding.task_id)?.snapshot,value.binding))throw Error('观察窗口的任务当前不可读取');return scopedArguments(value.binding,args);},

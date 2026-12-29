@@ -1,5 +1,6 @@
 'use strict';
 const {waitForPage}=require('./dock-surfaces.cjs');
+const {conversationStep}=require('./conversation-diagnostic.cjs');
 
 // Only collect typed error metadata. Arbitrary messages, URLs and stacks may
 // contain conversation content even when their source is a first-party page.
@@ -23,10 +24,12 @@ function createErrorJournal(){
   });
   wc.on('render-process-gone',()=>record('renderer-gone','error',0));
  }
- function recordIpcError(method,code='Error',contentsId=0){
+ function recordIpcError(method,code='Error',contentsId=0,action){
+  const step=conversationStep(method,code,action);
   const cleanMethod=String(method||'').replace(/[^a-z0-9._:/-]/gi,'').slice(0,64)||'unknown';
   const cleanCode=String(code||'Error').replace(/[^a-z0-9._-]/gi,'').slice(0,64)||'Error';
-  push({at:new Date().toISOString(),contents_id:Number.isSafeInteger(contentsId)?contentsId:0,page:'ipc',kind:'ipc.error',method:cleanMethod,level:cleanCode,line:0});
+  push({at:new Date().toISOString(),contents_id:Number.isSafeInteger(contentsId)?contentsId:0,page:'ipc',kind:'ipc.error',
+   method:cleanMethod,level:cleanCode,line:0,...(step?{action:step.action}:{})});
  }
  return {
   attach,
@@ -45,6 +48,23 @@ function createErrorJournal(){
  };
 }
 
+// Request matching is read-only. Keep user text, reply text, draft contents
+// and DOM identifiers inside the renderer, even on a development desktop.
+function witnessArgs(p,which,isSandbox){
+ if(p.witness===undefined)return;
+ const value=p.witness;
+ if(isSandbox||p.action!=='read_dom'||which!=='home'||p.key!==undefined||p.selector!==undefined||
+   p.point!==undefined||!value||typeof value!=='object'||Array.isArray(value)||
+   !Object.keys(value).every(key=>['request','reply'].includes(key)&&
+      typeof value[key]==='string'&&/^[a-z0-9_./:@-]{1,192}$/i.test(value[key]))||
+   (value.reply&&!value.request))throw Error('请仅核对日用首页的请求与答复编号');
+ return {request:value.request,reply:value.reply};
+}
+function foregroundHome(wc){
+ const owner=wc.getOwnerBrowserWindow?.();
+ return !!owner&&!owner.isDestroyed()&&owner.isVisible()&&!owner.isMinimized()&&owner.isFocused();
+}
+
 // Runs only in the shell or the board. No selector can address arbitrary
 // HTML, files, settings, external documents, or a hidden input.
 async function perform(p){
@@ -57,24 +77,118 @@ async function perform(p){
   const assistant=nodes.filter(n=>n.matches('.eyra:not(.progress):not(.talk):not([data-thought=true]):not([data-system=true]):not([data-greeting=true])')).at(-1);
   const voice=byId('voice'),stage=byId('answer-stage');
   const current=shown(voice)&&!!voice.textContent.trim()&&!['status','work','thinking','question'].includes(stage?.dataset.kind);
-  const receipts=[...document.querySelectorAll('#conversation .turn-tool-lines,#conversation .turn-tool-round,#conversation .chat-work-status')].filter(shown);
+  // The current shared stream renders each tool as a row. Count rows in
+  // the visible chat, not the work status or the enclosing legacy container.
+  const chat=byId('conversation')?.getBoundingClientRect();
+  const inChat=n=>{
+   if(!chat||!shown(n))return false;
+   const r=n.getBoundingClientRect();
+   return r.bottom>Math.max(0,chat.top)&&r.top<Math.min(innerHeight,chat.bottom)&&
+    r.right>Math.max(0,chat.left)&&r.left<Math.min(innerWidth,chat.right);
+  };
+  const streamRows=[...document.querySelectorAll('#conversation .aieyra-t-row,#conversation .turn-tool-round')]
+   .filter(n=>inChat(n)&&!n.querySelector('.aieyra-t-row'));
+  const receipts=streamRows.filter(n=>n.dataset.kind!=='prose');
+  let witness;
+  if(p.witness){
+   const editor=byId('message');
+   const ready=document.body.dataset.view==='home'&&document.body.dataset.chatExpanded==='true'&&
+     document.visibilityState==='visible';
+   const hasText=n=>!!n?.textContent?.trim()&&inChat(n);
+   const item=nodes.find(n=>n.matches('.user:not(.link-notice)')&&n.dataset.id===p.witness.request);
+   const answer=nodes.find(n=>n===assistant&&n.dataset.id===p.witness.reply&&n.dataset.streaming!=='true');
+   const final=current&&stage?.dataset.kind==='final'&&voice.dataset.bodyId===p.witness.reply;
+   witness={ready,composer:!!(ready&&shown(editor)&&!editor.disabled&&!editor.readOnly),
+     draft:!!editor?.value,request:!!(ready&&p.witness.request&&item&&hasText(item.querySelector('.chat-text'))),
+     reply:!!(ready&&p.witness.reply&&(final&&hasText(voice)||answer&&hasText(answer.querySelector('.chat-text'))))};
+  }
    const code=byId('code-module-view');
-   const embedded=p.includeReply&&['code','workspace','operations'].find(name=>shown(byId(name+'-module-view')));
-   return {view:document.body.dataset.view||'',expanded:document.body.dataset.chatExpanded==='true',
+   const embedded=p.includeReply&&['code','workspace'].find(name=>shown(byId(name+'-module-view')));
+   // Keep the geometry and file identifiers inside this renderer. Only stable
+   // counts and flags cross the observation boundary.
+   const codeLayout=()=>{
+    const files=[...code.querySelectorAll('.map-file[data-file]')].filter(shown);
+    const targets=new Set(files.map(n=>n.dataset.file)),boxes=[];
+    const viewport=(code.querySelector('.code-viewport')||code).getBoundingClientRect();
+    const lane=role=>{
+     const list=code.querySelector('.flow-list[data-role="'+role+'"]');
+     const avatar=code.querySelector('.map-step[data-author="'+role+'"]');
+     if(!shown(list))return {rows:0,visible:0,scrollable:false,belowAvatar:false,locatable:0};
+     const r=list.getBoundingClientRect(),a=shown(avatar)&&avatar.getBoundingClientRect();
+     const box={left:Math.max(r.left,viewport.left,0),right:Math.min(r.right,viewport.right,innerWidth),
+      top:Math.max(r.top,viewport.top,0),bottom:Math.min(r.bottom,viewport.bottom,innerHeight)};
+     if(box.right>box.left&&box.bottom>box.top)boxes.push(box);
+     const rows=[...list.querySelectorAll('.flow-entry')].filter(shown);
+     const complete=rows.filter(n=>{
+      const b=n.getBoundingClientRect();
+      return b.top>=box.top-1&&b.bottom<=box.bottom+1&&b.left>=box.left-1&&b.right<=box.right+1;
+     });
+     return {rows:rows.length,visible:complete.length,scrollable:list.scrollHeight>list.clientHeight+1,
+      belowAvatar:!!a&&r.top>=a.bottom-1&&(a.left+a.right)/2>=r.left&&(a.left+a.right)/2<=r.right,
+      locatable:rows.filter(n=>n.tabIndex>=0&&targets.has(n.dataset.trace)).length};
+    };
+    const workspace=lane('workspace'),executor=lane('executor');
+    const overlaps=files.filter(n=>{
+     const r=n.getBoundingClientRect();
+     return boxes.some(b=>Math.min(r.right,b.right)-Math.max(r.left,b.left)>1&&Math.min(r.bottom,b.bottom)-Math.max(r.top,b.top)>1);
+    }).length;
+    const countShown=selector=>[...code.querySelectorAll(selector)].filter(shown).length;
+    const selected=code.querySelector('.map-file[data-selected]');
+    const compared=!!selected&&['workspace','executor'].every(role=>{
+     const list=code.querySelector('.flow-list[data-role="'+role+'"]');
+     if(!shown(list))return false;
+     const clip=list.getBoundingClientRect();
+     return [...list.querySelectorAll('.flow-entry[data-verified][data-linked]')].some(n=>{
+      const r=n.getBoundingClientRect();
+      return shown(n)&&n.dataset.trace===selected.dataset.file&&r.top>=clip.top-1&&r.bottom<=clip.bottom+1;
+     });
+    });
+    return {workspace,executor,overlaps,compared,dependencies:code.querySelectorAll('.map-direct > .map-edge').length,
+     checkedFiles:countShown('.map-file .map-checks:not(:empty)'),ready:countShown('.map-step[data-ready] .map-stage-label')>0,
+     focusRows:countShown('.flow-entry[data-focus-file][data-trace]'),ranges:countShown('.flow-range:not([hidden])')};
+   };
+   return {...witness&&{witness},view:document.body.dataset.view||'',expanded:document.body.dataset.chatExpanded==='true',
     ...embedded&&{embedded},
     ...embedded==='code'&&/^proj-[a-z0-9][a-z0-9_-]{0,62}$/.test(code.dataset.projectId)&&{projectId:code.dataset.projectId},
+    ...embedded==='code'&&{codeDesk:{observer:shown(code.querySelector('.map-network .map-project'))&&
+      !code.querySelector('.code-projects,.code-chooser,.code-read-source,.map-network button'),
+      seats:[...code.querySelectorAll('.map-step[data-author]')].filter(shown).length,
+      portraits:[...code.querySelectorAll('.map-agent-avatar')].filter(img=>shown(img)&&img.complete&&img.naturalWidth>0).length,
+      folded:!!code.querySelector('.code-viewport[data-overlay]'),
+      standby:shown(code.querySelector('.map-network[data-standby] .map-project .map-link-mark svg'))&&
+       shown(code.querySelector('.map-network[data-standby] .map-name h2'))&&!code.querySelector('.map-connect'),
+      mapped:code.hasAttribute('data-mapped'),
+      files:[...code.querySelectorAll('.map-file')].filter(shown).length,
+      receipts:[...code.querySelectorAll('.flow-entry')].filter(shown).length,
+      layout:codeLayout(),
+      proposal:shown(code.querySelector('.map-step[data-author="executor"][data-proposal]')),
+      open:shown(code.querySelector('.code-desk')),
+      mounted:!!code.querySelector('.desk-editor .cm-editor'),review:shown(code.querySelector('.desk-diff .desk-change.next'))}},
     ...iris&&{irisOpen:shown(iris.querySelector('.ws-artist-text')),
       irisProject:/^proj-[a-z0-9][a-z0-9_-]{0,62}$/.test(canvas.dataset.projectId)?canvas.dataset.projectId:null,
       irisReady:shown(iris.querySelector('.ws-artist'))||shown(iris.querySelector('.ws-artist-text')),
       irisReply:[...iris.querySelectorAll('.ws-answer')].filter(shown).at(-1)?.innerText?.trim().slice(0,512)||''},
-   messageCount:nodes.length+Number(current),toolCards:{visible:receipts.length,streaming:receipts.some(r=>r.closest('[data-streaming=true]'))},
+   messageCount:nodes.length+Number(current),toolCards:{visible:receipts.length,proseVisible:streamRows.length-receipts.length,streaming:receipts.some(r=>r.closest('[data-streaming=true]'))},
    ...p.includeReply&&{latestReply:(current?voice:assistant?.querySelector('.chat-text'))?.innerText?.trim().slice(0,512)||'',streaming:current?stage.dataset.kind!=='final':assistant?.dataset.streaming==='true'}};
  };
  if(p.action==='chat')return summary();
  const allowed=['dock-home','dock-hub','api-bubble','dock-link','dock-sessions','dock-contacts','browser-bubble',
-  'dock-code','dock-workspace','dock-operations',
+  'dock-code','dock-workspace',
   'eyra-trigger','message','send','hub-module-toggle','hub-viz-toggle','hub-view','hub-node-card','hub-doc-view','conversation','composer'];
  const key=p.key??p.selector;
+ // Sandbox only. The single allowed canvas gesture changes the local
+ // highlight of the focused, jointly verified node. Never accept a path,
+ // an arbitrary selector, an editor control or a project action.
+ if(p.includeReply&&p.action==='click'&&key==='#code-compare'){
+  const view=byId('code-module-view')?.querySelector('.code-viewport[data-overlay]');
+  const node=view?.querySelector('.map-file[data-focus]');
+  if(!shown(node)||node.querySelectorAll('.map-checks i').length!==2||document.querySelector('dialog:modal'))
+   throw Error('需要已折叠且双方核验过的聚焦文件');
+  const r=node.getBoundingClientRect();
+  if(!node.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)))throw Error('聚焦文件被遮挡');
+  node.click();
+  return {id:'code-compare',visible:true};
+ }
  let target;
  if(p.point){
   const [x,y]=p.point;
@@ -130,6 +244,7 @@ function createActions({journal,programView,home,runtimeAction,boardSurface,navi
  };
  async function run(p){
   const {action}=p;
+  const witness=witnessArgs(p,p.surface||'home',isSandbox);
   if(!isSandbox&&!['console_errors','read_dom'].includes(action))throw Error('日常实例仅允许只读观察');
   if(action==='frames_begin'||action==='frames_end'){
    const {frameSample}=require('../../../../../中枢/AIDEBUG/desktop-probe.cjs');
@@ -181,7 +296,13 @@ function createActions({journal,programView,home,runtimeAction,boardSurface,navi
   if(action==='click'&&!key&&!selector&&!point)throw Error('click 需要 key、selector 或 point');
   if(action==='type'&&(typeof text!=='string'||text.length>4096||submit!==undefined&&typeof submit!=='boolean'))throw Error('type 需要不超过 4096 字的 text 和可选布尔值 submit');
   const before=activePage();
-  const result=await read(wc,{action,key,selector:selector??(action==='type'&&!key?'#message':undefined),point,text,submit,includeReply:isSandbox});
+  const front=witness&&foregroundHome(wc);
+  const result=await read(wc,{action,key,witness,selector:selector??(action==='type'&&!key?'#message':undefined),point,text,submit,includeReply:isSandbox});
+  if(witness){
+   if(wc!==home||wc.isDestroyed()||!result.witness)throw Error('首页观测中断');
+   result.witness.foreground=!!(front&&foregroundHome(wc));
+   result.witness.surface=wc.id;
+  }
   if(result.nodeId)return boardSurface({action:'focus',nodeId:result.nodeId});
   if(action==='click'&&result.id==='dock-hub'&&before!=='hub'){
    await waitForPage(()=>activePage()==='hub'||safeId('hub'),'中枢未打开');

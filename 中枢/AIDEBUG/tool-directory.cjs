@@ -1,23 +1,17 @@
 'use strict';
-// AI-CHAIN: os.matrix-library -> contacts.session | Use only isolated role edits and local host receipts. | workspace | workspace.library
+// AI-CHAIN: os.matrix-library -> contacts.session | Verify read-only Toolbox observer & live Eyra policy/contact sync. | workspace | workspace.library
 const assert=require('node:assert/strict');
 const {randomUUID}=require('node:crypto');
 const wire=require('../../核心/OS/AIDEBUG/desktop-wire.cjs');
-const focus=(home,sel)=>wire.evaluate(home,q=>{
- const el=document.querySelector(q);
- el.scrollIntoView({block:'center',behavior:'instant'});
- return document.elementFromPoint(...['x','y'].map(axis=>{
-  const r=el.getBoundingClientRect();return r[axis]+(axis==='x'?r.width:r.height)/2;
- }))?.closest('button')===el;
-},sel);
-async function verify({home,config,core,click,call,picture,rpc,phase}){
+async function verify({home,config,core,call,picture,rpc,phase}){
  assert(process.env.AIEYRA_FOREGROUND_DEMO===config);
  const view=(fn,arg)=>wire.evaluate(home,fn,arg);
- const row='[data-capability="read_file"]',toggle=row+' button';
+ const row='[data-capability="read_file"]';
  const report=()=>view(sel=>{
   const entry=document.querySelector(sel),grid=entry.closest('.lib-directory');
-  const button=entry.querySelector('button');
-  return {open:entry.querySelector('details').open,enabled:button.getAttribute('aria-checked'),
+  return {open:entry.querySelector('details').open,enabled:entry.dataset.enabled,
+   switches:document.querySelectorAll('#system-library-view [role=switch]').length,
+   hasProject:!!document.querySelector('#pc-library-project'),
    epoch:grid.dataset.epoch,top:grid.closest('.lib-item').scrollTop,
    stages:[...entry.querySelectorAll('li')].map(el=>el.dataset.state),icons:entry.querySelectorAll('li svg').length,
    note:entry.querySelector('.lib-last').textContent,people:[...entry.querySelectorAll('.lib-assigned span')].map(n=>n.textContent),
@@ -25,9 +19,15 @@ async function verify({home,config,core,click,call,picture,rpc,phase}){
  },row);
  const waitFor=async(name,fn)=>wire.waitFor(name,async()=>{const r=await report();return fn(r)&&r;},6800);
  const directory=async()=>core('workspace.computer',{action:'tool_directory'});
- phase('角色分配、声明、宿主准入、回执分别呈现');
+ const eyraPolicy=async(name,enabled,revision)=>{
+  const res=await core('workspace.computer',{action:'tool_switch',name,enabled,revision});
+  assert(res.ok,res.error||'母体策略写入失败');
+  await view(epoch=>window.dispatchEvent(new CustomEvent('os-tool-policy-changed',{detail:{source:'eyra',epoch}})),res.epoch);
+  return res;
+ };
+ phase('工具库为无项目无开关的全局观察窗，实时映射 Eyra 调度状态');
  const initial=await report(),before=await directory();
- assert(initial.open&&initial.enabled==='true'&&initial.icons===6&&!initial.overflow,JSON.stringify(initial));
+ assert(initial.open&&initial.enabled==='true'&&initial.switches===0&&!initial.hasProject&&initial.icons===6&&!initial.overflow,JSON.stringify(initial));
  assert.deepEqual(initial.stages,['pass','pass','pass','idle','idle','idle']);
  assert.equal(before.rows.filter(t=>t.id==='read_file').length,1);
  const windows=before.rows.filter(t=>t.id==='computer'),guest=before.rows.find(t=>t.id==='work_computer');
@@ -35,7 +35,7 @@ async function verify({home,config,core,click,call,picture,rpc,phase}){
  const native=windows[0];
  assert(native.enabled&&native.purpose.includes('Windows')&&guest?.enabled);
  assert(native.assigned.includes('Vera')&&native.assigned.includes('Aria')&&!native.assigned.includes('Mira'),'Desktop window assignment must match role grants');
- const roles=await view(()=>Array.from(document.querySelectorAll('[data-capability="computer"],[data-capability="work_computer"]')).map(el=>[el.dataset.capability,el.querySelector('[role=switch]').getAttribute('aria-checked')]));
+ const roles=await view(()=>Array.from(document.querySelectorAll('[data-capability="computer"],[data-capability="work_computer"]')).map(el=>[el.dataset.capability,el.dataset.enabled]));
  assert.deepEqual(roles,[['work_computer','true'],['computer','true']]);
  await view(sel=>{
   const article=document.querySelector(sel);article.dataset.probe='keep';
@@ -44,16 +44,16 @@ async function verify({home,config,core,click,call,picture,rpc,phase}){
  },row);
  const flat=await report();
  assert(flat.open&&flat.filter==='read_file');
- assert(await focus(home,toggle));await click(toggle,135);
- const off=await waitFor('全局关闭仍保留原选择',r=>r.enabled==='false'&&r.stages[2]==='blocked');
+ const paused=await eyraPolicy('read_file',false,before.revision);
+ const off=await waitFor('Eyra 暂停调度后观察窗实时更新并保留展开',r=>r.enabled==='false'&&r.stages[2]==='blocked');
  assert.deepEqual(off.people,initial.people);assert(off.open&&off.filter===flat.filter);
  await call({op:'hover',selector:row+' li:nth-child(3)',ms:200});
- await waitFor('悬停显示开关原因',r=>r.note.includes('全局已关闭'));
+ await waitFor('悬停显示母体调度状态',r=>r.note.includes('暂停'));
  const disabledShot=await picture();
  const gone=await core('workspace.computer',{action:'tool_switch',revision:before.revision,name:'read_file',enabled:true}).catch(()=>({ok:false}));
- assert.equal(gone.ok,false,'旧版开关必须拒绝写入');
- assert(await focus(home,toggle));await click(toggle,180);
- const on=await waitFor('重新开启未伪造准入',r=>r.enabled==='true'&&r.stages[4]==='idle');
+ assert.equal(gone.ok,false,'旧版策略必须拒绝写入');
+ await eyraPolicy('read_file',true,paused.revision);
+ const on=await waitFor('恢复调度未伪造准入',r=>r.enabled==='true'&&r.stages[4]==='idle');
  assert(on.open&&on.filter===flat.filter&&on.epoch!==off.epoch);
  assert(await view(sel=>document.querySelector(sel)?.dataset.probe==='keep',row));
  const detailShot=await picture();
@@ -78,7 +78,6 @@ async function verify({home,config,core,click,call,picture,rpc,phase}){
   const search=document.querySelector('.lib-filter');
   search.value='';search.dispatchEvent(new Event('input',{bubbles:true}));
  });
- await focus(home,toggle);
  return {count:before.rows.length,windows:{roles,assigned:native.assigned,custom:contact.tool_grants,after:read.toolsMode},initial,off,on,assigned,pure,disabledShot,detailShot};
 }
 

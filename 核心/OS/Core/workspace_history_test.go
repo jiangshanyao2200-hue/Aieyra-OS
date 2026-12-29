@@ -665,3 +665,98 @@ func TestModelOptionNotice(t *testing.T) {
 		t.Fatal("reclassified notice was revived")
 	}
 }
+
+func TestWorkspaceFeedSkipsDeadEphemeralArchiveInUnifiedOSMode(t *testing.T) {
+	m, dir := matrixTestManager(t, func(http.ResponseWriter, *http.Request) { t.Error("unexpected model request") })
+	w := modeWorkspace(t, m.config, dir, HostOS)
+	for i := 0; i < 16; i++ {
+		w.feed.publish(WorkspaceMatrix, "theme", map[string]int{"step": i})
+	}
+	w.feed.mu.Lock()
+	gotArchive := w.feed.archive
+	skipped := w.feed.skipEphemeralArchive
+	w.feed.mu.Unlock()
+	if !skipped || gotArchive != nil {
+		t.Fatalf("unified OS workspace must not allocate unread ephemeral feed archive (skipped=%v archive=%v)", skipped, gotArchive)
+	}
+	events, cursor, reset := w.feed.read(0)
+	if len(events) != 16 || cursor != 16 || reset {
+		t.Fatalf("in-memory ring feed must still work: len=%d cursor=%d reset=%v", len(events), cursor, reset)
+	}
+}
+
+func TestHistoryScanEphemeralAllowsValidLargeArchives(t *testing.T) {
+	// Case 1: 9 MiB of small 100-byte valid JSON lines scanned with 8 MiB budget must NOT fail.
+	line := `{"k":"` + strings.Repeat("a", 91) + "\"}\n"
+	a := &SessionArchive{ephemeral: true, memory: []byte(strings.Repeat(line, (9<<20)/len(line)))}
+	budget := 8 << 20
+	count := 0
+	next, pending, err := historyScan(historySource{key: "ephem1", archive: a}, 0, &budget, func(raw []byte, _ historyRef) error {
+		count++
+		return nil
+	})
+	if err != nil || count == 0 || next <= 0 || !pending {
+		t.Fatalf("valid 9 MiB ephemeral archive failed scan: next=%d pending=%v count=%d err=%v", next, pending, count, err)
+	}
+
+	// Case 2: 1.9 MiB small lines + one valid 6.5 MiB JSON line scanned with 2 MiB budget must succeed.
+	smallBlock := strings.Repeat(line, (1900<<10)/len(line))
+	bigValidLine := `{"k":"` + strings.Repeat("b", (6500<<10)) + "\"}\n"
+	a2 := &SessionArchive{ephemeral: true, memory: append([]byte(smallBlock), []byte(bigValidLine)...)}
+	budget2 := 2 << 20
+	sawBig := false
+	for off := int64(0); off < int64(len(a2.memory)); {
+		b := budget2
+		nOff, _, scanErr := historyScan(historySource{key: "ephem2", archive: a2}, off, &b, func(raw []byte, _ historyRef) error {
+			if len(raw) >= 6500<<10 {
+				sawBig = true
+			}
+			return nil
+		})
+		if scanErr != nil {
+			t.Fatalf("valid 6.5 MiB line in ephemeral archive failed: %v", scanErr)
+		}
+		if nOff <= off {
+			t.Fatalf("scan stalled at %d", off)
+		}
+		off = nOff
+	}
+	if !sawBig {
+		t.Fatal("never visited valid 6.5 MiB line")
+	}
+
+	// Counterexample: a genuine >8 MiB single line must still fail with size error.
+	tooBig := &SessionArchive{ephemeral: true, memory: []byte(`{"k":"` + strings.Repeat("z", (8<<20)+64) + "\"}\n")}
+	budget3 := 2 << 20
+	if _, _, err := historyScan(historySource{key: "ephem3", archive: tooBig}, 0, &budget3, func([]byte, historyRef) error { return nil }); err == nil {
+		t.Fatal("oversized >8 MiB ephemeral line was accepted")
+	}
+}
+
+func TestHistoryReceiptReturnsFullArchivedHostMessagePayload(t *testing.T) {
+	w, id, a := historyFixture(t)
+	fullPayload := "【用户回答你的提问】FULL_ARCHIVED_HOST_PAYLOAD_999 " + strings.Repeat("详细说明", 40)
+	msg := workspaceMessage{
+		ID:          "hostmsg1",
+		From:        "user",
+		To:          WorkspaceMatrix,
+		Text:        fullPayload,
+		DisplayText: "简短预览",
+		At:          time.Now().UTC().Format(time.RFC3339Nano),
+	}
+	if err := a.Append("host", WorkspaceEvent{Kind: "message", Data: msg}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := w.historyReceipt(rawJSON(map[string]any{"entry_id": "message:hostmsg1", "session_id": id}))
+	if err != nil {
+		t.Fatalf("historyReceipt failed: %v", err)
+	}
+	row, ok := res.(map[string]any)
+	if !ok {
+		t.Fatalf("unexpected response type: %T", res)
+	}
+	got, _ := row["input"].(string)
+	if !strings.Contains(got, "FULL_ARCHIVED_HOST_PAYLOAD_999") {
+		t.Fatalf("historyReceipt clobbered archived host_message payload with display preview: %q", got)
+	}
+}

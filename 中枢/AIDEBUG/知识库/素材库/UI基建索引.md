@@ -1,12 +1,22 @@
 # UI 基建索引
 
-[知识索引](../INDEX.md) · [风格与动效](../07-Aieyra-OS-风格审美与动效协约.md) · [运行区模块](../00-运行区总纲.md)
+[知识索引](../INDEX.md) · [全局适配](../共识/01-全局审美与UI铁律.md) · [模块矩阵](../共识/03-模块共识矩阵.md)
 
 从工程根查询 `node 中枢/AIDEBUG/hub.mjs library <ID>`。[registry.json](registry.json)登记精确源码、实际导出或选择器，以及可追溯的消费者路径。已验证入口与窗口回执以 AIDEBUG 为准。「—」表示未登记状态缺口。非交互令牌无需按下或焦点状态。
 
-从中枢选择「UI 基建素材库」并进入类别；选中元件可同时操作样件、阅读该元件的路标。样件不写入业务数据，离开时撤下监听与动效；诊断仍须回到登记的实际入口。
+## 按用途查找
 
-在中枢主板按 Ctrl+F、/ 或鼠标中键搜索元件名、ID 或导出名。点进共用元件区后，底部查找按钮只检索当前区。悬停元件或查找结果半秒可看样式。点击后拖动详情标题栏调整阅读位置，移开预览不影响当前选择。点「在图上看复用」查看使用位置。开发者可在工程根执行 `node 中枢/AIDEBUG/hub.mjs city box.infinite-canvas`。具名导入按文件去重，登记取自本库，可达入口沿静态引用回溯。样式选择器和动态注册仍需到实际页面核查。
+在中枢「UI 基建素材库」查找元件、动效、导出名或文件名。每个节点只读，悬停看样式，选中后连续滚动查看。样件使用示例数据，实际操作须回到相应入口。
+
+- [覆盖与原登记差异](元件/档案/coverage.md)区分原实现、原消费方和[此前没有登记的文件](元件/档案/gaps.md)。下方手工清单保留可预览的样件。源码归档会补充同一文件里的其他选择器、状态和交互位置。
+- 在地图查「界面 顶栏」「动效 会话」「复核 光圈」等。按文件和行列定位，复查窄窗、键盘导航、减弱动效、循环停止与实际命中区域。
+- [功能基建素材库](../功能素材库/功能基建索引.md)按任务列出角色、工具协约、授权、调度、状态与恢复链路。查单项可直接用模板 ID、角色名或入口符号。
+
+## 维护索引
+
+在工程根执行 `node 中枢/AIDEBUG/hub.mjs materials` 可统计当前来源。加 `动效 session-status` 等关键词可核对行列，`--gaps` 只看原登记未包含的文件。输出默认最多 80 条，加 `--all` 查看全部命中。用 `--check` 比较当前源文件和归档，确认修改后用 `--write` 更新。桌面只加载小目录，查看档案才会读取正文。静态命中需回到真实入口验证。
+
+在中枢主板按 Ctrl+F、/ 或鼠标中键搜索元件名、ID 或导出名。点进共用元件区后，底部查找按钮只检索当前区。悬停元件或查找结果半秒可看样式。点击后拖动详情标题栏调整阅读位置，移开预览不影响当前选择。开发者可在工程根执行 `node 中枢/AIDEBUG/hub.mjs city box.infinite-canvas`。具名导入按文件去重，登记取自本库，可达入口沿静态引用回溯。样式选择器和动态注册仍需到实际页面核查。
 
 ## 设计令牌与材质
 
@@ -46,7 +56,8 @@
 | [`box.infinite-canvas` 无限画布](元件/box.infinite-canvas.md) | `createCanvasCamera`、`bindCanvasPan`、`createCanvasToolbar`、`frameBounds`、`levelAt` | 锚定缩放、平移、捏合、构图、工具栏分行与边界禁用、中断、减少动效 | `center.map`、`center.wheel`、`link.zoom`、`link.focus`、`workspace.canvas` | 画布透明承接壁纸，连续缩放锚定 `motion.to`，工具栏保持屏幕尺寸。 |
 | [`box.session-return` 会话返回与输入恢复](元件/box.session-return.md) | `createSessionReturn` | 暂存、暂停输入、归还、释放 | 原生页面需联合宿主验证 | 任意页面进入会话、切换程序与输入恢复 |
 | [`box.spatial-domain` 原地展开与让位](元件/box.spatial-domain.md) | `createSpatialDomain`、`yieldOffset`、`keepInside` | 展开、反向、让位、归位、暂停 | `studio.entry`、`partners.controls`、`center.library` | 画布、Link 合席、中枢节点 |
-| [`box.agent-conversation` 子 Agent 对话](元件/box.agent-conversation.md) | `createAgentConversation` | 空白、输入、历史、收起、容器自适应 | `studio.entry`、`center.library` | Iris、交互样件 |
+| [`box.agent-conversation` 子 Agent 对话](元件/box.agent-conversation.md) | `createAgentConversation` | 空白、输入、历史、收起、容器自适应 | `studio.entry`、`center.library` | Agent 对话侧栏、交互样件 |
+| [`box.agent-sidebar` Agent 对话侧栏](元件/box.agent-sidebar.md) | `createAgentSidebar`、`sidebarLayout`、`sidebarLimits`、`bindSidebarMenu` | 左侧并排、拖动宽度、加号展开工具行、模型菜单、横线输入、独立排版、窄窗、收起、草稿、减少动效 | `studio.entry`、`center.library` | Workspace、交互样件 |
 | [`box.os-window` 系统内窗与焦点恢复](元件/box.os-window.md) | `OSWindowShell`、`floatingWindow`、`windowBounds`、`moveWindow`、`savedWindow` | 拖动、八向调整、取消、最小化、还原、关闭 | `workspace.tasks`、`studio.viewer`、`center.library` | 系统小程序、作品查看器 |
 | [`box.topbar-glass` 顶栏与全页同源壁纸玻璃基底](元件/box.topbar-glass.md) | `#status-anchor.topbar`、`body.has-space-background`、`--ui-topbar-surface`、`--ui-topbar-filter` | default-dark、space-background、non-home-veil、reduced-transparency | `center.map`、`link.focus` | 同壁纸下顶栏玻璃与全屏视图共享同源底板与中性遮罩，消除中枢/Link 偏蓝断层。 |
 | [`box.ask-user` 极简纯文提问面板](元件/box.ask-user.md) | `setupAskUser`、`#ask-user`、`.ask-layout`、`.ask-option` | single-select、multi-select、free-text、paged、submitted-receipt | — | 纯文极简提问，提交后以标准工具回执归入聊天流。 |

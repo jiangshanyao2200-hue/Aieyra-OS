@@ -49,7 +49,7 @@ async function exercise(phase){
  try{
   await check('drawer.team-members',()=>row('person:nova')?.dataset.grouped==='true'&&row('person:nova').draggable===false&&row('person:c')?.draggable);
   const community='folder:aieyra-growth';
-  await check('growth.directory',()=>row(community)?.textContent.includes('Aieyra 共创')&&row(community).dataset.team==='true'&&row(community).className===row('folder:aieyra-team').className);
+  await check('growth.directory',()=>row(community)?.textContent.includes('Aieyra OS 共创')&&row(community).dataset.team==='true'&&row(community).className===row('folder:aieyra-team').className);
   await check('workspace.retired',()=>!row('folder:aieyra-work-team')&&!row('person:artist-default'));
   await drag('person:c',community);
   await check('growth.no-drag-in',()=>!row('person:c').dataset.grouped);
@@ -144,10 +144,16 @@ async function exercise(phase){
    context(row('group:x'));choice('编辑群聊');await until(editor);await selectPhoto();$('.image-crop:modal .crop-actions button:last-child').click();await until(()=>editor()?.querySelector('.ge-face img')?.naturalWidth===192);
    editor().querySelector('.ce-primary').click();
    await check('group.photo-save',()=>!editor()&&stats.writes===1&&stats.fields.join(',')==='action,avatar,expected_avatar_rev,id'&&face.querySelector('img')?.naturalWidth===192);
-   row('group:x').click();await check('group.photo-header',()=>document.body.dataset.groupId==='x'&&$('.gv-face img')?.naturalWidth===192);
-   $('.gv-members-button').click();await until(()=>editor()?.querySelector('.ge-face img')?.naturalWidth===192);
+   // The offscreen lab stubs navigation. The native contacts replay checks visibility.
+   row('group:x').click();await check('group.open-members',()=>document.body.dataset.groupId==='x'&&$('.gv-members-button'));
+   $('.gv-members-button').click();
+   await check('group.photo-members',()=>$('.gv-station:not([hidden]) .gv-face img')?.naturalWidth===192);
+   $('.gv-manage').click();await until(()=>editor()?.querySelector('.ge-face img')?.naturalWidth===192);
    editor().querySelector('.ge-reset').click();await check('group.photo-reset-preview',()=>editor()?.querySelector('.ge-face .group-face')?.dataset.tiles==='2'&&stats.writes===1);
-   editor().querySelector('.ce-primary').click();await check('group.photo-reset-header',()=>!editor()&&stats.writes===2&&stats.reads===1&&!$('.gv-face img'));
+   editor().querySelector('.ce-primary').click();await until(()=>!editor()&&stats.writes===2);
+   $('.gv-members-button').click();
+   await check('group.photo-reset-members',()=>stats.reads===1&&!$('.gv-face img')&&$('.gv-face .group-face')?.dataset.tiles==='2');
+   $('.gv-station-close').click();
    const drawer=$('#home-inbox');
    if(drawer.inert)$('#dock-sessions').click();
    tab('groups');

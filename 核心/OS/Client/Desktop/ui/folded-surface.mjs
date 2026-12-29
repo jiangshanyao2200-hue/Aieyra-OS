@@ -25,7 +25,7 @@ const overlayTail=text=>{const s=String(text||'');return s.length>OVERLAY_TAIL?s
 // The same session and generation can be restored by a new Core instance.
 export const matrixStopKey=snapshot=>JSON.stringify([snapshot?.core_epoch,snapshot?.session_id,snapshot?.roles?.find(r=>r.role==='matrix')?.generation]);
 export function setupFoldedSurface(api,{navigation,companion,decisions,programs,snapshot,toggle,history,send,resend,stop,escape,attachments,attach,home,team,onError},doc=document){
- const $=id=>doc.getElementById(id);let avatarSent=null,codeShown='',codeAt=0;let liveText='',liveAt=0,liveTimer=0;let signature='',closed=false,sent=false,ready=false,revision=0,editRevision=0,menuOpen=false,quick=false,quickSize=null,quickHeight=72,previewOpen=false;
+ const $=id=>doc.getElementById(id);let avatarSent=null,codeShown='',codeAt=0;let liveText='',liveAt=0,liveTimer=0;let signature='',closed=false,sent=false,sending=false,actionScope='',ready=false,revision=0,editRevision=0,menuOpen=false,quick=false,quickSize=null,quickHeight=72,previewOpen=false;
  let appearanceKey='',appearanceValue=null,overlayKey='',homePortal=false,ownsPresence=false,prepared=false,unavailable=false,homeGeometry=null,dragOrigin=null;const homeLayer=new ChatLayerState(true);
  function appearance(){
   // Theme variables and typography change with appearance/form/viewport, not
@@ -41,17 +41,26 @@ export function setupFoldedSurface(api,{navigation,companion,decisions,programs,
  const handoff=()=>doc.body.classList.toggle('native-eyra-overlay',ownsPresence&&!unavailable&&(ready||prepared));
  const unsubscribe=api.onFoldedAction?.(async value=>{
   const next=snapshot();if(closed||value.task_id!==next?.session_id||value.core_epoch!==next?.core_epoch)return;
+  const scopeKey=JSON.stringify([next.session_id,next.core_epoch]);
+  if(scopeKey!==actionScope){actionScope=scopeKey;editRevision=0;}
+  const sameScope=()=>{const cur=snapshot();return !closed&&cur?.session_id===value.task_id&&cur?.core_epoch===value.core_epoch;};
   try{
   if(value.action==='pair_open'){doc.dispatchEvent(new CustomEvent('os-member-card',{detail:value.text}));return;}
-  if(value.action==='pair_stop'){await team?.action(value);paint();return;}
-  if(value.action==='decision'){const p=JSON.parse(value.text);await decisions?.action(p.action,p.value,p.key);paint();return;}
+  if(value.action==='pair_stop'){await team?.action(value);if(sameScope())paint();return;}
+  if(value.action==='decision'){const p=JSON.parse(value.text);await decisions?.action(p.action,p.value,p.key);if(sameScope())paint();return;}
   if(['input','send','composition'].includes(value.action)&&(value.decision_key||'')!==(decisions?.frame?.key||''))return;
   if(value.action==='composition'){decisions?.composition(value.text==='start');return;}
   if(value.action==='reading'){
    if(!homePortal||!companion.acceptPortalReading?.(JSON.parse(value.text)))return;
    signature='';paint();return;
   }
-  if(['input','send'].includes(value.action)){editRevision=value.edit_revision||0;$('message').value=value.text||'';$('message').dispatchEvent(new Event('input',{bubbles:true}));}
+  if(['input','send'].includes(value.action)){
+   if(value.action==='send'&&sending)return;
+   const nextRev=Number.isSafeInteger(value.edit_revision)&&value.edit_revision>=0?value.edit_revision:0;
+   if(nextRev<editRevision)return;
+   editRevision=nextRev;
+   $('message').value=value.text||'';$('message').dispatchEvent(new Event('input',{bubbles:true}));
+  }
   if(value.action==='home'){quick=false;(home||(()=>doc.getElementById('dock-home')?.click()))();}
   else if(value.action==='toggle'){if(homePortal)companion.toggleChat();else{quick=!quick;quickSize=null;}}
   else if(value.action==='layer_settled'){homeLayer.settle(value.text);}
@@ -70,11 +79,31 @@ export function setupFoldedSurface(api,{navigation,companion,decisions,programs,
   else if(value.action==='attachment')attach?.('file');
   else if(value.action==='attachment_media')attach?.('media');
   else if(value.action==='menu')menuOpen=value.text==='open';
-  else if(value.action==='reference_reveal'){const a=attachments?.values().find(a=>a.sha256===value.text);if(a?.web_reference){const result=await api.browserReference({action:'reveal',reference:a.web_reference});if(result?.ok===false)throw Error(result.error);}}
+  else if(value.action==='reference_reveal'){
+   let ref=null;
+   try{const parsed=JSON.parse(value.text);if(parsed&&typeof parsed==='object'&&!Array.isArray(parsed))ref=parsed;}catch{}
+   if(ref&&typeof ref.projectId==='string')return;
+   const a=attachments?.values().find(item=>item.sha256===value.text||(ref?.id&&item.web_reference?.id===ref.id));
+   const targetRef=a?.web_reference||ref;
+   if(targetRef){const result=await api.browserReference({action:'reveal',reference:targetRef});if(!sameScope())return;if(result?.ok===false)throw Error(result.error);}
+  }
   else if(value.action==='attachment_remove')attachments?.remove(value.text);
-  else if(value.action==='send'){await send();sent=$('message').value==='';}
-  else if(value.action==='resend'){const p=JSON.parse(value.text);if(typeof p.text!=='string'||typeof p.request_id!=='string')throw Error('编辑消息格式无效');await resend?.(p.text,p.request_id);}
-  paint();}catch(error){onError?.(error.message);}
+  else if(value.action==='send'){
+   sending=true;
+   try{
+    await send();
+    if(!sameScope())return;
+    sent=$('message').value==='';
+    if(sent)editRevision++;
+   }finally{sending=false;}
+  }
+  else if(value.action==='resend'){
+   if(sending)return;
+   const p=JSON.parse(value.text);if(typeof p.text!=='string'||typeof p.request_id!=='string')throw Error('编辑消息格式无效');
+   sending=true;
+   try{await resend?.(p.text,p.request_id);if(!sameScope())return;}finally{sending=false;}
+  }
+  if(sameScope())paint();}catch(error){if(sameScope())onError?.(error.message);}
  });
  function paint(){
   if(closed||!api.foldedSurface)return;
@@ -132,7 +161,7 @@ export function setupFoldedSurface(api,{navigation,companion,decisions,programs,
    const placement=chatCompactPlacement(homeGeometry),bounds=payload.bounds;
    Object.assign(payload.content,{compact_ticker:compactTicker,compact_rows:companion.compactRows||[],compact_live:companion.compactLive||[],content_extra:placement.contentExtra,content_rise:placement.contentRise,preview_height:placement.previewHeight,mini_position:chatMiniPosition(placement,bounds)});
    payload.takesPresence=true;
-   Object.assign(payload.content,{program:'home',partners:team?.frame(),layout:{width:innerWidth-left,scale:readViewportScale(document.body)},layered:true,layer_transition:homeLayer.transition,layer_closing:homeLayer.closing,expanded:homeLayer.open,input:homeLayer.full,configured:true,ready:true,focusInput:false,profile:companion.profile?{...companion.profile,background:''}:companion.profile,identity:roleIdentity(companion.viewProfile||companion.profile,'matrix'),messages:companion.chatEntries||[],home_reading:companion.portalReading,plan:companion.currentPlan,documents:next.documents||[],body:'',label:summary.label,composerHeight:quickHeight,description:'',receipts:[]});
+   Object.assign(payload.content,{program:'home',partners:team?.frame(),layout:{width:innerWidth-left,scale:readViewportScale(doc.body)},layered:true,layer_transition:homeLayer.transition,layer_closing:homeLayer.closing,expanded:homeLayer.open,input:homeLayer.full,configured:true,ready:true,focusInput:false,profile:companion.profile?{...companion.profile,background:''}:companion.profile,identity:roleIdentity(companion.viewProfile||companion.profile,'matrix'),messages:companion.chatEntries||[],home_reading:companion.portalReading,plan:companion.currentPlan,documents:next.documents||[],body:'',label:summary.label,composerHeight:quickHeight,description:'',receipts:[]});
   }
   if(payload.content)payload.content.decision=decisions?.frame||null;
   const editorOverlay={visible:payload.visible,bounds:payload.bounds},editorKey=JSON.stringify(editorOverlay);if(editorKey!==overlayKey){overlayKey=editorKey;doc.dispatchEvent(new CustomEvent('workspace-overlay-bounds',{detail:editorOverlay}));}

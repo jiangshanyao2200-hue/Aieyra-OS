@@ -539,12 +539,14 @@ func TestModelWorkerMinimalCredentials(t *testing.T) {
 }
 
 func TestMatrixOSProcessRetryAccountingAndBudget(t *testing.T) {
+	// No output or usage was received with the 503. Only the successful
+	// response consumes tokens, even when the task budget is just one.
 	for _, budget := range []int{0, 1} {
 		t.Run(fmt.Sprint(budget), func(t *testing.T) {
 			var calls atomic.Int32
 			m, dir := matrixTestManager(t, func(w http.ResponseWriter, r *http.Request) {
 				if calls.Add(1) == 1 {
-					w.WriteHeader(503)
+					w.WriteHeader(http.StatusServiceUnavailable)
 					return
 				}
 				fixtureAnswer(w, "retry", "recovered", nil)
@@ -558,14 +560,57 @@ func TestMatrixOSProcessRetryAccountingAndBudget(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if budget == 0 && (r.State != "completed" || calls.Load() != 2 || r.Requests != 2 || len(r.Usage) != 2) {
-				t.Fatalf("retry not accounted: %+v calls=%d", r, calls.Load())
+			if calls.Load() != 2 || r.Requests != 2 || r.AccountedTokens != 100 || r.Result != "recovered" || r.ToolTurns != 0 {
+				t.Fatalf("unexpected recovery: calls=%d requests=%d tokens=%d result=%q tools=%d", calls.Load(), r.Requests, r.AccountedTokens, r.Result, r.ToolTurns)
 			}
-			if budget == 1 && (r.State != "failed" || calls.Load() != 1 || r.Requests != 1) {
-				t.Fatalf("budget bypassed: %+v calls=%d", r, calls.Load())
+			if budget == 0 && r.State != "completed" || budget == 1 && (r.State != "failed" || r.Failure == nil || r.Failure.Code != "task_token_limit") {
+				t.Fatalf("wrong budget outcome: state=%s failure=%+v", r.State, r.Failure)
+			}
+			ledger := readRetryAccountingLedger(t, w.manager, &agentJob{record: r})
+			for _, rows := range [][]AgentUsage{r.Usage, ledger} {
+				if len(rows) != 2 {
+					t.Fatalf("expected one usage row per attempt: %+v", rows)
+				}
+				first, second := rows[0], rows[1]
+				if first.Request != 1 || first.Attempt != 1 || first.HTTPStatus != http.StatusServiceUnavailable || first.Outcome != "retried" ||
+					first.UsageStatus != "unknown" || first.Reported || first.Estimated || first.PartialOutput || first.Input != 0 || first.Output != 0 || first.Cached != nil {
+					t.Fatalf("empty 503 was billed or misclassified: %+v", first)
+				}
+				if second.Request != 2 || second.Attempt != 2 || second.Outcome != "succeeded" || second.UsageStatus != "reported" ||
+					!second.Reported || second.Estimated || second.Input != 80 || second.Output != 20 || second.Cached == nil || *second.Cached != 32 {
+					t.Fatalf("recovery usage lost or duplicated: %+v", second)
+				}
 			}
 		})
 	}
+
+	// A broken stream can carry real usage. At the exact cap the next
+	// request must be refused before the worker sends it.
+	t.Run("reported_at_limit", func(t *testing.T) {
+		var calls atomic.Int32
+		m, _, settings, fixture := retryAccountingFixture(t, true, func(w http.ResponseWriter, _ *http.Request) {
+			calls.Add(1)
+			writeRetryAccountingStream(w, true)
+		})
+		spec := fixture.record.Spec
+		spec.RequestID, spec.MaxTokens = "retry-reported", 1200+90
+		r, err := m.Create(context.Background(), m.owner, spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err = m.Wait(context.Background(), m.owner, r.ID, 10000)
+		if err != nil || r.State != "failed" || r.Failure == nil || r.Failure.Code != "task_token_limit" ||
+			calls.Load() != 1 || r.Requests != 1 || r.AccountedTokens != 1290 || r.ToolTurns != 0 {
+			t.Fatalf("reported cap not enforced: calls=%d requests=%d tokens=%d tools=%d state=%s failure=%+v err=%v", calls.Load(), r.Requests, r.AccountedTokens, r.ToolTurns, r.State, r.Failure, err)
+		}
+		ledger := readRetryAccountingLedger(t, m, &agentJob{record: r})
+		for _, rows := range [][]AgentUsage{r.Usage, ledger} {
+			if len(rows) != 1 || rows[0].Attempt != 1 || rows[0].UsageStatus != "reported" {
+				t.Fatalf("expected exactly one billed attempt: %+v", rows)
+			}
+			assertRetryAccountingUsage(t, rows[0], settings, true)
+		}
+	})
 }
 
 func TestMatrixOSConcurrentProcessesAndGeneration(t *testing.T) {

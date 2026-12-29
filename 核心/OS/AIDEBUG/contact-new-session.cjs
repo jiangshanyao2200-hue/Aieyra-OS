@@ -38,7 +38,12 @@ async function run({home,extensions,moduleRuntime,config,core,quit}){
   if((await view()).view!=='contacts-module-view')await tab('dock-contacts');
   await extensions.ready('contacts');
   const wc=extensions.contents('contacts');
-  if(await evaluate(wc,()=>document.querySelector('.gv-back')?.checkVisibility()))await nativeClick(wc,'.gv-back');
+  if(await evaluate(wc,()=>!document.body.dataset.roomWindow&&document.body.dataset.view==='group-view')){
+   wc.focus();
+   wc.sendInputEvent({type:'keyDown',keyCode:'Escape'});
+   wc.sendInputEvent({type:'keyUp',keyCode:'Escape'});
+   await waitFor('return to contacts',()=>evaluate(wc,()=>document.querySelector('#contacts-view')?.checkVisibility()));
+  }
   return wc;
  }
  const selector=(entry,id)=>entry==='home'?'.sd-pick[data-contact="'+id+'"]':'.cp-row[data-key="'+id+'"] button[aria-label="新会话"]';

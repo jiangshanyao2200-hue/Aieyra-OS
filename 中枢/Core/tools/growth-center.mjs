@@ -13,7 +13,7 @@ export function assessPlan(draft,dependencies=[]){
 }
 export function approvePlan(binding,draft,review,key,issued=Date.now()){
  const {account,device,seat}=binding;
- if(review?.approve!==true||!review.assessment?.trim()||!review.impact?.length||!device||!seat)throw Error('尚未通过中枢核验');
+ if(review?.approve!==true||!review.assessment?.trim()||!review.impact?.length||!account||!device||!seat)throw Error('尚未通过中枢核验');
  const intent={action:'plan',seat,request:randomUUID(),title:draft.title,summary:draft.summary,acceptance:draft.acceptance,
   tasks:draft.tasks,feedback:draft.feedback||[],adoptNote:draft.adoptNote||'',assessment:review.assessment,impact:review.impact};
  const data=Buffer.from(JSON.stringify(['growth-center-v1',account,device,issued,intent]));

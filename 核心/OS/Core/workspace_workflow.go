@@ -274,8 +274,7 @@ func (w *Workspace) workflowFiles(ctx context.Context, paths []string) ([]Workfl
 		if e != nil {
 			return nil, e
 		}
-		config, _ := filepath.Abs(w.config)
-		if strings.EqualFold(real, config) || strings.EqualFold(real, w.dir) || strings.HasPrefix(strings.ToLower(real), strings.ToLower(w.dir)+string(filepath.Separator)) || strings.EqualFold(real, w.manager.dir) || strings.HasPrefix(strings.ToLower(real), strings.ToLower(w.manager.dir)+string(filepath.Separator)) {
+		if w.isPrivateWorkflowPath(real) {
 			return nil, fmt.Errorf("私人存储不能作为交付文件")
 		}
 		f, e := root.Open(p)
@@ -473,8 +472,8 @@ func (w *Workspace) workflow(ctx context.Context, raw json.RawMessage) (any, err
 		if json.Unmarshal([]byte(r.Output), &result) != nil || !result.OK || result.State != "exited" || result.ExitCode == nil || *result.ExitCode != 0 || result.LogIncomplete {
 			return nil, fmt.Errorf("验证命令未正常完成、失败或日志不完整")
 		}
-		at, _ := time.Parse(time.RFC3339Nano, capture.At)
-		if result.StartedAt.Before(at) {
+		at, parseErr := time.Parse(time.RFC3339Nano, capture.At)
+		if parseErr != nil || result.StartedAt.Before(at) {
 			return nil, fmt.Errorf("命令开始时间早于文件快照")
 		}
 		paths := []string{}
@@ -594,8 +593,52 @@ func (w *Workspace) workflowBoundary(ctx context.Context, agent string, generati
 				return "Delivery evidence became stale; revalidate changed files or record partial delivery.", nil
 			}
 		}
+		for _, key := range s.Unknown {
+			if valid[s.Resolved[key]] != "current" {
+				return "Delivery evidence became stale; revalidate changed files or record partial delivery.", nil
+			}
+		}
 	}
 	return "", nil
+}
+
+func (w *Workspace) isPrivateWorkflowPath(real string) bool {
+	realClean := filepath.Clean(real)
+	realLower := strings.ToLower(realClean)
+	roots := []string{w.config, w.dir}
+	if w.manager != nil && w.manager.dir != "" {
+		roots = append(roots, w.manager.dir)
+	}
+	if w.config != "" {
+		roots = append(roots, privateStateRoots(w.config)...)
+	}
+	matchesRoot := func(root string) bool {
+		if root == "" {
+			return false
+		}
+		clean := filepath.Clean(root)
+		lower := strings.ToLower(clean)
+		if realLower == lower || strings.HasPrefix(realLower, lower+string(filepath.Separator)) {
+			return true
+		}
+		return false
+	}
+	for _, r := range roots {
+		if r == "" {
+			continue
+		}
+		abs, err := filepath.Abs(r)
+		if err != nil {
+			abs = r
+		}
+		if matchesRoot(abs) {
+			return true
+		}
+		if resolved, err := filepath.EvalSymlinks(abs); err == nil && matchesRoot(resolved) {
+			return true
+		}
+	}
+	return false
 }
 
 func (w *Workspace) workflowNotice() string {

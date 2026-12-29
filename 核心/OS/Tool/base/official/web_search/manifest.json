@@ -4,7 +4,7 @@
   "kind": "tool",
   "name": "联网搜索",
   "summary": "原生搜索及本机后备与来源回执",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "publisher": "aieyra",
   "license": "MIT",
   "contracts": {
@@ -55,12 +55,12 @@
       "size": 528
     },
     "execute.go": {
-      "sha256": "895d424e1025969810b3b22b8c386ac910a4f69a368a7fcd16e78b47dc7eaf50",
-      "size": 2299
+      "sha256": "6d89f50f3f2a1b37f0607f7b9bb0cd1540b5bbc8bdfaf19cd4f6b64525e528d0",
+      "size": 2724
     },
     "local.go": {
-      "sha256": "5b0f4d46ad9fe26207144a68ab053c2ae97d9c00feaa0ae9f48cd5e291484d17",
-      "size": 2864
+      "sha256": "a9937773fc543bede157c4810570ea65952a7e31b2f1e1a6eb0d029b25275926",
+      "size": 3364
     },
     "manual/method.txt": {
       "sha256": "775fb1324836dadebb7618a20cae69b65ef8ea31389e44b72b6e78ec477bc4af",

@@ -15,11 +15,32 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
+
+	"github.com/aieyra/aieyra-os/contracts/storage"
 )
+
+func isUnsafePlatformPath(p string) bool {
+	if p == "" {
+		return true
+	}
+	if len(p) >= 2 && (p[0] == '\\' || p[0] == '/') && (p[1] == '\\' || p[1] == '/') {
+		return true
+	}
+	if strings.HasPrefix(p, `\??\`) || strings.HasPrefix(p, `/??/`) {
+		return true
+	}
+	for _, r := range p {
+		if r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
+}
 
 // AppRoot resolves the same product tree for a portable folder and a macOS bundle.
 func AppRoot() string {
-	if root := os.Getenv("AIEYRA_ROOT"); root != "" {
+	if root := os.Getenv("AIEYRA_ROOT"); root != "" && !isUnsafePlatformPath(root) {
 		return root
 	}
 	exe, _ := os.Executable()
@@ -45,7 +66,16 @@ func DefaultOSWorkdir() (string, error) {
 }
 
 func writableWorkdir(dir string) error {
+	if isUnsafePlatformPath(dir) {
+		return fmt.Errorf("invalid workdir path")
+	}
+	if err := storage.CheckProfilePath(dir); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	if err := storage.CheckProfilePath(dir); err != nil {
 		return err
 	}
 	f, err := os.CreateTemp(dir, ".aieyra-write-*")
@@ -57,6 +87,9 @@ func writableWorkdir(dir string) error {
 
 func defaultOSWorkdir(app, explicit string, userDir func() (string, error), prepare func(string) error) (string, error) {
 	if explicit != "" {
+		if isUnsafePlatformPath(explicit) {
+			return "", fmt.Errorf("指定的工作目录路径无效")
+		}
 		if err := prepare(explicit); err != nil {
 			return "", fmt.Errorf("指定的工作目录不可写 %s: %w", explicit, err)
 		}

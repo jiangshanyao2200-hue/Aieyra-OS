@@ -11,12 +11,30 @@
 package privatefile
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
 )
 
 // Write atomically replaces only the requested file. Parent permissions stay intact.
 func Write(path string, data []byte) error { return write(path, data, os.Rename) }
+
+// CreateExclusive creates a new owner-private file only if path does not exist.
+// It never follows symlinks/reparse points and returns os.ErrExist on conflict.
+func CreateExclusive(path string, mode fs.FileMode) (*os.File, error) {
+	return createExclusive(path, mode)
+}
+
+// RenameExclusive atomically publishes src to dst without replacing an existing dst.
+func RenameExclusive(src, dst string) error {
+	return renameExclusive(src, dst)
+}
+
+// WriteExclusive stages data in an owner-private temporary file and publishes it
+// atomically only if path does not already exist.
+func WriteExclusive(path string, data []byte) error {
+	return write(path, data, renameExclusive)
+}
 
 func write(path string, data []byte, replace func(string, string) error) error {
 	f, err := createTemp(filepath.Dir(path))

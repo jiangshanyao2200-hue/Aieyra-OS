@@ -27,6 +27,8 @@ type ServerToolUse struct {
 }
 
 type AgentUsage struct {
+	ContextWindow   int                 `json:"context_window,omitempty"`
+	ContextTarget   int                 `json:"context_target,omitempty"`
 	ServiceRequests int                 `json:"service_requests,omitempty"`
 	Adapter         *AdapterStamp       `json:"adapter,omitempty"`
 	ServerTools     *ServerToolUse      `json:"server_tool_use,omitempty"`
@@ -36,10 +38,16 @@ type AgentUsage struct {
 	FinishReason    string              `json:"finish_reason,omitempty"`
 	SourceID        string              `json:"source_id,omitempty"`
 	Kind            string              `json:"kind"`
-	At              string              `json:"at,omitempty"`   // 请求完成时间（UTC），供本地请求记录
-	Host            string              `json:"host,omitempty"` // 实际线路主机，不含路径与凭据
-	Reported        bool                `json:"usage_reported"`
-	Estimated       bool                `json:"usage_estimated,omitempty"`
+	At            string              `json:"at,omitempty"`   // 请求完成时间（UTC），供本地请求记录
+	Host          string              `json:"host,omitempty"` // 实际线路主机，不含路径与凭据
+	Outcome       string              `json:"outcome,omitempty"`
+	ErrorCategory string              `json:"error_category,omitempty"`
+	Attempt       int                 `json:"attempt,omitempty"`
+	PartialOutput bool                `json:"partial_output,omitempty"`
+	UsageStatus   string              `json:"usage_status,omitempty"`
+	HTTPStatus    int                 `json:"http_status,omitempty"`
+	Reported      bool                `json:"usage_reported"`
+	Estimated     bool                `json:"usage_estimated,omitempty"`
 	Request         int                 `json:"request"`
 	Input           int                 `json:"input_tokens"`
 	Output          int                 `json:"output_tokens"`

@@ -34,7 +34,16 @@ var idPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,47}(?:\.[a-z][a-z0-9_-]{0
 var publisherPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,47}$`)
 var platformPattern = regexp.MustCompile(`^(windows|linux|darwin|android|ios)/(amd64|arm64)$`)
 var digestPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
-var reservedName = regexp.MustCompile(`(?i)^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)`)
+var reservedName = regexp.MustCompile(`(?i)^(con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)(?:[1-9]|[\x{00b9}\x{00b2}\x{00b3}]))$`)
+
+func isWindowsReservedBase(segment string) bool {
+	base := segment
+	if idx := strings.IndexAny(base, ".:"); idx >= 0 {
+		base = base[:idx]
+	}
+	base = strings.TrimRight(base, " ")
+	return reservedName.MatchString(base)
+}
 
 type File struct {
 	SHA256 string `json:"sha256"`
@@ -95,9 +104,100 @@ func FileName(s string) error {
 		}
 	}
 	for _, p := range strings.Split(s, "/") {
-		if p == "" || p == "." || p == ".." || strings.HasSuffix(p, ".") || strings.HasSuffix(p, " ") || reservedName.MatchString(p) {
+		if p == "" || p == "." || p == ".." || strings.HasSuffix(p, ".") || strings.HasSuffix(p, " ") || isWindowsReservedBase(p) {
 			return fmt.Errorf("invalid package path: %q", s)
 		}
+	}
+	return nil
+}
+
+func hasASCIIControl(s string, allowMultiline bool) bool {
+	for _, r := range s {
+		if r == 127 || (r < 32 && !(allowMultiline && (r == '\n' || r == '\r' || r == '\t'))) {
+			return true
+		}
+	}
+	return false
+}
+
+func validateStrictJSONValue(dec *json.Decoder, depth int, requireLowercaseKeys bool) error {
+	if depth > 32 {
+		return fmt.Errorf("manifest nesting depth exceeds limit")
+	}
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok {
+		return nil
+	}
+	switch delim {
+	case '{':
+		seen := make(map[string]string)
+		for dec.More() {
+			keyTok, err := dec.Token()
+			if err != nil {
+				return err
+			}
+			key, ok := keyTok.(string)
+			if !ok {
+				return fmt.Errorf("manifest key must be a string")
+			}
+			lower := strings.ToLower(key)
+			if prev, dup := seen[lower]; dup {
+				return fmt.Errorf("duplicate manifest field: %s / %s", prev, key)
+			}
+			if requireLowercaseKeys && key != lower {
+				return fmt.Errorf("manifest field must be lowercase: %s", key)
+			}
+			seen[lower] = key
+			childLower := false
+			if depth == 0 && key != "files" && key != "entrypoints" && key != "contracts" {
+				childLower = true
+			}
+			if err := validateStrictJSONValue(dec, depth+1, childLower); err != nil {
+				return err
+			}
+		}
+		endTok, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		if endDelim, ok := endTok.(json.Delim); !ok || endDelim != '}' {
+			return fmt.Errorf("manifest object not closed")
+		}
+		return nil
+	case '[':
+		for dec.More() {
+			if err := validateStrictJSONValue(dec, depth+1, requireLowercaseKeys); err != nil {
+				return err
+			}
+		}
+		endTok, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		if endDelim, ok := endTok.(json.Delim); !ok || endDelim != ']' {
+			return fmt.Errorf("manifest array not closed")
+		}
+		return nil
+	default:
+		return fmt.Errorf("unexpected JSON delimiter in manifest")
+	}
+}
+
+func validateStrictManifestObject(raw []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return fmt.Errorf("manifest must be a JSON object")
+	}
+	if err := validateStrictJSONValue(dec, 0, true); err != nil {
+		return err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return fmt.Errorf("manifest contains trailing content")
 	}
 	return nil
 }
@@ -106,6 +206,9 @@ func DecodeManifest(raw []byte) (Manifest, error) {
 	var m Manifest
 	if int64(len(raw)) > MaxManifest {
 		return m, fmt.Errorf("manifest exceeds 1 MiB")
+	}
+	if err := validateStrictManifestObject(raw); err != nil {
+		return m, err
 	}
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.DisallowUnknownFields()
@@ -128,7 +231,9 @@ func (m Manifest) Validate() error {
 	if _, err := parseVersion(m.Version); err != nil {
 		return err
 	}
-	if m.Name == "" || len(m.Name) > 160 || m.Summary == "" || len(m.Summary) > 4096 || m.License == "" || len(m.License) > 128 {
+	if strings.TrimSpace(m.Name) == "" || len(m.Name) > 160 || !utf8.ValidString(m.Name) || hasASCIIControl(m.Name, false) ||
+		strings.TrimSpace(m.Summary) == "" || len(m.Summary) > 4096 || !utf8.ValidString(m.Summary) || hasASCIIControl(m.Summary, true) ||
+		strings.TrimSpace(m.License) == "" || len(m.License) > 128 || !utf8.ValidString(m.License) || hasASCIIControl(m.License, false) {
 		return fmt.Errorf("package name, summary and license are required")
 	}
 	entry := map[string]string{"halo": "halo", "theme": "theme", "tool": "tool", "toolbox": "tool", "workbox": "workflow", "program": "program", "agent": "agent", "api": "adapter", "context": "context"}[m.Kind]
@@ -153,10 +258,19 @@ func (m Manifest) Validate() error {
 		}
 		seen[c] = true
 	}
+	seen = map[string]bool{}
 	for _, c := range m.Platforms {
-		if c != "any" && !platformPattern.MatchString(c) {
-			return fmt.Errorf("invalid platform: %s", c)
+		if (c != "any" && !platformPattern.MatchString(c)) || seen[c] {
+			return fmt.Errorf("invalid or duplicate platform: %s", c)
 		}
+		seen[c] = true
+	}
+	seen = map[string]bool{}
+	for _, c := range m.Capabilities {
+		if strings.TrimSpace(c) == "" || seen[c] {
+			return fmt.Errorf("invalid or duplicate capability: %s", c)
+		}
+		seen[c] = true
 	}
 	if m.Data.Schema < 1 || m.Data.Uninstall != "retain" {
 		return fmt.Errorf("data schema and explicit retain-on-uninstall policy are required")
@@ -183,6 +297,7 @@ func (m Manifest) Validate() error {
 		return fmt.Errorf("invalid file count")
 	}
 	seen = map[string]bool{}
+	dirs := map[string]string{}
 	var total int64
 	for name, f := range m.Files {
 		if err := FileName(name); err != nil {
@@ -193,9 +308,21 @@ func (m Manifest) Validate() error {
 			return fmt.Errorf("invalid file or case collision: %s", name)
 		}
 		seen[key] = true
+		for dir := path.Dir(name); dir != "." && dir != "/"; dir = path.Dir(dir) {
+			ldir := strings.ToLower(dir)
+			if prev, ok := dirs[ldir]; ok && prev != dir {
+				return fmt.Errorf("directory case collision: %s", name)
+			}
+			dirs[ldir] = dir
+		}
 		total += f.Size
 		if total > MaxBytes {
 			return fmt.Errorf("package exceeds 64 MiB")
+		}
+	}
+	for key := range seen {
+		if dirs[key] != "" {
+			return fmt.Errorf("file and directory path collision: %s", key)
 		}
 	}
 	for _, name := range m.Entrypoints {

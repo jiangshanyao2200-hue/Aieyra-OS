@@ -13,8 +13,10 @@ const paths=require('./paths.cjs');
 const {checkPath}=require('../../../Contracts/storage/ownership.cjs');
 
 function prepare(app,bridge){
+ if(!bridge||typeof bridge!=='object')throw Error('Invalid Matrix window bridge');
  if(!Number.isInteger(bridge.port)||bridge.port<1||bridge.port>65535||!/^[a-f0-9]{64}$/.test(bridge.token||''))throw Error('Invalid Matrix window bridge');
  if(typeof bridge.config!=='string'||!path.isAbsolute(bridge.config))throw Error('Invalid window owner');
+ checkPath(bridge.config);
  const task=bridge.task_id,session=bridge.session_id;
  const valid=id=>typeof id==='string'&&/^[a-f0-9]{32}$/.test(id);
  if(!(task===''&&session==='')&&!(valid(task)&&valid(session)))throw Error('Invalid task identity');
@@ -26,6 +28,7 @@ function prepare(app,bridge){
  app.setPath('userData',dir);
 }
 function confirm(bridge,config){
- if(['config','session_id','task_id'].some(k=>config[k]!==bridge[k]))throw Error('Task window owner changed');
+ if(!bridge||typeof bridge!=='object'||!config||typeof config!=='object')throw Error('Task window owner changed');
+ if(['config','session_id','task_id'].some(k=>!Object.hasOwn(config,k)||typeof config[k]!=='string'||config[k]!==bridge[k]))throw Error('Task window owner changed');
 }
 module.exports={prepare,confirm};

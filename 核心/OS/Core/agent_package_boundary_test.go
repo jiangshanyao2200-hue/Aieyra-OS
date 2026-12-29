@@ -20,6 +20,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	agentcontract "github.com/aieyra/aieyra-os/agent/contract"
 )
 
 func TestAgentPackageFinalBoundaryRacesMessageAdmission(t *testing.T) {
@@ -218,5 +220,48 @@ func TestTurnRestoresHistoryAndUsesCurrentProgramScope(t *testing.T) {
 	}
 	if got := programTurnTools("ordinary", ReleaseStage{}, AgentRecord{}, tools); len(got) != 1 || got[0] != "legacy" {
 		t.Fatalf("ordinary selection changed: %v", got)
+	}
+}
+
+func TestPackageProgramRejectsFoldedKeysAndDisabledParent(t *testing.T) {
+	m, _ := matrixTestManager(t, func(w http.ResponseWriter, r *http.Request) {
+		fixtureAnswer(w, "ok", "ok", nil)
+	})
+	m.packageProgram = func(context.Context, json.RawMessage) (json.RawMessage, error) {
+		return json.RawMessage(`{"ok":true}`), nil
+	}
+	parentID := workspaceID()
+	childID := workspaceID()
+	parentInst := &agentcontract.Instance{
+		Disabled: false,
+		Current: agentcontract.InstanceDefinition{
+			Dependencies: map[string]string{"example.prog": "deadbeef"},
+			Definition: agentcontract.Definition{
+				Runtime: &agentcontract.PackageRuntime{Programs: []string{"example.prog"}},
+			},
+		},
+	}
+	m.mu.Lock()
+	m.jobs[parentID] = &agentJob{record: AgentRecord{ID: parentID, State: "running", Instance: parentInst}}
+	m.jobs[childID] = &agentJob{record: AgentRecord{ID: childID, Parent: parentID, State: "running"}}
+	m.mu.Unlock()
+
+	prc := packageRuntimeContext{manager: m, record: AgentRecord{ID: childID, Parent: parentID}}
+	// Unicode long-s U+017F folds to ASCII 's' under Go json.Unmarshal; must be rejected.
+	for _, payload := range []string{
+		`{"action":"program","operation":"invoke","arguments":{"id":"example.prog","request_id":"ok","reque\u017ft_id":"forged"}}`,
+		`{"action":"program","operation":"invoke","arguments":{"id":"example.prog","request_id":"ok","expected_dige\u017ft":"attacker"}}`,
+		`{"action":"program","operation":"describe","arguments":{"id":"example.prog","ID":"other"}}`,
+	} {
+		if _, err := prc.program(context.Background(), json.RawMessage(payload)); err == nil || !strings.Contains(err.Error(), "Program argument key") {
+			t.Fatalf("folded argument key was not rejected for %s: err=%v", payload, err)
+		}
+	}
+	// Disabling parent instance must immediately revoke delegated child Program access.
+	m.mu.Lock()
+	m.jobs[parentID].record.Instance.Disabled = true
+	m.mu.Unlock()
+	if _, err := prc.program(context.Background(), json.RawMessage(`{"action":"program","operation":"describe","arguments":{"id":"example.prog"}}`)); err == nil || !strings.Contains(err.Error(), "not declared") {
+		t.Fatalf("disabled parent allowed delegated child Program call: err=%v", err)
 	}
 }

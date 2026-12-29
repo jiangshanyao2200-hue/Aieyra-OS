@@ -96,8 +96,47 @@ export function drawingRun(text){
   if(continuous.test(words))return {total:0};
 }
 
+// Questions about connection geometry use the saved scene. They neither
+// select a picture for a paid edit nor authorize changing a connection.
+export function wireInspectionRequested(text){
+  const words=String(text||'').normalize('NFKC').trim();
+  if(!/(?:连线|连接线|线路|布线|走线|线缆|端口|这条线|那条线|线.{0,4}绕|wire(?:s| routing)?\b|connector[s]?\b)/i.test(words))return false;
+  return /为什么|为何|怎么|如何|哪些|哪里|多长|几条|多少|哪一|看[看一下]|查看|分析|诊断|解释|检查|预演|预览|比较|对比|测量|建议|绕[路远行]|[?？]|(?:why|how|explain|inspect|preview|compare|diagnose|measure)\b/i.test(words);
+}
+// The library is independent of selected artwork. Only an explicit library
+// request can offer these shared assets to Iris. A question is read-only.
+// A user can name a modelling sheet without spelling a C-number or saying
+// "library". Match the visible canvas first, then the local character index.
+const characterWords=text=>String(text||'').normalize('NFKC').toLowerCase().replace(/\beyra\b/g,'艾拉').trim();
+export function matchesCharacter(text,label){
+  const words=characterWords(text),name=characterWords(label);
+  const short=name.replace(/(?:角色建模|角色设定|人物建模|建模|设定图|三视图)$/,'').trim();
+  return !!name&&words.includes(name)||short.length>=2&&words.includes(short);
+}
+export function modelReferenceIntent(text){
+  const words=characterWords(text).replace(/“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"/g,'');
+  return /角色建模|人物建模|角色设定图|三视图|建模图|的建模|多视图|(?:按照|参照|参考|根据|沿用|依照|基于|照着|用|以)\s*[\p{L}\p{N}·_-]{2,24}\s*建模/u.test(words)&&
+    /按照|参照|参考|根据|沿用|依照|基于|照着|用.{0,24}建模|以.{0,24}建模/.test(words)&&
+    /画一|画[个张幅]|画出|绘制|生成|重绘|做一|出图|创作一/.test(words)&&
+    !/(?:不要|不用|无需|禁止|别|不需要|先不|不许).{0,20}(?:建模|设定图|参考|角色库|绘制|画一|出图|生图)|只(?:写|讨论|分析|看)|提示词|如何|能否|是否|[?？]/.test(words);
+}
+export function characterRequest(text){
+  const words=String(text).normalize('NFKC').replace(/“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"/g,'');
+  const request=words.replace(/(?:不要|不用|不需要|禁止)(?:任何)?(?:水印|文字|字幕|标志|拼贴|拼图|边框|标题|logo)/gi,'');
+  if(!/角色(?:档案)?库|\bcharacter library\b/i.test(words)||
+     /禁止|不(?:要|必|用|许|准|需|想|能)|先别|别(?:用|从|动|读|取|选|看|放)|without|don't|do not/i.test(request))return '';
+  if(/存档|归档|存入|加入角色库|删除|移除|改名|重命名|更新|新建|操作方法|教程|解释|讨论|举例|比如|如果|假如/.test(words))return '';
+  const list=/有哪些|有什么|有没有|几个|多少|看看|查看|列出|搜索|查找|查一查|都有什么|list|search/i.test(words);
+  const pick=/取[出用个一]|选[择取中出个一]|挑|找[个出一]|拿|拖|拉[出到个一]|调[取用]|放[到在入上进画]|复制|添加|导入|提取|用作|作为参考|[从用]角色(?:档案)?库.*(?:参考|画一)|\b(?:pick|choose|select|place|import|take|use)\b/i.test(words);
+  if(/怎么|为什么|能否|是否|可以吗|吗[。]?$|[?？]|只(?:看|聊|分析)|仅(?:看|聊|分析)|\b(?:how|why|can you)\b/i.test(words))return list||pick?'list':'';
+  // A named drawing and a request to put samples on the canvas are distinct.
+  // The desktop rechecks the actual order, permissions and exact sample files.
+  if(/画一|画[张个幅]|画出|帮我画|绘制|重绘|生成|出图|生图|创作一|\b(?:draw|paint|generate)\b/i.test(words))return 'draw';
+  return pick?'pick':list?'list':'';
+}
 export function canvasRequest(text){
   const words=String(text).normalize('NFKC');
+  if(wireInspectionRequested(words))return false;
   // Modifying a label or a prompt is a canvas edit. Conversely, “selected”
   // often identifies the source of a review or pixel edit, not a select action.
   if(/(?:编辑|修改|更新|写入|保存|复制|设置).{0,18}(?:提示词|满意度|评级|评论|评价|名称)|(?:名称|提示词).{0,6}(?:改成|换成)|重命名|改名|切换版本|回收站|(?:移到|放进|放入|放到|移入|归入|加入).{0,10}(?:容器|C-\d+)|放大容器|缩小容器/i.test(words))return true;
@@ -110,12 +149,15 @@ export function canvasRequest(text){
 // edit ("不要改构图，把天空改成蓝色") for an instruction to stop.
 export function inspectionOnly(text){
   const words=String(text).normalize('NFKC').trim();
+  if(wireInspectionRequested(words))return true;
   if(/(?:只(?:需|要)?|仅(?:需|要)?)(?:看|聊|分析|说明|描述|点评|比较|对比|评价|讨论|核验|检查|回答|给.{0,4}建议)|(?:不要|不用|禁止|不必|无需|先别|别|暂不|不许|不)(?:再|去|直接|实际|自行|自动|进行|执行|给我|帮我|做|任何|把[AC]-\d+|\s){0,4}(?:生图|出图|生成|画图|绘图|重绘|改图|修改图片|改动|操作|执行|移除|删除|下单|动手)|\b(?:read.only|only (?:describe|review|inspect)|(?:do not|don't|never) (?:generate|draw|edit|modify|remove|delete))\b/i.test(words))return true;
   if(canvasRequest(words)||/改成|换成|换掉|更换|替换|调整|重绘|编辑|修改|修图|美化|优化|去掉|抠图|绘制|生成|生图|画[一个张幅]|draw|generate|edit|retouch|replace/i.test(words))return false;
   return /看看|看[下一看这图]|分析|说说|描述|点评|评价|比较|对比|建议|怎么样|什么|哪[张个些]|好看吗|review|describe|compare/i.test(words);
 }
 export function irisWorkflowFor(text){
+  if(characterRequest(text))return 'compose';
   const words=text.normalize('NFKC').trim();
+  if(wireInspectionRequested(words))return 'compose';
   const denied=/不(?:要|用|必|需|许|做)|禁止|先别|别改|只(?:看|讨论|分析|评|检查|核验|对比)|without|do not|don't/i.test(words);
   const edit=/替换|换成|改成|修改|更换|修图|去掉|移除背景|美化|调[暗亮色整]|重绘|换[色背景]|编辑|抠图|润色|处理|优化|换标题|更新标题|重排文字|改标题|edit|retouch|replace/i.test(words);
   if(!denied&&canvasRequest(words))return 'compose';
@@ -131,35 +173,108 @@ export function generalDiscussion(text){
   if(mentionedCodes(words).length||/画布|容器|左边|右边|上张|下张|这[张幅组些]|那[张幅组些]|选中|图[中里上]|原图|当前|这幅|这几张|我的图|[第前后].{0,3}张|对比这|刚才|参考图|看图|这次的|these images|this (?:picture|image)/i.test(words.replace(/构图中/g,'构图')))return false;
   return /只(?:想|是)?(?:讨论|聊|讲|解释)|什么是|科普|讲解|教我|解释一下|如何理解|怎么理解|原理是|什么意思|(?:构图|绘画|摄影|配色)(?:技巧|原理|理论)|\b(?:what is|explain|teach me)\b/i.test(words);
 }
+// A capability question is answered from the current connections. "看看" is
+// conversational here, not permission to send a selected image or the board.
+export function capabilityInquiry(text){
+  const words=String(text||'').normalize('NFKC').trim();
+  if(mentionedCodes(words).length||/这[张幅组些]|那[张幅组些]|选中|参考图|原图|图中|图里|图片里|建模图|角色库|这几张|这幅|对比|比较|哪张|this (?:picture|image)|these (?:pictures|images)/i.test(words))return false;
+  // "画布上有多少张" is a count. A question about the actual pictures
+  // needs the usual scoped visual route, including any explicit exclusions.
+  if(/画布上/.test(words)&&!/(?:几|多少)[张幅]|数量|总数/.test(words))return false;
+  const ask=/可以|能否|能不能|可否|是否|支持|有没有|哪些|什么|权限|只读|恢复了|可用|能做|能用|能看|能画|能生|能出|能执行|吗|[?？]|\b(?:can you|are you able|do you support)\b/i.test(words);
+  const task=/(?:执行|进行|完成|继续|处理|启动|接收|接)(?:上[一个轮次]*|刚才|之前|新|的|绘图|生图|画图|创作|这个|这项|当前|我的|\s){0,6}任务|执行能力|执行权限|(?:工作台|画布|项目).{0,8}(?:权限|只读)|只读|(?:绘图|出图|生图|画图|看图|读图|改图|生成图片|生成图像|生成壁纸|识别图片|工具|功能|能力)|\b(?:view_image|generate images|draw|run tasks|use tools)\b/i.test(words);
+  return ask&&task&&!/(?:那就|直接|请你|现在就|帮我|给我|我要|麻烦你|接着)(?!看)|(?:生成|画|出|做)(?:一|两|[1-9])?[幅张]|(?:继续|再来|重做)一[轮版次]|[，,。?!]\s*(?:请)?(?:继续|再|画|生成|执行|开始|动手)|\b(?:draw me|generate an? |please draw)\b/i.test(words);
+}
+// A continuation is scoped to the last single delivery on this board.
+// Looking at a picture, discussing a prior failure and repeating a paid task
+// are distinct actions. Never substitute the whole board for a missing order.
+export function continuationRequest(text){
+  const words=String(text||'').normalize('NFKC').replace(/“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"|‘[^’]*’/g,'').trim();
+  if(!/(?:继续|接着|再来|再做|重做|再画|再出|重画|重新来|重新做|重新画|重新生成|再生成|再试|再跑|再创作)\s*(?:一|1|下?一)?(?:轮|版|次|张|幅|遍)(?:任务)?|(?:继续|重做|重画)(?:执行)?(?:上次|上一轮|刚才|刚刚|上一个)(?:的)?(?:绘图|画图|出图|生图|创作|任务|作品)|\b(?:another (?:version|round)|draw it again|one more variation)\b/i.test(words))return false;
+  if(/只(?:要|是|想|需)?(?:说|看|想|聊|讨论|分析|问|解释|建议|写)|讨论|举例|比如|示例|假如|如果|能否|是否|可否|怎样|怎么|如何|为什么|怎么办|吗|[?？]|提示词|文案|教程|方案|翻译|取消|先停|暂停|停止|先别|暂缓|别再|(?:不要|不许|禁止|不用|不需要|无需|先不|不想|不能|不必|别|不再|暂不).{0,12}(?:继续|接着|再|重|出图|生图|画|生成|执行|任务|下单|操作|上传|参考|建模|图片)|\b(?:do not|don't|never|why|how|can|if|explain|review)\b/i.test(words))return false;
+  return !inspectionOnly(words)&&!canvasRequest(words)&&!characterRequest(words)&&!mentionedCodes(words).length;
+}
+export function drawingContext(scene,text,turnId){
+  if((scene.irisWorkflow||'compose')==='compose'&&capabilityInquiry(text))return {choice:null};
+  if(scene.irisMode==='manual'||(scene.irisWorkflow||'compose')!=='compose'||!continuationRequest(text))
+    return {choice:canvasChoice(scene,text)};
+  const history=scene.irisTurns||[],limit=turnId?history.findIndex(t=>t.id===turnId):history.length;
+  const recent=history.slice(Math.max(0,limit-12),limit).reverse();
+  // A failed question has no order to resume. Preserve the boundary for any
+  // real order, interrupted action, unresolved batch or ambiguous failure.
+  const previous=recent.find(t=>t.orderId||t.batch||['interrupted','stopped','drawing','thinking'].includes(t.state)||
+    t.state==='failed'&&!capabilityInquiry(t.prompt));
+  const placed=scene.placed?.[previous?.orderId];
+  const version=scene.artifacts?.[placed?.artifactId]?.versions.find(v=>v.versionId===placed.versionId);
+  const unresolved={unresolved:true};
+  if(!previous||previous.batch||previous.state!=='ordered'||!placed||!version||version.requestId!==previous.orderId||
+      !referenceImage(scene,{...placed,projectId:scene.projectId,file:version.file}))return unresolved;
+  // Consecutive iterations inherit the original request. The entry on the
+  // timeline always keeps exactly what the user typed for this turn.
+  const origin=previous.baseTurn?history.find(t=>t.id===previous.baseTurn):previous;
+  if(!origin?.prompt||origin.batch||origin.state!=='ordered'||continuationRequest(origin.prompt))return unresolved;
+  const named=modelReferenceIntent(origin.prompt);
+  const follow={orderId:previous.orderId,baseTurn:origin.id,request:origin.prompt,previous,placed,version};
+  if(scene.reference){
+    const matched=named?canvasChoice(scene,origin.prompt):null;
+    return {follow,choice:matched};
+  }
+  if(previous.reference){
+    const inputs=refsOf(previous.reference);
+    if(inputs.some(r=>!referenceImage(scene,r)))return unresolved;
+    return {follow,choice:{reference:bundle(inputs),reason:'上轮素材',total:inputs.length,reviewOnly:false}};
+  }
+  // Legacy orders sometimes mentioned a character in prose but supplied
+  // zero files. Resolve the named sheet without borrowing today's selection.
+  const choice=named?canvasChoice({...scene,selected:[]},origin.prompt):null;
+  return {follow,choice};
+}
 export function canvasChoice(scene,text){
+  if(characterRequest(text))return null;
   const s=irisScene(scene),all=s.placements;
   const mode=scene.irisWorkflow||'compose',review=mode==='sheet'||mode==='layout';
+  if(mode==='compose'&&(capabilityInquiry(text)||wireInspectionRequested(text)))return null;
   if(mode==='compose'&&canvasRequest(text))return null;
   if(scene.irisMode==='manual')return null;
   const byId=new Map(all.map(p=>[p.placementId,p]));
   const selection=s.selected.map(id=>byId.get(id)),mixed=selection.length!==(scene.selected||[]).length;
   const words=text.normalize('NFKC').trim(),mentioned=mentionedCodes(words);
   const codes=mentioned.filter(c=>c.startsWith('A-')),containers=mentioned.filter(c=>c.startsWith('C-'));
+  const modelling=mode==='compose'&&modelReferenceIntent(words);
+  const named=modelling?s.folders.filter(f=>matchesCharacter(words,f.name)):[];
   if(scene.reference){
-    if(!mentioned.length)return null;
     const pinned=refsOf(scene.reference).map(r=>byId.get(r.placementId));
+    // A named sheet can validate a pinned subset, never replace it or add
+    // the character's other views to the user's explicit references.
+    if(named.length&&!named.some(f=>pinned.every(p=>p?.containerId===f.containerId&&f.ids.includes(p.placementId))))
+      return {missing:true,reason:'指定的角色建模与已引用的图片不一致，请先更换或取消引用'};
+    if(!mentioned.length)return null;
     const names=pinned.map(p=>cardAddress(s,p));
     const members=pinned.map(p=>cardAddress(s,s.folders.find(f=>f.containerId===p?.containerId)));
     if(codes.some(c=>!names.includes(c))||codes.length&&codes[0]!==names[0]||
        containers.some(c=>!members.includes(c)))return {missing:true,reason:'输入的编号与已引用的图片不一致，请先更换或取消引用'};
     return null;
   }
+  if(!mentioned.length&&modelling){
+    if(named.length>1)return {missing:true,reason:'有多个匹配的建模容器，请指定编号'};
+    if(!named.length)return null;
+    const folder=named[0],picked=folder.ids.filter(id=>s.selected.includes(id));
+    const targets=(picked.length?picked:folder.ids).map(id=>byId.get(id));
+    if(!targets.length||targets.some(p=>p?.containerId!==folder.containerId)||targets.length>8)return {missing:true,reason:'请指定 1 到 8 张当前可用的建模图'};
+    return {reference:bundle(targets.map(p=>reference(s,p))),reason:'角色建模',total:targets.length,reviewOnly:false};
+  }
   if(!all.length)return mentioned.length?{missing:true,reason:'当前画布没有这个编号'}:null;
   if(/(?:不(?:要|用|必|需)?|别|无需|禁止)(?:带|看|发|用|附|读取|参考|参考我|读取我|查看|关注|上传|分析)(?:任何|现有|当前|这些|画布上?的?)?(?:图|图片|作品|画布)|纯文字|仅文字|只聊文字|without (?:any )?(?:images?|pictures?)/i.test(words))return null;
   const edit=/替换|换成|改成|修改|换掉|改[一下图]|修[一图复]|去掉|移除背景|美化|调[暗亮色整]|重绘|换[色背景]|编辑|抠图|重排文字|改标题|换标题|润色|edit|retouch|replace/i.test(words);
-  const question=/看|这[个张些幅组]|那[张幅组]|图片里|画布|容器|有哪些|作品|上面|分析|风格|构图|打分|点评|评价|比较|对比|描述|设计图|参考|选中|刚才|image|photo|canvas|picture/i.test(words);
+  const question=/^(?:请|帮我|你)?看(?:看|下|一下)(?:吧|呢|呗)?[。!？?]*$/.test(words)||/看(?:图|这|那|它|选中|画布|[AC]-)|这[张些幅组]|那[张幅组]|图片里|画布|容器|作品|上面|打分|点评|评价|比较|对比|设计图|参考|选中|image|photo|canvas|picture/i.test(words)||
+    /(?:分析|描述|看看|看下|构图|风格).{0,10}(?:图|画|这张|上张|刚才|上次)|(?:选中|这张|图中|图里|刚才|上次).{0,10}(?:构图|风格|画面|图片)/.test(words);
   // A new illustration does not implicitly turn into an edit of a selected image.
   const fresh=/生成|出图|画一|画个|绘制|创作|新建|做一|设计一|新图|draw|generate|create/i.test(words);
   const pointing=/这[张幅组些]|那[张幅组些]|第[一二三]张|左边|右边|最[左右上下新]|参考|沿用|仿照|照着|基于|以.*图.*为|选中|当前|容器|原图|画布/.test(words);
   const groupCode=containers[0];
   if(mode==='compose'&&generalDiscussion(words))return null;
   if(mode==='compose'&&fresh&&!pointing&&!codes.length&&!groupCode&&!edit)return null;
-  const visual=groupCode||review||mode==='batch'||question||edit||codes.length||pointing||/有(些?什么|几张)|检查|哪张|几幅|哪幅|上次|选的|挑一|评一评|哪个更|什么内容/.test(words);
+  const visual=groupCode||review||mode==='batch'||question||edit||codes.length||pointing||/有(些?什么|几张)|检查|哪张|几幅|哪幅|选的|挑一|评一评|哪个更|什么内容/.test(words);
   if(!visual)return null;
   const sorted=[...all].sort((a,b)=>a.y-b.y||a.x-b.x);
   const matches=groupCode?containers.map(c=>s.folders.find(f=>cardAddress(s,f)===c)):s.folders.filter(f=>f.name?.trim().length>1&&words.includes(f.name)).sort((a,b)=>b.name.length-a.name.length);

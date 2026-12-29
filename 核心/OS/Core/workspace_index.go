@@ -14,7 +14,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/aieyra/aieyra-os/CORE/internal/privatefile"
 	"github.com/aieyra/aieyra-os/CORE/projectcog"
+	"github.com/aieyra/aieyra-os/contracts/storage"
 	"io"
 	"io/fs"
 	"os"
@@ -51,6 +53,46 @@ func mapSkip(name string) bool {
 }
 func mapLanguage(name string) string         { return projectcog.Language(name) }
 func mapParse(name string, b []byte) MapFile { return projectcog.Parse(name, b) }
+
+func acquireWorkspaceMapLock(dir string, _ time.Duration) (func(), error) {
+	if err := storage.CheckProfilePath(dir); err != nil {
+		return nil, fmt.Errorf("project map directory is redirected or unsafe: %w", err)
+	}
+	lockPath := filepath.Join(dir, "write.lock")
+	if err := storage.CheckProfilePath(lockPath); err != nil {
+		return nil, fmt.Errorf("project map lock path is unsafe: %w", err)
+	}
+	pre, lstatErr := os.Lstat(lockPath)
+	if lstatErr == nil {
+		if !pre.Mode().IsRegular() || storage.IsRedirectedEntry(lockPath, pre) {
+			return nil, fmt.Errorf("project map lock is not a regular file")
+		}
+	} else if !os.IsNotExist(lstatErr) {
+		return nil, lstatErr
+	}
+	lock, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, fmt.Errorf("project map lock unavailable: %w", err)
+	}
+	fst, statErr := lock.Stat()
+	if statErr != nil || !fst.Mode().IsRegular() || (lstatErr == nil && !os.SameFile(pre, fst)) {
+		_ = lock.Close()
+		return nil, fmt.Errorf("project map lock identity changed")
+	}
+	// Kernel-owned advisory lock: automatically released on process exit/crash,
+	// eliminating stale-lock unlink races where two writers delete each other's lock.
+	if err := lockImageBatch(lock); err != nil {
+		_ = lock.Close()
+		return nil, fmt.Errorf("project map is busy: %w", err)
+	}
+	_ = lock.Truncate(0)
+	_, _ = lock.Seek(0, io.SeekStart)
+	_, _ = fmt.Fprintf(lock, "pid=%d\ntime=%s\n", os.Getpid(), time.Now().UTC().Format(time.RFC3339))
+	_ = lock.Sync()
+	return func() {
+		_ = lock.Close()
+	}, nil
+}
 func (w *Workspace) index(ctx context.Context, role string, raw json.RawMessage) (any, error) {
 	if role != WorkspaceMatrix && role != WorkspaceProject && role != WorkspaceExecution {
 		return nil, fmt.Errorf("project access not assigned")
@@ -80,25 +122,45 @@ func (w *Workspace) index(ctx context.Context, role string, raw json.RawMessage)
 		key = strings.ToLower(key)
 	}
 	dir := filepath.Join(PrivatePaths(w.config).ProjectMaps, workspaceHash([]byte(key)))
+	if e = storage.CheckProfilePath(dir); e != nil {
+		return nil, fmt.Errorf("project map directory is redirected or unsafe: %w", e)
+	}
 	if e = os.MkdirAll(dir, 0700); e != nil {
 		return nil, e
 	}
-	lock, e := os.OpenFile(filepath.Join(dir, "write.lock"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if e != nil {
-		return nil, fmt.Errorf("project map is busy; inspect an abandoned lock before removing it: %w", e)
+	if e = storage.CheckProfilePath(dir); e != nil {
+		return nil, fmt.Errorf("project map directory is redirected or unsafe: %w", e)
 	}
-	_, _ = fmt.Fprintf(lock, "pid=%d\ntime=%s", os.Getpid(), time.Now().UTC().Format(time.RFC3339))
-	defer func() { lock.Close(); os.Remove(filepath.Join(dir, "write.lock")) }()
+	releaseLock, e := acquireWorkspaceMapLock(dir, 10*time.Minute)
+	if e != nil {
+		return nil, e
+	}
+	defer releaseLock()
 	m := ProjectMap{Version: 1, Root: workspaceHash([]byte(key)), Files: map[string]MapFile{}}
-	file, e := os.Open(filepath.Join(dir, "index.json"))
-	if e == nil {
+	indexPath := filepath.Join(dir, "index.json")
+	if e = storage.CheckProfilePath(indexPath); e != nil {
+		return nil, fmt.Errorf("project map index path is unsafe: %w", e)
+	}
+	if linfo, lerr := os.Lstat(indexPath); lerr == nil {
+		if !linfo.Mode().IsRegular() || storage.IsRedirectedEntry(indexPath, linfo) {
+			return nil, fmt.Errorf("project map damaged or unsupported; original retained")
+		}
+		file, oe := privatefile.OpenSnapshot(indexPath)
+		if oe != nil {
+			return nil, oe
+		}
+		st, se := file.Stat()
+		if se != nil || !st.Mode().IsRegular() || !os.SameFile(linfo, st) {
+			_ = file.Close()
+			return nil, fmt.Errorf("project map damaged or unsupported; original retained")
+		}
 		b, re := io.ReadAll(io.LimitReader(file, (16<<20)+1))
-		file.Close()
+		_ = file.Close()
 		if re != nil || len(b) > 16<<20 || json.Unmarshal(b, &m) != nil || m.Version != 1 || m.Root != workspaceHash([]byte(key)) || m.Files == nil || len(m.Files) > 2000 {
 			return nil, fmt.Errorf("project map damaged or unsupported; original retained")
 		}
-	} else if !os.IsNotExist(e) {
-		return nil, e
+	} else if !os.IsNotExist(lerr) {
+		return nil, lerr
 	}
 	root, e := os.OpenRoot(real)
 	if e != nil {

@@ -291,11 +291,17 @@ test('negative screen coordinates do not collide in spatial bins and abbreviated
  ]);
  const names=createNeuralNames();
  const cam={x:0,y:0,scale:0.75},metrics={x:0,y:0,scale:1,width:800,height:600};
+ let prepared=0;
+ const leaf=pts.get('leaf').neuralTitle;
+ delete leaf.lines;delete leaf.width;
+ leaf.prepare=title=>{prepared++;title.lines=1;title.width=64;title.prepare=null;};
  names.update(pts,0.75,'',cam,'',metrics,null);
+ assert.equal(prepared,0,'an omitted title must not measure text');
  assert.equal(shownEl.hasAttribute('data-abbreviated'),false);
  assert.equal(abbrEl.hasAttribute('data-abbreviated'),true);
  const guard={x:146,y:151,w:70,h:20};
  names.update(pts,.75,'',cam,'',metrics,null,'leaf',[guard]);
+ assert.equal(prepared,1,'keyboard focus prepares width before placing the title');
  assert(!abbrEl.hasAttribute('data-abbreviated'),'focused leaf receives a visible, measured label');
  const hit=pts.get('leaf').neuralTitle.box;
  assert(hit.x>=guard.x+guard.w||hit.x+hit.w<=guard.x||hit.y>=guard.y+guard.h||hit.y+hit.h<=guard.y);
@@ -305,6 +311,7 @@ test('negative screen coordinates do not collide in spatial bins and abbreviated
  names.invalidate();
  names.update(pts,0.75,'',cam,'',metrics,null);
  assert.equal(shownEl.transformWrites,writesAfterFirst,'identical DPR-snapped transform skips redundant DOM setAttribute');
+ assert.equal(prepared,1,'a prepared caption is reused across camera invalidation');
  const overview={...metrics,scale:.076,x:320,y:240};
  names.update(pts,.076,'',{...cam,scale:1},'',overview,null);
  assert(!shownEl.hasAttribute('data-abbreviated'),'keep headings on small initial overviews');
@@ -363,4 +370,26 @@ test('live readings fit a bounded pair of lines, including long status counts',(
    assert(lines.length<=2&&lines.every(line=>line.trim()&&[...line].length<=limit));
   }
  }
+});
+
+function densityFixture(){
+ let ratio=1,reads=0;
+ const doc={defaultView:{get devicePixelRatio(){reads++;return ratio;}},createElementNS:()=>({setAttribute(){}})};
+ const label=()=>({parentNode:{querySelector(){return null;}},ownerDocument:doc,before(){},after(){},setAttribute(k,v){this[k]=v},removeAttribute(k){delete this[k]}});
+ const points=new Map(Array.from({length:30},(_,i)=>[String(i),{x:122.37+(i%6)*88,y:111.17+Math.floor(i/6)*90,radius:9,region:!i,neuralTitle:{lines:1,width:45,priority:!i?9000:10,region:!i,el:label()}}]));
+ const camera={x:0,y:0,scale:1},metrics={width:850,height:700,scale:1,x:0,y:0};
+ const names=createNeuralNames();
+ const draw=(handle=names)=>{handle.update(points,1,'',camera,'',metrics,null);return points.get('0').neuralTitle.el.transform;};
+ return {draw,metrics,ratio:k=>ratio=k,reads:()=>reads};
+}
+test('one DPR read per pass on an ordinary 1x desktop',()=>{
+ const f=densityFixture();f.draw();assert.equal(f.reads(),1);
+});
+test('a new display density at identical CSS size uses the same glyph position as a fresh launch',()=>{
+ const f=densityFixture();const first=f.draw();f.ratio(1.5);const switched=f.draw();const fresh=f.draw(createNeuralNames());
+ assert.notEqual(first,fresh);assert.equal(switched,fresh);
+});
+test('a fractional scene inset at unchanged size repositions titles',()=>{
+ const f=densityFixture();const first=f.draw();f.metrics.x=.41;f.metrics.y=.76;const shifted=f.draw();const fresh=f.draw(createNeuralNames());
+ assert.notEqual(first,fresh);assert.equal(shifted,fresh);
 });

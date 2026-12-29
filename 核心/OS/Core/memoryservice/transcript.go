@@ -10,6 +10,8 @@
 package memory
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"github.com/aieyra/aieyra-os/contracts/protocol"
 	"strings"
@@ -28,6 +30,43 @@ type TranscriptRow struct {
 	Truncated bool   `json:"truncated,omitempty"`
 }
 
+func redactJSONValue(v any, redact func(string) string) any {
+	switch x := v.(type) {
+	case string:
+		return redact(x)
+	case []any:
+		for i := range x {
+			x[i] = redactJSONValue(x[i], redact)
+		}
+		return x
+	case map[string]any:
+		for k, val := range x {
+			x[k] = redactJSONValue(val, redact)
+		}
+		return x
+	default:
+		return v
+	}
+}
+
+func redactJSONStringValues(raw []byte, redact func(string) string) string {
+	if redact == nil || len(raw) == 0 {
+		return string(raw)
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var parsed any
+	if err := dec.Decode(&parsed); err != nil {
+		return redact(string(raw))
+	}
+	redacted := redactJSONValue(parsed, redact)
+	out, err := json.Marshal(redacted)
+	if err != nil {
+		return redact(string(raw))
+	}
+	return string(out)
+}
+
 func TranscriptRows(key string, pos int, messages []protocol.Message, redact func(string) string) []TranscriptRow {
 	now := time.Now().UnixMilli()
 	rows := make([]TranscriptRow, 0, len(messages))
@@ -38,9 +77,11 @@ func TranscriptRows(key string, pos int, messages []protocol.Message, redact fun
 			// identifying host state as a system record, never user speech.
 			row.Role = "system"
 		}
-		row.Payload = string(rawJSON(m))
+		raw := rawJSON(m)
 		if redact != nil {
-			row.Payload = redact(row.Payload)
+			row.Payload = redactJSONStringValues(raw, redact)
+		} else {
+			row.Payload = string(raw)
 		}
 		content := m.Content
 		switch m.Role {

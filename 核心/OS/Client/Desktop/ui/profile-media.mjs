@@ -12,6 +12,7 @@ import {cropImage} from '../../../../../中枢/UI/image-crop.mjs';
 import {bindTidyRange} from './tidy-range.mjs';
 import {pickTheme} from './theme-library.mjs';
 import {mediaMenu,rotationControl} from './media-options.mjs';
+import {cssUrlValue} from './background.mjs';
 
 const state={avatar:'',eyraAvatar:'',userRingColor:'#e6e9f0',eyraRingColor:'#e6e9f0',background:'',backgroundBlur:0,backgroundOpacity:0,chatBlur:12,chatOpacity:.18,mediaRotation:{}};
 export function profileMedia(){return structuredClone(state);}
@@ -44,14 +45,20 @@ export function setupProfileMedia(api,check,{notice,changed=()=>{}}){
    for(const button of $(id)?.children||[])button.setAttribute('aria-pressed',String(button.dataset.color===state[field]));
   }
   const preview=$('background-preview');
-  preview.dataset.empty=String(!state.background);
-  preview.style.setProperty('--bg-image',state.background?'url("'+state.background+'")':'none');
+  const bgUrl=cssUrlValue(state.background);
+  preview.dataset.empty=String(!bgUrl);
+  preview.style.setProperty('--bg-image',bgUrl||'none');
   // 预览约为窗口的三分之一大小，模糊按比例缩小，观感与首页一致。
   preview.style.setProperty('--bg-blur',(state.backgroundBlur/3).toFixed(1)+'px');
   preview.style.setProperty('--bg-veil',String(state.backgroundOpacity));
   preview.style.setProperty('--bg-chat-blur',(state.chatBlur/3)+'px');preview.style.setProperty('--bg-chat-veil',String(state.chatOpacity));
   for(const [id,key,scale]of [['background-blur','backgroundBlur',1],['background-opacity','backgroundOpacity',100],['chat-blur','chatBlur',1],['chat-opacity','chatOpacity',100]]){if(!$(id))continue;$(id).value=String(Number((state[key]*scale).toFixed(2)));ranges.get(id)?.paint?.();fillRange($(id));}
-  $('background-clear').disabled=!state.background&&state.mediaRotation.background?.mode!=='random'&&!pending.background;
+  const source=state.mediaRotation.background?.mode||(state.background?'custom':'off');
+  for(const [action,mode] of [['choose','theme'],['custom','custom'],['random','random']]){
+   $('background-'+action).setAttribute('aria-pressed',String(mode===source));
+  }
+  $('background-random-time').hidden=source!=='random';
+  $('background-clear').disabled=!state.background&&source!=='random'&&!pending.background;
   $('background-random').setAttribute('aria-busy',String(pending.background>0));
   for(const [key,id]of cards)$(id+'-source')?.setAttribute('aria-busy',String(pending[key]>0));
   for(const control of [...rotations,...menus])control.paint?.();

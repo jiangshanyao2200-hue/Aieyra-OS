@@ -163,7 +163,7 @@ globalThis.createBrowserPanels=function({command,openFind,layout,beforeOpen,pres
     content.append(detail);
     if(plugin.draft&&plugin.verified){
      const allow=item(plugin.approved?text('已允许试用','Trial allowed'):text('允许 Navi 试用此版本','Allow Navi to try this version'),
-      ()=>act({action:'plugin_approve',tab_id,digest:version.digest}),'bookmark');
+      ()=>act({action:'plugin_approve',tab_id,digest:version.digest,id:plugin.approval_request}),'bookmark');
      allow.dataset.tool='plugin-approve';allow.disabled=plugin.approved;
     }
    }

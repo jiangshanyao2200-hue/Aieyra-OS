@@ -13,7 +13,11 @@
 const DEFAULT_BASE_URL='https://dashscope.aliyuncs.com/compatible-mode/v1';
 function matches(raw){
  try{
-  const u=new URL(String(raw||''));
+  const str=String(raw||'');
+  if(/[\x00-\x1f\x7f]/.test(str))return false;
+  const trimmed=str.trim();
+  if(!trimmed||/[?#\\]/.test(trimmed))return false;
+  const u=new URL(trimmed);
   return u.protocol==='https:'&&!u.username&&!u.password&&!u.port&&!u.search&&!u.hash&&u.pathname.replace(/\/+$/,'')==='/compatible-mode/v1'&&
    (['dashscope.aliyuncs.com','dashscope-intl.aliyuncs.com','dashscope-us.aliyuncs.com'].includes(u.hostname)||/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.(cn-beijing|cn-hongkong|ap-southeast-1|ap-northeast-1)\.maas\.aliyuncs\.com$/.test(u.hostname));
  }catch{return false;}

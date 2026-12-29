@@ -219,3 +219,72 @@ func TestDynamicPromptScopesAndExpiryFilterTail(t *testing.T) {
 		t.Fatal("removed and expired entries must not produce a dynamic tail")
 	}
 }
+
+func TestDynamicPromptRejectsInvalidExpiresAtAndRestoreIDConflict(t *testing.T) {
+	w := dynamicPromptFixture(t)
+	if _, err := w.dynamicPromptCall(map[string]any{
+		"action": "upsert", "id": "bad-exp", "scope": "global", "text": "test", "expires_at": "not-a-timestamp", "expected_version": 0,
+	}); err == nil {
+		t.Fatal("malformed expires_at accepted")
+	}
+	if _, err := w.dynamicPromptCall(map[string]any{
+		"action": "upsert", "id": "good-exp", "scope": "global", "text": "valid", "expires_at": "2099-01-01T00:00:00Z", "expected_version": 0,
+	}); err != nil {
+		t.Fatalf("valid RFC3339 expires_at rejected: %v", err)
+	}
+	// Simulate another session owning a conversation-scoped entry with ID "shared-id",
+	// while history version 1 contained a global entry with the same ID.
+	state := dynamicPromptFileState{
+		Version: 2,
+		Entries: []dynamicPromptEntry{
+			{ID: "shared-id", Scope: "conversation", SessionID: "fedcba9876543210fedcba9876543210", Text: "foreign private", Source: "eyra", Revision: 1},
+		},
+		History: []dynamicPromptSnapshot{
+			{Version: 1, Entries: []dynamicPromptEntry{
+				{ID: "shared-id", Scope: "global", Text: "old global", Source: "eyra", Revision: 1},
+			}},
+		},
+	}
+	if err := w.saveDynamicPrompts(&state); err != nil {
+		t.Fatal(err)
+	}
+	res, err := w.dynamicPromptCall(map[string]any{"action": "restore", "restore_version": 1, "expected_version": 2})
+	if err != nil {
+		t.Fatalf("restore error: %v", err)
+	}
+	if res["code"] != "id_conflict" || res["ok"] != false {
+		t.Fatalf("restore failed to guard cross-session global ID conflict: %#v", res)
+	}
+}
+
+func TestDynamicPromptRejectsNullRPCAndCrossScopeHijack(t *testing.T) {
+	w := dynamicPromptFixture(t)
+	// 1) JSON null RPC argument must fail cleanly without nil-map panic
+	if _, err := w.Call(context.Background(), "workspace.dynamic_prompt", json.RawMessage("null")); err == nil {
+		t.Fatal("null dynamic_prompt RPC accepted")
+	}
+	// 2) Existing global entry cannot be silently hijacked into conversation scope
+	if _, err := w.dynamicPromptCall(map[string]any{
+		"action": "upsert", "id": "shared", "scope": "global", "text": "global rule", "expected_version": 0,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	hijack, err := w.dynamicPromptCall(map[string]any{
+		"action": "upsert", "id": "shared", "scope": "conversation", "text": "private override", "expected_version": 1,
+	})
+	if err != nil || hijack["ok"] != false || hijack["code"] != "id_conflict" {
+		t.Fatalf("conversation upsert hijacked global entry: %#v %v", hijack, err)
+	}
+	// 3) Existing conversation entry cannot be silently promoted into global scope
+	if _, err := w.dynamicPromptCall(map[string]any{
+		"action": "upsert", "id": "local-note", "scope": "conversation", "text": "private note", "expected_version": 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	promote, err := w.dynamicPromptCall(map[string]any{
+		"action": "upsert", "id": "local-note", "scope": "global", "text": "promoted global", "expected_version": 2,
+	})
+	if err != nil || promote["ok"] != false || promote["code"] != "id_conflict" {
+		t.Fatalf("global upsert silently promoted conversation entry: %#v %v", promote, err)
+	}
+}

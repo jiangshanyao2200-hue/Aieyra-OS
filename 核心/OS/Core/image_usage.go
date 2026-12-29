@@ -13,6 +13,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"time"
 	apiimages "github.com/aieyra/aieyra-os/api/images"
 )
 
@@ -45,10 +46,20 @@ func (m *AgentManager) recordImageUsage(job *agentJob, generation int, usage Age
 	if job.record.Generation != generation || usage.SourceID == "" {
 		return fmt.Errorf("图片用量的任务身份已失效，未提交后续图片")
 	}
+	if usage.At == "" {
+		usage.At = time.Now().UTC().Format(time.RFC3339Nano)
+	}
 	old := append([]AgentUsage(nil), job.record.Usage...)
 	found := false
 	for i := range job.record.Usage {
 		if job.record.Usage[i].SourceID == usage.SourceID {
+			prior := job.record.Usage[i]
+			if prior.At != "" {
+				usage.At = prior.At
+			}
+			if prior.Reported && !usage.Reported {
+				return nil
+			}
 			job.record.Usage[i] = usage
 			found = true
 			break
@@ -61,6 +72,8 @@ func (m *AgentManager) recordImageUsage(job *agentJob, generation int, usage Age
 		job.record.Usage = old
 		return fmt.Errorf("图片用量收据无法保存，请核对磁盘后继续")
 	}
+	// Only mirror a durable receipt. The reader merges revisions by source.
+	m.appendUsageLedger(job, usage)
 	return nil
 }
 
@@ -91,10 +104,19 @@ func (m *AgentManager) recoverImageUsage(owner string, usage AgentUsage) error {
 		return fmt.Errorf("图片用量的原任务账本暂不可用，原回执保留")
 	}
 	old := target.record.Usage[index]
+	if old.At != "" {
+		usage.At = old.At
+	}
+	if old.Reported && !usage.Reported {
+		return nil
+	}
 	target.record.Usage[index] = usage
 	if err := m.saveLocked(target); err != nil {
 		target.record.Usage[index] = old
 		return fmt.Errorf("图片用量收据无法保存，请核对磁盘后继续")
+	}
+	if usage.At != "" {
+		m.appendUsageLedger(target, usage)
 	}
 	return nil
 }

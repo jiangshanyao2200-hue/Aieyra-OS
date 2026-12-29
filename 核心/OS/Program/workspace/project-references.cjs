@@ -1,5 +1,6 @@
 'use strict';
 // AI-CHAIN: workspace.canvas -> desktop.ipc | Paired chats pin references to immutable versions inside their own project. | partners | partners.scope
+const fs=require('node:fs/promises');
 const {createHash}=require('node:crypto');
 const {validateProgramContext}=require('../contract/reference-context.cjs');
 const hash=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -44,7 +45,7 @@ async function listing(project,scene){
   }
  }
  for(const f of scene.folders){
-  const ids=f.ids.map(k=>byId.get(k)?.sourceNodeIds[0]).filter(Boolean);
+  const ids=(Array.isArray(f.ids)?f.ids:[]).map(k=>byId.get(k)?.sourceNodeIds[0]).filter(Boolean);
   if(ids.length&&ids.length<=40)rows.push({id:f.containerId,kind:'folder',coord:cardAddress(scene,f),name:clean(f.name),
     title:cardAddress(scene,f)+'  '+clean(f.name)+'  '+ids.length+' 件',sourceNodeIds:ids});
  }
@@ -67,11 +68,21 @@ function resolve(project,scene,context){
 function createProjectReferences({load,store,decodeImage}){
  const thumbnails=new Map();
  async function thumbnail(projectId,file){
-  if(thumbnails.has(file))return thumbnails.get(file);
+  const key=projectId+'/'+file;
+  if(thumbnails.has(key)){
+   if(typeof store.media==='function'){
+    try{
+     const target=await store.media(projectId,file);
+     const st=await fs.lstat(target,{bigint:true});
+     if(!st.isFile()||st.isSymbolicLink()||st.nlink>1n){thumbnails.delete(key);return '';}
+    }catch{thumbnails.delete(key);return '';}
+   }
+   return thumbnails.get(key);
+  }
   const {data}=decodeImage(await store.read(projectId,file),{size:72,thumbnail:false});
   if(!data||data.length>64*1024)return '';
   if(thumbnails.size>=64)thumbnails.delete(thumbnails.keys().next().value);
-  const url='data:image/png;base64,'+data.toString('base64');thumbnails.set(file,url);return url;
+  const url='data:image/png;base64,'+data.toString('base64');thumbnails.set(key,url);return url;
  }
  return {
   async options(p){

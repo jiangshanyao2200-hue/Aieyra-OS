@@ -58,7 +58,7 @@ function createSettingsUpdates({updates,version,home,conversation,releaseCheck,c
   const state=updateStatus({updates,version,channel,releaseCheck});
   // 交接失败、暂缓、切换版本或退出账号后，不再显示上一事务的完成提示。
   if(quick&&!quick.running&&finished&&(finished.phase!==state.phase||finished.id!==state.release?.id))quick=null;
-  return {...state,assistant:'settings',homeSession:home().session_id,integrity:integrity?.status()||{phase:'unavailable',reason:'完整性检查不可用'},quick:quick&&state.phase!=='login_required'?{...quick}:null};
+  return {...state,...(community?.status?{repositorySignedIn:community.status().signedIn===true}:{}),assistant:'settings',homeSession:home().session_id,integrity:integrity?.status()||{phase:'unavailable',reason:'完整性检查不可用'},quick:quick&&state.phase!=='login_required'?{...quick}:null};
  };
  const failure=(error,code)=>Object.assign(Error(error),{code});
  function requireTarget(state,id){

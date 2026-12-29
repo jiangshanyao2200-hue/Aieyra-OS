@@ -1,5 +1,5 @@
 // AI-CHAIN: hub.replays -> link.sharing | 保护同版回放到快照发布，按工程索引给出复验建议 | link | link.sharing
-import {recordReplay} from './link-queue.mjs';
+import {claimOrphanedCollected,recordReplay} from './link-queue.mjs';
 import {changedFiles} from './workspace-impact.mjs';
 
 export function replayScope(graph,scene,build,scenario,files){
@@ -28,6 +28,23 @@ export function changeNotice(before,after,lookup,scene){
 
 export async function finishReplay(ticket,info,collect,publish){
  if(recordReplay(ticket,{...info,phase:'ready'})!=='publishing')return 'collected';
+ try{
+  const result=await collect();
+  if(!result.stable){
+   recordReplay(ticket,{...info,...result.notice,phase:'expired'});
+   return 'expired';
+  }
+  publish(result);
+  recordReplay(ticket,{...info,phase:'published',publishedAt:Date.now()});
+  return 'published';
+ }catch(error){
+  recordReplay(ticket,{...info,phase:'failed'});
+  throw error;
+ }
+}
+
+export async function publishOrphanedCollected(ticket,info,collect,publish){
+ if(!claimOrphanedCollected(ticket,info))return 'none';
  try{
   const result=await collect();
   if(!result.stable){

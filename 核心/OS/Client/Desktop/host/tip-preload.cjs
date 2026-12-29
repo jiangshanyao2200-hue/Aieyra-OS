@@ -11,5 +11,5 @@
 const {contextBridge,ipcRenderer}=require('electron');
 contextBridge.exposeInMainWorld('aieyraTip',Object.freeze({
  size:payload=>ipcRenderer.invoke('tip:size',payload),
- onFrame:callback=>ipcRenderer.on('tip:frame',(_event,value)=>callback(value)),
+ onFrame:callback=>{if(typeof callback!=='function')return ()=>{};const listener=(_event,value)=>callback(value);ipcRenderer.on('tip:frame',listener);return ()=>ipcRenderer.removeListener('tip:frame',listener);},
 }));

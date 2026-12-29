@@ -7,9 +7,16 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/aieyra/aieyra-os/CORE/internal/privatefile"
+	"github.com/aieyra/aieyra-os/contracts/storage"
+)
+
+var (
+	canvasUsageIDPattern  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+	canvasWinReservedName = regexp.MustCompile(`(?i)^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)`)
 )
 
 type canvasGrant struct {
@@ -26,8 +33,14 @@ func canvasDirectory(config, project string) (string, error) {
 		return "", fmt.Errorf("画布项目无效")
 	}
 	dir := filepath.Join(PrivatePaths(config).Programs, "workspace", "projects", project)
+	if err := storage.CheckProfilePath(dir); err != nil {
+		return "", fmt.Errorf("画布项目目录已改变")
+	}
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return "", err
+	}
+	if !ordinaryRuntimeDirectory(dir) {
+		return "", fmt.Errorf("画布项目目录已改变")
 	}
 	actual, err := filepath.EvalSymlinks(dir)
 	if err != nil || !strings.EqualFold(filepath.Clean(dir), actual) {
@@ -41,7 +54,7 @@ func canvasGrantFor(config, project string) (canvasGrant, error) {
 	if err != nil {
 		return canvasGrant{}, err
 	}
-	data, err := os.ReadFile(filepath.Join(dir, "artist-access.json"))
+	data, err := readBoundedSnapshotFile(filepath.Join(dir, "artist-access.json"), 64<<10)
 	if os.IsNotExist(err) {
 		return canvasGrant{project, canvasArtist, 0, true}, nil
 	}
@@ -69,23 +82,34 @@ func (h *WorkspaceHost) canvasSetAccess(raw json.RawMessage) (canvasGrant, error
 	if h.closed || h.updateFrozen {
 		return canvasGrant{}, fmt.Errorf("正在退出或更新")
 	}
-	current, err := canvasGrantFor(h.config, q.Project)
-	if err != nil {
-		return canvasGrant{}, err
-	}
-	if current.Enabled == *q.Enabled {
-		return current, nil
-	}
-	if current.Revision != *q.Revision {
-		return canvasGrant{}, fmt.Errorf("权限已更新，请刷新后重试")
-	}
 	dir, err := canvasDirectory(h.config, q.Project)
 	if err != nil {
 		return canvasGrant{}, err
 	}
+	lockPath := filepath.Join(dir, "artist-access.lock")
+	if st, lerr := os.Lstat(lockPath); lerr == nil && (!st.Mode().IsRegular() || storage.IsRedirectedEntry(lockPath, st)) {
+		return canvasGrant{}, fmt.Errorf("绘图权限锁路径异常")
+	} else if lerr != nil && !os.IsNotExist(lerr) {
+		return canvasGrant{}, lerr
+	}
+	unlock, err := lockSession(lockPath)
+	if err != nil {
+		return canvasGrant{}, fmt.Errorf("绘图权限正在更新，请稍后重试")
+	}
+	defer unlock()
+	current, err := canvasGrantFor(h.config, q.Project)
+	if err != nil {
+		return canvasGrant{}, err
+	}
+	if current.Revision != *q.Revision {
+		return canvasGrant{}, fmt.Errorf("权限已更新，请刷新后重试")
+	}
+	if current.Enabled == *q.Enabled {
+		return current, nil
+	}
 	current.Enabled = *q.Enabled
 	current.Revision++
-	return current, privatefile.Write(filepath.Join(dir, "artist-access.json"), rawJSON(current))
+	return current, privatefile.WriteSnapshot(filepath.Join(dir, "artist-access.json"), rawJSON(current))
 }
 
 func (b *canvasImageBinding) allowed(config string) error {
@@ -105,18 +129,27 @@ func canvasAccounting(ctx context.Context, config, id string, b *canvasImageBind
 	owner := "workspace:" + b.ProjectID + "/" + b.ActorID + "/" + b.SessionID
 	ctx = context.WithValue(ctx, imageUsageOwnerKey{}, owner)
 	return context.WithValue(ctx, imageUsageWriterKey{}, func(u AgentUsage) error {
+		if !canvasUsageIDPattern.MatchString(id) || strings.Contains(id, "..") || strings.HasSuffix(id, ".") || canvasWinReservedName.MatchString(id) {
+			return fmt.Errorf("画布用量编号无效")
+		}
 		dir, err := canvasDirectory(config, b.ProjectID)
 		if err != nil {
 			return err
 		}
 		ledger := filepath.Join(dir, "usage")
+		if err = storage.CheckProfilePath(ledger); err != nil {
+			return fmt.Errorf("画布用量目录变更，原回执已保留")
+		}
 		if err = os.MkdirAll(ledger, 0700); err != nil {
 			return err
+		}
+		if !ordinaryRuntimeDirectory(ledger) {
+			return fmt.Errorf("画布用量目录变更，原回执已保留")
 		}
 		if actual, e := filepath.EvalSymlinks(ledger); e != nil || !strings.EqualFold(ledger, actual) {
 			return fmt.Errorf("画布用量目录变更，原回执已保留")
 		}
 		row := map[string]any{"batch_id": id, "owner": b.canvasImageOwner, "artifact_id": b.Artifact, "source_version": b.SourceVersion, "model_binding": b.Model, "usage": u}
-		return privatefile.Write(filepath.Join(ledger, id+".json"), rawJSON(row))
+		return privatefile.WriteSnapshot(filepath.Join(ledger, id+".json"), rawJSON(row))
 	})
 }

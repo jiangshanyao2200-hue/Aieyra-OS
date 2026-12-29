@@ -7,6 +7,7 @@ import (
 	"hash/crc32"
 	"image"
 	"image/color"
+	"image/gif"
 	"image/png"
 	"os"
 	"path/filepath"
@@ -114,5 +115,49 @@ func TestPrepareRejectsInvalidInputsAndCancellation(t *testing.T) {
 	r, p := Prepare(ctx, root, contract.Request{Path: "ok.png"})
 	if r.Error == nil || r.Error.Code != "cancelled" || len(p.Data) > 0 {
 		t.Fatalf("cancel: %+v", r)
+	}
+}
+
+func TestPrepareRejectsEmptyFirstFrameGIFAndDownscaleBounds(t *testing.T) {
+	root := t.TempDir()
+	writeImage(t, root, "ok.png", color.NRGBA{R: 10, G: 200, B: 50, A: 255})
+	// Valid GIF89a: 64x64 logical screen, 0x0 first frame (Clear=4, EOI=5 with 2-bit LZW).
+	emptyFrameGIF := []byte{
+		'G', 'I', 'F', '8', '9', 'a',
+		64, 0, 64, 0, 0x80, 0, 0,
+		0, 0, 0, 255, 255, 255,
+		0x2c, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+		0x02, 0x02, 0x44, 0x01, 0x00,
+		0x3b,
+	}
+	if err := os.WriteFile(filepath.Join(root, "empty-frame.gif"), emptyFrameGIF, 0600); err != nil {
+		t.Fatal(err)
+	}
+	r, p := Prepare(context.Background(), root, contract.Request{Paths: []string{"ok.png", "empty-frame.gif"}})
+	if r.Error == nil || r.Error.Code != "invalid_image" || len(p.Data) > 0 {
+		t.Fatalf("expected invalid_image without panic, got %+v bytes=%d", r, len(p.Data))
+	}
+	// Direct Downscale boundary checks must never panic.
+	if got := Downscale(nil, 16, 16); got.Bounds().Dx() != 0 {
+		t.Fatalf("nil Downscale: %v", got.Bounds())
+	}
+	if got := Downscale(image.NewRGBA(image.Rectangle{}), 16, 16); got.Bounds().Dx() != 16 || got.Bounds().Dy() != 16 {
+		t.Fatalf("empty src Downscale: %v", got.Bounds())
+	}
+	if got := Downscale(image.NewRGBA(image.Rect(0, 0, 8, 8)), 0, 8); got.Bounds().Dx() != 0 {
+		t.Fatalf("zero target Downscale: %v", got.Bounds())
+	}
+	// Counterexample: normal valid GIF composes cleanly.
+	var validGIF bytes.Buffer
+	pal := image.NewPaletted(image.Rect(0, 0, 32, 32), color.Palette{color.RGBA{R: 20, G: 80, B: 200, A: 255}})
+	if err := gif.Encode(&validGIF, pal, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "valid.gif"), validGIF.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	okRes, okPayload := Prepare(context.Background(), root, contract.Request{Paths: []string{"ok.png", "valid.gif"}})
+	if okRes.Error != nil || len(okPayload.Data) == 0 || okRes.Layout == nil || len(okRes.Layout.Tiles) != 2 {
+		t.Fatalf("valid GIF sheet failed: %+v", okRes)
 	}
 }

@@ -21,12 +21,48 @@ import argparse
 import json
 import os
 import secrets
+import stat
 import sys
 from pathlib import Path
 from urllib.request import HTTPRedirectHandler, Request, build_opener, ProxyHandler
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "service"))
 from paths import external_path
+
+MAX_HTTP_JSON_BYTES = 256 * 1024
+MAX_CONFIG_BYTES = 64 * 1024
+
+
+def _read_bounded_json(stream, limit=MAX_HTTP_JSON_BYTES):
+    raw = stream.read(limit + 1)
+    if len(raw) > limit:
+        raise ValueError("Enrollment HTTP response exceeds size limit")
+    return json.loads(raw.decode("utf-8"))
+
+
+def _read_private_json(path, limit=MAX_CONFIG_BYTES):
+    path = Path(path)
+    if path.is_symlink():
+        raise ValueError("Refusing symlinked enrollment credential file")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    fd = os.open(path, flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink > 1 or st.st_size > limit:
+            raise ValueError("Invalid enrollment credential file")
+        chunks = []
+        total = 0
+        while True:
+            chunk = os.read(fd, min(16384, limit + 1 - total))
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > limit:
+                raise ValueError("Enrollment credential file exceeds size limit")
+            chunks.append(chunk)
+    finally:
+        os.close(fd)
+    return json.loads(b"".join(chunks).decode("utf-8-sig"))
 
 
 # @chain-region NoRedirect
@@ -57,6 +93,8 @@ def save_new(path, value):
 # @chain-region enroll | calls: NoRedirect, Path, Path(output).absolute, ProxyHandler, Request, ValueError, build_opener, config.get …
 def enroll(name, project, output, *, port=17930, request_id=None, resume=False, fixed_station=None):
     """Persist a private intent before enrollment; retry only its original payload."""
+    if type(port) is not int or port < 1 or port > 65535:
+        raise ValueError("Enrollment port must be an integer between 1 and 65535")
     output = external_path(Path(output).absolute())
     origin = "http://127.0.0.1:" + str(port)
     opener = build_opener(ProxyHandler({}), NoRedirect())
@@ -64,14 +102,15 @@ def enroll(name, project, output, *, port=17930, request_id=None, resume=False, 
     if fixed_station is not None:
         enrollment["fixed_station"] = fixed_station
     if resume:
-        config = json.loads(output.read_text(encoding="utf-8-sig"))
+        config = _read_private_json(output)
         if (
-            config.get("url") != origin
+            not isinstance(config, dict)
+            or config.get("url") != origin
             or config.get("enrollment") != enrollment
-            or (request_id and request_id != config["request_id"])
+            or (request_id and request_id != config.get("request_id"))
         ):
             raise ValueError("Resume must match the saved enrollment exactly")
-    elif output.exists():
+    elif output.exists() or output.is_symlink():
         raise ValueError(
             "Refusing to overwrite an existing credential; use --resume for the exact original request"
         )
@@ -85,7 +124,7 @@ def enroll(name, project, output, *, port=17930, request_id=None, resume=False, 
         }
         save_new(output, config)
     with opener.open(origin + "/api/session", timeout=10) as response:
-        csrf = json.load(response)["csrf"]
+        csrf = _read_bounded_json(response)["csrf"]
     body = {
         "request_id": config["request_id"],
         **enrollment,
@@ -97,7 +136,7 @@ def enroll(name, project, output, *, port=17930, request_id=None, resume=False, 
         headers={"Content-Type": "application/json", "Origin": origin, "X-Control-CSRF": csrf},
     )
     with opener.open(request, timeout=30) as response:
-        result = json.load(response)
+        result = _read_bounded_json(response)
     return {
         "credential": result["credential"],
         "config": str(output),

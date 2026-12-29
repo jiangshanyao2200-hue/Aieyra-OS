@@ -5,7 +5,7 @@
 // Rules: 运行区自主状态感知与七色严重度分类，严禁暴露凭据或生硬堆栈给用户。
 // </AI-CHAIN>
 
-import {createHealthMonitor,viewNode} from './health-model.mjs';
+import {createHealthMonitor,healthSampleAge,viewNode} from './health-model.mjs';
 import {observeUIOutcomes} from './ui-outcomes.mjs';
 
 // AI-NODE: runtime.immune | 运行区免疫感知与分级 | window/performance/errors | topbar.notices, center.module-evidence
@@ -83,7 +83,7 @@ const RULES=[
  {
   code:'critical',
   source:'运行区 · 数据存储',
-  match:/persistence_failed|保存失败|写入失败|草稿暂未保存|损坏|corrupt|permission denied|EACCES|EPERM/i,
+  match:/persistence_failed|保存失败|写入失败|数据库写入异常|回滚失败|database is locked|SQLITE_BUSY|SQLITE_LOCKED|草稿暂未保存|损坏|corrupt|permission denied|EACCES|EPERM/i,
   headline:'本地资料保存遇到障碍',
   reason:'写入本机配置或会话资料时未获得确认，系统已尽可能保留当前界面内容。',
  },
@@ -111,7 +111,7 @@ const RULES=[
  {
   code:'error',
   source:'运行区 · 模型与 API',
-  match:/401|403|429|500|502|503|504|512|52\d|api key|invalid.*key|unauthorized|rate limit|quota|余额不足|套餐到期|context_limit|no credential|没有凭据|账号服务|模型.*失败|模型.*不可用|模型池|没有回应|provider/i,
+  match:/(?:http(?:\/\d(?:\.\d)?)?[\s:=/-]*|status(?:[_\s-]*code)?[\s:=]+|状态码[\s:：]*|[（(\[]\s*)(?:401|403|429|500|502|503|504|512|52\d)(?:\s*[）)\]]|\b)|\bapi[\s_-]*key\b|invalid.*key|\bunauthorized\b|rate limit|\bquota\b|余额不足|套餐到期|context_limit|no credential|没有凭据|账号服务|模型.*失败|模型.*不可用|模型池|没有回应|\bprovider\b/i,
   headline:'模型连接或服务商返回了异常',
   reason:'所选模型接口拒绝了请求、触发限流或返回服务异常，建议在设置中检查 Key、额度或切换备用模型。',
  },
@@ -193,6 +193,27 @@ export function classifyNotice({title='',text='',error=true,severity='',source='
   reason,
   detail,
  };
+}
+
+const PURE_CANCEL_MESSAGE=/^(?:(?:AbortError\s*[:：-]?\s*)?(?:(?:(?:the|this)\s+)?(?:user\s+)?(?:operation|request|task|action|signal|fetch|stream|upload|download|save)?\s*(?:was|is|has\s+been)?\s*(?:aborted|cancell?ed)(?:\s+by\s+(?:the\s+)?user|\s+without\s+reason)?|(?:the\s+)?user\s+(?:aborted|cancell?ed)(?:\s+(?:a|the|this)\s+(?:request|operation|task|action))?|aborted|cancell?ed|ERR_CANCELED|AbortError)|(?:(?:用户|操作|请求|任务|本次操作|本次请求|保存|下载|上传|生成|执行)?\s*)?(?:已|被)?取消(?:\s*(?:操作|请求|任务))?)[。！.!？?\s]*$/i;
+
+export function isPureCancellation(reason){
+ const name=String(reason?.name||'').trim();
+ const raw=reason?.message!==undefined?String(reason.message):String(reason??'');
+ const msg=raw.trim();
+ if(/^AbortError$/i.test(name))return !msg||PURE_CANCEL_MESSAGE.test(msg);
+ return !!msg&&PURE_CANCEL_MESSAGE.test(msg);
+}
+
+// Both burst suppression and the bell receive redacted text. Keep only stable
+// causes from the detail, never the request, file path, stack or changing IDs.
+export function noticeCause(text){
+ const status=text.match(/(?:\bhttp(?:\/\d(?:\.\d)?)?[\s:=-]*|\bstatus(?:[_\s-]*code)?[\s:=]+|状态码[\s:：]*)([45]\d\d)\b/i);
+ if(status)return 'http-'+status[1];
+ if(/\b(?:ENOSPC|SQLITE_FULL|disk (?:is )?full|no space left on device)\b|磁盘空间不足/i.test(text))return 'disk-full';
+ if(/\b(?:EACCES|EPERM|permission denied)\b|拒绝访问文件/i.test(text))return 'storage-denied';
+ if(/\b(?:SQLITE_BUSY|SQLITE_LOCKED|database is locked)\b/i.test(text))return 'storage-locked';
+ return '';
 }
 
 export function humanizeNotice(input){
@@ -338,46 +359,92 @@ export function setupRuntimeImmune({win=window,onAlert=()=>{},api=null}={}){
  const stopOutcomes=observeUIOutcomes(win,baseline,viewNode);
  const route=()=>viewNode(win.document.body);
  const view=()=>win.document.body?.dataset?.view;
- let frameNode='',switchFrame=0,observedView=view(),observedNode=route(),routedAt=0;
- let inputFrame=0,lastInput=-Infinity,programObserver;
- let closed=false,longObserver=null,rafId=0,lastTick=0,frames=0,fpsWindowStart=0,heavyBurst=0;
+ const perfNow=()=>win.performance?.now?.()||0;
+ // A native window can be folded while Chromium still reports a visible page.
+ const hidden=()=>!!win.document?.hidden||win.document?.body?.dataset?.visible==='false';
+ let frameNode='',switchFrame=null,observedView=view(),observedNode=route(),routedAt=0;
+ let visibleAt=hidden()?Infinity:perfNow();
+ let resumedAt=baseline.enabled?perfNow():Infinity;
+ let wasEnabled=baseline.enabled;
+ const visited=new Set(baseline.enabled&&!hidden()?[observedNode]:[]);
+ let inputFrame=null,lastInput=-Infinity,programObserver,transitionEpoch=0;
+ let closed=false,longObserver=null,rafId=null,lastTick=0,frames=0,fpsWindowStart=0,heavyBurst=0;
+ let heavyEnd=0,heavyPeak=0;
+ let sampledAt=0,sampling=false;
+ function stopSampling(){
+  sampling=false;
+  if(rafId!==null){win.cancelAnimationFrame(rafId);rafId=null;}
+  frames=0;fpsWindowStart=0;lastTick=0;
+  intervals.length=0;frameNode='';
+ }
  function cancelTransition(){
-  if(switchFrame)win.cancelAnimationFrame(switchFrame);
-  if(inputFrame)win.cancelAnimationFrame(inputFrame);
-  switchFrame=inputFrame=0;
+  transitionEpoch++;
+  if(switchFrame!==null)win.cancelAnimationFrame(switchFrame);
+  if(inputFrame!==null)win.cancelAnimationFrame(inputFrame);
+  switchFrame=inputFrame=null;
  }
  function afterRoute(){
   const page=view(),entry=route(),previous=observedNode;
   if(page===observedView&&entry===observedNode)return;
-  observedView=page;observedNode=entry;frameNode='';cancelTransition();
-  routedAt=win.performance.now();lastInput=-Infinity;heavyBurst=0;
+  observedView=page;observedNode=entry;
+  // Abort any in-flight burst started on the previous route and clear cooldown
+  // so the destination program is not starved of frame/heap sampling for 12s.
+  if(sampling){stopSampling();sampledAt=0;}
+  else frameNode='';
+  cancelTransition();
+  routedAt=perfNow();lastInput=-Infinity;heavyBurst=0;
   if(page==='home'&&previous!==entry)telemetry.emit('os.desktop',entry,'nav');
-  if(!baseline.enabled||win.document.hidden)return;
-  const start=routedAt;
+  if(closed||!baseline.enabled||hidden())return;
+  const start=routedAt,epoch=transitionEpoch;
+  const current=()=>epoch===transitionEpoch&&!closed&&baseline.enabled&&!hidden()&&entry===route()&&page===view();
   switchFrame=win.requestAnimationFrame(()=>{
+   if(!current())return;
+   const firstMs=perfNow()-start;
    switchFrame=win.requestAnimationFrame(()=>{
-    switchFrame=0;
-    if(!closed&&!win.document.hidden&&entry===route()&&page===view())baseline.record(entry,'switch',win.performance.now()-start);
+    if(!current())return;
+    switchFrame=null;
+    const visit=visited.has(entry)?'return':'first';
+    if(baseline.record(entry,'switch',perfNow()-start,0,{visit,firstMs}))visited.add(entry);
    });
   });
  }
  win.document.addEventListener('workspace-view-change',afterRoute);
  if(win.MutationObserver&&win.document.body){
   // Opening an application on the home plane does not change the page.
-  programObserver=new win.MutationObserver(afterRoute);
-  programObserver.observe(win.document.body,{attributes:true,attributeFilter:['data-system-program']});
+  programObserver=new win.MutationObserver(records=>{
+   if(closed)return;
+   // A hide and restore may arrive together, after the attribute is visible again.
+   if(records?.some(r=>r.attributeName==='data-visible'&&r.oldValue==='false'))suspend();
+   onVis();
+   if(!records||records.some(r=>r.attributeName==='data-system-program'))afterRoute();
+  });
+  programObserver.observe(win.document.body,{attributes:true,attributeOldValue:true,attributeFilter:['data-system-program','data-visible']});
  }
  const unsubscribe=baseline.subscribe(kind=>{
   if(kind==='sample'||kind==='outcome')return;
-  cancelTransition();frameNode='';lastInput=-Infinity;
+  cancelTransition();lastInput=-Infinity;
+  if(!baseline.enabled){
+   wasEnabled=false;resumedAt=Infinity;heavyBurst=0;visited.clear();
+   stopSampling();sampledAt=0;
+  }else if(!wasEnabled||kind==='reset'){
+   wasEnabled=true;resumedAt=perfNow();heavyBurst=0;
+   visited.clear();if(!hidden())visited.add(route());
+   stopSampling();sampledAt=0;
+  }else{
+   frameNode='';
+  }
  });
 
  function emit(payload){
   if(closed)return;
   const info=classifyNotice(payload);
-  const key=info.severity+':'+info.headline;
+  const key=info.severity+':'+info.headline+':'+noticeCause(info.detail||info.headline);
   const now=Date.now();
   if(now-(dedup.get(key)||0)<15000)return;
+  if(dedup.size>=256){
+   for(const [k,at] of dedup)if(now-at>=15000)dedup.delete(k);
+   while(dedup.size>=256)dedup.delete(dedup.keys().next().value);
+  }
   dedup.set(key,now);
   state.recentAlerts.unshift({at:new Date(now).toISOString(),...info});
   if(state.recentAlerts.length>24)state.recentAlerts.length=24;
@@ -415,9 +482,8 @@ export function setupRuntimeImmune({win=window,onAlert=()=>{},api=null}={}){
  };
  const onRejection=event=>{
   const reason=event?.reason;
-  const name=String(reason?.name||'');
   const msg=reason?.message||String(reason||'未处理的异步任务中断');
-  if(/AbortError/i.test(name)||/AbortError|cancelled|operation was aborted|已取消/i.test(msg))return;
+  if(isPureCancellation(reason))return;
   const loc=stackTop(reason);
   emit({
    severity:/Maximum call stack/i.test(msg)?'fatal':'error',
@@ -434,15 +500,25 @@ export function setupRuntimeImmune({win=window,onAlert=()=>{},api=null}={}){
  try{
   if(typeof win.PerformanceObserver==='function'&&win.PerformanceObserver.supportedEntryTypes?.includes('longtask')){
    longObserver=new win.PerformanceObserver(list=>{
-    if(closed||win.document?.hidden)return;
+    if(closed||!baseline.enabled||hidden())return;
     for(const entry of list.getEntries()){
-     const dur=Math.round(entry.duration||0);
+     if(!Number.isFinite(entry.duration)||entry.duration<=0)continue;
+     const dur=Math.round(entry.duration);
+     const st=entry.startTime;
+     // Delayed entries from a hidden or paused window must not affect health or alerts.
+     if(!Number.isFinite(st)||st<0||st<visibleAt||st<resumedAt)continue;
+     // Observer delivery can lag behind the task. Preserve its original expiry.
+     const observed=perfNow(),end=st+entry.duration;
+     if(st>observed||observed-end>=healthSampleAge)continue;
+     if(dur<220||st-heavyEnd>=healthSampleAge)heavyBurst=0;
      if(dur<90)continue;
      // A task straddling a route belongs to the shell, not the new program.
-     baseline.record(entry.startTime<routedAt?'ui.entry':route(),'busy',dur);
+     if(!baseline.record(st<routedAt?'ui.entry':route(),'busy',dur,Math.max(0,Math.floor(observed-end))))continue;
      state.longFrames++;
      if(dur>state.maxFrameMs)state.maxFrameMs=dur;
      if(dur>=220){
+      heavyEnd=end;
+      heavyPeak=heavyBurst?Math.max(heavyPeak,dur):dur;
       heavyBurst++;
       if(heavyBurst>=3){
        heavyBurst=0;
@@ -450,7 +526,7 @@ export function setupRuntimeImmune({win=window,onAlert=()=>{},api=null}={}){
         severity:'advisory',
         source:'运行区 · 性能与帧率感知',
         title:'界面响应出现短暂卡顿',
-        text:`连续检测到主线程长任务（最长 ${dur}ms），运行区已记录现场供中枢优化。`,
+        text:`连续检测到主线程长任务（最长 ${heavyPeak}ms），运行区已记录现场供中枢优化。`,
         error:false,
         notify:false,
        });
@@ -463,16 +539,11 @@ export function setupRuntimeImmune({win=window,onAlert=()=>{},api=null}={}){
   }
  }catch{}
 
- let sampledAt=0,sampling=false;
- function stopSampling(){
-  sampling=false;
-  if(rafId){win.cancelAnimationFrame(rafId);rafId=0;}
-  frames=0;fpsWindowStart=0;lastTick=0;
- }
  function sampleTick(ts){
-  if(closed||!sampling||win.document?.hidden){stopSampling();return;}
+  if(closed||!sampling||!baseline.enabled||hidden()){stopSampling();return;}
   if(!fpsWindowStart)fpsWindowStart=ts;
   frames++;
+  if(frameNode&&frameNode!==route()){frameNode='';intervals.length=0;}
   if(lastTick){
    const dt=ts-lastTick;
    if(frameNode&&dt>0&&dt<2000&&intervals.length<360)intervals.push(dt);
@@ -485,7 +556,7 @@ export function setupRuntimeImmune({win=window,onAlert=()=>{},api=null}={}){
    if(frameSamples.length>14)frameSamples.shift();
    const mem=win.performance?.memory;
    if(mem?.usedJSHeapSize)state.memoryMB=Math.round(mem.usedJSHeapSize/1048576);
-   if(baseline.enabled&&frameNode&&frameNode===viewNode(win.document.body)){
+   if(baseline.enabled&&frameNode&&frameNode===route()){
     if(intervals.length>3)baseline.record(frameNode,'frame',intervals.sort((a,b)=>a-b)[Math.ceil(intervals.length*.95)-1]);
     if(state.memoryMB)baseline.record(frameNode,'heap',state.memoryMB);
    }
@@ -498,12 +569,26 @@ export function setupRuntimeImmune({win=window,onAlert=()=>{},api=null}={}){
   rafId=win.requestAnimationFrame(sampleTick);
  }
  function startBurst(){
-  if(closed||sampling||win.document?.hidden)return;
-  intervals.length=0;frameNode=baseline.enabled?viewNode(win.document.body):'';
+  if(closed||sampling||!baseline.enabled||hidden())return;
+  intervals.length=0;frameNode=route();
   sampledAt=Date.now();sampling=true;frames=0;fpsWindowStart=0;lastTick=0;
   rafId=win.requestAnimationFrame(sampleTick);
  }
- const onVis=()=>{if(win.document?.hidden){stopSampling();cancelTransition();}else startBurst();};
+ function suspend(){
+  visibleAt=Infinity;heavyBurst=0;lastInput=-Infinity;
+  stopSampling();cancelTransition();
+ }
+ function onVis(){
+  if(closed)return;
+  if(hidden()){suspend();return;}
+  if(visibleAt!==Infinity)return;
+  visibleAt=perfNow();
+  // The program can also change during a fold. Treat the restored page
+  // as the visible starting point, without timing a hidden navigation.
+  observedView=view();observedNode=route();
+  if(baseline.enabled)visited.add(observedNode);
+  startBurst();
+ }
  win.document?.addEventListener('visibilitychange',onVis);
  // Sample actual interaction. A folded canvas or static document must not be
  // woken periodically just to measure the frame counter itself.
@@ -511,17 +596,23 @@ export function setupRuntimeImmune({win=window,onAlert=()=>{},api=null}={}){
  // A single next-frame callback for the earliest input in a burst. Measure
  // queuing as well as handler delay. Never retain the event, target or value.
  const onUse=e=>{
-  if(closed||win.document.hidden)return;
+  if(closed||!baseline.enabled||hidden())return;
   if(Date.now()-sampledAt>=12000)startBurst();
-  if(!baseline.enabled||inputFrame||e.repeat)return;
-  const now=win.performance.now();
+  if(inputFrame!==null||e.repeat)return;
+  const now=perfNow();
   if(now-lastInput<1000)return;
-  const entry=route(),t=e.timeStamp;
-  const start=t>0&&t<=now&&now-t<60000?t:now;
+  const entry=route(),page=view(),t=e.timeStamp;
+  const epoch=Math.max(routedAt,visibleAt,resumedAt);
+  const start=Number.isFinite(t)&&t>0&&t>=epoch&&t<=now&&now-t<60000?t:now;
   lastInput=now;
+  const generation=transitionEpoch;
   inputFrame=win.requestAnimationFrame(()=>{
-   inputFrame=0;
-   if(!closed&&!win.document.hidden&&entry===route())baseline.record(entry,'input',win.performance.now()-start);
+   if(generation!==transitionEpoch)return;
+   inputFrame=null;
+   if(!closed&&!hidden()&&baseline.enabled&&entry===route()&&page===view()){
+    const dur=perfNow()-start;
+    if(dur>=0)baseline.record(entry,'input',dur);
+   }
   });
  };
  for(const type of activity)win.addEventListener(type,onUse,{capture:true,passive:true});

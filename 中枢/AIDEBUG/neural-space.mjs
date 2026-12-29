@@ -9,10 +9,13 @@ export const cornerRatio=(p,detail=0)=>p.region||p.growth ? .27 : p.heart ? .3 :
 // arc and a perimeter of source districts. The anchors are geographical
 // preferences. Actual links and population determine the settled centers.
 const territories={
- 'dev.knowledge':[724,523,206], 'dev.aidebug':[1265,250,185],
- 'runtime.settings':[1826,365,172], 'runtime.immune':[1476,653,157],
- 'dev.library':[668,1064,226], 'runtime.core':[1509,1097,176],
- 'runtime.shell':[1103,1500,216], 'runtime.chat':[1676,1540,179],
+ // Keep the busiest dependency chain on one arc. The inner column
+ // west of growth is reserved for sensing and its two live readings.
+ 'dev.aidebug':[856,457,185], 'runtime.core':[1262,355,176],
+ 'runtime.shell':[1684,367,216], 'runtime.chat':[2002,684,179],
+ 'dev.library':[2020,1118,226], 'runtime.settings':[1872,1545,172],
+ 'dev.functions':[1518,1620,158],
+ 'runtime.immune':[1164,1666,157], 'dev.knowledge':[774,1476,206],
 };
 const clamp=(x,lo,hi)=>Math.max(lo,Math.min(hi,x));
 function plane(level){
@@ -27,8 +30,8 @@ function plane(level){
  const left=[[704,152],[363,311],[208,639],[214,971],[263,1289],lower,foot];
  const right=[[2118,159],[2400,364],[2552,686],[2571,1061],[2501,1364],[2213,1654-81*narrow],[1937+268*slim,1846]];
  const banks=[left,right].map(row=>row.map(([x,y])=>({x:x*sx,y:y*sy})));
- const sensing={x:1065*sx,y:789*sy,radius:76};
- const growth={x:2097*sx,y:1066*sy,radius:76,rx:222*Math.min(1.09,sx),ry:346};
+ const sensing={x:753*sx,y:890*sy,radius:76};
+ const growth={x:viewW/2,y:viewH/2,radius:76,rx:222*Math.min(1.09,sx),ry:346};
  return Object.freeze({level,vertical:sx<1,viewW,viewH,sx,sy,width:viewW-80,depth:viewH-88,
   banks,sensing:Object.freeze(sensing),growth:Object.freeze(growth)});
 }
@@ -45,30 +48,32 @@ export function fitTerritories(plane,width,height,dock,tools){
  for(const [x,y,r] of Object.values(territories)){
   obstacles.push({x:x*sx,bottom:y*sy+r+23,half:r*Math.min(1.08,sx)+18});
  }
- obstacles.push({x:sensing.x,bottom:sensing.y+330,half:229},
-  {x:growth.x,bottom:growth.y+445,half:growth.rx+74});
+ obstacles.push({x:sensing.x,bottom:sensing.y+466,half:229},
+  {x:growth.x,bottom:growth.y+growth.ry+78,half:growth.rx+74});
  const inset=Math.min(22,height*.035),ideal=Math.min((width-12)/w,(height-inset*2)/h);
+ // Keep the projected growth node centred, not only its world coordinate.
+ // Spend the same search budget on scale instead of shifting the whole map
+ // to the right to clear a lower corner. Short windows may still move up.
  let result,score=-Infinity;
- for(let i=0;i<65;i++){
-  const scale=Math.max(.0001,ideal*(1-i*.014));
+ for(let i=0;i<=225;i++){
+  const scale=Math.max(.0001,ideal*(1-i*.004));
   if(scale/ideal<score)break;
-  const extraX=width-w*scale,extraY=height-h*scale;
-  for(const align of [.5,.66,.82,1]){
-   const x=6+Math.max(0,extraX-12)*align;
-   let y=extraY/2;
-   for(const thing of obstacles){
-    const half=Math.max(thing.half*scale,thing.bank?0:44);
-    const edge=thing.bottom*scale+(thing.bank?(thing.half*scale<29?5:20):21);
-    const mx=x+thing.x*scale;
-    if(mx-half<dock.width+8)y=Math.min(y,dock.y-8-edge);
-    if(mx+half>tools.x-4)y=Math.min(y,tools.y-4-edge);
-   }
-   if(y<inset-1)continue;
-   const fit=scale/ideal-.29*Math.abs(x-extraX/2)/width-.17*Math.abs(y-extraY/2)/height;
-   if(fit>score){score=fit;result={scale,x,y};}
+  const x=(width-w*scale)/2,centerY=(height-h*scale)/2;
+  let y=centerY;
+  for(const thing of obstacles){
+   const half=Math.max(thing.half*scale,thing.bank?0:44);
+   const edge=thing.bottom*scale+(thing.bank?(thing.half*scale<29?5:20):21);
+   const mx=x+thing.x*scale;
+   if(mx-half<dock.width+8)y=Math.min(y,dock.y-8-edge);
+   if(mx+half>tools.x-4)y=Math.min(y,tools.y-4-edge);
   }
+  if(y<inset-1)continue;
+  const fit=scale/ideal-1.6*(centerY-y)/height;
+  if(fit>score){score=fit;result={scale,x,y};}
  }
- return result||{scale:Math.max(.0001,Math.min((dock.y-10)/h,ideal)),x:6,y:3};
+ if(result)return result;
+ const scale=Math.max(.0001,Math.min((dock.y-10)/h,ideal));
+ return {scale,x:(width-w*scale)/2,y:3};
 }
 export const defaultPose=Object.freeze({dolly:0,x:0,y:0});
 const bounds=(p,w,h)=>({minU:p.x-w/2,maxU:p.x+w/2,minV:p.y-h/2,maxV:p.y+h/2,r:w/2});
@@ -427,11 +432,37 @@ export function createFibreRouter(terminals){
    caption(p.x,p.y-142,138,43);
    caption(p.x,p.y+228,225,142);
   }
+  if(p.growth){
+   caption(p.x,p.y-116,90,29);
+   caption(p.x,p.y+170,170,66);
+  }
   const r=p.radius+7;
   add(p,r,r);
  }
  const near=(x,y)=>rows.get(cell(y))?.get(cell(x));
  return (a,b,paired=false)=>planFibre(a,b,paired,near);
+}
+
+// A status-only redraw replaces the SVG nodes, but often leaves the entire
+// routing plane untouched. Reuse handles only when *all* obstacles match,
+// including labels, and the reverse edge still has the same pairing.
+// Keep the fresh endpoints so a route never retains an old node or its DOM.
+export function layoutRouter(points,previous,edges){
+ let reuse=previous?.size===points.size&&edges?.size>0;
+ if(reuse)for(const [id,p] of points){
+  const q=previous.get(id);
+  if(!q||p.x!==q.x||p.y!==q.y||p.radius!==q.radius||p.region!==q.region||
+   p.heart!==q.heart||p.growth!==q.growth){reuse=false;break;}
+ }
+ let route;
+ return (a,b,paired=false)=>{
+  if(reuse){
+   const old=edges.get(a.id+'->'+b.id);
+   if(old&&edges.has(b.id+'->'+a.id)===paired)return [a,old.path[1],old.path[2],b];
+  }
+  route??=createFibreRouter(points.values());
+  return route(a,b,paired);
+ };
 }
 
 export function routeFibre(a,b,terminals,paired=false){
@@ -447,6 +478,7 @@ function planFibre(a,b,paired,near){
  const left=Math.min(a.x,b.x)-padding,right=Math.max(a.x,b.x)+padding;
  const top=Math.min(a.y,b.y)-padding,bottom=Math.max(a.y,b.y)+padding;
  const steps=Math.min(76,Math.max(10,Math.ceil(length/18)));
+ const sample={x:0,y:0};
  let best=line,score=Infinity;
  for(const step of paired?[.17,.42,.73,1,-.34,-.76]:[0,.32,-.32,.64,-.64,1,-1]){
   const offset=step*reach;
@@ -454,7 +486,7 @@ function planFibre(a,b,paired,near){
   const path=step?[a,shift(line[1]),shift(line[2]),b]:line;
   let cost=Math.abs(step)+(paired&&step<0?.4:0);
   for(let i=1;i<steps&&cost<score;i++){
-   const {x,y}=alongRoute(path,i/steps);
+   const {x,y}=sampleCurve(path,i/steps,sample);
    const candidates=near(x,y);
    if(!candidates)continue;
    for(const p of candidates){
@@ -465,7 +497,7 @@ function planFibre(a,b,paired,near){
     }
     if(p===a||p===b||p.x<left||p.x>right||p.y<top||p.y>bottom)continue;
     const r=p.radius+7;
-    if(ux*ux+uy*uy<r*r)cost+=(p.region||p.heart)?7:1;
+    if(ux*ux+uy*uy<r*r)cost+=(p.region||p.heart||p.growth)?7:1;
    }
   }
   if(cost<score){score=cost;best=path;}
@@ -495,10 +527,16 @@ export function routePoint(path,samples,progress){
  }
  return alongRoute(path,(lo+(distance-samples[lo])/(samples[hi]-samples[lo]))/last);
 }
-export function alongRoute([a,b,c,d],t){
+// A routing pass reuses one point across all candidate curves. The
+// public sampler always returns an independent coordinate to its callers.
+function sampleCurve(path,t,out){
+ const a=path[0],b=path[1],c=path[2],d=path[3];
  const v=1-t,f=v*v*v,g=3*t*v*v,h=3*t*t*v,i=t*t*t;
- return {x:a.x*f+b.x*g+c.x*h+d.x*i,y:a.y*f+b.y*g+c.y*h+d.y*i};
+ out.x=a.x*f+b.x*g+c.x*h+d.x*i;
+ out.y=a.y*f+b.y*g+c.y*h+d.y*i;
+ return out;
 }
+export function alongRoute(path,t){return sampleCurve(path,t,{});}
 
 // Counts alone miss a rewired edge. Empty optional fields must never turn
 // the accumulator into NaN and erase preceding identities.

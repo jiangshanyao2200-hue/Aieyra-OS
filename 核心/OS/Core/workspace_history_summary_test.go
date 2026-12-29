@@ -18,6 +18,8 @@ func TestHistoryToolSummaryReadsTheMeaningfulArgument(t *testing.T) {
 		{"workspace", `{"action":"canvas_document","title":"升级交付报告","format":"md"}`, "canvas_document · 升级交付报告"},
 		{"workspace", `{"action":"canvas_inspect"}`, "canvas_inspect"},
 		{"apply_patch", "*** Begin Patch\n*** Update File: a/b.go\n@@\n*** Add File: c.md\n*** End Patch", "a/b.go、c.md"},
+		{"apply_patch", `{"patch":"*** Begin Patch\n*** Update File: core/a.go\n@@\n*** Add File: b.md\n*** End Patch","description":"忽略描述优先列文件"}`, "core/a.go、b.md"},
+		{"apply_patch", `{"patch":"\n*** Begin Patch\n*** Delete File: old/z.go\n*** End Patch"}`, "old/z.go"},
 		{"update_plan", `{"summary":"交付并核验","plan":[]}`, "交付并核验"},
 		{"update_plan", `{"action":"create","objective":"实现并验证文件恢复"}`, "create · 实现并验证文件恢复"},
 		{"update_plan", `{"action":"update","changes":[{"op":"revise","text":"读取固定输入"}]}`, "update · 修订步骤：读取固定输入"},

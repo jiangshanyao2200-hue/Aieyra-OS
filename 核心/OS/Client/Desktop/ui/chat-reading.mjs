@@ -19,14 +19,16 @@ export function createChatReadingIntent({following=true,now=()=>performance.now(
  let until=-Infinity,upward=false,drag;
  function endDrag(){drag?.abort();drag=null;}
  function hold(event){
-   const view=event.target?.ownerDocument?.defaultView;
+   const doc=event.target?.ownerDocument,view=doc?.defaultView;
    if(!view||event.pointerId==null)return;
    drag=new AbortController();
    const finish=e=>{
      if(e.pointerId!=null&&e.pointerId!==event.pointerId)return;
      endDrag();until=now()+Math.min(grace,200);
    };
+   const hide=()=>{if(doc?.hidden){endDrag();until=-Infinity;}};
    for(const type of ['pointerup','pointercancel','blur'])view.addEventListener(type,finish,{signal:drag.signal});
+   doc?.addEventListener?.('visibilitychange',hide,{signal:drag.signal});
  }
  return {
   get following(){return following;},
@@ -50,6 +52,7 @@ export function createChatReadingIntent({following=true,now=()=>performance.now(
    following=!!atTail;return true;
   },
   reset(value=true){endDrag();following=value!==false;until=-Infinity;upward=false;},
+  close(){endDrag();},
  };
 }
 

@@ -16,11 +16,28 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
 	"github.com/aieyra/aieyra-os/contracts/storage"
 )
+
+func contextDirectoryHashKey(workdir string) string {
+	cleaned := filepath.Clean(workdir)
+	if runtime.GOOS == "windows" {
+		return strings.ToLower(cleaned)
+	}
+	return cleaned
+}
+
+func sameContextWorkdir(a, b string) bool {
+	ca, cb := filepath.Clean(a), filepath.Clean(b)
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(ca, cb)
+	}
+	return ca == cb
+}
 
 // Resolve only catalogs within the current private root. Migration preserves
 // archive bytes and directory identities even when the working folder moves.
@@ -32,22 +49,32 @@ func (w *Workspace) resolveContextDirectory() error {
 	seen := map[string]bool{}
 	works := append([]string{w.contextWorkdir}, storage.Bound(w.config).PreviousPaths(w.contextWorkdir)...)
 	for _, work := range works {
-		sum := sha256.Sum256([]byte(filepath.Clean(work)))
-		dir := filepath.Join(PrivatePaths(w.config).Context, "eyra", fmt.Sprintf("%x", sum[:12]))
-		if seen[dir] {
-			continue
+		cleaned := filepath.Clean(work)
+		// Probe both canonical OS-normalized case (lowercase on Windows) and
+		// legacy exact-case directory hashes so pre-existing Windows archives
+		// remain reachable while new/case-variant launches converge.
+		keys := []string{contextDirectoryHashKey(cleaned)}
+		if keys[0] != cleaned {
+			keys = append(keys, cleaned)
 		}
-		seen[dir] = true
-		if _, err := os.Lstat(filepath.Join(dir, "sessions.json")); os.IsNotExist(err) {
-			continue
-		} else if err != nil {
-			return err
+		for _, key := range keys {
+			sum := sha256.Sum256([]byte(key))
+			dir := filepath.Join(PrivatePaths(w.config).Context, "eyra", fmt.Sprintf("%x", sum[:12]))
+			if seen[dir] {
+				continue
+			}
+			seen[dir] = true
+			if _, err := os.Lstat(filepath.Join(dir, "sessions.json")); os.IsNotExist(err) {
+				continue
+			} else if err != nil {
+				return err
+			}
+			if selected != "" {
+				return fmt.Errorf("搬迁后的工作目录对应多个会话目录；请先核对归属，原记录未修改")
+			}
+			selected = dir
+			w.contextOrigin = work
 		}
-		if selected != "" {
-			return fmt.Errorf("搬迁后的工作目录对应多个会话目录；请先核对归属，原记录未修改")
-		}
-		selected = dir
-		w.contextOrigin = work
 	}
 	if selected != "" {
 		w.contextRoot = selected
@@ -111,7 +138,7 @@ func (w *Workspace) resolveContextDirectory() error {
 
 func (w *Workspace) memoryProject(workdir string) string {
 	identity := filepath.Clean(workdir)
-	if w.contextOrigin != "" && identity == w.contextWorkdir {
+	if w.contextOrigin != "" && sameContextWorkdir(identity, w.contextWorkdir) {
 		identity = w.contextOrigin
 	}
 	return memoryProjectIdentity(identity)

@@ -23,6 +23,9 @@ import (
 	"path/filepath"
 	"regexp"
 	"time"
+
+	"github.com/aieyra/aieyra-os/CORE/internal/privatefile"
+	"github.com/aieyra/aieyra-os/contracts/storage"
 )
 
 const IDExpression = `^[a-f0-9]{32}$`
@@ -42,14 +45,20 @@ type Recovery struct {
 }
 
 func Path(dir, id string) (string, error) {
-	if dir == "" || !idPattern.MatchString(id) {
+	if isUnsafeDirPath(dir) || !idPattern.MatchString(id) {
 		return "", fmt.Errorf("会话编号无效")
+	}
+	if err := storage.CheckProfilePath(dir); err != nil {
+		return "", fmt.Errorf("会话目录无效: %w", err)
 	}
 	return filepath.Join(dir, id+".jsonl"), nil
 }
 func NewPath(dir string) (string, error) {
-	if dir == "" {
+	if isUnsafeDirPath(dir) {
 		return "", fmt.Errorf("缺少会话保存位置")
+	}
+	if err := storage.CheckProfilePath(dir); err != nil {
+		return "", fmt.Errorf("会话目录无效: %w", err)
 	}
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return "", err
@@ -68,13 +77,86 @@ func Encode(kind string, value any) ([]byte, error) {
 	}{kind, value, time.Now().UTC().Format(time.RFC3339Nano)})
 }
 
+func ensureArchiveRegularFileInRoot(dirRoot *os.Root, base string, allowMissing bool) (os.FileInfo, error) {
+	st, err := dirRoot.Lstat(base)
+	if os.IsNotExist(err) {
+		if allowMissing {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !st.Mode().IsRegular() {
+		return nil, fmt.Errorf("会话归档路径不是普通文件，原文件已保留")
+	}
+	return st, nil
+}
+
+func ensureArchiveRegularFile(path string, allowMissing bool) (os.FileInfo, error) {
+	if isUnsafeDirPath(path) {
+		return nil, fmt.Errorf("会话归档路径无效")
+	}
+	if err := storage.CheckProfilePath(path); err != nil {
+		return nil, fmt.Errorf("会话归档路径受重解析限制: %w", err)
+	}
+	st, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		if allowMissing {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !st.Mode().IsRegular() || storage.IsRedirectedEntry(path, st) {
+		return nil, fmt.Errorf("会话归档路径不是普通文件，原文件已保留")
+	}
+	return st, nil
+}
+
 // Append is serialized by the owning archive lease. A failed append rolls back
 // to the previous length; a caller must not publish a receipt before success.
 func Append(path string, data []byte) error {
-	if !json.Valid(data) {
-		return fmt.Errorf("会话记录不是完整JSON")
+	if !json.Valid(data) || bytes.ContainsAny(data, "\r\n") {
+		return fmt.Errorf("会话记录不是单行完整JSON")
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+	if isUnsafeDirPath(path) {
+		return fmt.Errorf("会话归档路径无效")
+	}
+	if err := storage.CheckProfilePath(path); err != nil {
+		return fmt.Errorf("会话归档路径受重解析限制: %w", err)
+	}
+	dirRoot, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer dirRoot.Close()
+	base := filepath.Base(path)
+	var f *os.File
+	var lstatInfo os.FileInfo
+	for attempt := 0; attempt < 2; attempt++ {
+		lstatInfo, err = ensureArchiveRegularFileInRoot(dirRoot, base, true)
+		if err != nil {
+			return err
+		}
+		if lstatInfo == nil {
+			// Use O_EXCL inside pinned os.Root so a concurrently planted symlink
+			// cannot be silently followed.
+			f, err = dirRoot.OpenFile(base, os.O_CREATE|os.O_EXCL|os.O_WRONLY|os.O_APPEND, 0600)
+			if os.IsExist(err) && attempt == 0 {
+				continue
+			}
+		} else {
+			f, err = dirRoot.OpenFile(base, os.O_WRONLY|os.O_APPEND, 0600)
+			if os.IsNotExist(err) && attempt == 0 {
+				continue
+			}
+		}
+		break
+	}
 	if err != nil {
 		return err
 	}
@@ -82,6 +164,10 @@ func Append(path string, data []byte) error {
 	if err != nil {
 		f.Close()
 		return err
+	}
+	if !stat.Mode().IsRegular() || (lstatInfo != nil && !os.SameFile(lstatInfo, stat)) {
+		_ = f.Close()
+		return fmt.Errorf("会话归档路径不是普通文件，原文件已保留")
 	}
 	line := append(append([]byte(nil), data...), '\n')
 	if stat.Size()+int64(len(line)) > MaxArchiveBytes {
@@ -112,7 +198,23 @@ func Append(path string, data []byte) error {
 // Only malformed unterminated tails may be backed up and removed; corruption in
 // the middle or a typed-record rejection preserves the original bytes.
 func Replay(path string, visit func(Record) error) (Recovery, error) {
-	f, err := os.OpenFile(path, os.O_RDWR, 0600)
+	if isUnsafeDirPath(path) {
+		return Recovery{}, fmt.Errorf("会话归档路径无效")
+	}
+	if err := storage.CheckProfilePath(path); err != nil {
+		return Recovery{}, fmt.Errorf("会话归档路径受重解析限制: %w", err)
+	}
+	dirRoot, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return Recovery{}, err
+	}
+	defer dirRoot.Close()
+	base := filepath.Base(path)
+	lstatInfo, err := ensureArchiveRegularFileInRoot(dirRoot, base, false)
+	if err != nil {
+		return Recovery{}, err
+	}
+	f, err := dirRoot.OpenFile(base, os.O_RDWR, 0600)
 	if err != nil {
 		return Recovery{}, err
 	}
@@ -121,10 +223,13 @@ func Replay(path string, visit func(Record) error) (Recovery, error) {
 	if err != nil {
 		return Recovery{}, err
 	}
+	if !stat.Mode().IsRegular() || !os.SameFile(lstatInfo, stat) {
+		return Recovery{}, fmt.Errorf("会话归档路径不是普通文件，原文件已保留")
+	}
 	if stat.Size() > MaxArchiveBytes {
 		return Recovery{}, fmt.Errorf("会话超过 256 MiB，暂不支持直接恢复")
 	}
-	return replay(f, f, path, stat.Size(), visit)
+	return replay(io.LimitReader(f, MaxArchiveBytes+1), f, path, stat.Size(), visit)
 }
 func ReplayMemory(data []byte, visit func(Record) error) (Recovery, error) {
 	return replay(bytes.NewReader(data), nil, "", int64(len(data)), visit)
@@ -144,13 +249,20 @@ func replay(input io.Reader, file *os.File, path string, size int64, visit func(
 		if len(line) == 0 && readErr == io.EOF {
 			return out, nil
 		}
+		if offset+int64(len(line)) > MaxArchiveBytes {
+			return out, fmt.Errorf("会话超过 256 MiB，暂不支持直接恢复")
+		}
 		if readErr != nil && readErr != io.EOF {
 			return out, readErr
 		}
 		var record Record
 		if json.Unmarshal(line, &record) != nil {
 			if readErr == io.EOF && file != nil {
-				if err = os.WriteFile(path+".interrupted-tail", line, 0600); err != nil {
+				tailPath := path + ".interrupted-tail"
+				if _, err = ensureArchiveRegularFile(tailPath, true); err != nil {
+					return out, err
+				}
+				if err = privatefile.Write(tailPath, line); err != nil {
 					return out, err
 				}
 				if err = file.Truncate(offset); err != nil {
@@ -171,7 +283,7 @@ func replay(input io.Reader, file *os.File, path string, size int64, visit func(
 		out.Records++
 		offset += int64(len(line))
 		if readErr == io.EOF {
-			if file != nil {
+			if file != nil && offset < MaxArchiveBytes {
 				if _, err = file.WriteAt([]byte{'\n'}, offset); err == nil {
 					err = file.Sync()
 				}

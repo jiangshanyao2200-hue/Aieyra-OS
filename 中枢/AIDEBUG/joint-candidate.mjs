@@ -193,21 +193,27 @@ function review(store,changes,checks){
 export function merge(store,name,paths){
  const base=baseline(store),rows=submitted(paths),files={...base.files},sources=new Map();
  const names=new Map(Object.keys(files).map(k=>[canonical(k),k])),edits=new Map(),conflicts=[];
- for(const row of rows.values())for(const {key,before,after} of row.changes){
-  validate(key);
-  if(generated.has(key)||[before,after].some(v=>v!==null&&!digestPattern.test(v)))fail('变更清单无效');
-  const match=names.get(canonical(key)),prior=edits.get(key),current=files[key]??null;
-  if((match&&match!==key)||(prior&&prior.after!==after)||(current!==before&&current!==after)){
-   conflicts.push({file:key,job:row.job,against:prior?.job||'baseline'});
-   continue;
-  }
-  names.set(canonical(key),key);
-  edits.set(key,{job:row.job,after});
-  if(after===null)delete files[key];
-  else{
-   const input=access(row.files,key);
-   if(!input||hash(input)!==after)fail('提交内容已改变 '+key);
-   files[key]=after;sources.set(key,row.files);
+ for(const row of rows.values()){
+  if(row.base!==base.digest)fail('变更基线已变更 '+row.job);
+  for(const {key,before,after} of row.changes){
+   validate(key);
+   if(generated.has(key)||[before,after].some(v=>v!==null&&!digestPattern.test(v)))fail('变更清单无效');
+   const match=names.get(canonical(key)),prior=edits.get(key),current=files[key]??null;
+   const baseDigest=base.files[key]??null;
+   if((match&&match!==key)||(prior?prior.after!==after:current!==before)||(before!==baseDigest&&!prior)){
+    conflicts.push({file:key,job:row.job,against:prior?.job||'baseline'});
+    continue;
+   }
+   edits.set(key,{job:row.job,after});
+   if(after===null){
+    delete files[key];
+    names.delete(canonical(key));
+   }else{
+    const input=access(row.files,key);
+    if(!input||hash(input)!==after)fail('提交内容已改变 '+key);
+    names.set(canonical(key),key);
+    files[key]=after;sources.set(key,row.files);
+   }
   }
  }
  if(conflicts.length)return {ok:false,conflicts};

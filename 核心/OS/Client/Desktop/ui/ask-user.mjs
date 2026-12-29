@@ -104,7 +104,7 @@ export function createDecisionPanel(parent,{doc=parent.ownerDocument,onAction=()
 
  const renderOptions=value=>{
   const opts=Array.isArray(value?.options)?value.options:[];
-  const sig=JSON.stringify([value?.key,value?.selected||'',!!value?.busy,opts.map(o=>[o.id,o.label,o.detail,!!o.recommended])]);
+  const sig=JSON.stringify([value?.key,value?.selected||'',!!value?.busy,!!value?.locked,opts.map(o=>[o.id,o.label,o.detail,!!o.recommended])]);
   if(sig===optionsSignature)return;
   optionsSignature=sig;
   optionsBox.replaceChildren();
@@ -114,7 +114,7 @@ export function createDecisionPanel(parent,{doc=parent.ownerDocument,onAction=()
    btn.type='button';
    const selected=String(value.selected||'')===String(o.id);
    btn.setAttribute('aria-pressed',String(selected));
-   btn.disabled=!!value.busy;
+   btn.disabled=!!value.busy||!!value.locked;
    btn.dataset.optionId=String(o.id);
    const headRow=make('div','ask-option-head');
    const letter=make('span','ask-option-key',String.fromCharCode(65+i));
@@ -243,6 +243,17 @@ export function createDecisionSession(api,{check,onError=()=>{},onReply,openChat
   return '';
  };
  const problem=(q,message)=>{current=requests.findIndex(r=>r.key===q.key);draft(q).error=message;paint();focusInput();};
+ const reconcileBatch=liveKeys=>{
+  if(!batch)return;
+  const kept=[];
+  for(const r of batch.rows){
+   if(!r.done&&!liveKeys.has(r.q.key)){
+    closed.add(r.q.key);drafts.delete(r.q.key);clearStored(r.q.key);
+   }else kept.push(r);
+  }
+  batch.rows=kept;
+  if(!kept.some(r=>!r.done)){batch=null;bound='';}
+ };
  async function sendBatch(own){
   if(own.busy)return true;own.busy=true;for(const r of own.rows)if(!r.done){r.d.busy=true;r.d.error='';}paint();
   try{
@@ -255,7 +266,11 @@ export function createDecisionSession(api,{check,onError=()=>{},onReply,openChat
   }catch(e){if(scope===own.scope&&batch===own){const row=own.rows.find(r=>!r.done);if(row){row.d.error=e.message||'提交尚未确认，请重试。';store(row.q);onError(row.d.error);}}}
   finally{
    own.busy=false;for(const r of own.rows)r.d.busy=false;
-   if(!disposed&&scope===own.scope&&batch===own){const failed=own.rows.find(r=>!r.done);if(!failed){batch=null;bound='';}else current=0;paint();}
+   if(!disposed&&scope===own.scope&&batch===own){
+    reconcileBatch(new Set(pending.map(q=>q.key)));
+    if(batch)current=0;
+    paint();
+   }
   }
   if(!disposed&&scope===own.scope&&!batch)await onReply?.();return true;
  }
@@ -300,12 +315,12 @@ export function createDecisionSession(api,{check,onError=()=>{},onReply,openChat
    return true;
   }
   if(kind==='choose'){
-   const d=draft(q);if(d.busy||batch?.busy)return false;
+   const d=draft(q);if(d.busy||d.submission||batch)return false;
    d.selected=d.selected===String(value)?'':String(value);d.action='answer';d.error='';store(q);paint();
    return true;
   }
   if(kind==='choose_submit'){
-   const d=draft(q);if(d.busy||batch?.busy)return false;
+   const d=draft(q);if(d.busy||d.submission||batch)return false;
    d.selected=String(value);d.action='answer';d.error='';store(q);paint();
    return submit('answer');
   }
@@ -328,8 +343,10 @@ export function createDecisionSession(api,{check,onError=()=>{},onReply,openChat
    const old=question()?.key;
    const nextPending=decisionRequests(next);
    const liveKeys=new Set(nextPending.map(q=>q.key));
+   if(batch&&!batch.busy)reconcileBatch(liveKeys);
+   const batchKeys=new Set(batch?batch.rows.map(r=>r.q.key):[]);
    // Clean up closed/stale keys once Core no longer reports them pending so they can never resurface.
-   for(const k of [...drafts.keys()])if(!liveKeys.has(k)){drafts.delete(k);clearStored(k);}
+   for(const k of [...drafts.keys()])if(!liveKeys.has(k)&&!batchKeys.has(k)){drafts.delete(k);clearStored(k);}
    pending=nextPending;
    if(old&&!batch){const index=pending.findIndex(q=>q.key===old);if(index>=0)current=index;}
    paint();
@@ -388,11 +405,12 @@ export function setupPendingSupplements(api,{check,onError,onChange}){
  toggle.onclick=()=>{const open=root.dataset.expanded!=='true';root.dataset.expanded=String(open);toggle.setAttribute('aria-expanded',String(open));};
  const compact=matchMedia('(max-height:480px)');compact.addEventListener('change',fold);
  document.getElementById('bottom-bar').prepend(root);
- let scope='',rows=new Map(),snapshot=null,pendingCount=0;
- const withdrawn=new Set();
+ let scope='',rows=new Map(),snapshot=null,pendingCount=0,closed=false;
+ const withdrawn=new Set(),withdrawing=new Set();
  function paintCount(){syncProperty(title,'textContent',pendingCount?`将随下一次请求送达 · ${pendingCount} 条`:'');syncProperty(toggle,'textContent',pendingCount?`待送达 ${pendingCount} 条`:'');syncProperty(root,'hidden',!rows.size);}
  function update(next,transport=[]){
-  const own=JSON.stringify([next.core_epoch,next.session_id]);if(scope!==own){scope=own;for(const row of rows.values())clearTimeout(row.timer);rows.clear();withdrawn.clear();list.replaceChildren();fold();}
+  if(closed)return;
+  const own=JSON.stringify([next.core_epoch,next.session_id]);if(scope!==own){scope=own;for(const row of rows.values())clearTimeout(row.timer);rows.clear();withdrawn.clear();withdrawing.clear();list.replaceChildren();fold();}
   snapshot=next;const working=next.roles?.some(r=>activeStates.has(r.state)),messages=new Map((next.messages||[]).map(m=>[m.id,m]));
   const pending=(next.messages||[]).filter(m=>m.from==='user'&&m.to==='matrix'&&m.origin!=='ask_reply'&&['queued','context'].includes(m.state)&&!withdrawn.has(m.id));
   if(working)for(const e of transport)if(e.session_id===next.session_id&&!e.rejection&&!messages.has(e.request_id))pending.push({id:e.request_id,text:e.text,attachments:e.attachments,transport:true});
@@ -401,10 +419,33 @@ export function setupPendingSupplements(api,{check,onError,onChange}){
   for(const [id,row] of rows){if(ids.has(id))continue;clearTimeout(row.timer);row.el.remove();rows.delete(id);}
   if(working||rows.size)for(const m of pending){
    let row=rows.get(m.id);if(!row){const el=node('div','pending-supplement'),dot=node('i','supplement-dot'),text=node('span','supplement-text'),button=node('button','','×');dot.setAttribute('aria-hidden','true');button.type='button';button.setAttribute('aria-label','撤回这条补充');el.append(dot,text,button);row={el,text,button};rows.set(m.id,row);list.append(el);}
-   row.text.textContent=(m.display_text||m.text||'')+((m.attachments||[]).length?' · '+m.attachments.map(a=>a.name).join('、'):'');row.el.title=m.transport?'等待接收确认':row.text.textContent;row.button.disabled=!!m.transport;
-   row.button.onclick=async()=>{const ticket=scope,keyboard=document.activeElement===row.button;row.button.disabled=true;try{check(await api.withdraw({task_id:snapshot.session_id,request_id:m.id}));if(ticket===scope){const near=row.el.nextElementSibling||row.el.previousElementSibling;withdrawn.add(m.id);row.el.remove();rows.delete(m.id);if(keyboard){const target=near?.querySelector('button:not([hidden]):not(:disabled)')||document.getElementById('message');target?.focus({preventScroll:false});}await onChange?.();}}catch(e){if(ticket===scope){onError(e.message);await onChange?.();}}finally{row.button.disabled=false;}};
+   row.text.textContent=(m.display_text||m.text||'')+((m.attachments||[]).length?' · '+m.attachments.map(a=>a.name).join('、'):'');row.el.title=m.transport?'等待接收确认':row.text.textContent;row.button.disabled=!!m.transport||withdrawing.has(m.id);
+   row.button.onclick=async()=>{
+    if(closed||withdrawing.has(m.id))return;
+    const ticket=scope,keyboard=document.activeElement===row.button;
+    withdrawing.add(m.id);row.button.disabled=true;
+    try{
+     check(await api.withdraw({task_id:snapshot.session_id,request_id:m.id}));
+     if(!closed&&ticket===scope){
+      const near=row.el.nextElementSibling||row.el.previousElementSibling;
+      withdrawn.add(m.id);row.el.remove();rows.delete(m.id);
+      pendingCount=Math.max(0,pendingCount-1);paintCount();
+      if(keyboard){const target=near?.querySelector('button:not([hidden]):not(:disabled)')||document.getElementById('message');target?.focus({preventScroll:false});}
+      await onChange?.();
+     }
+    }catch(e){if(!closed&&ticket===scope){onError(e.message);await onChange?.();}}
+    finally{withdrawing.delete(m.id);if(!closed&&ticket===scope&&rows.get(m.id)===row)row.button.disabled=false;}
+   };
   }
   paintCount();
  }
- return {update};
+ const close=()=>{
+  if(closed)return;closed=true;
+  compact.removeEventListener('change',fold);
+  for(const row of rows.values())clearTimeout(row.timer);
+  rows.clear();withdrawn.clear();withdrawing.clear();
+  root.remove();
+ };
+ window.addEventListener?.('pagehide',close,{once:true});
+ return {update,close};
 }

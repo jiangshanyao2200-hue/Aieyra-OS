@@ -11,6 +11,7 @@ import {el} from './views.mjs';
 import {renderMarkdown} from './markdown.mjs';
 import {positionTopbarMenu,topbarMenuGeometry} from './interaction.mjs';
 import {animateUI,cancelMotion} from './motion.mjs';
+import {followComposer} from './feedback.mjs';
 import {classifyNotice} from './runtime-immune.mjs';
 
 // Preserve diagnostics and error codes; only credential values are removed.
@@ -112,11 +113,11 @@ export function createNoticeCopy(getText,interaction){
 }
 
 // Error previews expire independently of the unread record in the bell.
-// Positioned identically to the bell popover (same right-aligned topbar seam),
-// lightweight peek-and-dismiss with no close button so frequent notices never stress the user.
+// Only the passive caption follows the composer. The opened bell stays on the top bar.
 // AI-SPEC: immune.peek-vs-history | 短提示淡出和系统记录清除是两件事；详情仍按原通知 ID 查找 | 知识库/共识/模块/M07-运行期免疫与系统通知中心.md
-export function setupNoticePreview({node,text,details,close,bubble,region,onDetails}){
-  const queue=[];
+export function setupNoticePreview({node,text,details,close,bubble,onDetails}){
+  node.classList.add('ui-transient');
+  const caption=followComposer(node),queue=[];
   let current=null,timer=0,deadline=0,remaining=0,turn=0;
   const interaction=createNoticeInteraction(node,locked=>locked?pause():schedule());
   if(close){close.hidden=true;close.setAttribute('aria-hidden','true');close.tabIndex=-1;}
@@ -132,7 +133,7 @@ export function setupNoticePreview({node,text,details,close,bubble,region,onDeta
     timer=setTimeout(()=>end(),remaining);
   }
   function position(){
-    if(!node.hidden)positionTopbarMenu(node,bubble,{region,align:'end',minWidth:390});
+    caption.refresh();
   }
   function next(){
     if(current||!queue.length)return;
@@ -144,7 +145,6 @@ export function setupNoticePreview({node,text,details,close,bubble,region,onDeta
     text.textContent=info.headline;node.hidden=false;
     try{node.showPopover?.();}catch{}
     position();
-    animateUI(node,[{opacity:0,transform:'translateY(-10px) scaleY(.92)'},{opacity:1,transform:'translateY(0) scaleY(1)'}],{duration:220,easing:'cubic-bezier(.18,.88,.26,1)',key:'notice-preview'});
     remaining=2100;interaction.refresh();schedule();
   }
   function end({immediate=false,clear=false,focus=false}={}){
@@ -159,7 +159,7 @@ export function setupNoticePreview({node,text,details,close,bubble,region,onDeta
       if(focus)bubble.focus({preventScroll:true});
       if(!clear)next();
     };
-    const animation=immediate?null:animateUI(node,[{opacity:1,transform:'translateY(0) scaleY(1)'},{opacity:0,transform:'translateY(-9px) scaleY(.92)'}],{duration:190,easing:'cubic-bezier(.4,0,.6,1)',key:'notice-preview'});
+    const animation=immediate?null:animateUI(node,[{opacity:1,transform:'translateX(-50%)'},{opacity:0,transform:'translate(-50%,4px)'}],{duration:190,easing:'cubic-bezier(.4,0,.6,1)',key:'notice-preview'});
     if(animation)void animation.finished.then(finish,finish);
     else {cancelMotion(node,'notice-preview');finish();}
   }
@@ -179,7 +179,7 @@ export function setupNoticePreview({node,text,details,close,bubble,region,onDeta
     },
     reset(){end({immediate:true,clear:true});},
     position,
-    dispose(){end({immediate:true,clear:true});interaction.dispose();node.removeEventListener('keydown',keydown);}
+    dispose(){end({immediate:true,clear:true});caption.dispose();interaction.dispose();node.removeEventListener('keydown',keydown);}
   };
 }
 
@@ -201,6 +201,32 @@ export function setupSystemNotices({load,markRead,dismiss=async()=>false,nativeO
   hoverCard.innerHTML=`<header class="shc-head"><span class="shc-dot" aria-hidden="true"></span><strong class="shc-level"></strong><span class="shc-source"></span></header><p class="shc-reason"></p><pre class="shc-detail" hidden></pre>`;
   document.body.append(hoverCard);
   let scope='',revision=0,documents=[],localNotices=[],clearing=false,menuEpoch=0,closing=false,hoverTimer=0,hoverRow=null;
+  const localContents=new Map();
+  const isLocalNotice=id=>localNotices.some(x=>x.id===id);
+  async function loadNotice(doc){
+    if(doc?.local||localContents.has(doc?.id)){
+      return {document:doc,content:localContents.get(doc.id)??redactNoticeText(doc.message||doc.preview||doc.title||'')};
+    }
+    return contentCache.get(doc.id)||await load(doc);
+  }
+  async function markNoticeRead(id){
+    if(isLocalNotice(id)){
+      localNotices=localNotices.map(d=>d.id===id?{...d,read:true}:d);
+      paint(scope||'local',lastRemote);
+      return true;
+    }
+    return await markRead(id);
+  }
+  async function dismissNotice(id){
+    if(isLocalNotice(id)){
+      localNotices=localNotices.filter(d=>d.id!==id);
+      localContents.delete(id);
+      contentCache.delete(id);
+      paint(scope||'local',lastRemote);
+      return true;
+    }
+    return await dismiss(id);
+  }
   const interaction=createNoticeInteraction(popover);
   const topbarRegion=()=>{
     const bar=$('status-anchor').getBoundingClientRect();
@@ -208,8 +234,7 @@ export function setupSystemNotices({load,markRead,dismiss=async()=>false,nativeO
     return {left:anchor.left,right:bar.right,width:Math.max(390,bar.right-anchor.left)};
   };
   const previewNode=$('system-alert-preview');
-  if(previewNode)previewNode.classList.add('ui-topbar-menu','system-alert-card');
-  const shortNotice=previewNode&&setupNoticePreview({node:previewNode,text:$('system-alert-text'),details:$('system-alert-details'),close:$('system-alert-close'),bubble,region:topbarRegion,onDetails:show});
+  const shortNotice=previewNode&&setupNoticePreview({node:previewNode,text:$('system-alert-text'),details:$('system-alert-details'),close:$('system-alert-close'),bubble,onDetails:show});
   // 关闭用图标；“全部清除”把当前信息全部移出列表（与单条“关闭”同一个动作）。
   close.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 7 10 10M17 7 7 17"/></svg>';
   close.setAttribute('aria-label','收起系统信息');header.append(count,clear,close);popover.replaceChildren(header,list);
@@ -304,10 +329,10 @@ export function setupSystemNotices({load,markRead,dismiss=async()=>false,nativeO
     if(row.loaded||row.loading||row.queued)return;
     const ticket=revision;row.loading=true;row.message.textContent='正在读取详情…';row.message.hidden=false;row.retry.hidden=true;row.node.setAttribute('aria-busy','true');
     try{
-      const result=contentCache.get(row.doc.id)||await load(row.doc);
+      const result=await loadNotice(row.doc);
       if(ticket!==revision||entries.get(row.doc.id)!==row)return;
       if(result.document?.id!==row.doc.id)throw Error('信息编号不匹配，请重试');
-      contentCache.set(row.doc.id,result);
+      if(!row.doc.local)contentCache.set(row.doc.id,result);
       // System notices are Markdown; even a damaged HTML record remains plain text.
       const text=redactNoticeText(result.content||'');row.queued=true;
       fill(()=>{
@@ -347,7 +372,7 @@ export function setupSystemNotices({load,markRead,dismiss=async()=>false,nativeO
     removeOne.onclick=async ev=>{
       ev.preventDefault();ev.stopPropagation();
       hideHoverCard(true);
-      try{await dismiss(doc.id);}catch{}
+      try{await dismissNotice(doc.id);}catch{}
     };
     node.addEventListener('toggle',()=>{if(node.open&&!popover.hidden&&entries.get(doc.id)===row){hideHoverCard(true);void content(row);}});
     retry.onclick=()=>void content(row);
@@ -355,7 +380,7 @@ export function setupSystemNotices({load,markRead,dismiss=async()=>false,nativeO
       if(row.saving||!row.loaded)return;
       const ticket=revision;row.saving=true;read.disabled=true;read.textContent='正在保存…';
       try{
-        const saved=await markRead(doc.id);
+        const saved=await markNoticeRead(doc.id);
         if(ticket!==revision||entries.get(doc.id)!==row)return;
         if(saved===false)return;
         row.doc={...row.doc,read:true};documents=documents.map(d=>d.id===doc.id?row.doc:d);
@@ -404,6 +429,7 @@ export function setupSystemNotices({load,markRead,dismiss=async()=>false,nativeO
       const request=nativeBusy={windowId:external?.windowId,request_id};
       const current=()=>active&&nativeBusy===request&&ticket===revision;
       try{
+        const targets=clearTargets(docs);
         const rows=docs.slice(0,200).map(doc=>{
           const info=classifyNotice({title:doc.title||'',text:doc.preview||doc.title||'',error:doc.error!==false});
           return {id:doc.id,title:info.headline,severity:info.severity,severityLabel:info.severityLabel,color:info.color,source:info.source,reason:info.reason,read:!!doc.read,at:doc.at,content:null};
@@ -421,10 +447,10 @@ export function setupSystemNotices({load,markRead,dismiss=async()=>false,nativeO
         const hydrate=async()=>{while(current()&&cursor<rows.length){
           const index=cursor++,row=rows[index];if(row.content!==null)continue;
           try{
-            const result=contentCache.get(row.id)||await load(docs[index]);
+            const result=await loadNotice(docs[index]);
             if(!current())return;
             if(result.document?.id!==row.id)throw Error('信息编号不匹配，请重试');
-            contentCache.set(row.id,result);
+            if(!docs[index]?.local)contentCache.set(row.id,result);
             const raw=redactNoticeText(result.content||'').slice(0,16000);
             const info=classifyNotice({title:result.document?.title||'',text:raw,error:true});
             row.title=info.headline;row.severity=info.severity;row.severityLabel=info.severityLabel;row.color=info.color;row.source=info.source;row.reason=info.reason;row.content=raw;
@@ -438,10 +464,10 @@ export function setupSystemNotices({load,markRead,dismiss=async()=>false,nativeO
         void Promise.all(Array.from({length:Math.min(4,rows.length)},hydrate)).finally(flushBatch);
         const action=await opened;
         if(nativeBusy!==request)return;
-        if(action?.ok===false)throw Error(action.error);if(ticket!==revision||!action)return;
-        if(action==='clear'){for(const doc of docs)await dismiss(doc.id);}
-        else if(action.startsWith('dismiss:'))await dismiss(action.slice(8));
-        else if(action.startsWith('read:'))await markRead(action.slice(5));
+        if(action?.ok===false)throw Error(action.error);if(ticket!==revision||typeof action!=='string'||!action)return;
+        if(action==='clear')await clearNotices(targets,current);
+        else if(action.startsWith('dismiss:'))await dismissNotice(action.slice(8));
+        else if(action.startsWith('read:'))await markNoticeRead(action.slice(5));
       }catch(error){if(nativeBusy===request){bubble.title='系统信息暂未展开：'+error.message;show();}}
       finally{active=false;if(flushTimer){clearTimeout(flushTimer);flushTimer=0;}batch.length=0;if(nativeBusy===request){nativeBusy=null;if(popover.hidden)bubble.setAttribute('aria-expanded','false');}}
       return;
@@ -474,17 +500,41 @@ export function setupSystemNotices({load,markRead,dismiss=async()=>false,nativeO
       if(ticket===nativeTicket)nativeQueue.shift();
     }
   }
-  clear.onclick=async()=>{
-    if(clearing||!documents.length)return;
-    const ticket=revision;clearing=true;clear.disabled=true;clear.textContent='正在清除…';
-    // 离场：逐条向右淡出（时长随全局动效档位，减少动画时为零），再真正移出列表。
-    const rows=[...entries.values()];rows.forEach((row,i)=>{row.node.style.transitionDelay=(i*40)+'ms';row.node.classList.add('leaving');});
-    const wait=parseFloat(getComputedStyle(document.body).getPropertyValue('--t2'))||0;
-    await new Promise(r=>setTimeout(r,wait?wait+rows.length*40:0));
-    try{for(const doc of [...documents]){if(ticket!==revision)return;await dismiss(doc.id);}hide(true);}
-    finally{clearing=false;clear.disabled=false;clear.textContent='全部清除';}
-  };
-  const outside=event=>{if(!event.target.closest('#system-slot,#system-popover')){if(nativeBusy&&!nativeBusy.windowId)closeNative();hide();}};
+  // A repaint can add errors or replace the session while the menu or animation is open.
+  const clearTargets=docs=>docs.map(doc=>({doc,row:entries.get(doc.id)}));
+  function setClearing(value){
+    clearing=value;clear.disabled=value;clear.textContent=value?'正在清除…':'全部清除';
+  }
+  async function clearNotices(targets,nativeCurrent){
+    if(clearing||!targets.length)return;
+    const ticket=revision;
+    const current=()=>ticket===revision&&(!nativeCurrent||nativeCurrent());
+    setClearing(true);
+    let failed=false;
+    try{
+      if(!nativeCurrent){
+        targets.forEach(({row},i)=>{if(!row?.node)return;row.node.style.transitionDelay=(i*40)+'ms';row.node.classList.add('leaving');});
+        const wait=parseFloat(getComputedStyle(document.body).getPropertyValue('--t2'))||0;
+        await new Promise(r=>setTimeout(r,wait?wait+targets.length*40:0));
+      }
+      for(const {doc,row} of targets){
+        if(!current())return;
+        if(!row||entries.get(doc.id)!==row||!!doc.local!==isLocalNotice(doc.id))continue;
+        if(doc.local&&row.doc!==doc)continue;
+        try{if(await dismissNotice(doc.id)===false)failed=true;}
+        catch{failed=true;}
+      }
+      if(current()&&!nativeCurrent&&!failed&&!documents.length)hide(true);
+    }finally{
+      if(!nativeCurrent)for(const {row} of targets){
+        if(!row?.node)continue;
+        row.node.classList.remove('leaving');row.node.style.transitionDelay='';
+      }
+      if(ticket===revision)setClearing(false);
+    }
+  }
+  clear.onclick=()=>clearNotices(clearTargets(documents));
+  const outside=event=>{if(!event.target?.closest?.('#system-slot,#system-popover,#system-hover-card')){if(nativeBusy&&!nativeBusy.windowId)closeNative();hide();}};
   const leaving=()=>{if(nativeBusy&&!nativeBusy.windowId)closeNative();hide(false,true);};
   document.addEventListener('pointerdown',outside,true);
   document.addEventListener('workspace-view-before-change',leaving);
@@ -496,7 +546,7 @@ export function setupSystemNotices({load,markRead,dismiss=async()=>false,nativeO
   document.addEventListener('keydown',escape,true);
   window.addEventListener('resize',position);window.visualViewport?.addEventListener('resize',position);window.visualViewport?.addEventListener('scroll',position);
   function paint(nextScope,next){
-    if(scope!==nextScope){if(scope)shortNotice?.reset();nativeTicket++;nativeQueue.length=0;scope=nextScope;revision++;closeNative();hide(false,true);entries.clear();contentCache.clear();list.replaceChildren();popover.scrollTop=0;}
+    if(scope!==nextScope){if(scope)shortNotice?.reset();nativeTicket++;nativeQueue.length=0;scope=nextScope;revision++;setClearing(false);closeNative();hide(false,true);entries.clear();contentCache.clear();list.replaceChildren();popover.scrollTop=0;}
     const remote=next.filter(d=>d.kind==='system'&&!d.dismissed).sort((a,b)=>(Date.parse(b.at||'')||0)-(Date.parse(a.at||'')||0));
     documents=[...localNotices,...remote];
     if(!documents.length&&!entries.size&&slot.hidden&&popover.hidden&&!closing)return;
@@ -540,16 +590,19 @@ export function setupSystemNotices({load,markRead,dismiss=async()=>false,nativeO
       at:new Date().toISOString(),
     };
     localNotices=[doc,...localNotices.filter(x=>x.id!==id)].slice(0,20);
-    contentCache.set(id,{document:doc,content:redactNoticeText([input.reason,input.message,input.action].filter(Boolean).join('\n\n'))});
+    const bodyText=redactNoticeText([input.reason,input.message,input.action].filter(Boolean).join('\n\n'));
+    localContents.set(id,bodyText);
+    for(const key of [...localContents.keys()])if(!localNotices.some(x=>x.id===key))localContents.delete(key);
     paint(scope||'local',lastRemote);
     return id;
   }
   function clearLocal(){
     localNotices=[];
+    localContents.clear();
     paint(scope||'local',lastRemote);
   }
   const api={show,openBell,preview:previewError,report:reportLocal,clearLocal,dispose(){
-    nativeTicket++;nativeQueue.length=0;closeNative();hide(false,true);bubble.onclick=null;
+    revision++;nativeTicket++;nativeQueue.length=0;closeNative();hide(false,true);bubble.onclick=null;
     document.removeEventListener('pointerdown',outside,true);document.removeEventListener('keydown',escape,true);
     document.removeEventListener('workspace-view-before-change',leaving);
     window.removeEventListener('resize',position);window.visualViewport?.removeEventListener('resize',position);window.visualViewport?.removeEventListener('scroll',position);
@@ -558,8 +611,8 @@ export function setupSystemNotices({load,markRead,dismiss=async()=>false,nativeO
   },get visible(){return !popover.hidden||!!nativeBusy;},paint(nextScope,next){
     lastRemote=Array.isArray(next)?next:[];
     if(popover.hidden&&interaction.locked)interaction.refresh();
-    if(clearing)paint(nextScope,lastRemote);
-    else interaction.defer(()=>paint(nextScope,lastRemote),'paint');
+    if(clearing||scope!==nextScope)paint(nextScope,lastRemote);
+    else interaction.defer(()=>{if(scope===nextScope)paint(nextScope,lastRemote);},'paint');
   }};
   try{window[Symbol.for('aieyra.system.notices')]=api;}catch{}
   return api;

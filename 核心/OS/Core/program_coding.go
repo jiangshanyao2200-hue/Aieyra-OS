@@ -209,7 +209,12 @@ func (m *AgentManager) retryCodingMember(g *conversationGroup, p groupPatch) (an
 func (m *AgentManager) retryGroupExecution(g *conversationGroup, member *groupMember, p groupPatch) (any, error) {
 	value, err := m.retryChat(m.owner, member.Session, chatRetryRequest{Generation: p.Generation, Attempt: p.Attempt}, nil)
 	if err == nil && value["accepted"] == true {
-		go m.groupWatch(g.ID, p.Member, member.Session, p.Generation)
+		member.Await = p.Generation
+		writeErr := m.writeGroup(g)
+		m.startGroupWatch(g.ID, p.Member, member.Session, p.Generation)
+		if writeErr != nil {
+			return nil, writeErr
+		}
 	}
 	return value, err
 }
@@ -225,7 +230,7 @@ func (m *AgentManager) retryGroupMember(g *conversationGroup, member *groupMembe
 		return nil, err
 	}
 	// A retry receipt is evidence for the original member and text only.
-	if committed && g.ManagedProgram == "coding" && (msg.From != "user" || msg.Text != p.Text || !slices.Equal(msg.Mentions, []string{p.Member})) {
+	if committed && (msg.From != "user" || msg.Text != p.Text || !slices.Equal(msg.Mentions, []string{p.Member})) {
 		return nil, fmt.Errorf("request_id conflict")
 	}
 	if !committed {
