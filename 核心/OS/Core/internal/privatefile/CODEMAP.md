@@ -9,7 +9,7 @@
 
 [Core/internal/privatefile/file.go](file.go) · core.internal · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`Write`、`write`
+源码声明　`Write`、`CreateExclusive`、`RenameExclusive`、`WriteExclusive`、`write`
 
 引用方　`Core/modules` 包、`Core/sessionservice` 包、`Core/userdata` 包、`Core` 包
 
@@ -17,13 +17,13 @@
 
 [Core/internal/privatefile/file_test.go](file_test.go) · core.internal · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`TestCredentialReplacementAndFailedWriteKeepOriginal`
+源码声明　`TestCredentialReplacementAndFailedWriteKeepOriginal`、`TestOpenSnapshotReadsRegularFileAndRejectsDirectoryOrSymlink`
 
 ### file_unix.go
 
 [Core/internal/privatefile/file_unix.go](file_unix.go) · core.internal · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`createTemp`
+源码声明　`winExtendedPath`、`createTemp`、`createExclusive`、`renameExclusive`
 
 引用方　`Core/modules` 包、`Core/sessionservice` 包、`Core/userdata` 包、`Core` 包
 
@@ -31,7 +31,7 @@
 
 [Core/internal/privatefile/file_windows.go](file_windows.go) · core.internal · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`privateDescriptor`、`createTemp`
+源码声明　`winExtendedPath`、`privateDescriptor`、`createTemp`、`createExclusive`、`renameExclusive`
 
 引用方　`Core/modules` 包、`Core/sessionservice` 包、`Core/userdata` 包、`Core` 包
 
@@ -64,6 +64,18 @@
 源码声明　`OpenSnapshot`
 
 引用方　`Core/modules` 包、`Core/sessionservice` 包、`Core/userdata` 包、`Core` 包
+
+### stage128_privatefile_test.go
+
+[Core/internal/privatefile/stage128_privatefile_test.go](stage128_privatefile_test.go)
+
+源码声明　`TestStage128PrivateFileLongPathAndSnapshotDiskCheck`
+
+### stage134_exclusive_test.go
+
+[Core/internal/privatefile/stage134_exclusive_test.go](stage134_exclusive_test.go)
+
+源码声明　`TestStage134CreateRenameWriteExclusive`
 
 ### temporary.go
 

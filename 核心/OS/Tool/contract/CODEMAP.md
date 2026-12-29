@@ -19,7 +19,7 @@
 
 [Tool/contract/custom_test.go](custom_test.go) · tool.contract · 环1 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`fixture`、`TestExistingToolVersionIdentityAndPresentationArePreserved`、`TestInvalidSchemasCannotPanicOrAcceptArguments`、`TestViewCompatibilityRejectsExecutableOrUnsafeFields`
+源码声明　`fixture`、`TestExistingToolVersionIdentityAndPresentationArePreserved`、`TestInvalidSchemasCannotPanicOrAcceptArguments`、`TestViewCompatibilityRejectsExecutableOrUnsafeFields`、`TestValidateCustomRejectsUnsupportedOrDuplicateCapabilities`、`TestStrictToolPackageRejectsNullDuplicateAndCaseFoldedFields`
 
 导入　`Contracts/protocol` 包
 
@@ -35,7 +35,7 @@
 
 [Tool/contract/package.go](package.go) · tool.contract · 环1 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`PackageTool`、`packageID`、`ParsePackageID`、`ValidPackageID`、`VersionedID`、`BaseCapability`、`strictJSON`、`DecodePackage`
+源码声明　`PackageTool`、`packageID`、`ParsePackageID`、`ValidPackageID`、`VersionedID`、`BaseCapability`、`rawMessageType`、`structJSONFields`、`validateStrictJSONObject`、`validateStrictJSONObjectBody`、`validateStrictJSONValue`、`strictJSON`、`validToolEntryPath`、`DecodePackage`
 
 导入　`Contracts/protocol` 包
 
@@ -55,6 +55,20 @@
 
 [Tool/contract/schema.go](schema.go) · tool.contract · 环1 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`ValidateSchema`、`ValidateArguments`、`validateSchema`、`validateValue`
+源码声明　`ValidateSchema`、`ValidateArguments`、`validateSchema`、`validateValue`、`hasControlChar`
 
 引用方　`Core/extensionhost` 包、`Core` 包、`Tool/presentation/text` 包、`Tool/runtime` 包、`Tool/workbox` 包
+
+### stage112_schema_test.go
+
+[Tool/contract/stage112_schema_test.go](stage112_schema_test.go)
+
+源码声明　`TestStage112SchemaRejectsPrototypePropertyKeys`
+
+### stage119_contract_test.go
+
+[Tool/contract/stage119_contract_test.go](stage119_contract_test.go)
+
+源码声明　`TestStage119ToolPresentationCustomAndPackageEntryHardening`
+
+导入　`Contracts/protocol` 包

@@ -1,6 +1,6 @@
 'use strict';
 const assert=require('node:assert/strict');
-const {evaluate,waitFor}=require('../desktop-wire.cjs');
+const {bounded,evaluate,waitFor}=require('../desktop-wire.cjs');
 
 // Start in the actual desktop, with the same recent snapshot for both archive layouts.
 module.exports=async function homeCold({scene,phase,home,core,picture,probe}){
@@ -118,4 +118,101 @@ module.exports=async function homeCold({scene,phase,home,core,picture,probe}){
  return {scene,activeBytes,totalBytes,recent,turns:1500,seedMs,...timing,firstKey:hit.firstKey,focused:hit.focused,
   draft,dispatchMs:Math.round(hit.inputAt-sent),keyWorkMs:hit.keyWorkMs,keyToPaintMs,firstKeyAtMs:Math.round(hit.paintAt-start),
   pages:page.pages,oldest,historyMs,shot,historyShot,tail,album};
+};
+
+// Keep the cold-start measurements separate. All hooks are confined to the
+// private archive fixture, after the normal first input has been saved.
+module.exports.recovery=async function recovery({home,owner,config,handlers,core,phase,picture,draft}){
+ assert.equal(process.env.AIEYRA_HOME_FIXTURE,'homearchive');
+ assert.equal(config,process.env.AIEYRA_FOREGROUND_DEMO);
+ const {createComposerDraft}=require('../../Client/Desktop/host/composer-draft.cjs');
+ const snapshot=await core('workspace.snapshot',{});
+ const inspect=async()=>{
+  const reader=createComposerDraft(config,snapshot.workdir);
+  try{return await reader.inspect();}finally{await reader.close();}
+ };
+ const reload=()=>bounded('重载首页',()=>new Promise(resolve=>{
+  home.once('did-finish-load',resolve);home.reload();
+ }),15000);
+ const last=snapshot.messages.findLast(m=>m.from==='user');
+ assert.equal(last.text,'路线 1500 从哪里出发？');
+ const waiting={session_id:'archive-previous',request_id:'1'.padStart(32,'0'),text:'路线 0001 从哪里出发？',delivery:'pending',attachments:[]};
+ const confirmed={...waiting,request_id:last.id,text:last.text};
+ const bootstrap=handlers.get('bootstrap'),receipt=handlers.get('sendReceipt'),send=handlers.get('send');
+ const queries=[];
+ let reads=0,sends=0,offline=false,seeded=false;
+ const readHome=()=>evaluate(home,id=>{
+  const input=document.getElementById('message'),panel=document.querySelector('.recovered-sends');
+  if(!input||input.disabled||!panel||panel.hidden)return;
+  return {value:input.value,visible:input.checkVisibility()&&panel.checkVisibility(),
+   rows:[...panel.querySelectorAll('.recovered-send textarea')].map(n=>n.value),
+   cache:JSON.parse(sessionStorage.getItem('send-attempt:'+id)),marker:sessionStorage.getItem('aidebug:archive')};
+ },waiting.session_id);
+ phase('保留首轮和末轮待确认项，丢弃首次启动响应');
+ await waitFor('首键草稿已写入',async()=>(await inspect()).value===draft,5000);
+ handlers.set('bootstrap',async(...args)=>{
+  const initial=await bootstrap(...args);
+  if(++reads!==1)return initial;
+  const {token,draft:original}=initial.composer_draft;
+  const saved=await handlers.get('saveComposerDraft')({session_id:snapshot.session_id,token,sequence:1,
+   draft:{...original,outbox:[waiting,confirmed]}});
+  seeded=saved.ok&&!saved.stale;
+  return {ok:false,error:'隔离样本首次读取中断'};
+ });
+ handlers.set('sendReceipt',async(p,...args)=>{
+  const result=offline?{ok:false,error:'隔离样本回执暂不可用'}:await receipt(p,...args);
+  queries.push([p.request_id,offline?'offline':result.accepted]);
+  return result;
+ });
+ handlers.set('send',()=>{sends++;return {ok:false,error:'隔离样本禁止发送'};});
+ try{
+  await reload();
+  phase('恢复草稿，核对已受理和缺回执的原消息');
+  const first=await waitFor('恢复首页并核实末轮',async()=>{
+   const view=await readHome();
+   return view?.rows.length===1&&view.visible&&view;
+  },10000);
+  assert(seeded);assert.equal(reads,2);
+  assert.deepEqual(queries,[[waiting.request_id,false],[confirmed.request_id,true]]);
+  assert.equal(first.value,draft);
+  assert.deepEqual(first.rows,[waiting.text]);
+  assert.deepEqual(first.cache,[waiting]);
+  assert.deepEqual((await inspect()).outbox,[waiting]);
+  const recoveredShot=await picture();
+  phase('同窗重载时断开回执查询，保留未确认原文');
+  await evaluate(home,()=>sessionStorage.setItem('aidebug:archive','same-window'));
+  offline=true;
+  await reload();
+  const second=await waitFor('离线重载恢复输入',async()=>{
+   const view=await readHome();
+   return view?.visible&&queries.length>=3&&view;
+  },10000);
+  assert.equal(second.marker,'same-window');
+  assert.deepEqual(second.rows,[waiting.text]);
+  assert.deepEqual(second.cache,[waiting]);
+  assert.equal(second.value,draft);
+  phase('继续输入，关闭并重新打开主窗口，独立读取本地草稿');
+  home.focus();
+  await evaluate(home,()=>{
+   const input=document.getElementById('message');
+   input.focus();input.setSelectionRange(input.value.length,input.value.length);
+  });
+  await home.insertText('续写');
+  const edited=draft+'续写';
+  assert.equal((await readHome()).value,edited);
+  const closed=await handlers.get('moduleExit')({mode:'os'});
+  const hidden=closed.main_open===false&&!owner.isVisible();
+  const opened=await handlers.get('moduleAction')({module:'home',action:'open'});
+  assert(hidden&&opened.main_open);
+  const saved=await inspect();
+  assert.equal(saved.value,edited);
+  assert.deepEqual(saved.outbox,[waiting]);
+  await waitFor('主窗重开显示已保存草稿',async()=>owner.isVisible()&&(await readHome())?.value===edited,5000);
+  const reopenedShot=await picture();
+  assert.deepEqual(queries.slice(2),[[waiting.request_id,'offline']]);
+  assert.equal(sends,0);
+  return {reads,queries,sends,hidden,reopened:opened.main_open,edited,pending:saved.outbox.length,recoveredShot,reopenedShot};
+ }finally{
+  handlers.set('bootstrap',bootstrap);handlers.set('sendReceipt',receipt);handlers.set('send',send);
+ }
 };

@@ -91,7 +91,7 @@ export async function mountWorkspace(api,initialRead,{hasModule,codeMod,workspac
   const $ = (id) => document.getElementById(id);
   // Restore the authoritative session and its draft before accepting input.
   $('message').disabled=$('send').disabled=$('add-attachment').disabled=true;
-  const bootstrap=initialRead??api.bootstrap();void bootstrap.catch(()=>{});
+  let bootstrap=initialRead??api.bootstrap();void bootstrap.catch(()=>{});
   const navigation=setupNavigation();
   let companion;
   const code=codeMod?.setupCodeProgram(navigation,document,api);
@@ -134,7 +134,7 @@ export async function mountWorkspace(api,initialRead,{hasModule,codeMod,workspac
   let sendAttempt = null, sendQueue = null, awaitingComposer = '';
   let returnComposerFocus = false,foldedSurface=null,foldedEscape=null,asks=null;
   const taskView=new TaskView(),taskButtons=new Map();
-  let switchingTask=false,taskSignature='';
+  let switchingTask=false,taskSignature='',pendingTask='';
   let attachmentReferenceToken='',attachmentReferenceSequence=0;
   let gallery=null,primaryDraftSession='',contacts=null,sessionStatus=null,shownSession=null,programAgents=null,dockAgents=null;
   const statusIndicators=setupStatusIndicators(document);
@@ -306,8 +306,17 @@ export async function mountWorkspace(api,initialRead,{hasModule,codeMod,workspac
     const rows=outbox.get(entry.session_id)||[];
     // A missing historical receipt is unknown, even after its runtime ended.
     // Keep the original pending record; only a positive receipt retires it.
-    if(receipt.accepted!==true)return false;
-    outbox.set(entry.session_id,rows.filter(row=>row.request_id!==entry.request_id));persistComposer();await durableDraft.flush();recoveredSends.paint();return true;
+    if(receipt.accepted!==true||closed||readsPaused||!rows.includes(entry))return false;
+    const remaining=rows.filter(row=>row!==entry);
+    // A reload prefers this window's queue over the saved draft. Retire the
+    // exact row in both, even when the next receipt lookup will be offline.
+    sessionStorage.setItem('send-attempt:'+entry.session_id,JSON.stringify(remaining));
+    outbox.set(entry.session_id,remaining);
+    persistComposer();
+    await durableDraft.flush();
+    syncAttachmentReferences();
+    recoveredSends.paint();
+    return true;
   }
   async function checkRecovered(){
     if(checkingRecovered||closed||readsPaused||!api.sendReceipt)return;checkingRecovered=true;
@@ -661,7 +670,7 @@ export async function mountWorkspace(api,initialRead,{hasModule,codeMod,workspac
 
   let refreshInFlight = null;
   function refreshSnapshot() {
-    if (closed||readsPaused) return Promise.resolve(snapshot);
+    if (closed||readsPaused||!primaryDraftSession) return Promise.resolve(snapshot);
     const readTicket=readEpoch;
     const ticket=taskView.ticket();
     if (refreshInFlight?.epoch===ticket.epoch) return refreshInFlight.promise;
@@ -691,6 +700,7 @@ export async function mountWorkspace(api,initialRead,{hasModule,codeMod,workspac
   }
 
   async function switchTask(id){
+    if(!primaryDraftSession){pendingTask=id;return;}
     if(id===taskView.id||switchingTask)return;
     if(sending||sendQueue?.running||composing){notice('等待发送确认后即可切换任务');return;}
     saveDraft();
@@ -795,25 +805,19 @@ export async function mountWorkspace(api,initialRead,{hasModule,codeMod,workspac
     history.open();
   }
 
-  let draftBootstrapAttempt=null;
-  function retryDraftBootstrap(){
-    if(primaryDraftSession||closed||draftBootstrapAttempt||typeof api.bootstrap!=='function')return;
-    draftBootstrapAttempt=Promise.resolve(api.bootstrap()).then(raw=>{
-      const initial=check(raw);
-      if(!initial?.snapshot?.session_id||primaryDraftSession)return;
-      attachmentReferenceToken=initial.attachment_reference_token||attachmentReferenceToken;
-      primaryDraftSession=initial.snapshot.session_id;
-      durableDraft.initialize(initial.composer_draft,initial.composer_draft_error);
-      if(snapshot?.session_id===primaryDraftSession&&($('message').value||attachments.length||outbox.size))saveDraft({syncAttachments:false});
-    }).catch(()=>{}).finally(()=>{draftBootstrapAttempt=null;});
-  }
   async function poll() {
     if (polling || closed || readsPaused) return;
     clearTimeout(pollTimer);pollTimer=0;const readTicket=readEpoch;
+    let initialized=false;
     polling = true;
     try {
-      await refreshSnapshot();
-      if(!primaryDraftSession&&!disconnected)retryDraftBootstrap();
+      // A task snapshot cannot select the first task or restore its draft.
+      // Consume the prefetched read once and serialize retries with polling.
+      if(!primaryDraftSession){
+        const first=bootstrap;
+        bootstrap=null;
+        initialized=await initializeHome(first??api.bootstrap(),readTicket);
+      }else await refreshSnapshot();
     } catch (error) {
       if(closed||readsPaused||readTicket!==readEpoch)return;
       disconnected = true;
@@ -831,7 +835,14 @@ export async function mountWorkspace(api,initialRead,{hasModule,codeMod,workspac
     } finally {
       polling = false;
       // Native views can remain document-visible while their owner is minimized.
-      if(!closed&&!readsPaused)pollTimer=setTimeout(poll, document.hidden || document.body.dataset.visible==='false' ? 700 : snapshot?.live?.matrix?.phase==='thinking' ? 120 : 250);
+      const hidden=document.hidden||document.body.dataset.visible==='false';
+      const interval=hidden?700:snapshot?.live?.matrix?.phase==='thinking'?120:250;
+      if(!closed&&!readsPaused)pollTimer=setTimeout(poll,initialized?0:interval);
+    }
+    // Keep the first refresh independent of the host's update acknowledgement.
+    if(initialized&&!closed&&!readsPaused&&readTicket===readEpoch){
+      try{await api.updateReady?.();}
+      catch(error){if(!closed)notice(error.message,true);}
     }
   }
   // AI-NODE: eyra.send | Eyra 发送消息 | #send | eyra.chat, eyra.tools, partners.home
@@ -1086,7 +1097,7 @@ export async function mountWorkspace(api,initialRead,{hasModule,codeMod,workspac
   });
   window.addEventListener('beforeunload',stopSettings,{once:true});
   const subconscious = setupSubconscious(api,{check,notice});
-  // AI-NODE: os.home | OS 首页与 Eyra | #dock-home | workspace.tasks, contacts.eyra-home, homecold.first-input, homearchive.first-input, workspace.avatar
+  // AI-NODE: os.home | OS 首页与 Eyra | #dock-home | workspace.tasks, contacts.eyra-home, homecold.first-input, homearchive.first-input, homearchive.recovery, workspace.avatar
   // AI-CHAIN: os.home -> topbar.account | setupAccountStatus | topbar | topbar.account.state
   const stopAccountStatus=setupAccountStatus(api,{onError:text=>notice(text,true)});
   window.addEventListener('beforeunload',stopAccountStatus,{once:true});
@@ -1184,46 +1195,66 @@ export async function mountWorkspace(api,initialRead,{hasModule,codeMod,workspac
     if(!document.hidden&&document.body.dataset.visible!=='false'&&companion.needsAnimation)paintScene();
   },150);
   window.addEventListener('beforeunload',()=>clearInterval(sceneTimer),{once:true});
-  try {
-    checkpoint('dock');
-    const initial = check(await bootstrap);
+  async function initializeHome(read,readTicket) {
+    const initial=check(await read);
+    if(closed||readsPaused||readTicket!==readEpoch)return;
+    const session=initial?.snapshot?.session_id;
+    if(typeof session!=='string'||!session||initial.snapshot.version!==1)throw Error('核心返回了不兼容的工作区版本');
     checkpoint('initial');
     // Keep first-stage geometry until the authenticated host declares this land.
     if(initial.features?.os_first_ring===true){
       coreLand=false;document.body.dataset.land='ring';
       contacts?.store.resume();contacts?.groups?.resume();
     }
-    attachmentReferenceToken=initial.attachment_reference_token||'';
-    primaryDraftSession=initial.snapshot.session_id;
-    durableDraft.initialize(initial.composer_draft,initial.composer_draft_error);
-    primaryDraft=initial.composer_draft?{value:initial.composer_draft.draft.value,pastes:initial.composer_draft.draft.pastes,attachments:initial.composer_draft.draft.attachments}:{value:'',pastes:'',attachments:[]};
-    if(initial.composer_draft){
-      const key='draft:'+primaryDraftSession,d=initial.composer_draft.draft;
-      // Reload keeps its newer session draft; a fresh OS launch receives the persisted one.
-      if(sessionStorage.getItem(key)===null){sessionStorage.setItem(key,d.value);sessionStorage.setItem(key+':pastes',d.pastes);sessionStorage.setItem(key+':attachments',JSON.stringify(d.attachments));}
-      for(const entry of d.outbox||[]){const rows=outbox.get(entry.session_id)||[];rows.push(entry);outbox.set(entry.session_id,rows);}
-      for(const [id,rows] of outbox){const key='send-attempt:'+id;if(sessionStorage.getItem(key)===null)sessionStorage.setItem(key,JSON.stringify(rows));}
-    }
-    for(let i=0;i<sessionStorage.length;i++){const key=sessionStorage.key(i);if(key?.startsWith('send-attempt:'))try{const rows=JSON.parse(sessionStorage.getItem(key));if(Array.isArray(rows))outbox.set(key.slice(13),rows);}catch{notice('部分待发记录暂不可读，原记录已保留。',true);}}
-    checkpoint('draft');
     // Apply appearance and profile before the first snapshot paint so cold boot
     // performs one unified Home layout instead of three back-to-back cascades.
     if(initial.appearance){themeSounds.configure(initial.appearance.settings);applyAppearance(document.body,initial.appearance.settings,initial.appearance.fields);}
     checkpoint('appearance');
     await companion.initialize(initial.profile);
+    if(closed||readsPaused||readTicket!==readEpoch)return;
     checkpoint('profile');
+    // Until the draft and pending sends are restored, even a close flush
+    // must not have permission to replace the saved document with empty state.
+    const d=initial.composer_draft?.draft;
+    outbox.clear();
+    if(d){
+      const key='draft:'+session;
+      // Reload keeps its newer session draft; a fresh OS launch receives the persisted one.
+      if(sessionStorage.getItem(key)===null){
+        sessionStorage.setItem(key+':pastes',d.pastes);
+        sessionStorage.setItem(key+':attachments',JSON.stringify(d.attachments));
+        sessionStorage.setItem(key,d.value);
+      }
+      for(const entry of d.outbox||[]){
+        const rows=outbox.get(entry.session_id)||[];
+        rows.push(entry);
+        outbox.set(entry.session_id,rows);
+      }
+      for(const [id,rows] of outbox){
+        const key='send-attempt:'+id;
+        if(sessionStorage.getItem(key)===null)sessionStorage.setItem(key,JSON.stringify(rows));
+      }
+    }
+    for(let i=0;i<sessionStorage.length;i++){
+      const key=sessionStorage.key(i);
+      if(!key?.startsWith('send-attempt:'))continue;
+      try{
+        const rows=JSON.parse(sessionStorage.getItem(key));
+        if(Array.isArray(rows))outbox.set(key.slice(13),rows);
+      }catch{notice('部分待发记录暂不可读，原记录已保留。',true);}
+    }
+    primaryDraft=d?{value:d.value,pastes:d.pastes,attachments:d.attachments}:{value:'',pastes:'',attachments:[]};
+    durableDraft.initialize(initial.composer_draft,initial.composer_draft_error);
+    attachmentReferenceToken=initial.attachment_reference_token||'';
+    primaryDraftSession=session;
+    checkpoint('draft');
     accept(initial.snapshot,checkpoint);
+    snapshotReadFailure.recovered();
     checkpoint('snapshot');
     if(initial.composer_draft_error)notice(initial.composer_draft_error,true);
-    poll();
-    await api.updateReady?.();
-  } catch (error) {
-    console.error(error.stack||error.message);notice(error.message, true);
-    $('status-anchor').dataset.ready = 'false';
-    // 固定品牌字标；动态状态只属于画布光圈。
-    $('api-slot').hidden = $('api-bubble')?.dataset.moduleState === 'detached';
-    $('api-bubble').classList.add('attention');
-    poll();
+    if(pendingTask){const id=pendingTask;pendingTask='';void switchTask(id);}
+    return true;
   }
-
+  checkpoint('dock');
+  await poll();
 }

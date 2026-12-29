@@ -9,7 +9,7 @@
 
 [Client/Desktop/src/agent-computer.cjs](agent-computer.cjs) · desktop.src · 环2 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`fs`、`presentation`、`createComputer`
+源码声明　`fs`、`presentation`、`writers`、`inputChild`、`controlLost`、`reset`、`createComputer`
 
 导入　`Client/Desktop/src/paths.cjs`、`Client/Desktop/src/window-presentation.cjs`、`Contracts/storage/ownership.cjs`
 
@@ -23,13 +23,13 @@
 
 导入　`Client/Desktop/src/bailian.cjs`、`Client/Desktop/src/model-pool.cjs`、`Client/Desktop/src/provider-settings.cjs`、`Client/Desktop/src/provider-url.cjs`
 
-引用方　`Client/Desktop/src/model-setup.cjs`、`Client/Desktop/src/sera.cjs`、`Client/Desktop/src/system-settings.cjs`
+引用方　`Client/Desktop/src/model-setup.cjs`、`Client/Desktop/src/sera.cjs`、`Client/Desktop/src/system-settings.cjs`、`Client/Desktop/test/desktop-security-wave52.test.cjs`、`Client/Desktop/test/src-security-wave81.test.cjs`
 
 ### agent-interaction.cjs
 
 [Client/Desktop/src/agent-interaction.cjs](agent-interaction.cjs) · desktop.src · 环2 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`fs`、`createInteraction`
+源码声明　`fs`、`MAX_LINE_BYTES`、`tokensEqual`、`createInteraction`
 
 导入　`Client/Desktop/src/paths.cjs`、`Client/Desktop/src/runtime-paths.cjs`
 
@@ -39,21 +39,21 @@
 
 [Client/Desktop/src/api.cjs](api.cjs) · desktop.src · 环2 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`spec`、`crypto`、`endpointOf`、`requestURL`、`hintFor`、`readError`、`providerSessionHeaders`、`postJson`、`ping`、`sample`、`requestModel`、`listModels`
+源码声明　`spec`、`crypto`、`endpointOf`、`requestURL`、`hintFor`、`readBoundedBody`、`redactSecrets`、`redactError`、`readError`、`isLoopbackHost`、`providerSessionHeaders`、`postJson`、`ping`、`sample`、`requestModel`、`listModels`
 
 导入　`Client/Desktop/src/model-diagnostic-worker.cjs`、`Client/Desktop/src/provider-url.cjs`、`Client/Desktop/src/runtime-credential.cjs`、`Client/Desktop/src/spec.cjs`
 
-引用方　`Client/Desktop/host/connection.cjs`、`Client/Desktop/host/onboarding.cjs`、`Client/Desktop/src/capability-probe.cjs`、`Client/Desktop/src/model-diagnostics.cjs`、`Client/Desktop/src/service.cjs`、`Client/Desktop/src/system-settings.cjs`
+引用方　`Client/Desktop/host/connection.cjs`、`Client/Desktop/host/onboarding.cjs`、`Client/Desktop/src/capability-probe.cjs`、`Client/Desktop/src/model-diagnostics.cjs`、`Client/Desktop/src/service.cjs`、`Client/Desktop/src/system-settings.cjs`、`Client/Desktop/test/desktop-wave99-security.test.cjs`、`Client/Desktop/test/host-security-stage81.test.cjs`、`Client/Desktop/test/src-security-stage90.test.cjs`、`Client/Desktop/test/src-security-wave81.test.cjs`
 
 ### appearance-settings.cjs
 
 [Client/Desktop/src/appearance-settings.cjs](appearance-settings.cjs) · desktop.src · 环2 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`fs`、`cfg`、`profileID`、`builtins`、`schemes`、`filePath`、`boolean`、`number`、`string`、`oneOf`、`color`、`dimension`、`fields`、`load`、`active`、`read` 等 17 项
+源码声明　`fs`、`cfg`、`profileID`、`builtins`、`schemes`、`filePath`、`boolean`、`number`、`string`、`oneOf`、`color`、`dimension`、`RESERVED_WIN_NAME`、`hasReservedSegment`、`hasOrdinaryAncestors`、`backgroundImage` 等 21 项
 
-导入　`Client/Desktop/src/config.cjs`、`Client/Desktop/src/jsonc.cjs`、`Client/Desktop/src/resources.cjs`
+导入　`Client/Desktop/src/config.cjs`、`Client/Desktop/src/jsonc.cjs`、`Client/Desktop/src/resources.cjs`、`Core/platform/config-file.cjs`
 
-引用方　`Client/Desktop/src/system-settings.cjs`
+引用方　`Client/Desktop/src/system-settings.cjs`、`Client/Desktop/test/desktop-security-wave52.test.cjs`、`Client/Desktop/test/desktop-workspace-wave103.test.cjs`、`Client/Desktop/test/src-security-wave81.test.cjs`
 
 ### bailian.cjs
 
@@ -61,31 +61,35 @@
 
 源码声明　`DEFAULT_BASE_URL`、`matches`、`assertEndpoint`、`contextSource`、`millionContextModels`、`contextMetadata`、`thinkingModels`、`specs`
 
-引用方　`Client/Desktop/host/connection.cjs`、`Client/Desktop/host/onboarding.cjs`、`Client/Desktop/src/agent-connections.cjs`、`Client/Desktop/src/image-capabilities.cjs`、`Client/Desktop/src/model-capabilities.cjs`、`Client/Desktop/src/model-catalog.cjs`、`Client/Desktop/src/model-pool.cjs`、`Client/Desktop/src/model-setup.cjs`、`Client/Desktop/src/provider-settings.cjs`
+引用方　`Client/Desktop/host/connection.cjs`、`Client/Desktop/host/onboarding.cjs`、`Client/Desktop/src/agent-connections.cjs`、`Client/Desktop/src/image-capabilities.cjs`、`Client/Desktop/src/model-capabilities.cjs`、`Client/Desktop/src/model-catalog.cjs`、`Client/Desktop/src/model-pool.cjs`、`Client/Desktop/src/model-setup.cjs`、`Client/Desktop/src/provider-settings.cjs`、`Client/Desktop/test/settings-services-wave56.test.cjs`
 
 ### browser-guard-preload.cjs
 
 [Client/Desktop/src/browser-guard-preload.cjs](browser-guard-preload.cjs) · desktop.src · 环2 · 自有源码，顶部注释链由本工具维护
 
+源码声明　`listen`
+
 ### browser-page-preload.cjs
 
 [Client/Desktop/src/browser-page-preload.cjs](browser-page-preload.cjs) · desktop.src · 环2 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`loginFields`
+源码声明　`eventTargetProto`、`addEventTargetListener`、`removeEventTargetListener`、`nativeRequestSubmit`、`safeAddListener`、`safeRemoveListener`、`formAttr`、`formElementsOf`、`loginFields`
 
 ### browser-runtime.cjs
 
 [Client/Desktop/src/browser-runtime.cjs](browser-runtime.cjs) · desktop.src · 环2 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`fs`、`browserRuntimePath`、`runtime`、`officialServices`、`electron`、`dpapiPrefix`、`credentialStorage`
+源码声明　`fs`、`browserRuntimePath`、`runtime`、`officialServices`、`electron`、`dpapiPrefix`、`credentialStorage`、`REMOTE_LOAD_TIMEOUT_MS`、`isRemoteHttp`、`wrapBrowserElectron`
 
 导入　`Client/Desktop/host/json-storage.cjs`、`Client/Desktop/src/interface-zoom.cjs`、`Client/Desktop/src/window-presentation.cjs`
 
-引用方　`Client/Desktop/host/browser.cjs`
+引用方　`Client/Desktop/host/browser.cjs`、`Client/Desktop/host/growth-device.cjs`、`Client/Desktop/test/desktop-host-preload-stage141.test.cjs`、`Client/Desktop/test/host-resilience-wave1.test.cjs`、`Client/Desktop/test/runtime-lifecycle-stage92.test.cjs`
 
 ### browser-shell-preload.cjs
 
 [Client/Desktop/src/browser-shell-preload.cjs](browser-shell-preload.cjs) · desktop.src · 环2 · 自有源码，顶部注释链由本工具维护
+
+源码声明　`listen`
 
 ### capability-probe.cjs
 
@@ -95,7 +99,7 @@
 
 导入　`Client/Desktop/src/api.cjs`、`Client/Desktop/src/model-capabilities.cjs`、`Client/Desktop/src/model-pool.cjs`、`Client/Desktop/src/parameter-descriptors.cjs`、`Client/Desktop/src/spec.cjs`
 
-引用方　`Client/Desktop/src/provider-settings.cjs`
+引用方　`Client/Desktop/src/provider-settings.cjs`、`Client/Desktop/test/provider-settings-wave48.test.cjs`
 
 ### catalog-store.cjs
 
@@ -103,9 +107,9 @@
 
 源码声明　`fs`、`createStore`
 
-导入　`Client/Desktop/src/config.cjs`、`Client/Desktop/src/paths.cjs`
+导入　`Client/Desktop/src/config.cjs`、`Client/Desktop/src/paths.cjs`、`Contracts/storage/ownership.cjs`、`Core/platform/config-file.cjs`
 
-引用方　`Client/Desktop/host/connection.cjs`、`Client/Desktop/host/official-account.cjs`、`Client/Desktop/host/onboarding.cjs`、`Client/Desktop/src/model-reference-sync.cjs`、`Client/Desktop/src/provider-settings.cjs`
+引用方　`Client/Desktop/host/connection.cjs`、`Client/Desktop/host/official-account.cjs`、`Client/Desktop/host/onboarding.cjs`、`Client/Desktop/src/model-reference-sync.cjs`、`Client/Desktop/src/provider-settings.cjs`、`Client/Desktop/test/desktop-src-resilience.test.cjs`、`Client/Desktop/test/runtime-src-wave110.test.cjs`、`Client/Desktop/test/src-security-stage90.test.cjs`、`Client/Desktop/test/src-wave90-provider-bootstrap-obs.test.cjs`
 
 ### computer-use.ps1
 
@@ -115,21 +119,21 @@
 
 [Client/Desktop/src/config.cjs](config.cjs) · desktop.src · 环2 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`fs`、`path`、`crypto`、`spec`、`paths`、`KNOWN_KEYS`、`mtime`、`load`、`pickUnknown`、`save`、`saveUnlocked`、`saveUnlockedOwned`、`rememberKey`、`PROMPT_FILES`、`normalizePrompt`、`promptStatus`
+源码声明　`fs`、`path`、`crypto`、`spec`、`paths`、`KNOWN_KEYS`、`MAX_CONFIG_BYTES`、`MAX_PROMPT_BYTES`、`assertOrdinaryAncestors`、`readRegularBytes`、`mtime`、`isPlainObject`、`load`、`pickUnknown`、`save`、`update` 等 22 项
 
 导入　`Client/Desktop/host/center-revisions.cjs`、`Client/Desktop/src/paths.cjs`、`Client/Desktop/src/resources.cjs`、`Client/Desktop/src/spec.cjs`、`Contracts/storage/profile.cjs`、`Core/platform/config-file.cjs`
 
-引用方　`AIDEBUG/chat-layout-scoped.cjs`、`AIDEBUG/contact-new-session.cjs`、`AIDEBUG/desktop-wire.cjs`、`AIDEBUG/home-inbox.cjs`、`AIDEBUG/settings-controls/coding-team.cjs`、`AIDEBUG/settings-controls/contact-action.cjs`、`AIDEBUG/settings-controls/desktop-review.cjs`、`AIDEBUG/settings-controls/routing-states.cjs`、`AIDEBUG/settings-controls/sera.cjs`、`Client/Desktop/host/connection.cjs` 等 43 项
+引用方　`AIDEBUG/chat-layout-scoped.cjs`、`AIDEBUG/contact-new-session.cjs`、`AIDEBUG/desktop-wire.cjs`、`AIDEBUG/home-inbox.cjs`、`AIDEBUG/settings-controls/coding-team.cjs`、`AIDEBUG/settings-controls/contact-action.cjs`、`AIDEBUG/settings-controls/desktop-review.cjs`、`AIDEBUG/settings-controls/routing-states.cjs`、`AIDEBUG/settings-controls/sera.cjs`、`AIDEBUG/ui-probe/matrix-vision-replay.mjs` 等 57 项
 
 ### connection-recovery.cjs
 
 [Client/Desktop/src/connection-recovery.cjs](connection-recovery.cjs) · desktop.src · 环2 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`fs`、`createRecovery`
+源码声明　`fs`、`assertOrdinaryAncestors`、`createRecovery`
 
-导入　`Client/Desktop/src/config.cjs`、`Client/Desktop/src/model-pool.cjs`
+导入　`Client/Desktop/src/config.cjs`、`Client/Desktop/src/model-pool.cjs`、`Core/platform/config-file.cjs`
 
-引用方　`Client/Desktop/src/system-settings.cjs`
+引用方　`Client/Desktop/src/system-settings.cjs`、`Client/Desktop/test/desktop-src-resilience.test.cjs`、`Client/Desktop/test/draft-config-wave83.test.cjs`、`Client/Desktop/test/runtime-src-wave110.test.cjs`
 
 ### gateway-reference.cjs
 
@@ -137,7 +141,7 @@
 
 源码声明　`endpoints`、`prices`、`number`、`tier`、`pricing`、`normalizeGateway`
 
-引用方　`Client/Desktop/src/provider-settings.cjs`
+引用方　`Client/Desktop/src/provider-settings.cjs`、`Client/Desktop/test/provider-settings-wave48.test.cjs`
 
 ### image-capabilities.cjs
 
@@ -157,11 +161,11 @@
 
 [Client/Desktop/src/interface-zoom.cjs](interface-zoom.cjs) · desktop.src · 环2 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`fs`、`MIN`、`clamp`、`fit`、`preferenceFile`、`readPreference`、`writePreference`、`controllers`、`forConfig`、`inherit`
+源码声明　`fs`、`MIN`、`clamp`、`fit`、`preferenceFile`、`readBoundedPreferenceText`、`readPreference`、`writePreference`、`controllers`、`forConfig`、`inherit`
 
-导入　`Client/Desktop/src/config.cjs`、`Client/Desktop/src/paths.cjs`、`Client/Desktop/src/settings-observation.cjs`
+导入　`Client/Desktop/src/config.cjs`、`Client/Desktop/src/paths.cjs`、`Client/Desktop/src/settings-observation.cjs`、`Core/platform/config-file.cjs`
 
-引用方　`AIDEBUG/settings-controls/drawer-context.cjs`、`Client/Desktop/host/browser.cjs`、`Client/Desktop/host/main.cjs`、`Client/Desktop/src/browser-runtime.cjs`、`Client/Desktop/src/main.cjs`、`Client/Desktop/src/matrix-window.cjs`、`Client/Desktop/src/self-settings.cjs`、`Client/Desktop/src/styled-dialog.cjs`
+引用方　`AIDEBUG/settings-controls/browser-link.cjs`、`AIDEBUG/settings-controls/drawer-context.cjs`、`Client/Desktop/host/browser.cjs`、`Client/Desktop/host/main.cjs`、`Client/Desktop/src/browser-runtime.cjs`、`Client/Desktop/src/main.cjs`、`Client/Desktop/src/matrix-window.cjs`、`Client/Desktop/src/self-settings.cjs`、`Client/Desktop/src/styled-dialog.cjs`、`Client/Desktop/test/host-src-wave92-security.test.cjs` 等 13 项
 
 ### jsonc.cjs
 
@@ -169,7 +173,7 @@
 
 源码声明　`parse`
 
-引用方　`Client/Desktop/src/appearance-settings.cjs`
+引用方　`Client/Desktop/src/appearance-settings.cjs`、`Client/Desktop/test/desktop-src-stage136.test.cjs`
 
 ### known-models.cjs
 
@@ -179,13 +183,13 @@
 
 导入　`Client/Desktop/src/model-capabilities.cjs`、`Client/Desktop/src/model-catalog.cjs`、`Client/Desktop/src/provider-url.cjs`、`Client/Desktop/src/resources.cjs`
 
-引用方　`Client/Desktop/host/connection.cjs`、`Client/Desktop/src/model-capabilities.cjs`、`Client/Desktop/src/model-pool.cjs`、`Client/Desktop/src/model-reference-sync.cjs`、`Client/Desktop/src/model-setup.cjs`、`Client/Desktop/src/provider-settings.cjs`、`Client/Desktop/src/system-settings.cjs`、`Client/Desktop/test/model-switch.test.cjs`
+引用方　`Client/Desktop/host/connection.cjs`、`Client/Desktop/src/model-capabilities.cjs`、`Client/Desktop/src/model-pool.cjs`、`Client/Desktop/src/model-reference-sync.cjs`、`Client/Desktop/src/model-setup.cjs`、`Client/Desktop/src/provider-settings.cjs`、`Client/Desktop/src/system-settings.cjs`、`Client/Desktop/test/model-capabilities-wave47.test.cjs`、`Client/Desktop/test/model-switch.test.cjs`
 
 ### main.cjs
 
 [Client/Desktop/src/main.cjs](main.cjs) · desktop.src · 环2 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`path`、`styledDialog`、`cfg`、`paths`、`parseConfigArg`、`explicitConfig`、`configFile`、`interfaceLanguage`、`showError`、`knownMtime`、`win`、`watcher`、`confirmedClose`、`quitting`、`gotSingleInstance`、`createWindow` 等 18 项
+源码声明　`path`、`styledDialog`、`cfg`、`paths`、`indexFile`、`indexUrl`、`ALLOWED_SERVICE_METHODS`、`isTrustedMainSender`、`safeExternalUrl`、`parseConfigArg`、`explicitConfig`、`configFile`、`interfaceLanguage`、`showError`、`knownMtime`、`win` 等 22 项
 
 导入　`Client/Desktop/src/config.cjs`、`Client/Desktop/src/interface-zoom.cjs`、`Client/Desktop/src/paths.cjs`、`Client/Desktop/src/service.cjs`、`Client/Desktop/src/styled-dialog.cjs`、`Contracts/storage/profile.cjs`
 
@@ -197,27 +201,27 @@
 
 导入　`Client/Desktop/src/managed-update-files.cjs`
 
-引用方　`Client/Desktop/src/managed-updates.cjs`
+引用方　`Client/Desktop/src/managed-updates.cjs`、`Client/Desktop/test/src-security-stage90.test.cjs`
 
 ### managed-update-bootstrap.cjs
 
 [Client/Desktop/src/managed-update-bootstrap.cjs](managed-update-bootstrap.cjs) · desktop.src · 环2 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`fs`、`f`、`io`、`privatePath`、`pending`、`committed`、`metadata`、`current`、`acquire`、`destinationParent`、`promoteBootstrap`
+源码声明　`path`、`f`、`io`、`isPlainObject`、`isUnsafePath`、`sameFsPath`、`privatePath`、`pending`、`committed`、`metadata`、`current`、`acquire`、`destinationParent`、`promoteBootstrap`
 
 导入　`Client/Desktop/src/managed-update-files.cjs`
 
-引用方　`Client/Desktop/host/cloud-updates.cjs`
+引用方　`Client/Desktop/host/cloud-updates.cjs`、`Client/Desktop/test/host-and-bootstrap-wave12.test.cjs`、`Client/Desktop/test/runtime-updates-wave54.test.cjs`、`Client/Desktop/test/src-wave90-provider-bootstrap-obs.test.cjs`
 
 ### managed-update-files.cjs
 
 [Client/Desktop/src/managed-update-files.cjs](managed-update-files.cjs) · desktop.src · 环2 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`fs`、`path`、`hash`、`BOOTSTRAP`、`LEGACY_BOOTSTRAP`、`protectedName`、`moduleExecutables`、`spreadsheetTheme`、`promptSidecar`、`moduleLayout`、`declaredFiles`、`moduleSource`、`developmentLayout`、`developmentDocuments`、`protectedPath`、`publicConfig` 等 33 项
+源码声明　`fs`、`path`、`hash`、`BOOTSTRAP`、`LEGACY_BOOTSTRAP`、`protectedName`、`moduleExecutables`、`spreadsheetTheme`、`promptSidecar`、`moduleLayout`、`declaredFiles`、`moduleSource`、`developmentLayout`、`developmentDocuments`、`protectedPath`、`publicConfig` 等 38 项
 
 导入　`Contracts/resources/prompts.cjs`
 
-引用方　`Client/Desktop/src/managed-update-archive.cjs`、`Client/Desktop/src/managed-update-bootstrap.cjs`、`Client/Desktop/src/managed-updates.cjs`、`Client/Desktop/src/update-integrity.cjs`、`Client/Desktop/test/snow-release.test.cjs`
+引用方　`Client/Desktop/host/repository-updates.cjs`、`Client/Desktop/src/managed-update-archive.cjs`、`Client/Desktop/src/managed-update-bootstrap.cjs`、`Client/Desktop/src/managed-updates.cjs`、`Client/Desktop/src/update-integrity.cjs`、`Client/Desktop/test/desktop-security-wave52.test.cjs`、`Client/Desktop/test/host-and-bootstrap-wave12.test.cjs`、`Client/Desktop/test/host-security-stage109.test.cjs`、`Client/Desktop/test/runtime-updates-wave54.test.cjs`、`Client/Desktop/test/snow-release.test.cjs` 等 12 项
 
 ### managed-updates.cjs
 
@@ -227,7 +231,7 @@
 
 导入　`Client/Desktop/src/managed-update-archive.cjs`、`Client/Desktop/src/managed-update-files.cjs`
 
-引用方　`Client/Desktop/host/main.cjs`、`Client/Desktop/src/service.cjs`、`Client/Desktop/src/update-probe.cjs`、`Client/Desktop/test/snow-release.test.cjs`
+引用方　`Client/Desktop/host/main.cjs`、`Client/Desktop/src/service.cjs`、`Client/Desktop/src/update-probe.cjs`、`Client/Desktop/test/runtime-updates-wave54.test.cjs`、`Client/Desktop/test/snow-release.test.cjs`
 
 ### matrix-window-preload.cjs
 
@@ -241,13 +245,13 @@
 
 导入　`Client/Desktop/src/paths.cjs`、`Contracts/storage/ownership.cjs`
 
-引用方　`Client/Desktop/src/matrix-window.cjs`、`Client/Desktop/test/computer-presentation.test.cjs`
+引用方　`Client/Desktop/src/matrix-window.cjs`、`Client/Desktop/test/computer-presentation.test.cjs`、`Client/Desktop/test/desktop-src-stage136.test.cjs`
 
 ### matrix-window.cjs
 
 [Client/Desktop/src/matrix-window.cjs](matrix-window.cjs) · desktop.src · 环2 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`fs`、`config`、`presentation`、`bridge`、`socket`、`input`
+源码声明　`fs`、`config`、`presentation`、`bridge`、`socket`、`input`、`sendSocket`、`isOwnMainFrame`、`initialized`、`queuedLines`、`handleCommandLine`
 
 导入　`Client/Desktop/src/interface-zoom.cjs`、`Client/Desktop/src/matrix-window-profile.cjs`、`Client/Desktop/src/window-presentation.cjs`
 
@@ -259,7 +263,7 @@
 
 导入　`Client/Desktop/src/model-catalog.cjs`
 
-引用方　`Client/Desktop/src/model-setup.cjs`
+引用方　`Client/Desktop/src/model-setup.cjs`、`Client/Desktop/test/model-capabilities-wave47.test.cjs`
 
 ### model-capabilities.cjs
 
@@ -269,17 +273,17 @@
 
 导入　`Client/Desktop/src/bailian.cjs`、`Client/Desktop/src/known-models.cjs`、`Client/Desktop/src/model-catalog.cjs`、`Client/Desktop/src/model-reference-sync.cjs`、`Client/Desktop/src/parameter-descriptors.cjs`、`Client/Desktop/src/resources.cjs`、`Client/Desktop/src/spec.cjs`
 
-引用方　`Client/Desktop/host/connection.cjs`、`Client/Desktop/host/onboarding.cjs`、`Client/Desktop/src/capability-probe.cjs`、`Client/Desktop/src/known-models.cjs`、`Client/Desktop/src/model-catalog.cjs`、`Client/Desktop/src/model-diagnostics.cjs`、`Client/Desktop/src/model-pool.cjs`、`Client/Desktop/src/model-reference-sync.cjs`、`Client/Desktop/src/model-setup.cjs`、`Client/Desktop/src/native-config.cjs` 等 16 项
+引用方　`AIDEBUG/ui-probe/matrix-vision-params.mjs`、`Client/Desktop/host/connection.cjs`、`Client/Desktop/host/onboarding.cjs`、`Client/Desktop/src/capability-probe.cjs`、`Client/Desktop/src/known-models.cjs`、`Client/Desktop/src/model-catalog.cjs`、`Client/Desktop/src/model-diagnostics.cjs`、`Client/Desktop/src/model-pool.cjs`、`Client/Desktop/src/model-reference-sync.cjs`、`Client/Desktop/src/model-setup.cjs` 等 18 项
 
 ### model-catalog.cjs
 
 [Client/Desktop/src/model-catalog.cjs](model-catalog.cjs) · desktop.src · 环2 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`GATEWAY`、`snapshot`、`clone`、`thinkingKey`、`provider`、`indexedSource`、`indexes`、`reference`、`gatewayGPT`、`museKind`、`find`、`rule`、`nativeReference`、`canonicalID`、`capacityReference`、`contextLimit` 等 35 项
+源码声明　`GATEWAY`、`snapshot`、`clone`、`thinkingKey`、`provider`、`indexedSource`、`indexes`、`reference`、`gatewayGPT`、`MUSE_KINDS`、`PUBLISHERS`、`museKind`、`find`、`rule`、`nativeReference`、`canonicalID` 等 37 项
 
 导入　`Client/Desktop/src/bailian.cjs`、`Client/Desktop/src/model-capabilities.cjs`、`Client/Desktop/src/resources.cjs`
 
-引用方　`Client/Desktop/host/connection.cjs`、`Client/Desktop/host/official-account.cjs`、`Client/Desktop/src/known-models.cjs`、`Client/Desktop/src/media-parameters.cjs`、`Client/Desktop/src/model-capabilities.cjs`、`Client/Desktop/src/model-pool.cjs`、`Client/Desktop/src/model-reference-sync.cjs`、`Client/Desktop/src/model-setup.cjs`、`Client/Desktop/src/parameter-descriptors.cjs`、`Client/Desktop/src/provider-settings.cjs` 等 12 项
+引用方　`Client/Desktop/host/connection.cjs`、`Client/Desktop/host/official-account.cjs`、`Client/Desktop/src/known-models.cjs`、`Client/Desktop/src/media-parameters.cjs`、`Client/Desktop/src/model-capabilities.cjs`、`Client/Desktop/src/model-pool.cjs`、`Client/Desktop/src/model-reference-sync.cjs`、`Client/Desktop/src/model-setup.cjs`、`Client/Desktop/src/parameter-descriptors.cjs`、`Client/Desktop/src/provider-settings.cjs` 等 13 项
 
 ### model-data-center.cjs
 
@@ -303,17 +307,17 @@
 
 源码声明　`crypto`、`usage`、`text`、`complete`、`toolCalls`、`diagnose`
 
-导入　`Client/Desktop/src/api.cjs`、`Client/Desktop/src/model-capabilities.cjs`、`Client/Desktop/src/model-observation.cjs`、`Client/Desktop/src/model-pool.cjs`、`Client/Desktop/src/spec.cjs`
+导入　`Client/Desktop/src/api.cjs`、`Client/Desktop/src/model-capabilities.cjs`、`Client/Desktop/src/model-observation.cjs`、`Client/Desktop/src/model-pool.cjs`、`Client/Desktop/src/runtime-credential.cjs`、`Client/Desktop/src/spec.cjs`
 
-引用方　`Client/Desktop/src/system-settings.cjs`
+引用方　`Client/Desktop/src/system-settings.cjs`、`Client/Desktop/test/desktop-src-stage136.test.cjs`、`Client/Desktop/test/src-security-stage90.test.cjs`
 
 ### model-observation.cjs
 
 [Client/Desktop/src/model-observation.cjs](model-observation.cjs) · desktop.src · 环2 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`observeUsage`、`observe`
+源码声明　`asObj`、`nonNegInt`、`str`、`extractChatText`、`observeUsage`、`observe`
 
-引用方　`Client/Desktop/host/connection.cjs`、`Client/Desktop/src/model-diagnostics.cjs`
+引用方　`Client/Desktop/host/connection.cjs`、`Client/Desktop/src/model-diagnostics.cjs`、`Client/Desktop/test/desktop-src-stage136.test.cjs`
 
 ### model-pool.cjs
 
@@ -323,7 +327,7 @@
 
 导入　`Client/Desktop/src/bailian.cjs`、`Client/Desktop/src/image-capabilities.cjs`、`Client/Desktop/src/known-models.cjs`、`Client/Desktop/src/model-capabilities.cjs`、`Client/Desktop/src/model-catalog.cjs`、`Client/Desktop/src/provider-settings.cjs`、`Client/Desktop/src/provider-url.cjs`、`Client/Desktop/src/role-media.cjs`、`Client/Desktop/src/spec.cjs`
 
-引用方　`AIDEBUG/desktop-wire.cjs`、`AIDEBUG/settings-controls/coding-team.cjs`、`AIDEBUG/settings-controls/sera.cjs`、`Client/Desktop/host/connection.cjs`、`Client/Desktop/host/official-account.cjs`、`Client/Desktop/host/onboarding.cjs`、`Client/Desktop/src/agent-connections.cjs`、`Client/Desktop/src/capability-probe.cjs`、`Client/Desktop/src/connection-recovery.cjs`、`Client/Desktop/src/model-diagnostic-worker.cjs` 等 27 项
+引用方　`AIDEBUG/desktop-wire.cjs`、`AIDEBUG/settings-controls/coding-team.cjs`、`AIDEBUG/settings-controls/sera.cjs`、`AIDEBUG/ui-probe/matrix-vision-replay.mjs`、`Client/Desktop/host/connection.cjs`、`Client/Desktop/host/official-account.cjs`、`Client/Desktop/host/onboarding.cjs`、`Client/Desktop/src/agent-connections.cjs`、`Client/Desktop/src/capability-probe.cjs`、`Client/Desktop/src/connection-recovery.cjs` 等 31 项
 
 ### model-reference-sync.cjs
 
@@ -333,17 +337,17 @@
 
 导入　`Client/Desktop/src/catalog-store.cjs`、`Client/Desktop/src/known-models.cjs`、`Client/Desktop/src/model-capabilities.cjs`、`Client/Desktop/src/model-catalog.cjs`、`Client/Desktop/src/model-setup.cjs`
 
-引用方　`Client/Desktop/src/model-capabilities.cjs`、`Client/Desktop/src/model-setup.cjs`、`Client/Desktop/test/model-reference.test.cjs`
+引用方　`Client/Desktop/src/model-capabilities.cjs`、`Client/Desktop/src/model-setup.cjs`、`Client/Desktop/test/model-reference.test.cjs`、`Client/Desktop/test/src-security-stage90.test.cjs`
 
 ### model-setup.cjs
 
 [Client/Desktop/src/model-setup.cjs](model-setup.cjs) · desktop.src · 环2 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`crypto`、`spec`、`mediaParameters`、`PRESETS`、`LEGACY`、`KNOWN`、`ROLE_KEYS`、`ROLE_TOOLS`、`SHELL_TOOLS`、`IMAGE`、`trim`、`sameBase`、`fixedProviders`、`isImageModel`、`mediaKind`、`source` 等 65 项
+源码声明　`crypto`、`spec`、`mediaParameters`、`PRESETS`、`LEGACY`、`KNOWN`、`ROLE_KEYS`、`ROLE_TOOLS`、`SHELL_TOOLS`、`IMAGE`、`trim`、`sameBase`、`fixedProviders`、`isImageModel`、`mediaKind`、`source` 等 64 项
 
 导入　`Agent/official/definitions.cjs`、`Client/Desktop/host/connection.cjs`、`Client/Desktop/src/agent-connections.cjs`、`Client/Desktop/src/bailian.cjs`、`Client/Desktop/src/config.cjs`、`Client/Desktop/src/image-capabilities.cjs`、`Client/Desktop/src/known-models.cjs`、`Client/Desktop/src/media-parameters.cjs`、`Client/Desktop/src/model-capabilities.cjs`、`Client/Desktop/src/model-catalog.cjs` 等 18 项
 
-引用方　`Agent/official/definitions.test.cjs`、`Client/Desktop/src/model-reference-sync.cjs`、`Client/Desktop/src/role-profile.cjs`、`Client/Desktop/src/self-settings.cjs`、`Client/Desktop/src/sera.cjs`、`Client/Desktop/src/system-settings.cjs`、`Client/Desktop/test/model-catalog-failure.test.cjs`、`Client/Desktop/test/model-switch.test.cjs`、`中枢/AIDEBUG/replays.cjs`
+引用方　`Agent/official/definitions.test.cjs`、`Client/Desktop/src/model-reference-sync.cjs`、`Client/Desktop/src/role-profile.cjs`、`Client/Desktop/src/self-settings.cjs`、`Client/Desktop/src/sera.cjs`、`Client/Desktop/src/system-settings.cjs`、`Client/Desktop/test/model-catalog-failure.test.cjs`、`Client/Desktop/test/model-selection.test.cjs`、`Client/Desktop/test/model-switch.test.cjs`、`Client/Desktop/test/sera.test.cjs` 等 11 项
 
 ### native-config.cjs
 
@@ -377,35 +381,47 @@
 
 [Client/Desktop/src/parameter-descriptors.cjs](parameter-descriptors.cjs) · desktop.src · 环2 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`reserved`、`nested`、`validate`、`apply`
+源码声明　`reserved`、`nested`、`protectedPaths`、`validate`、`apply`
 
 导入　`Client/Desktop/src/model-capabilities.cjs`、`Client/Desktop/src/model-catalog.cjs`
 
-引用方　`Client/Desktop/src/capability-probe.cjs`、`Client/Desktop/src/model-capabilities.cjs`、`Client/Desktop/src/spec.cjs`
+引用方　`Client/Desktop/src/capability-probe.cjs`、`Client/Desktop/src/model-capabilities.cjs`、`Client/Desktop/src/spec.cjs`、`Client/Desktop/test/model-capabilities-wave47.test.cjs`
 
 ### paths.cjs
 
 [Client/Desktop/src/paths.cjs](paths.cjs) · desktop.src · 环2 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`os`、`appRoot`、`userConfigPath`、`userPromptDir`、`profile`、`dataDir`、`privatePath`、`privateStorage`、`configCandidates`、`portableConfigPath`、`preparePortableConfig`、`resolveConfigPath`、`matrixDir`、`cfgHasFlatPrompt`、`resolvePromptDir`
+源码声明　`os`、`appRoot`、`userConfigPath`、`userPromptDir`、`profile`、`dataDir`、`privatePath`、`privateStorage`、`configCandidates`、`portableConfigPath`、`isPlainDirectory`、`preparePortableConfig`、`resolveConfigPath`、`matrixDir`、`cfgHasFlatPrompt`、`resolvePromptDir`
 
-导入　`Client/Desktop/src/config.cjs`、`Client/Desktop/src/resources.cjs`、`Contracts/storage/paths.cjs`、`Contracts/storage/profile.cjs`
+导入　`Client/Desktop/src/config.cjs`、`Client/Desktop/src/resources.cjs`、`Contracts/storage/ownership.cjs`、`Contracts/storage/paths.cjs`、`Contracts/storage/profile.cjs`
 
-引用方　`AIDEBUG/desktop-wire.cjs`、`AIDEBUG/settings-controls/branches.cjs`、`AIDEBUG/settings-controls/navi-workbench.cjs`、`AIDEBUG/ui-probe/link.cjs`、`Client/Desktop/host/attachment-references.cjs`、`Client/Desktop/host/attachments.cjs`、`Client/Desktop/host/browser.cjs`、`Client/Desktop/host/center-bridge.cjs`、`Client/Desktop/host/center-revisions.cjs`、`Client/Desktop/host/composer-draft.cjs` 等 40 项
+引用方　`AIDEBUG/desktop-wire.cjs`、`AIDEBUG/settings-controls/branches.cjs`、`AIDEBUG/settings-controls/browser-link.cjs`、`AIDEBUG/settings-controls/browser-multiview.cjs`、`AIDEBUG/settings-controls/navi-workbench.cjs`、`AIDEBUG/ui-probe/link.cjs`、`Client/Desktop/host/attachment-references.cjs`、`Client/Desktop/host/attachments.cjs`、`Client/Desktop/host/browser.cjs`、`Client/Desktop/host/center-bridge.cjs` 等 56 项
 
 ### preload.cjs
 
 [Client/Desktop/src/preload.cjs](preload.cjs) · desktop.src · 环2 · 自有源码，顶部注释链由本工具维护
 
+源码声明　`PROVIDER_ACTIONS`、`POOL_ACTIONS`
+
+### prompt-library.cjs
+
+[Client/Desktop/src/prompt-library.cjs](prompt-library.cjs)
+
+源码声明　`path`、`paths`、`sections`、`roles`、`fields`、`maxText`、`key`、`textOK`、`nameOK`、`uuid`、`read`、`write`、`update`、`archive`、`changeTemplate`、`createPromptLibrary`
+
+导入　`Client/Desktop/host/json-storage.cjs`、`Client/Desktop/src/config.cjs`、`Client/Desktop/src/paths.cjs`、`Client/Desktop/ui/prompt-sections.mjs`
+
+引用方　`Client/Desktop/src/role-profile.cjs`
+
 ### prompt-sections.cjs
 
 [Client/Desktop/src/prompt-sections.cjs](prompt-sections.cjs)
 
-源码声明　`fs`、`cfg`、`titles`、`ids`、`hash`、`clean`、`check`、`library`
+源码声明　`fs`、`cfg`、`titles`、`ids`、`hash`、`clean`、`isPlainObject`、`hasOwn`、`check`、`readSectionsFile`、`library`
 
 导入　`Client/Desktop/src/config.cjs`、`Client/Desktop/ui/prompt-sections.mjs`
 
-引用方　`Client/Desktop/host/prompts.cjs`
+引用方　`Client/Desktop/host/prompts.cjs`、`Client/Desktop/test/config-resources-wave49.test.cjs`
 
 ### provider-settings.cjs
 
@@ -415,7 +431,7 @@
 
 导入　`Client/Desktop/src/bailian.cjs`、`Client/Desktop/src/capability-probe.cjs`、`Client/Desktop/src/catalog-store.cjs`、`Client/Desktop/src/gateway-reference.cjs`、`Client/Desktop/src/image-capabilities.cjs`、`Client/Desktop/src/known-models.cjs`、`Client/Desktop/src/model-capabilities.cjs`、`Client/Desktop/src/model-catalog.cjs`、`Client/Desktop/src/model-pool.cjs`、`Client/Desktop/src/provider-url.cjs` 等 12 项
 
-引用方　`Client/Desktop/host/connection.cjs`、`Client/Desktop/host/official-account.cjs`、`Client/Desktop/host/onboarding.cjs`、`Client/Desktop/src/agent-connections.cjs`、`Client/Desktop/src/model-pool.cjs`、`Client/Desktop/src/model-setup.cjs`、`Client/Desktop/src/native-config.cjs`、`Client/Desktop/src/service.cjs`、`Client/Desktop/src/system-settings.cjs`、`Client/Desktop/test/deepseek-catalog.test.cjs`
+引用方　`Client/Desktop/host/connection.cjs`、`Client/Desktop/host/official-account.cjs`、`Client/Desktop/host/onboarding.cjs`、`Client/Desktop/src/agent-connections.cjs`、`Client/Desktop/src/model-pool.cjs`、`Client/Desktop/src/model-setup.cjs`、`Client/Desktop/src/native-config.cjs`、`Client/Desktop/src/service.cjs`、`Client/Desktop/src/system-settings.cjs`、`Client/Desktop/test/deepseek-catalog.test.cjs` 等 13 项
 
 ### provider-url.cjs
 
@@ -425,35 +441,37 @@
 
 导入　`Client/Desktop/ui/model-endpoint.mjs`
 
-引用方　`Client/Desktop/host/connection.cjs`、`Client/Desktop/host/onboarding.cjs`、`Client/Desktop/src/agent-connections.cjs`、`Client/Desktop/src/api.cjs`、`Client/Desktop/src/known-models.cjs`、`Client/Desktop/src/model-pool.cjs`、`Client/Desktop/src/model-setup.cjs`、`Client/Desktop/src/provider-settings.cjs`、`Client/Desktop/src/runtime-credential.cjs`、`Client/Desktop/src/system-settings.cjs` 等 11 项
+引用方　`Client/Desktop/host/connection.cjs`、`Client/Desktop/host/onboarding.cjs`、`Client/Desktop/src/agent-connections.cjs`、`Client/Desktop/src/api.cjs`、`Client/Desktop/src/known-models.cjs`、`Client/Desktop/src/model-pool.cjs`、`Client/Desktop/src/model-setup.cjs`、`Client/Desktop/src/provider-settings.cjs`、`Client/Desktop/src/runtime-credential.cjs`、`Client/Desktop/src/system-settings.cjs` 等 14 项
 
 ### release-check.cjs
 
 [Client/Desktop/src/release-check.cjs](release-check.cjs)
 
-源码声明　`fs`、`localRelease`
+源码声明　`fs`、`MAX_RECEIPT_BYTES`、`MAX_EXECUTABLE_BYTES`、`OPEN_FLAGS`、`readBoundedRegularUtf8`、`hashBoundedRegularFile`、`localRelease`
 
-引用方　`Client/Desktop/host/main.cjs`、`Client/Desktop/test/snow-release.test.cjs`
+导入　`Contracts/storage/ownership.cjs`
+
+引用方　`Client/Desktop/host/main.cjs`、`Client/Desktop/test/desktop-src-stage136.test.cjs`、`Client/Desktop/test/snow-release.test.cjs`
 
 ### resources.cjs
 
 [Client/Desktop/src/resources.cjs](resources.cjs) · desktop.src · 环2 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`fs`、`cache`、`crypto`、`promptIndexes`、`root`、`read`、`defaults`、`promptIndex`、`promptPath`、`runtimeOverrideRoot`、`prompt`、`releaseStage`
+源码声明　`fs`、`cache`、`crypto`、`promptIndexes`、`root`、`MAX_CONFIG_BYTES`、`assertRelativeName`、`readRegularFile`、`hasRegularOverride`、`read`、`defaults`、`promptIndex`、`promptPath`、`runtimeOverrideRoot`、`prompt`、`releaseStage`
 
 导入　`Contracts/resources/prompts.cjs`、`Contracts/storage/profile.cjs`
 
-引用方　`Client/Desktop/host/connection.cjs`、`Client/Desktop/host/main.cjs`、`Client/Desktop/host/module-window.cjs`、`Client/Desktop/host/profile.cjs`、`Client/Desktop/host/prompts.cjs`、`Client/Desktop/host/runtime-prompts.cjs`、`Client/Desktop/src/appearance-settings.cjs`、`Client/Desktop/src/config.cjs`、`Client/Desktop/src/known-models.cjs`、`Client/Desktop/src/model-capabilities.cjs` 等 21 项
+引用方　`Client/Desktop/host/connection.cjs`、`Client/Desktop/host/main.cjs`、`Client/Desktop/host/module-window.cjs`、`Client/Desktop/host/profile.cjs`、`Client/Desktop/host/prompts.cjs`、`Client/Desktop/host/runtime-prompts.cjs`、`Client/Desktop/src/appearance-settings.cjs`、`Client/Desktop/src/config.cjs`、`Client/Desktop/src/known-models.cjs`、`Client/Desktop/src/model-capabilities.cjs` 等 23 项
 
 ### role-media.cjs
 
 [Client/Desktop/src/role-media.cjs](role-media.cjs)
 
-源码声明　`fs`、`artist`、`object`、`validID`、`validChoice`、`validate`、`contacts`、`contact`、`primary`、`selections`、`describe`、`merge`、`assign`
+源码声明　`fs`、`OPEN_NOFOLLOW_RDONLY`、`MAX_CONTACT_BYTES`、`readOrdinaryContactJSON`、`artist`、`object`、`validID`、`validChoice`、`validate`、`contacts`、`contact`、`primary`、`selections`、`describe`、`merge`、`assign`
 
-导入　`Client/Desktop/src/paths.cjs`
+导入　`Client/Desktop/src/paths.cjs`、`Contracts/storage/ownership.cjs`
 
-引用方　`Client/Desktop/src/model-pool.cjs`、`Client/Desktop/src/model-setup.cjs`、`Client/Desktop/src/sera.cjs`
+引用方　`Client/Desktop/src/model-pool.cjs`、`Client/Desktop/src/model-setup.cjs`、`Client/Desktop/src/sera.cjs`、`Client/Desktop/test/model-catalog-wave46.test.cjs`、`Client/Desktop/test/model-selection.test.cjs`、`Client/Desktop/test/theme-desktop-wave114.test.cjs`
 
 ### role-profile.cjs
 
@@ -461,9 +479,9 @@
 
 源码声明　`cfg`、`MEDIA_TARGETS`、`ROLES`、`createRoleProfile`
 
-导入　`Client/Desktop/host/profile.cjs`、`Client/Desktop/host/prompts.cjs`、`Client/Desktop/host/runtime-prompts.cjs`、`Client/Desktop/src/config.cjs`、`Client/Desktop/src/model-pool.cjs`、`Client/Desktop/src/model-setup.cjs`、`Client/Desktop/src/paths.cjs`、`Client/Desktop/src/resources.cjs`、`Client/Desktop/ui/prompt-sections.mjs`、`Theme/runtime/media-preferences.cjs`
+导入　`Client/Desktop/host/profile.cjs`、`Client/Desktop/host/prompts.cjs`、`Client/Desktop/host/runtime-prompts.cjs`、`Client/Desktop/src/config.cjs`、`Client/Desktop/src/model-pool.cjs`、`Client/Desktop/src/model-setup.cjs`、`Client/Desktop/src/paths.cjs`、`Client/Desktop/src/prompt-library.cjs`、`Client/Desktop/src/resources.cjs`、`Client/Desktop/src/spec.cjs` 等 12 项
 
-引用方　`Client/Desktop/host/main.cjs`、`Client/Desktop/src/sera.cjs`、`Client/Desktop/src/system-settings.cjs`
+引用方　`Client/Desktop/host/main.cjs`、`Client/Desktop/src/sera.cjs`、`Client/Desktop/src/system-settings.cjs`、`Client/Desktop/test/prompt-library-store.test.cjs`
 
 ### runtime-credential.cjs
 
@@ -473,7 +491,7 @@
 
 导入　`Client/Desktop/src/provider-url.cjs`
 
-引用方　`Client/Desktop/host/connection.cjs`、`Client/Desktop/src/api.cjs`、`Client/Desktop/src/model-diagnostic-worker.cjs`、`Client/Desktop/test/model-switch.test.cjs`
+引用方　`Client/Desktop/host/connection.cjs`、`Client/Desktop/src/api.cjs`、`Client/Desktop/src/model-diagnostic-worker.cjs`、`Client/Desktop/src/model-diagnostics.cjs`、`Client/Desktop/test/host-security-stage81.test.cjs`、`Client/Desktop/test/model-switch.test.cjs`、`Client/Desktop/test/runtime-updates-wave54.test.cjs`
 
 ### runtime-paths.cjs
 
@@ -487,51 +505,51 @@
 
 [Client/Desktop/src/self-settings.cjs](self-settings.cjs) · desktop.src · 环2 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`crypto`、`cfg`、`appearance`、`hash`、`object`、`scopes`、`roleFields`、`fieldType`、`error`、`mergeObject`、`publicValue`、`createSelfSettings`
+源码声明　`crypto`、`cfg`、`appearance`、`hash`、`object`、`scopes`、`roleFields`、`serverOwnedConfigKeys`、`fieldType`、`error`、`mergeObject`、`publicValue`、`createSelfSettings`
 
 导入　`Client/Desktop/host/profile.cjs`、`Client/Desktop/host/program-wallpaper.cjs`、`Client/Desktop/host/prompts.cjs`、`Client/Desktop/host/runtime-prompts.cjs`、`Client/Desktop/src/config.cjs`、`Client/Desktop/src/interface-zoom.cjs`、`Client/Desktop/src/model-pool.cjs`、`Client/Desktop/src/model-setup.cjs`、`Client/Desktop/src/os-appearance.cjs`、`Client/Desktop/src/paths.cjs` 等 17 项
 
-引用方　`Client/Desktop/src/sera.cjs`、`Client/Desktop/src/system-settings.cjs`、`Client/Desktop/test/settings-snow.test.cjs`
+引用方　`Client/Desktop/src/sera.cjs`、`Client/Desktop/src/system-settings.cjs`、`Client/Desktop/test/host-src-wave89-security-durability.test.cjs`、`Client/Desktop/test/settings-snow.test.cjs`
 
 ### sera.cjs
 
 [Client/Desktop/src/sera.cjs](sera.cjs)
 
-源码声明　`cfg`、`object`、`take`、`scopes`、`definitions`、`forbidden`、`defaults`、`permitted`、`page`、`connectionData`、`editableFields`、`modelFields`、`modelData`、`modelView`、`connectionEdit`、`pages` 等 18 项
+源码声明　`cfg`、`object`、`take`、`scopes`、`definitions`、`forbidden`、`defaults`、`permitted`、`page`、`connectionData`、`editableFields`、`modelFields`、`modelData`、`modelView`、`connectionEdit`、`pages` 等 19 项
 
-导入　`Client/Desktop/host/request-records.cjs`、`Client/Desktop/src/agent-connections.cjs`、`Client/Desktop/src/config.cjs`、`Client/Desktop/src/model-pool.cjs`、`Client/Desktop/src/model-setup.cjs`、`Client/Desktop/src/paths.cjs`、`Client/Desktop/src/role-media.cjs`、`Client/Desktop/src/role-profile.cjs`、`Client/Desktop/src/self-settings.cjs`、`Client/Desktop/src/spec.cjs`
+导入　`Client/Desktop/host/request-records.cjs`、`Client/Desktop/src/agent-connections.cjs`、`Client/Desktop/src/config.cjs`、`Client/Desktop/src/model-pool.cjs`、`Client/Desktop/src/model-setup.cjs`、`Client/Desktop/src/paths.cjs`、`Client/Desktop/src/role-media.cjs`、`Client/Desktop/src/role-profile.cjs`、`Client/Desktop/src/self-settings.cjs`、`Client/Desktop/src/settings-recovery.cjs` 等 12 项
 
-引用方　`Client/Desktop/src/system-settings.cjs`、`Client/Desktop/test/program-wallpaper.test.cjs`
+引用方　`Client/Desktop/src/system-settings.cjs`、`Client/Desktop/test/host-src-wave89-security-durability.test.cjs`、`Client/Desktop/test/program-wallpaper.test.cjs`、`Client/Desktop/test/sera.test.cjs`
 
 ### service.cjs
 
 [Client/Desktop/src/service.cjs](service.cjs) · desktop.src · 环2 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`spec`、`cfg`、`api`、`pool`、`assertCloneable`、`createService`、`interaction`、`computer`、`handlers`、`updates`、`providers`、`rendererSettings`、`uiResult`、`system`
+源码声明　`spec`、`cfg`、`api`、`pool`、`assertCloneable`、`createService`、`interaction`、`computer`、`handlers`、`updates`、`providers`、`redactMessage`、`rendererSettings`、`uiResult`、`system`
 
 导入　`Client/Desktop/src/agent-computer.cjs`、`Client/Desktop/src/agent-interaction.cjs`、`Client/Desktop/src/api.cjs`、`Client/Desktop/src/config.cjs`、`Client/Desktop/src/managed-updates.cjs`、`Client/Desktop/src/model-diagnostic-worker.cjs`、`Client/Desktop/src/model-pool.cjs`、`Client/Desktop/src/native-config.cjs`、`Client/Desktop/src/provider-settings.cjs`、`Client/Desktop/src/settings-draft.cjs` 等 12 项
 
-引用方　`AIDEBUG/settings-controls/computer-check.cjs`、`Client/Desktop/src/main.cjs`、`Client/Desktop/src/terminal-server.cjs`、`Client/Desktop/src/update-probe.cjs`
+引用方　`AIDEBUG/settings-controls/computer-check.cjs`、`Client/Desktop/src/main.cjs`、`Client/Desktop/src/terminal-server.cjs`、`Client/Desktop/src/update-probe.cjs`、`Client/Desktop/test/host-security-stage109.test.cjs`、`Client/Desktop/test/settings-services-wave56.test.cjs`
 
 ### session-model.cjs
 
 [Client/Desktop/src/session-model.cjs](session-model.cjs) · desktop.src · 环2 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`fs`、`cfg`、`filename`、`read`、`select`
+源码声明　`fs`、`cfg`、`assertOrdinaryAncestors`、`filename`、`read`、`select`
 
-导入　`Client/Desktop/src/config.cjs`、`Client/Desktop/src/model-pool.cjs`
+导入　`Client/Desktop/src/config.cjs`、`Client/Desktop/src/model-pool.cjs`、`Core/platform/config-file.cjs`
 
-引用方　`Client/Desktop/src/system-settings.cjs`
+引用方　`Client/Desktop/src/system-settings.cjs`、`Client/Desktop/test/desktop-security-wave52.test.cjs`、`Client/Desktop/test/draft-config-wave83.test.cjs`、`Client/Desktop/test/runtime-src-wave110.test.cjs`
 
 ### sessions.cjs
 
 [Client/Desktop/src/sessions.cjs](sessions.cjs) · desktop.src · 环2 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`fs`、`path`、`readline`、`validID`、`fileFor`、`active`、`describe`、`list`、`restore`
+源码声明　`fs`、`path`、`readline`、`validID`、`OPEN_NOFOLLOW_RDONLY`、`OPEN_NOFOLLOW_RDWR`、`assertOrdinaryAncestors`、`fileFor`、`active`、`describe`、`list`、`restore`
 
 导入　`Client/Desktop/src/paths.cjs`
 
-引用方　`Client/Desktop/src/terminal-server.cjs`
+引用方　`Client/Desktop/src/terminal-server.cjs`、`Client/Desktop/test/desktop-security-stage116.test.cjs`、`Client/Desktop/test/desktop-src-resilience.test.cjs`、`Client/Desktop/test/runtime-src-wave110.test.cjs`
 
 ### settings-draft.cjs
 
@@ -547,11 +565,11 @@
 
 [Client/Desktop/src/settings-observation.cjs](settings-observation.cjs) · desktop.src · 环2 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`fs`、`targets`、`location`、`owned`、`drop`、`retire`、`receiptFile`、`release`、`cleanupRegistered`、`acknowledge`、`observed`
+源码声明　`fs`、`targets`、`location`、`owned`、`readReceiptRegular`、`drop`、`retire`、`receiptFile`、`release`、`cleanupRegistered`、`acknowledge`、`observed`
 
-导入　`Client/Desktop/src/config.cjs`、`Client/Desktop/src/paths.cjs`
+导入　`Client/Desktop/src/config.cjs`、`Client/Desktop/src/paths.cjs`、`Contracts/storage/ownership.cjs`、`Core/platform/config-file.cjs`
 
-引用方　`Client/Desktop/host/main.cjs`、`Client/Desktop/src/interface-zoom.cjs`、`Client/Desktop/src/self-settings.cjs`、`Client/Desktop/test/settings-observation.test.cjs`
+引用方　`Client/Desktop/host/main.cjs`、`Client/Desktop/src/interface-zoom.cjs`、`Client/Desktop/src/self-settings.cjs`、`Client/Desktop/test/sera.test.cjs`、`Client/Desktop/test/settings-observation.test.cjs`、`Client/Desktop/test/src-wave90-provider-bootstrap-obs.test.cjs`
 
 ### settings-recovery.cjs
 
@@ -559,9 +577,9 @@
 
 源码声明　`fs`、`valid`、`digest`、`max`、`active`、`createRecovery`
 
-导入　`Client/Desktop/src/config.cjs`
+导入　`Client/Desktop/src/config.cjs`、`Contracts/storage/ownership.cjs`、`Core/platform/config-file.cjs`
 
-引用方　`Client/Desktop/src/self-settings.cjs`、`Client/Desktop/test/sera.test.cjs`、`Client/Desktop/test/settings-recovery.test.cjs`
+引用方　`Client/Desktop/src/self-settings.cjs`、`Client/Desktop/src/sera.cjs`、`Client/Desktop/test/host-src-wave92-security.test.cjs`、`Client/Desktop/test/runtime-updates-wave54.test.cjs`、`Client/Desktop/test/sera.test.cjs`、`Client/Desktop/test/settings-recovery.test.cjs`
 
 ### settings-runtime.cjs
 
@@ -569,9 +587,9 @@
 
 源码声明　`fs`、`fields`、`validateType`、`merge`、`createRuntimeStore`
 
-导入　`Client/Desktop/src/config.cjs`、`Client/Desktop/src/resources.cjs`
+导入　`Client/Desktop/src/config.cjs`、`Client/Desktop/src/resources.cjs`、`Core/platform/config-file.cjs`
 
-引用方　`Client/Desktop/src/self-settings.cjs`、`Client/Desktop/test/settings-snow.test.cjs`
+引用方　`Client/Desktop/src/self-settings.cjs`、`Client/Desktop/src/sera.cjs`、`Client/Desktop/test/runtime-updates-wave54.test.cjs`、`Client/Desktop/test/sera.test.cjs`、`Client/Desktop/test/settings-snow.test.cjs`
 
 ### spec.cjs
 
@@ -581,7 +599,7 @@
 
 导入　`Client/Desktop/src/model-capabilities.cjs`、`Client/Desktop/src/model-pool.cjs`、`Client/Desktop/src/native-protocols.cjs`、`Client/Desktop/src/parameter-descriptors.cjs`、`Client/Desktop/src/resources.cjs`
 
-引用方　`Client/Desktop/host/connection.cjs`、`Client/Desktop/src/api.cjs`、`Client/Desktop/src/capability-probe.cjs`、`Client/Desktop/src/config.cjs`、`Client/Desktop/src/model-capabilities.cjs`、`Client/Desktop/src/model-diagnostics.cjs`、`Client/Desktop/src/model-pool.cjs`、`Client/Desktop/src/model-setup.cjs`、`Client/Desktop/src/native-protocols.cjs`、`Client/Desktop/src/provider-settings.cjs` 等 18 项
+引用方　`Client/Desktop/host/connection.cjs`、`Client/Desktop/src/api.cjs`、`Client/Desktop/src/capability-probe.cjs`、`Client/Desktop/src/config.cjs`、`Client/Desktop/src/model-capabilities.cjs`、`Client/Desktop/src/model-diagnostics.cjs`、`Client/Desktop/src/model-pool.cjs`、`Client/Desktop/src/model-setup.cjs`、`Client/Desktop/src/native-protocols.cjs`、`Client/Desktop/src/provider-settings.cjs` 等 26 项
 
 ### startup-error.cjs
 
@@ -609,11 +627,11 @@
 
 [Client/Desktop/src/system-settings.cjs](system-settings.cjs) · desktop.src · 环2 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`fs`、`path`、`crypto`、`cfg`、`spec`、`pool`、`capabilities`、`catalog`、`sessionModels`、`version`、`parameters`、`redact`、`profiles`、`activate`、`snapshotActive`、`prepareUISettings` 等 19 项
+源码声明　`fs`、`path`、`crypto`、`cfg`、`spec`、`pool`、`capabilities`、`catalog`、`sessionModels`、`version`、`parameters`、`SENSITIVE_KEY_RE`、`scrubUrlCreds`、`redact`、`profiles`、`activate` 等 21 项
 
-导入　`Client/Desktop/host/connection.cjs`、`Client/Desktop/host/onboarding.cjs`、`Client/Desktop/src/agent-connections.cjs`、`Client/Desktop/src/api.cjs`、`Client/Desktop/src/appearance-settings.cjs`、`Client/Desktop/src/config.cjs`、`Client/Desktop/src/connection-recovery.cjs`、`Client/Desktop/src/known-models.cjs`、`Client/Desktop/src/model-capabilities.cjs`、`Client/Desktop/src/model-catalog.cjs` 等 22 项
+导入　`Client/Desktop/host/connection.cjs`、`Client/Desktop/host/onboarding.cjs`、`Client/Desktop/src/agent-connections.cjs`、`Client/Desktop/src/api.cjs`、`Client/Desktop/src/appearance-settings.cjs`、`Client/Desktop/src/config.cjs`、`Client/Desktop/src/connection-recovery.cjs`、`Client/Desktop/src/known-models.cjs`、`Client/Desktop/src/model-capabilities.cjs`、`Client/Desktop/src/model-catalog.cjs` 等 23 项
 
-引用方　`Client/Desktop/src/service.cjs`、`Client/Desktop/test/model-reference.test.cjs`、`Client/Desktop/test/sera.test.cjs`
+引用方　`Client/Desktop/src/service.cjs`、`Client/Desktop/test/desktop-src-resilience.test.cjs`、`Client/Desktop/test/desktop-wave99-security.test.cjs`、`Client/Desktop/test/desktop-workspace-wave103.test.cjs`、`Client/Desktop/test/model-reference.test.cjs`、`Client/Desktop/test/sera.test.cjs`、`Client/Desktop/test/settings-services-wave56.test.cjs`
 
 ### terminal-server.cjs
 
@@ -623,11 +641,13 @@
 
 导入　`AIDEBUG/settings-controls/catalog-fixture.cjs`、`Client/Desktop/src/config.cjs`、`Client/Desktop/src/paths.cjs`、`Client/Desktop/src/service.cjs`、`Client/Desktop/src/sessions.cjs`、`Contracts/storage/profile.cjs`
 
+引用方　`Client/Desktop/test/desktop-src-resilience.test.cjs`、`Client/Desktop/test/host-security-stage109.test.cjs`
+
 ### update-integrity.cjs
 
 [Client/Desktop/src/update-integrity.cjs](update-integrity.cjs) · desktop.src · 环2 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`fs`、`files`、`moduleName`、`inspect`、`createIntegrity`
+源码声明　`files`、`moduleName`、`inspect`、`createIntegrity`
 
 导入　`Client/Desktop/src/managed-update-files.cjs`
 
@@ -645,11 +665,11 @@
 
 [Client/Desktop/src/user-connections.cjs](user-connections.cjs) · desktop.src · 环2 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`GATEWAY`、`SLOTS`、`gateway`、`isAieyra`、`slot`、`matches`、`find`、`persist`、`draft`、`cache`、`disconnectOfficialAccount`
+源码声明　`GATEWAY`、`SLOTS`、`gateway`、`isAieyra`、`slot`、`matches`、`find`、`NO_CHANGE`、`persist`、`draft`、`cache`、`disconnectOfficialAccount`
 
-导入　`Client/Desktop/src/config.cjs`、`Client/Desktop/src/model-pool.cjs`
+导入　`Client/Desktop/src/config.cjs`、`Client/Desktop/src/model-pool.cjs`、`Client/Desktop/src/provider-url.cjs`
 
-引用方　`Client/Desktop/host/connection.cjs`、`Client/Desktop/host/official-account.cjs`、`Client/Desktop/host/onboarding.cjs`、`Client/Desktop/src/model-setup.cjs`
+引用方　`Client/Desktop/host/connection.cjs`、`Client/Desktop/host/official-account.cjs`、`Client/Desktop/host/onboarding.cjs`、`Client/Desktop/src/model-setup.cjs`、`Client/Desktop/test/official-account.test.cjs`、`Client/Desktop/test/runtime-lifecycle-stage92.test.cjs`、`Client/Desktop/test/src-wave90-provider-bootstrap-obs.test.cjs`
 
 ### window-presentation.cjs
 

@@ -17,9 +17,17 @@
 
 [API/request/chat.go](chat.go) · api.request · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`Thinking`、`ResponseFormat`、`StreamOptions`、`ChatRequest`、`BuildChat`、`requestUser`、`TextOnly`、`SetPromptCacheKey`、`PromptCacheKey`、`SetPromptCacheRetention`、`PromptCacheRetention`、`SetParallelToolCalls`、`withoutExtraContent`、`runtimeSystemAsUser`、`mergeLeadingSystem`
+源码声明　`Thinking`、`ResponseFormat`、`StreamOptions`、`ChatRequest`、`BuildChat`、`requestUser`、`TextOnly`、`UseDeepSeekChat`、`SetPromptCacheKey`、`PromptCacheKey`、`SetPromptCacheRetention`、`PromptCacheRetention`、`SetParallelToolCalls`、`withoutExtraContent`、`runtimeSystemAsUser`、`mergeLeadingSystem`
 
 引用方　`API/request` 包、`Core` 包
+
+### deepseek_chat_test.go
+
+[API/request/deepseek_chat_test.go](deepseek_chat_test.go)
+
+源码声明　`TestDeepSeekChatEmptyToolResult`
+
+导入　`API/request` 包、`Contracts/protocol` 包
 
 ### discovery.go
 
@@ -87,17 +95,25 @@
 
 [API/request/native.go](native.go) · api.request · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`BuildNative`、`nativePartsMatchProtocol`、`BuildNativeWithImages`
+源码声明　`BuildNative`、`nativePartsMatchProtocol`、`unmarshalUseNumber`、`BuildNativeWithImages`
 
 导入　`API/codec` 包
 
 引用方　`API/request` 包、`Core` 包
 
+### native_cache_control_test.go
+
+[API/request/native_cache_control_test.go](native_cache_control_test.go)
+
+源码声明　`assertNoInvalidAnthropicCacheControl`、`TestNativeAnthropicSkipsNonCacheableBlocksForRollingBreakpoint`
+
+导入　`API/request` 包、`Contracts/protocol` 包
+
 ### native_images_test.go
 
 [API/request/native_images_test.go](native_images_test.go)
 
-源码声明　`TestMessagesImageToolBatchAndFallback`
+源码声明　`TestMessagesImageToolBatchAndFallback`、`TestResponsesRespectsSupportsImagesAndTextOnly`
 
 导入　`Contracts/protocol` 包
 
@@ -115,7 +131,7 @@
 
 [API/request/request_test.go](request_test.go) · api.request · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`wire`、`TestChatNormalizesHistoryBeforeImagesAndPreservesToolBatch`、`TestProviderContinuationAndCacheAreRequestLocal`、`TestResponsesRuntimeUpdatesKeepRelayInstructionsAndToolHistoryStable`、`TestNativeReplayRepairsLegacyIDsAndCombinesResults`
+源码声明　`wire`、`TestChatNormalizesHistoryBeforeImagesAndPreservesToolBatch`、`TestProviderContinuationAndCacheAreRequestLocal`、`TestResponsesRuntimeUpdatesKeepRelayInstructionsAndToolHistoryStable`、`TestNativeReplayRepairsLegacyIDsAndCombinesResults`、`TestBuildNativePreserves64BitIntegersInSameOriginAndCrossOriginToolCalls`
 
 导入　`API/request` 包、`Contracts/protocol` 包
 
@@ -123,13 +139,13 @@
 
 [API/request/requests_schema_test.go](requests_schema_test.go)
 
-源码声明　`TestSchemaKeywordsAreNotParameterNames`、`TestSchemaWireIsolationAndIntegers`、`TestGoogleNullableUnionDeterministic`、`TestStableToolOrderAndResponsesUser`、`BenchmarkBuildResponsesToolset`、`TestSchemaPreservesLiteralListsAndOmittedRequired`
+源码声明　`TestSchemaKeywordsAreNotParameterNames`、`TestSchemaWireIsolationAndIntegers`、`TestGoogleNullableUnionDeterministic`、`TestStableToolOrderAndResponsesUser`、`BenchmarkBuildResponsesToolset`、`TestSchemaPreservesLiteralListsAndOmittedRequired`、`TestBuildNativeAnthropicSanitizesInputSchemaAndDetachesCaller`
 
 ### responses.go
 
 [API/request/responses.go](responses.go) · api.request · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`ResponseReasoning`、`ResponsesRequest`、`EnableNativePatch`、`NativePatch`、`rawJSON`、`BuildResponses`、`SetPromptCacheKey`、`PromptCacheKey`、`SetPromptCacheRetention`、`PromptCacheRetention`
+源码声明　`ResponseReasoning`、`ResponsesRequest`、`EnableNativePatch`、`NativePatch`、`rawJSON`、`BuildResponses`、`appendUnsupportedImageText`、`SetPromptCacheKey`、`PromptCacheKey`、`SetPromptCacheRetention`、`PromptCacheRetention`
 
 引用方　`API/request` 包、`Core` 包
 
@@ -172,3 +188,25 @@
 源码声明　`IsGPTFamilyModel`、`IsGPTReasoningModel`、`IsGeminiFamilyModel`、`decodeSchemaNode`、`hasRegexLookaround`、`orderedTools`、`schemaFormat`、`SanitizeOpenAIToolSchema`、`sanitizeGoogleSchema`、`root`、`value`、`named`、`unionType`、`nullRequired`、`object`、`PrepareChatTools`
 
 引用方　`API/request` 包、`Core` 包
+
+### stage105_request_test.go
+
+[API/request/stage105_request_test.go](stage105_request_test.go)
+
+源码声明　`TestBuildNativeSkipsEmptySystemAndEmptyToolResultCacheControl`、`TestSanitizeCrossProtocolToolIDsUsesFIFOQueueForDuplicateForeignIDs`、`TestCloneValueDetachesStringMapAndMergeRequestOptionsPropagatesMarshalError`
+
+导入　`Contracts/protocol` 包
+
+### wave122_request_test.go
+
+[API/request/wave122_request_test.go](wave122_request_test.go)
+
+源码声明　`TestWave122UnansweredForeignToolCallDoesNotPoisonLaterSameIDResult`、`TestWave122MergeRequestOptionsPreservesStandardWireFields`
+
+导入　`Contracts/protocol` 包
+
+### wave97_sanitizer_test.go
+
+[API/request/wave97_sanitizer_test.go](wave97_sanitizer_test.go)
+
+源码声明　`TestWave97UntaggedLegacyDoesNotCrossIntoNamedProviderAndDiscoveryRequiresAssistantRole`

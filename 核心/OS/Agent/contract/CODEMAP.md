@@ -9,7 +9,7 @@
 
 [Agent/contract/definition.go](definition.go) · agent.contract · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`Definition`、`TeamMember`、`Team`、`identifier`、`version`、`decode`、`validNames`、`validPrompt`、`ParseDefinition`、`ParseTeam`、`Clone`
+源码声明　`Definition`、`TeamMember`、`Team`、`identifier`、`version`、`rawMessageType`、`structJSONFields`、`validateStrictJSONObject`、`validateStrictJSONObjectBody`、`validateStrictJSONValue`、`decode`、`validNames`、`validPrompt`、`hasAgentControlChar`、`ParseDefinition`、`ParseTeam` 等 17 项
 
 导入　`Contracts/context` 包
 
@@ -19,13 +19,13 @@
 
 [Agent/contract/definition_test.go](definition_test.go) · agent.contract · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`fixtureDefinition`、`TestDefinitionRejectsInvalidDefaultsAndResourceReferences`、`TestTeamRejectsUnknownMembersAndDuplicateRoleOrSetting`
+源码声明　`fixtureDefinition`、`TestDefinitionRejectsInvalidDefaultsAndResourceReferences`、`TestTeamRejectsUnknownMembersAndDuplicateRoleOrSetting`、`TestStrictAgentContractRejectsNullDuplicatesAndCaseFoldedFields`
 
 ### delivery.go
 
 [Agent/contract/delivery.go](delivery.go) · agent.contract · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`AgentContract`、`AgentArtifact`、`AgentDelivery`、`AgentReceiptRef`、`AgentCriterionCheck`、`AgentReview`、`AgentOutcome`、`CloneContract`
+源码声明　`AgentContract`、`AgentArtifact`、`AgentDelivery`、`AgentReceiptRef`、`AgentCriterionCheck`、`AgentReview`、`AgentOutcome`、`CloneContract`、`hasDeliverableControlChar`、`hasMultilineContractControlChar`、`isReservedDeliverableSegment`
 
 引用方　`Agent/official` 包、`Core/extensionhost` 包、`Core` 包
 
@@ -59,6 +59,12 @@
 
 导入　`Contracts/context` 包
 
+### stage119_agent_contract_test.go
+
+[Agent/contract/stage119_agent_contract_test.go](stage119_agent_contract_test.go)
+
+源码声明　`TestStage119AgentDefinitionAndViewRejectControlChars`
+
 ### task.go
 
 [Agent/contract/task.go](task.go) · agent.contract · 环0 · 自有源码，顶部注释链由本工具维护
@@ -76,3 +82,9 @@
 源码声明　`AgentRunInterval`、`AgentRunTime`
 
 引用方　`Agent/official` 包、`Core/extensionhost` 包、`Core` 包
+
+### wave115_delivery_test.go
+
+[Agent/contract/wave115_delivery_test.go](wave115_delivery_test.go)
+
+源码声明　`TestWave115CloneContractRejectsControlCriteriaDotDotAndExtendedReservedNames`

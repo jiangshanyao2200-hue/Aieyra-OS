@@ -193,8 +193,8 @@ test('Wave 36 structural invariants in extensions.cjs, conversation.mjs, report-
   const comp = read('../ui/companion.mjs');
   assert.match(comp, /close\(\)\{if\(closed\)return;closed=true;wallpaperMotion\.close\(\);uiListeners\.abort\(\);/);
 
-  // app.mjs guards persistComposer and drain when !primaryDraftSession and retries bootstrap on reconnect.
+  // Both reads and writes wait for Home's session. home-bootstrap.test.mjs exercises reconnect.
   const app = read('../../../Program/os/app.mjs');
   assert.match(app, /function persistComposer\(\)\{\s*if\(!primaryDraftSession\)return;/);
-  assert.match(app, /if\(!primaryDraftSession&&!disconnected\)retryDraftBootstrap\(\);/);
+  assert.match(app, /function refreshSnapshot\(\)\s*\{\s*if\s*\(closed\|\|readsPaused\|\|!primaryDraftSession\)/);
 });

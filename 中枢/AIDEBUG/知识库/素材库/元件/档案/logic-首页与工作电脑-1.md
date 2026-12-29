@@ -14,12 +14,12 @@
 75.1　导出 mountWorkspace　api, initialRead, {hasModule,codeMod,workspaceMod,contactsMod,appsMod,conversationMod,browserMod}
 285.173　消息链路 $('message').dispatchEvent　new Event('input',{bubbles:true})
 292.154　消息链路 m.dispatchEvent　new Event('input',{bubbles:true})
-618.7　消息链路 hubTelemetry?.emit　'core.rpc'
-619.7　消息链路 hubTelemetry?.emit　'desktop.ipc'
-620.17　消息链路 hubTelemetry?.emit　'os.home'
-899.9　消息链路 hubTelemetry?.emit　'eyra.send'
-900.9　消息链路 hubTelemetry?.emit　'desktop.ipc'
-1082.157　消息链路 document.dispatchEvent　new CustomEvent('chat-profile-changed',{detail:p})
+627.7　消息链路 hubTelemetry?.emit　'core.rpc'
+628.7　消息链路 hubTelemetry?.emit　'desktop.ipc'
+629.17　消息链路 hubTelemetry?.emit　'os.home'
+910.9　消息链路 hubTelemetry?.emit　'eyra.send'
+911.9　消息链路 hubTelemetry?.emit　'desktop.ipc'
+1093.157　消息链路 document.dispatchEvent　new CustomEvent('chat-profile-changed',{detail:p})
 ```
 
 ## computer.mjs

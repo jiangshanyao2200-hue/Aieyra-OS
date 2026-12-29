@@ -23,7 +23,7 @@
 
 导入　`Tool/presentation/frame.mjs`、`Tool/presentation/value.mjs`、`Tool/workbox/presentation/desktop.mjs`
 
-引用方　`Client/Desktop/ui/tool-digest.mjs`、`Tool/presentation/desktop.test.cjs`
+引用方　`Client/Desktop/test/desktop-ui-stage106.test.cjs`、`Client/Desktop/ui/tool-digest.mjs`、`Tool/presentation/desktop.test.cjs`
 
 ### desktop.test.cjs
 
@@ -53,11 +53,11 @@
 
 [Tool/presentation/projection.mjs](projection.mjs) · tool.presentation · 环1 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`parse`、`officeActions`、`projectionTitles`、`toolNames`、`projectionKind`、`projectionIdentity`、`projectionLabel`、`stateLabels`、`projectionState`、`createToolProjection`
+源码声明　`parse`、`officeActions`、`projectionTitles`、`toolNames`、`projectionKind`、`projectionIdentity`、`ownValue`、`projectionLabel`、`stateLabels`、`projectionState`、`createToolProjection`
 
 导入　`Tool/base/official/update_plan/presentation/model.mjs`、`Tool/presentation/receipt.mjs`、`Tool/presentation/retained-dom.mjs`、`Tool/presentation/state.mjs`
 
-引用方　`Client/Desktop/test/link-lino.test.cjs`、`Client/Desktop/ui/brief-projection.mjs`、`Client/Desktop/ui/work-surface.mjs`
+引用方　`Client/Desktop/test/desktop-ui-stage106.test.cjs`、`Client/Desktop/test/link-lino.test.cjs`、`Client/Desktop/test/markdown-thinking-projection.test.cjs`、`Client/Desktop/ui/brief-projection.mjs`、`Client/Desktop/ui/work-surface.mjs`
 
 链 `projection`：真实工具或程序的只读背景投影，复用原服务与完整回执，不再执行副作用。
 
@@ -81,7 +81,7 @@
 
 源码声明　`bytes`、`offset`、`validateReceiptPage`、`ReceiptPages`、`createReceiptReader`
 
-引用方　`Client/Desktop/ui/agent-dock.mjs`、`Client/Desktop/ui/brief-projection.mjs`、`Client/Desktop/ui/history.mjs`、`Client/Desktop/ui/operation-terminal.mjs`、`Client/Desktop/ui/tool-digest.mjs`
+引用方　`Client/Desktop/test/stream-receipt-isolation.test.cjs`、`Client/Desktop/ui/agent-dock.mjs`、`Client/Desktop/ui/brief-projection.mjs`、`Client/Desktop/ui/history.mjs`、`Client/Desktop/ui/operation-terminal.mjs`、`Client/Desktop/ui/tool-digest.mjs`
 
 ### receipt.mjs
 
@@ -115,4 +115,4 @@
 
 源码声明　`object`、`parse`、`display`、`renderToolValue`
 
-引用方　`Tool/presentation/desktop.mjs`、`Tool/workbox/presentation/desktop.mjs`
+引用方　`Client/Desktop/test/desktop-ui-stage106.test.cjs`、`Tool/presentation/desktop.mjs`、`Tool/workbox/presentation/desktop.mjs`

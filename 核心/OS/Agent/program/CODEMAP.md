@@ -12,3 +12,9 @@
 源码声明　`Definition`、`catalog`、`definitions`、`Catalog`、`Find`、`Owner`、`builtinModules`、`envFields`、`activeEditionEnv`、`supportsModule`、`moduleForProgram`、`AllowsProgram`、`supportsActiveEdition`
 
 引用方　`Core` 包
+
+### stage105_catalog_test.go
+
+[Agent/program/stage105_catalog_test.go](stage105_catalog_test.go)
+
+源码声明　`TestAllowsProgramEnforcesRowEditionConsistentWithCatalog`

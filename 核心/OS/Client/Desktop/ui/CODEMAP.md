@@ -5,15 +5,23 @@
 
 ## 文件与区域目录
 
+### account-avatar.mjs
+
+[Client/Desktop/ui/account-avatar.mjs](account-avatar.mjs)
+
+源码声明　`faces`、`paintAccountAvatar`
+
+引用方　`Client/Desktop/ui/account.mjs`、`Client/Desktop/ui/surface-menu.mjs`
+
 ### account.mjs
 
 [Client/Desktop/ui/account.mjs](account.mjs) · desktop.ui · 环1 · 自有源码，顶部注释链由本工具维护
 
 源码声明　`$`、`setupAccountStatus`、`setupAccount`
 
-导入　`Client/Desktop/ui/feedback.mjs`、`Client/Desktop/ui/interaction.mjs`、`Client/Desktop/ui/model-ui.mjs`、`Client/Desktop/ui/pool-ui.mjs`、`Client/Desktop/ui/tooltip.mjs`
+导入　`Client/Desktop/ui/account-avatar.mjs`、`Client/Desktop/ui/feedback.mjs`、`Client/Desktop/ui/interaction.mjs`、`Client/Desktop/ui/model-ui.mjs`、`Client/Desktop/ui/pool-ui.mjs`、`Client/Desktop/ui/tooltip.mjs`
 
-引用方　`Client/Desktop/ui/connection.mjs`、`Client/Desktop/ui/program-agent-window.mjs`、`Program/os/app.mjs`
+引用方　`Client/Desktop/test/desktop-ui-wave65.test.mjs`、`Client/Desktop/ui/connection.mjs`、`Client/Desktop/ui/program-agent-window.mjs`、`Program/os/app.mjs`
 
 ### activity.mjs
 
@@ -63,7 +71,7 @@
 
 导入　`Client/Desktop/ui/interaction.mjs`、`Client/Desktop/ui/module-page.mjs`、`Program/official/navigation.mjs`
 
-引用方　`Client/Desktop/ui/module-container.mjs`、`Program/os/app.mjs`
+引用方　`Client/Desktop/ui/app.mjs`、`Client/Desktop/ui/module-container.mjs`
 
 ### app-shell.css
 
@@ -85,9 +93,11 @@
 
 [Client/Desktop/ui/app.mjs](app.mjs) · desktop.ui · 环1 · 自有源码，顶部注释链由本工具维护
 
-导入　`Program/os/app.mjs`
+源码声明　`imports`、`mountWorkspace`
 
-引用方　`Client/Desktop/host/entry.mjs`
+导入　`Client/Desktop/ui/app-pages.mjs`、`Client/Desktop/ui/browser.mjs`、`Client/Desktop/ui/conversation-surface.mjs`、`Program/code/code.mjs`、`Program/contacts/contacts.mjs`、`Program/os/app.mjs`、`Program/workspace/workspace.mjs`
+
+引用方　`Client/Desktop/host/entry.mjs`、`Client/Desktop/test/wallpaper-motion.test.cjs`
 
 ### appearance.css
 
@@ -131,7 +141,7 @@
 
 导入　`Client/Desktop/ui/interaction.mjs`、`Client/Desktop/ui/model.mjs`、`Client/Desktop/ui/motion.mjs`
 
-引用方　`Client/Desktop/ui/conversation.mjs`、`Client/Desktop/ui/folded-overlay.mjs`、`Client/Desktop/ui/program-agent-surface.mjs`、`Program/os/app.mjs`
+引用方　`Client/Desktop/test/desktop-ui-wave65.test.mjs`、`Client/Desktop/test/ui-lifecycle-and-races.test.mjs`、`Client/Desktop/ui/conversation.mjs`、`Client/Desktop/ui/folded-overlay.mjs`、`Client/Desktop/ui/program-agent-surface.mjs`、`Program/os/app.mjs`
 
 ### attachments.mjs
 
@@ -141,25 +151,25 @@
 
 导入　`Client/Desktop/ui/composer-menu.mjs`、`Client/Desktop/ui/interaction.mjs`、`Theme/runtime/layout.mjs`、`Theme/runtime/media.mjs`
 
-引用方　`Client/Desktop/ui/agent-dock.mjs`、`Client/Desktop/ui/chat-attachment-viewer.mjs`、`Client/Desktop/ui/companion.mjs`、`Client/Desktop/ui/conversation.mjs`、`Client/Desktop/ui/folded-overlay.mjs`、`Client/Desktop/ui/history.mjs`、`Client/Desktop/ui/program-agent-overlay.mjs`、`Client/Desktop/ui/program-agent-surface.mjs`、`Client/Desktop/ui/send-queue.mjs`、`Program/os/app.mjs`
+引用方　`Client/Desktop/test/attachment-intake.test.cjs`、`Client/Desktop/test/contacts-draft-lifecycle.test.cjs`、`Client/Desktop/ui/agent-dock.mjs`、`Client/Desktop/ui/chat-attachment-viewer.mjs`、`Client/Desktop/ui/companion.mjs`、`Client/Desktop/ui/conversation.mjs`、`Client/Desktop/ui/folded-overlay.mjs`、`Client/Desktop/ui/history.mjs`、`Client/Desktop/ui/program-agent-overlay.mjs`、`Client/Desktop/ui/program-agent-surface.mjs` 等 12 项
 
 ### background.mjs
 
 [Client/Desktop/ui/background.mjs](background.mjs)
 
-源码声明　`detailFilters`、`paintBackground`、`paintChannels`
+源码声明　`detailFilters`、`cssUrlValue`、`paintBackground`、`paintChannels`
 
-引用方　`Client/Desktop/test/wallpaper-motion.test.cjs`、`Client/Desktop/ui/window-theme.mjs`
+引用方　`Client/Desktop/test/desktop-ui-wave65.test.mjs`、`Client/Desktop/test/wallpaper-motion.test.cjs`、`Client/Desktop/ui/profile-media.mjs`、`Client/Desktop/ui/window-theme.mjs`
 
 ### brief-projection.mjs
 
 [Client/Desktop/ui/brief-projection.mjs](brief-projection.mjs)
 
-源码声明　`handoffStatus`、`readingResult`、`parseInput`、`createWorkDisclosure`、`createBriefDisclosure`
+源码声明　`handoffViews`、`handoffStatus`、`readingResult`、`parseInput`、`opSession`、`opKey`、`createWorkDisclosure`、`createBriefDisclosure`
 
-导入　`Client/Desktop/ui/activity.mjs`、`Client/Desktop/ui/desktop/terminal-view.mjs`、`Client/Desktop/ui/motion.mjs`、`Client/Desktop/ui/operation-terminal.mjs`、`Client/Desktop/ui/receipt-preview.mjs`、`Client/Desktop/ui/tool-digest.mjs`、`Tool/base/official/apply_patch/presentation/desktop.mjs`、`Tool/base/official/web_search/presentation/desktop.mjs`、`Tool/presentation/projection.mjs`、`Tool/presentation/receipt-reader.mjs` 等 12 项
+导入　`Client/Desktop/ui/activity.mjs`、`Client/Desktop/ui/desktop/terminal-view.mjs`、`Client/Desktop/ui/dock-agents.mjs`、`Client/Desktop/ui/motion.mjs`、`Client/Desktop/ui/operation-terminal.mjs`、`Client/Desktop/ui/receipt-preview.mjs`、`Client/Desktop/ui/tool-digest.mjs`、`Tool/base/official/apply_patch/presentation/desktop.mjs`、`Tool/base/official/web_search/presentation/desktop.mjs`、`Tool/presentation/projection.mjs` 等 12 项
 
-引用方　`Client/Desktop/ui/chat-column.mjs`
+引用方　`Client/Desktop/ui/chat-column.mjs`、`Program/workspace/receipt-log.mjs`
 
 ### browser.css
 
@@ -175,9 +185,17 @@
 
 源码声明　`setupBrowser`
 
-导入　`Client/Desktop/ui/feedback.mjs`、`Client/Desktop/ui/interaction.mjs`、`Client/Desktop/ui/system-notices.mjs`、`Client/Desktop/ui/views.mjs`、`Client/Desktop/ui/workspace-slide.mjs`
+导入　`Client/Desktop/ui/feedback.mjs`、`Client/Desktop/ui/interaction.mjs`、`Client/Desktop/ui/settings-page.mjs`、`Client/Desktop/ui/system-notices.mjs`、`Client/Desktop/ui/usage-surface.mjs`、`Client/Desktop/ui/views.mjs`、`Client/Desktop/ui/workspace-slide.mjs`
 
-引用方　`Program/os/app.mjs`
+引用方　`Client/Desktop/test/resize-and-surface-resilience.test.mjs`、`Client/Desktop/ui/app.mjs`
+
+### canvas-handoff.mjs
+
+[Client/Desktop/ui/canvas-handoff.mjs](canvas-handoff.mjs)
+
+源码声明　`bindCanvasHandoff`
+
+引用方　`Client/Desktop/test/canvas-windows.test.cjs`、`Client/Desktop/test/desktop-ui-stage106.test.cjs`、`Client/Desktop/ui/canvas-window.mjs`、`Program/os/app.mjs`
 
 ### canvas-mentions.mjs
 
@@ -188,6 +206,16 @@
 导入　`Program/workspace/address.mjs`、`Program/workspace/artist-identity.mjs`
 
 引用方　`Client/Desktop/ui/program-agent-overlay.mjs`
+
+### canvas-window.mjs
+
+[Client/Desktop/ui/canvas-window.mjs](canvas-window.mjs)
+
+源码声明　`mountCanvasWindow`
+
+导入　`Client/Desktop/ui/canvas-handoff.mjs`、`Client/Desktop/ui/contacts.mjs`、`Client/Desktop/ui/window-theme.mjs`、`Program/code/code.mjs`、`Program/workspace/workspace.mjs`
+
+引用方　`Client/Desktop/host/entry.mjs`
 
 ### chat-attachment-viewer.mjs
 
@@ -207,7 +235,7 @@
 
 导入　`Client/Desktop/ui/brief-projection.mjs`、`Client/Desktop/ui/chat-history-layout.mjs`、`Client/Desktop/ui/chat-status.mjs`、`Client/Desktop/ui/current-work.mjs`、`Client/Desktop/ui/markdown.mjs`、`Client/Desktop/ui/motion.mjs`、`Client/Desktop/ui/system-notices.mjs`、`Client/Desktop/ui/thought-view.mjs`、`Client/Desktop/ui/turn-scope.mjs`、`Client/Desktop/ui/views.mjs` 等 13 项
 
-引用方　`Client/Desktop/test/chat-surface.test.cjs`、`Client/Desktop/ui/agent-dock.mjs`、`Client/Desktop/ui/companion.mjs`、`Client/Desktop/ui/conversation.mjs`、`Client/Desktop/ui/groups.mjs`、`Client/Desktop/ui/history.mjs`、`Client/Desktop/ui/layered-chat.mjs`、`Client/Desktop/ui/program-agent-overlay.mjs`、`Client/Desktop/ui/program-agent-surface.mjs`、`Client/Desktop/ui/work-participants.mjs` 等 12 项
+引用方　`Client/Desktop/test/chat-surface.test.cjs`、`Client/Desktop/ui/agent-dock.mjs`、`Client/Desktop/ui/companion.mjs`、`Client/Desktop/ui/conversation.mjs`、`Client/Desktop/ui/groups.mjs`、`Client/Desktop/ui/history.mjs`、`Client/Desktop/ui/layered-chat.mjs`、`Client/Desktop/ui/program-agent-overlay.mjs`、`Client/Desktop/ui/program-agent-surface.mjs`、`Client/Desktop/ui/work-participants.mjs` 等 14 项
 
 链 `chat`：全部聊天、协作Brief、折叠投影与会话入口共用身份、外观、输入和阅读生命周期。
 
@@ -223,11 +251,13 @@
 
 源码声明　`archiveCutoff`、`settled`、`contentHeight`、`createArchiveLayout`
 
-引用方　`Client/Desktop/test/chat-history-layout.test.cjs`、`Client/Desktop/ui/chat-column.mjs`
+引用方　`Client/Desktop/test/chat-history-layout.test.cjs`、`Client/Desktop/test/home-perf-and-ro.test.mjs`、`Client/Desktop/ui/chat-column.mjs`
 
 ### chat-layout-schema.mjs
 
 [Client/Desktop/ui/chat-layout-schema.mjs](chat-layout-schema.mjs) · desktop.ui · 环1 · 自有源码，顶部注释链由本工具维护
+
+源码声明　`sidebar`、`SIDEBAR_CHAT_LAYOUT`
 
 导入　`Theme/official/default/chat-layout-schema.mjs`
 
@@ -237,11 +267,11 @@
 
 [Client/Desktop/ui/chat-layout.mjs](chat-layout.mjs) · desktop.ui · 环1 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`CHAT_LAYOUT`、`snapValue`、`normalizeChatLayout`、`readViewportScale`、`readViewportWidth`、`chatMargins`、`autoMargins`、`applyChatLayout`、`bindChatBottomRoom`、`shownValue`、`slider`、`bindChatSurface`
+源码声明　`CHAT_LAYOUT`、`snapValue`、`normalizeChatLayout`、`readViewportScale`、`readViewportWidth`、`chatMargins`、`autoMargins`、`applyChatLayout`、`normalizeSidebarChatLayout`、`applySidebarChatLayout`、`bindChatBottomRoom`、`shownValue`、`slider`、`homePosition`、`contactChatLayout`、`bindChatSurface`
 
 导入　`Client/Desktop/ui/chat-layout-schema.mjs`、`Client/Desktop/ui/profile-media.mjs`、`Client/Desktop/ui/tidy-range.mjs`
 
-引用方　`Client/Desktop/ui/companion.mjs`、`Client/Desktop/ui/conversation.mjs`、`Client/Desktop/ui/folded-surface.mjs`、`Client/Desktop/ui/groups.mjs`、`Client/Desktop/ui/layered-chat.mjs`、`Client/Desktop/ui/program-agent-overlay.mjs`、`Client/Desktop/ui/program-agent-surface.mjs`、`Client/Desktop/ui/window-theme.mjs`、`Client/Desktop/ui/work-surface.mjs`、`Program/settings/look.mjs` 等 11 项
+引用方　`Client/Desktop/test/agent-sidebar.test.mjs`、`Client/Desktop/test/contacts-room.test.cjs`、`Client/Desktop/test/resize-and-surface-resilience.test.mjs`、`Client/Desktop/ui/companion.mjs`、`Client/Desktop/ui/conversation.mjs`、`Client/Desktop/ui/folded-surface.mjs`、`Client/Desktop/ui/groups.mjs`、`Client/Desktop/ui/layered-chat.mjs`、`Client/Desktop/ui/program-agent-overlay.mjs`、`Client/Desktop/ui/program-agent-surface.mjs` 等 18 项
 
 链 `chat`：全部聊天、协作Brief、折叠投影与会话入口共用身份、外观、输入和阅读生命周期。
 
@@ -251,6 +281,16 @@
 
 实际场景：`theme-sessions-user`, `team-lifecycle-user`, `core-upgrade-fold-user`, `status-orbit-user`, `chat-reading-intent-user`。
 
+### chat-material.mjs
+
+[Client/Desktop/ui/chat-material.mjs](chat-material.mjs)
+
+源码声明　`valid`、`chatMaterial`、`legacyValues`、`mountChatMaterial`
+
+导入　`中枢/UI/program-wallpaper.mjs`
+
+引用方　`Client/Desktop/test/chat-layer-preferences.test.cjs`、`Client/Desktop/ui/companion.mjs`、`Client/Desktop/ui/conversation.mjs`、`Client/Desktop/ui/program-agent-overlay.mjs`
+
 ### chat-reading.mjs
 
 [Client/Desktop/ui/chat-reading.mjs](chat-reading.mjs) · desktop.ui · 环1 · 自有源码，顶部注释链由本工具维护
@@ -259,7 +299,7 @@
 
 导入　`Client/Desktop/ui/chat-viewport.mjs`、`Client/Desktop/ui/motion.mjs`
 
-引用方　`Client/Desktop/test/chat-reading-intent.test.cjs`、`Client/Desktop/ui/agent-dock.mjs`、`Client/Desktop/ui/companion.mjs`、`Client/Desktop/ui/conversation.mjs`、`Client/Desktop/ui/groups.mjs`、`Client/Desktop/ui/program-agent-overlay.mjs`
+引用方　`Client/Desktop/test/chat-reading-intent.test.cjs`、`Client/Desktop/ui/agent-dock.mjs`、`Client/Desktop/ui/companion.mjs`、`Client/Desktop/ui/conversation.mjs`、`Client/Desktop/ui/groups.mjs`、`Client/Desktop/ui/program-agent-overlay.mjs`、`Program/contacts/growth-room.mjs`
 
 链 `chat`：全部聊天、协作Brief、折叠投影与会话入口共用身份、外观、输入和阅读生命周期。
 
@@ -301,7 +341,15 @@
 
 源码声明　`createChatViewport`
 
-引用方　`Client/Desktop/ui/chat-reading.mjs`
+引用方　`Client/Desktop/test/resize-and-surface-resilience.test.mjs`、`Client/Desktop/ui/chat-reading.mjs`
+
+### code-operation.mjs
+
+[Client/Desktop/ui/code-operation.mjs](code-operation.mjs)
+
+源码声明　`codeTools`、`mapActions`、`partnerActions`、`codeOperation`
+
+引用方　`Client/Desktop/test/code-activity-projection.test.mjs`、`Client/Desktop/ui/program-agent-surface.mjs`、`Program/code/activity-flow.mjs`
 
 ### companion.mjs
 
@@ -309,7 +357,7 @@
 
 源码声明　`$`、`reduced`、`replyPreview`、`EMPTY_SET`、`sameAuxList`、`sameAuxObject`、`sameMessageRecord`、`seededMergeTimed`、`windowedRecentHomeTurns`、`createHomeChatProjector`、`pendingMessages`、`setupCompanion`
 
-导入　`Client/Desktop/ui/activity.mjs`、`Client/Desktop/ui/attachments.mjs`、`Client/Desktop/ui/chat-column.mjs`、`Client/Desktop/ui/chat-layout.mjs`、`Client/Desktop/ui/chat-reading.mjs`、`Client/Desktop/ui/chat-status.mjs`、`Client/Desktop/ui/composer-surface.mjs`、`Client/Desktop/ui/conversation-pages.mjs`、`Client/Desktop/ui/current-work.mjs`、`Client/Desktop/ui/eyra-state.mjs` 等 34 项
+导入　`Client/Desktop/ui/activity.mjs`、`Client/Desktop/ui/attachments.mjs`、`Client/Desktop/ui/chat-column.mjs`、`Client/Desktop/ui/chat-layout.mjs`、`Client/Desktop/ui/chat-material.mjs`、`Client/Desktop/ui/chat-reading.mjs`、`Client/Desktop/ui/chat-status.mjs`、`Client/Desktop/ui/composer-surface.mjs`、`Client/Desktop/ui/conversation-pages.mjs`、`Client/Desktop/ui/current-work.mjs` 等 35 项
 
 引用方　`Client/Desktop/test/chat-surface.test.cjs`、`Program/os/app.mjs`
 
@@ -327,7 +375,7 @@
 
 源码声明　`setupComposerKeys`、`setupComposerHistory`
 
-引用方　`Client/Desktop/test/composer-keyboard.test.cjs`、`Client/Desktop/ui/conversation.mjs`、`Client/Desktop/ui/folded-overlay.mjs`、`Program/os/app.mjs`
+引用方　`Client/Desktop/test/composer-keyboard.test.cjs`、`Client/Desktop/test/contacts-draft-lifecycle.test.cjs`、`Client/Desktop/ui/conversation.mjs`、`Client/Desktop/ui/folded-overlay.mjs`、`Program/os/app.mjs`、`中枢/AIDEBUG/daily-conversation.test.mjs`
 
 ### composer-mention.mjs
 
@@ -355,7 +403,7 @@
 
 导入　`Client/Desktop/ui/tooltip.mjs`
 
-引用方　`Client/Desktop/ui/companion.mjs`、`Client/Desktop/ui/conversation.mjs`、`Client/Desktop/ui/folded-overlay.mjs`、`Client/Desktop/ui/program-agent-overlay.mjs`、`Program/os/app.mjs`
+引用方　`Client/Desktop/ui/companion.mjs`、`Client/Desktop/ui/conversation.mjs`、`Client/Desktop/ui/folded-overlay.mjs`、`Client/Desktop/ui/program-agent-overlay.mjs`、`Program/os/app.mjs`、`Program/workspace/studio.mjs`
 
 ### connection.mjs
 
@@ -379,7 +427,7 @@
 
 [Client/Desktop/ui/contacts.css](contacts.css) · desktop.ui · 环1 · 自有源码，顶部注释链由本工具维护
 
-导入　`Program/contacts/contacts.css`
+导入　`Program/contacts/contacts.css`、`Program/contacts/growth-room.css`
 
 引用方　`Client/Desktop/ui/hub-window.html`、`Client/Desktop/ui/index.html`
 
@@ -391,7 +439,7 @@
 
 导入　`Program/contacts/contacts.mjs`
 
-引用方　`Client/Desktop/ui/connection.mjs`、`Client/Desktop/ui/image-gallery.mjs`、`Client/Desktop/ui/module-container.mjs`、`Client/Desktop/ui/program-agent-window.mjs`
+引用方　`Client/Desktop/ui/canvas-window.mjs`、`Client/Desktop/ui/connection.mjs`、`Client/Desktop/ui/image-gallery.mjs`、`Client/Desktop/ui/module-container.mjs`、`Client/Desktop/ui/program-agent-window.mjs`
 
 ### conversation-pages.mjs
 
@@ -423,9 +471,9 @@
 
 源码声明　`setupConversationSurface`
 
-导入　`Client/Desktop/ui/workspace-slide.mjs`
+导入　`Client/Desktop/ui/settings-page.mjs`、`Client/Desktop/ui/usage-surface.mjs`、`Client/Desktop/ui/workspace-slide.mjs`
 
-引用方　`Program/os/app.mjs`
+引用方　`Client/Desktop/test/extension-broadcast.test.cjs`、`Client/Desktop/ui/app.mjs`
 
 ### conversation.css
 
@@ -447,9 +495,9 @@
 
 [Client/Desktop/ui/conversation.mjs](conversation.mjs) · desktop.ui · 环1 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`api`、`call`、`submitted`、`activity`、`openingModel`、`readingIntent`、`tailFrame`、`atTail`、`follow`、`readGesture`、`identity`、`error`、`workReaders`、`emptyIdentity`、`column`、`stage` 等 58 项
+源码声明　`api`、`call`、`submitted`、`activity`、`openingModel`、`readingIntent`、`tailFrame`、`atTail`、`follow`、`readGesture`、`identity`、`error`、`workReaders`、`emptyIdentity`、`column`、`stage` 等 64 项
 
-导入　`Client/Desktop/ui/agent-history-page.mjs`、`Client/Desktop/ui/ask-user.mjs`、`Client/Desktop/ui/attachments.mjs`、`Client/Desktop/ui/chat-column.mjs`、`Client/Desktop/ui/chat-layout.mjs`、`Client/Desktop/ui/chat-reading.mjs`、`Client/Desktop/ui/chat-status.mjs`、`Client/Desktop/ui/composer-keyboard.mjs`、`Client/Desktop/ui/composer-surface.mjs`、`Client/Desktop/ui/copy-gesture.mjs` 等 30 项
+导入　`Client/Desktop/ui/agent-history-page.mjs`、`Client/Desktop/ui/ask-user.mjs`、`Client/Desktop/ui/attachments.mjs`、`Client/Desktop/ui/chat-column.mjs`、`Client/Desktop/ui/chat-layout.mjs`、`Client/Desktop/ui/chat-material.mjs`、`Client/Desktop/ui/chat-reading.mjs`、`Client/Desktop/ui/chat-status.mjs`、`Client/Desktop/ui/composer-keyboard.mjs`、`Client/Desktop/ui/composer-surface.mjs` 等 31 项
 
 引用方　`Client/Desktop/ui/conversation.html`
 
@@ -469,17 +517,27 @@
 
 导入　`Client/Desktop/ui/motion.mjs`
 
-引用方　`Client/Desktop/ui/conversation.mjs`、`Client/Desktop/ui/history-selection.mjs`、`Program/os/app.mjs`、`Program/workspace/transfer.mjs`
+引用方　`Client/Desktop/ui/conversation.mjs`、`Client/Desktop/ui/history-selection.mjs`、`Program/os/app.mjs`、`Program/workspace/character-editor.mjs`、`Program/workspace/image-library.mjs`、`Program/workspace/transfer.mjs`
 
 ### current-work.mjs
 
 [Client/Desktop/ui/current-work.mjs](current-work.mjs)
 
-源码声明　`turns`、`workingConversation`、`paintWorkLines`、`setupWorkDocuments`、`delegatedMember`
+源码声明　`turns`、`workingConversation`、`inlineWorkNotes`、`paintWorkLines`、`setupWorkDocuments`、`delegatedMember`
 
 导入　`Client/Desktop/ui/activity.mjs`、`Client/Desktop/ui/motion.mjs`、`Client/Desktop/ui/plan-view.mjs`、`Tool/presentation/state.mjs`
 
-引用方　`Client/Desktop/test/chat-surface.test.cjs`、`Client/Desktop/ui/chat-column.mjs`、`Client/Desktop/ui/companion.mjs`、`Client/Desktop/ui/conversation.mjs`、`Client/Desktop/ui/program-agent-overlay.mjs`、`Client/Desktop/ui/work-transcript.mjs`
+引用方　`Client/Desktop/test/chat-surface.test.cjs`、`Client/Desktop/test/eyra-work-notes.test.mjs`、`Client/Desktop/ui/chat-column.mjs`、`Client/Desktop/ui/companion.mjs`、`Client/Desktop/ui/conversation.mjs`、`Client/Desktop/ui/program-agent-overlay.mjs`、`Client/Desktop/ui/work-transcript.mjs`
+
+### daily-conversation.mjs
+
+[Client/Desktop/ui/daily-conversation.mjs](daily-conversation.mjs)
+
+源码声明　`createDailyConversation`
+
+导入　`Client/Desktop/ui/ui-outcomes.mjs`
+
+引用方　`Program/os/app.mjs`、`中枢/AIDEBUG/daily-conversation.test.mjs`
 
 ### desktop-shell.css
 
@@ -495,11 +553,11 @@
 
 [Client/Desktop/ui/desktop-shell.mjs](desktop-shell.mjs) · desktop.ui · 环1 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`playHomeFirework`、`eyraForm`、`setupDesktopShell`
+源码声明　`playHomeFirework`、`eyraForm`、`bindDockReveal`、`setupDesktopShell`
 
 导入　`Client/Desktop/ui/eyra-float.mjs`、`Client/Desktop/ui/eyra-state.mjs`、`Client/Desktop/ui/motion.mjs`、`Client/Desktop/ui/status.mjs`、`Halo/runtime/transition.mjs`
 
-引用方　`Program/os/app.mjs`
+引用方　`Client/Desktop/test/home-perf-and-ro.test.mjs`、`Client/Desktop/test/resize-and-surface-resilience.test.mjs`、`Program/os/app.mjs`
 
 ### dock-agents.mjs
 
@@ -509,7 +567,7 @@
 
 导入　`Client/Desktop/ui/work-selection.mjs`、`中枢/UI/role-identity.mjs`
 
-引用方　`Client/Desktop/ui/program-agent-window.mjs`、`Program/os/app.mjs`
+引用方　`Client/Desktop/ui/brief-projection.mjs`、`Client/Desktop/ui/program-agent-window.mjs`、`Program/os/app.mjs`
 
 ### document-template.mjs
 
@@ -525,7 +583,7 @@
 
 源码声明　`createDraftPersistence`
 
-引用方　`Client/Desktop/ui/conversation.mjs`、`Program/os/app.mjs`
+引用方　`Client/Desktop/test/draft-persistence.test.mjs`、`Client/Desktop/test/home-bootstrap.test.mjs`、`Client/Desktop/ui/conversation.mjs`、`Program/os/app.mjs`
 
 ### embedded-pages.mjs
 
@@ -541,7 +599,9 @@
 
 源码声明　`ESC_STOP_HOLD`、`bindEscStop`
 
-引用方　`Program/os/app.mjs`
+导入　`Client/Desktop/ui/feedback.mjs`
+
+引用方　`Client/Desktop/test/window-session-ownership-ui.test.mjs`、`Program/os/app.mjs`
 
 ### exit-ask.mjs
 
@@ -621,7 +681,7 @@
 
 源码声明　`BALL`、`eyraLayout`、`setupEyraFloat`
 
-引用方　`Client/Desktop/ui/desktop-shell.mjs`
+引用方　`Client/Desktop/test/resize-and-surface-resilience.test.mjs`、`Client/Desktop/ui/desktop-shell.mjs`
 
 ### eyra-instrument.mjs
 
@@ -663,7 +723,7 @@
 
 [Client/Desktop/ui/eyra-presence.mjs](eyra-presence.mjs) · desktop.ui · 环1 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`api`、`acknowledge`、`stopFrame`、`stopVisibility`
+源码声明　`api`、`MAX_ACK_ATTEMPTS`、`viewportMatches`、`acknowledge`、`stopFrame`、`stopVisibility`
 
 导入　`Client/Desktop/ui/appearance.mjs`、`Client/Desktop/ui/eyra-instrument.mjs`、`Client/Desktop/ui/motion.mjs`、`Client/Desktop/ui/tooltip.mjs`、`Halo/runtime/desktop.mjs`
 
@@ -685,17 +745,17 @@
 
 源码声明　`failureNoticeKey`、`failureNoticeID`、`createReadFailureTracker`、`NOTICE_MAX_BYTES`、`summarizeNoticeText`、`isPermanentNoticeError`
 
-引用方　`Client/Desktop/ui/companion.mjs`、`Client/Desktop/ui/reports.mjs`、`Program/os/app.mjs`
+引用方　`Client/Desktop/test/home-bootstrap.test.mjs`、`Client/Desktop/ui/companion.mjs`、`Client/Desktop/ui/reports.mjs`、`Program/os/app.mjs`
 
 ### feedback.mjs
 
 [Client/Desktop/ui/feedback.mjs](feedback.mjs) · desktop.ui · 环1 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`reportSystemError`、`feedbackSummary`、`feedbackContent`、`rendered`、`setFeedback`
+源码声明　`reportSystemError`、`feedbackSummary`、`feedbackContent`、`rendered`、`setFeedback`、`captionClearance`、`followComposer`
 
 导入　`Client/Desktop/ui/system-notices.mjs`、`Client/Desktop/ui/views.mjs`
 
-引用方　`Client/Desktop/ui/account.mjs`、`Client/Desktop/ui/app-shell.mjs`、`Client/Desktop/ui/browser.mjs`、`Client/Desktop/ui/connection.mjs`、`Client/Desktop/ui/conversation.mjs`、`Client/Desktop/ui/model-editor.mjs`、`Client/Desktop/ui/prompts.mjs`、`Client/Desktop/ui/providers-page.mjs`、`Client/Desktop/ui/reports.mjs`、`Client/Desktop/ui/request-records.mjs` 等 14 项
+引用方　`Client/Desktop/test/transient-feedback.test.mjs`、`Client/Desktop/ui/account.mjs`、`Client/Desktop/ui/app-shell.mjs`、`Client/Desktop/ui/browser.mjs`、`Client/Desktop/ui/connection.mjs`、`Client/Desktop/ui/conversation.mjs`、`Client/Desktop/ui/esc-stop.mjs`、`Client/Desktop/ui/model-editor.mjs`、`Client/Desktop/ui/prompts.mjs`、`Client/Desktop/ui/providers-page.mjs` 等 17 项
 
 ### folded-identity.mjs
 
@@ -719,7 +779,7 @@
 
 [Client/Desktop/ui/folded-overlay.html](folded-overlay.html) · desktop.ui · 环1 · format
 
-导入　`Client/Desktop/ui/appearance.css`、`Client/Desktop/ui/ask-user.css`、`Client/Desktop/ui/conversation-shared.css`、`Client/Desktop/ui/desktop-shell.css`、`Client/Desktop/ui/folded-overlay.css`、`Client/Desktop/ui/folded-overlay.mjs`、`Client/Desktop/ui/fonts.css`、`Client/Desktop/ui/forms.css`、`Client/Desktop/ui/image-gallery.css`、`Client/Desktop/ui/layered-chat.css` 等 21 项
+导入　`Client/Desktop/ui/appearance.css`、`Client/Desktop/ui/ask-user.css`、`Client/Desktop/ui/conversation-shared.css`、`Client/Desktop/ui/desktop-shell.css`、`Client/Desktop/ui/folded-overlay.css`、`Client/Desktop/ui/folded-overlay.mjs`、`Client/Desktop/ui/fonts.css`、`Client/Desktop/ui/forms.css`、`Client/Desktop/ui/image-gallery.css`、`Client/Desktop/ui/layered-chat.css` 等 22 项
 
 区域：初始化与声明；直接阅读源码。
 
@@ -727,9 +787,9 @@
 
 [Client/Desktop/ui/folded-overlay.mjs](folded-overlay.mjs) · desktop.ui · 环1 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`api`、`voiceTabs`、`frame`、`viewportMatches`、`acknowledge`、`sub`、`subBriefs`、`paintSub`、`measuredHeight`、`layout`、`action`、`programOverlay`、`stopPrepare`、`decisions`、`unbind`、`pendingFrame` 等 26 项
+源码声明　`api`、`voiceTabs`、`frame`、`MAX_ACK_ATTEMPTS`、`viewportMatches`、`acknowledge`、`sub`、`subBriefs`、`paintSub`、`measuredHeight`、`layout`、`action`、`onMemberCard`、`programOverlay`、`stopPrepare`、`decisions` 等 32 项
 
-导入　`Client/Desktop/ui/appearance.mjs`、`Client/Desktop/ui/ask-user.mjs`、`Client/Desktop/ui/attachments.mjs`、`Client/Desktop/ui/composer-keyboard.mjs`、`Client/Desktop/ui/composer-menu.mjs`、`Client/Desktop/ui/composer-surface.mjs`、`Client/Desktop/ui/eyra-instrument.mjs`、`Client/Desktop/ui/eyra-state.mjs`、`Client/Desktop/ui/markdown.mjs`、`Client/Desktop/ui/motion.mjs` 等 18 项
+导入　`Client/Desktop/ui/appearance.mjs`、`Client/Desktop/ui/ask-user.mjs`、`Client/Desktop/ui/attachments.mjs`、`Client/Desktop/ui/composer-keyboard.mjs`、`Client/Desktop/ui/composer-menu.mjs`、`Client/Desktop/ui/composer-surface.mjs`、`Client/Desktop/ui/eyra-instrument.mjs`、`Client/Desktop/ui/eyra-state.mjs`、`Client/Desktop/ui/markdown.mjs`、`Client/Desktop/ui/motion.mjs` 等 19 项
 
 引用方　`Client/Desktop/ui/folded-overlay.html`
 
@@ -737,11 +797,11 @@
 
 [Client/Desktop/ui/folded-surface.mjs](folded-surface.mjs) · desktop.ui · 环1 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`OVERLAY_TAIL`、`OVERLAY_PAGES`、`nativePage`、`overlayTail`、`setupFoldedSurface`
+源码声明　`OVERLAY_TAIL`、`OVERLAY_PAGES`、`nativePage`、`overlayTail`、`matrixStopKey`、`setupFoldedSurface`
 
-导入　`Client/Desktop/ui/chat-layout.mjs`、`Client/Desktop/ui/eyra-instrument.mjs`、`Client/Desktop/ui/eyra-presence-geometry.mjs`、`Client/Desktop/ui/layered-chat.mjs`、`中枢/UI/role-identity.mjs`
+导入　`Client/Desktop/ui/chat-layout.mjs`、`Client/Desktop/ui/eyra-instrument.mjs`、`Client/Desktop/ui/eyra-presence-geometry.mjs`、`Client/Desktop/ui/layered-chat.mjs`、`Client/Desktop/ui/usage-surface.mjs`、`中枢/UI/chat-tool-stream.mjs`、`中枢/UI/role-identity.mjs`
 
-引用方　`Program/os/app.mjs`
+引用方　`Client/Desktop/test/window-session-ownership-ui.test.mjs`、`Program/os/app.mjs`
 
 ### fonts.css
 
@@ -769,7 +829,7 @@
 
 导入　`Client/Desktop/ui/interaction.mjs`
 
-引用方　`Program/settings/look.mjs`、`中枢/AIDEBUG/cultivation.test.mjs`、`中枢/AIDEBUG/library-preview.mjs`
+引用方　`Client/Desktop/test/ui-controls-wave6.test.mjs`、`Program/settings/look.mjs`、`中枢/AIDEBUG/cultivation.test.mjs`、`中枢/AIDEBUG/library-preview.mjs`
 
 ### glass-select.mjs
 
@@ -779,7 +839,7 @@
 
 导入　`Client/Desktop/ui/interaction.mjs`、`Client/Desktop/ui/motion.mjs`、`Client/Desktop/ui/tooltip.mjs`
 
-引用方　`Program/contacts/contacts.mjs`、`Program/os/app.mjs`、`Program/os/computer.mjs`、`Program/settings/settings-controller.mjs`、`中枢/AIDEBUG/library-preview.mjs`
+引用方　`Client/Desktop/test/ui-lifecycle-and-races.test.mjs`、`Program/contacts/contacts.mjs`、`Program/os/app.mjs`、`Program/os/computer.mjs`、`Program/settings/settings-controller.mjs`、`中枢/AIDEBUG/library-preview.mjs`
 
 ### glide.mjs
 
@@ -789,7 +849,7 @@
 
 导入　`Client/Desktop/ui/motion.mjs`
 
-引用方　`Client/Desktop/ui/composer-mention.mjs`、`Client/Desktop/ui/groups.mjs`、`Client/Desktop/ui/image-gallery.mjs`、`Program/contacts/contacts.mjs`、`中枢/AIDEBUG/library-preview.mjs`
+引用方　`Client/Desktop/test/settings-feedback-and-controls.test.cjs`、`Client/Desktop/ui/composer-mention.mjs`、`Client/Desktop/ui/groups.mjs`、`Client/Desktop/ui/image-gallery.mjs`、`Program/contacts/contacts.mjs`、`中枢/AIDEBUG/library-preview.mjs`
 
 ### groups.css
 
@@ -807,15 +867,17 @@
 
 导入　`Client/Desktop/ui/activity.mjs`、`Client/Desktop/ui/chat-column.mjs`、`Client/Desktop/ui/chat-layout.mjs`、`Client/Desktop/ui/chat-reading.mjs`、`Client/Desktop/ui/glide.mjs`、`Client/Desktop/ui/interaction.mjs`、`Client/Desktop/ui/work-participants.mjs`、`Client/Desktop/ui/work-selection.mjs`、`中枢/UI/image-crop.mjs`、`中枢/UI/role-identity.mjs`
 
-引用方　`Program/contacts/contacts.mjs`
+引用方　`Program/contacts/contacts-module.mjs`、`Program/contacts/contacts.mjs`
 
 ### health-model.mjs
 
 [Client/Desktop/ui/health-model.mjs](health-model.mjs)
 
-源码声明　`key`、`views`、`programs`、`allowed`、`monitoredNode`、`viewNode`、`measures`、`round`、`valid`、`ascending`、`median`、`deviation`、`tune`、`detect`、`observe`、`read` 等 17 项
+源码声明　`healthSampleAge`、`key`、`views`、`programs`、`detachedPages`、`scopePattern`、`allowed`、`monitoredNode`、`viewNode`、`safeScope`、`windowScope`、`parseSeriesId`、`measures`、`maxHealthRows`、`round`、`valid` 等 27 项
 
-引用方　`Client/Desktop/ui/runtime-immune.mjs`、`中枢/AIDEBUG/cultivation.test.mjs`、`中枢/AIDEBUG/health-model.test.mjs`、`中枢/AIDEBUG/health-replay.mjs`、`中枢/AIDEBUG/insights.mjs`、`中枢/AIDEBUG/neural-chip.mjs`、`中枢/AIDEBUG/situation.mjs`、`中枢/AIDEBUG/situation.test.mjs`
+导入　`Client/Desktop/ui/operation-evidence.mjs`、`Client/Desktop/ui/ui-outcomes.mjs`
+
+引用方　`Client/Desktop/ui/runtime-immune.mjs`、`中枢/AIDEBUG/agent-handoff.mjs`、`中枢/AIDEBUG/cultivation.test.mjs`、`中枢/AIDEBUG/daily-agent.test.mjs`、`中枢/AIDEBUG/daily-conversation.test.mjs`、`中枢/AIDEBUG/daily-evidence.mjs`、`中枢/AIDEBUG/daily-origin.test.mjs`、`中枢/AIDEBUG/health-model-sensing.test.mjs`、`中枢/AIDEBUG/health-model.test.mjs`、`中枢/AIDEBUG/health-replay.mjs` 等 24 项
 
 ### history-groups.mjs
 
@@ -843,7 +905,7 @@
 
 导入　`Client/Desktop/ui/history-groups.mjs`、`Client/Desktop/ui/views.mjs`、`中枢/UI/role-identity.mjs`
 
-引用方　`Client/Desktop/ui/history.mjs`
+引用方　`Client/Desktop/test/desktop-ui-stage106.test.cjs`、`Client/Desktop/ui/history.mjs`
 
 ### history-selection.mjs
 
@@ -873,7 +935,7 @@
 
 导入　`Client/Desktop/ui/partner-chat.mjs`
 
-引用方　`Program/os/app.mjs`
+引用方　`Client/Desktop/test/partner-chat.test.cjs`、`Program/os/app.mjs`
 
 ### home-work-turn.mjs
 
@@ -931,11 +993,11 @@
 
 [Client/Desktop/ui/image-gallery.mjs](image-gallery.mjs) · desktop.ui · 环1 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`ICON`、`check`、`DRAWING`、`el`、`iconButton`、`setupImageGallery`
+源码声明　`ICON`、`check`、`parseDraggedImageIds`、`el`、`iconButton`、`setupImageGallery`
 
-导入　`Client/Desktop/ui/contacts.mjs`、`Client/Desktop/ui/glide.mjs`、`Client/Desktop/ui/image-viewer.mjs`、`Client/Desktop/ui/motion.mjs`
+导入　`Client/Desktop/ui/contacts.mjs`、`Client/Desktop/ui/glide.mjs`、`Client/Desktop/ui/image-viewer.mjs`、`Client/Desktop/ui/interaction.mjs`、`Client/Desktop/ui/motion.mjs`
 
-引用方　`Program/os/app.mjs`
+引用方　`Client/Desktop/test/paste-and-gallery.test.mjs`、`Program/os/app.mjs`
 
 ### image-viewer.mjs
 
@@ -951,7 +1013,7 @@
 
 [Client/Desktop/ui/index.html](index.html) · desktop.ui · 环1 · format
 
-导入　`Client/Desktop/host/entry.mjs`、`Client/Desktop/ui/appearance.css`、`Client/Desktop/ui/apps-menu.css`、`Client/Desktop/ui/ask-user.css`、`Client/Desktop/ui/browser.css`、`Client/Desktop/ui/contacts.css`、`Client/Desktop/ui/conversation-shared.css`、`Client/Desktop/ui/conversation-surface.css`、`Client/Desktop/ui/desktop-shell.css`、`Client/Desktop/ui/extension-overflow.css` 等 44 项
+导入　`Client/Desktop/host/entry.mjs`、`Client/Desktop/ui/appearance.css`、`Client/Desktop/ui/apps-menu.css`、`Client/Desktop/ui/ask-user.css`、`Client/Desktop/ui/browser.css`、`Client/Desktop/ui/contacts.css`、`Client/Desktop/ui/conversation-shared.css`、`Client/Desktop/ui/conversation-surface.css`、`Client/Desktop/ui/desktop-shell.css`、`Client/Desktop/ui/extension-overflow.css` 等 45 项
 
 区域：初始化与声明；直接阅读源码。
 
@@ -959,11 +1021,11 @@
 
 [Client/Desktop/ui/interaction.mjs](interaction.mjs) · desktop.ui · 环1 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`syncProperty`、`syncAttribute`、`syncChildren`、`setControlIcon`、`tabKeyboard`、`menuKey`、`bindMenuKeys`、`bindMenuPointerFocus`、`bindDialog`、`setupChoicePopover`、`menuClearances`、`setMenuClearance`、`menuViewportBottom`、`positionMenu`、`positionTopbarMenu`
+源码声明　`syncProperty`、`syncAttribute`、`syncChildren`、`setControlIcon`、`tabKeyboard`、`menuKey`、`bindMenuKeys`、`bindMenuPointerFocus`、`bindDialog`、`setupChoicePopover`、`menuClearances`、`setMenuClearance`、`menuViewportBottom`、`menuIcons`、`setMenuAction`、`positionContextMenu` 等 18 项
 
 导入　`Client/Desktop/ui/tooltip-content.mjs`
 
-引用方　`Client/Desktop/ui/account.mjs`、`Client/Desktop/ui/app-pages.mjs`、`Client/Desktop/ui/ask-user.mjs`、`Client/Desktop/ui/attachments.mjs`、`Client/Desktop/ui/browser.mjs`、`Client/Desktop/ui/conversation.mjs`、`Client/Desktop/ui/glass-color.mjs`、`Client/Desktop/ui/glass-select.mjs`、`Client/Desktop/ui/groups.mjs`、`Client/Desktop/ui/history-pages.mjs` 等 37 项
+引用方　`Client/Desktop/test/menu-interaction.test.mjs`、`Client/Desktop/test/resize-and-surface-resilience.test.mjs`、`Client/Desktop/ui/account.mjs`、`Client/Desktop/ui/app-pages.mjs`、`Client/Desktop/ui/ask-user.mjs`、`Client/Desktop/ui/attachments.mjs`、`Client/Desktop/ui/browser.mjs`、`Client/Desktop/ui/conversation.mjs`、`Client/Desktop/ui/glass-color.mjs`、`Client/Desktop/ui/glass-select.mjs` 等 44 项
 
 ### layered-chat.css
 
@@ -981,7 +1043,7 @@
 
 导入　`Client/Desktop/ui/chat-column.mjs`、`Client/Desktop/ui/chat-layout.mjs`、`Client/Desktop/ui/eyra-state.mjs`、`Client/Desktop/ui/folded-identity.mjs`、`Client/Desktop/ui/motion.mjs`、`Client/Desktop/ui/work-transcript.mjs`、`Halo/runtime/transition.mjs`、`中枢/UI/chat-tool-stream.mjs`、`中枢/UI/role-identity.mjs`
 
-引用方　`Client/Desktop/test/chat-reading-intent.test.cjs`、`Client/Desktop/test/folded-position.test.cjs`、`Client/Desktop/ui/companion.mjs`、`Client/Desktop/ui/conversation.mjs`、`Client/Desktop/ui/folded-surface.mjs`、`Client/Desktop/ui/program-agent-overlay.mjs`、`Client/Desktop/ui/program-agent-surface.mjs`、`中枢/AIDEBUG/map.mjs`
+引用方　`Client/Desktop/test/chat-reading-intent.test.cjs`、`Client/Desktop/test/folded-position.test.cjs`、`Client/Desktop/test/resize-and-surface-resilience.test.mjs`、`Client/Desktop/ui/companion.mjs`、`Client/Desktop/ui/conversation.mjs`、`Client/Desktop/ui/folded-surface.mjs`、`Client/Desktop/ui/program-agent-overlay.mjs`、`Client/Desktop/ui/program-agent-surface.mjs`、`Program/workspace/artist.mjs`、`中枢/AIDEBUG/map.mjs`
 
 链 `chat`：全部聊天、协作Brief、折叠投影与会话入口共用身份、外观、输入和阅读生命周期。
 
@@ -1003,9 +1065,9 @@
 
 [Client/Desktop/ui/live-presentation.mjs](live-presentation.mjs)
 
-源码声明　`watchPresentation`
+源码声明　`revision`、`watchPresentation`
 
-引用方　`Client/Desktop/ui/window-theme.mjs`、`Program/settings/look.mjs`
+引用方　`Client/Desktop/test/live-reload.test.cjs`、`Client/Desktop/ui/window-theme.mjs`、`Program/settings/look.mjs`
 
 ### look.css
 
@@ -1049,7 +1111,7 @@
 
 源码声明　`modelCardData`、`modelCardText`、`renderModelCard`
 
-引用方　`Client/Desktop/host/main.cjs`、`Client/Desktop/host/tip-window.cjs`、`Client/Desktop/ui/session-status.mjs`、`Client/Desktop/ui/tooltip-window.mjs`、`Client/Desktop/ui/tooltip.mjs`
+引用方　`Client/Desktop/host/main.cjs`、`Client/Desktop/host/tip-window.cjs`、`Client/Desktop/ui/model-ui.mjs`、`Client/Desktop/ui/tooltip-window.mjs`、`Client/Desktop/ui/tooltip.mjs`
 
 ### model-context.mjs
 
@@ -1057,7 +1119,7 @@
 
 源码声明　`STEPS`、`COMPACT_MIN`、`compactPosition`、`compactValue`、`compactLabel`、`parseCompact`、`compactStep`、`compactHint`、`formatTokens`、`windowHint`、`officialWindow`
 
-引用方　`AIDEBUG/settings-controls/model-parameters.cjs`、`Client/Desktop/ui/connection.mjs`、`Client/Desktop/ui/session-status.mjs`、`Client/Desktop/ui/surface-menu.mjs`、`Program/contacts/contacts.mjs`、`scripts/model-compaction.test.mjs`
+引用方　`AIDEBUG/settings-controls/model-parameters.cjs`、`Client/Desktop/ui/connection.mjs`、`Client/Desktop/ui/session-status.mjs`、`Client/Desktop/ui/surface-menu.mjs`、`Program/contacts/contacts.mjs`、`Program/workspace/iris-parameters.mjs`、`scripts/model-compaction.test.mjs`
 
 ### model-editor.mjs
 
@@ -1075,17 +1137,31 @@
 
 源码声明　`normalizeBaseUrl`、`endpointPath`、`modelEndpoint`
 
-引用方　`Client/Desktop/src/image-capabilities.cjs`、`Client/Desktop/src/provider-url.cjs`、`Client/Desktop/ui/model-editor.mjs`
+引用方　`Client/Desktop/src/image-capabilities.cjs`、`Client/Desktop/src/provider-url.cjs`、`Client/Desktop/test/desktop-ui-stage106.test.cjs`、`Client/Desktop/ui/model-editor.mjs`
+
+### model-filter.mjs
+
+[Client/Desktop/ui/model-filter.mjs](model-filter.mjs)
+
+源码声明　`normalizeModelQuery`、`createModelFilter`
+
+引用方　`Client/Desktop/test/agent-sidebar.test.mjs`、`Client/Desktop/ui/surface-menu.mjs`、`Program/workspace/model-picker.mjs`
+
+### model-picker.css
+
+[Client/Desktop/ui/model-picker.css](model-picker.css)
+
+引用方　`Client/Desktop/ui/surface-menu.css`、`Program/workspace/workspace.css`
 
 ### model-ui.mjs
 
 [Client/Desktop/ui/model-ui.mjs](model-ui.mjs) · desktop.ui · 环1 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`icon`、`ICONS`、`svg`、`passwordWrap`、`hoverCard`、`showModelDetails`、`hideModelDetails`、`keyRow`、`MAX_PARALLEL`、`openModelPicker`、`displayModelName`
+源码声明　`icon`、`ICONS`、`svg`、`passwordWrap`、`hoverCard`、`showModelDetails`、`hideModelDetails`、`keyRow`、`MAX_PARALLEL`、`openModelPicker`、`sessionModelChoices`、`modelMenuLabel`、`displayModelName`
 
-导入　`Client/Desktop/ui/interaction.mjs`、`Client/Desktop/ui/pool-ui.mjs`、`Client/Desktop/ui/tooltip.mjs`
+导入　`Client/Desktop/ui/interaction.mjs`、`Client/Desktop/ui/model-card.mjs`、`Client/Desktop/ui/pool-ui.mjs`、`Client/Desktop/ui/tooltip.mjs`
 
-引用方　`Client/Desktop/ui/account.mjs`、`Client/Desktop/ui/model-editor.mjs`、`Client/Desktop/ui/providers-page.mjs`、`Client/Desktop/ui/session-status.mjs`
+引用方　`Client/Desktop/test/agent-sidebar.test.mjs`、`Client/Desktop/test/session-status-routing.test.mjs`、`Client/Desktop/ui/account.mjs`、`Client/Desktop/ui/model-editor.mjs`、`Client/Desktop/ui/providers-page.mjs`、`Client/Desktop/ui/session-status.mjs`、`Program/workspace/model-picker.mjs`、`Program/workspace/studio.mjs`
 
 ### model.mjs
 
@@ -1095,7 +1171,7 @@
 
 导入　`Client/Desktop/ui/activity.mjs`、`Tool/base/official/terminal/presentation/text.mjs`
 
-引用方　`Client/Desktop/host/observation.cjs`、`Client/Desktop/src/update-probe.cjs`、`Client/Desktop/ui/ask-user.mjs`、`Client/Desktop/ui/companion.mjs`、`Client/Desktop/ui/conversation.mjs`、`Client/Desktop/ui/experience.mjs`、`Client/Desktop/ui/eyra-state.mjs`、`Client/Desktop/ui/program-agent-surface.mjs`、`Client/Desktop/ui/stage.mjs`、`Client/Desktop/ui/status.mjs` 等 17 项
+引用方　`Client/Desktop/host/observation.cjs`、`Client/Desktop/src/update-probe.cjs`、`Client/Desktop/ui/ask-user.mjs`、`Client/Desktop/ui/companion.mjs`、`Client/Desktop/ui/conversation.mjs`、`Client/Desktop/ui/experience.mjs`、`Client/Desktop/ui/eyra-state.mjs`、`Client/Desktop/ui/program-agent-surface.mjs`、`Client/Desktop/ui/stage.mjs`、`Client/Desktop/ui/status.mjs` 等 18 项
 
 ### module-background.html
 
@@ -1137,7 +1213,7 @@
 
 源码声明　`setupModuleDock`
 
-导入　`Client/Desktop/ui/interaction.mjs`、`Client/Desktop/ui/module-gestures.mjs`、`Client/Desktop/ui/program-icons.mjs`
+导入　`Client/Desktop/ui/interaction.mjs`、`Client/Desktop/ui/module-gestures.mjs`、`Client/Desktop/ui/program-icons.mjs`、`Client/Desktop/ui/titlebar-drag.mjs`
 
 引用方　`Client/Desktop/ui/module-container.mjs`、`Program/os/app.mjs`
 
@@ -1145,7 +1221,7 @@
 
 [Client/Desktop/ui/module-gestures.mjs](module-gestures.mjs) · desktop.ui · 环1 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`moduleDragArt`、`moduleDragDistance`、`mergeModuleOrder`、`setupModuleGestures`
+源码声明　`moduleDragArt`、`moduleDragDistance`、`reorderOnly`、`placedOrder`、`mergeModuleOrder`、`setupModuleGestures`
 
 引用方　`Client/Desktop/test/module-drag-preview.test.cjs`、`Client/Desktop/ui/module-dock.mjs`
 
@@ -1155,9 +1231,9 @@
 
 源码声明　`setupModulePage`
 
-导入　`Client/Desktop/ui/workspace-slide.mjs`
+导入　`Client/Desktop/ui/settings-page.mjs`、`Client/Desktop/ui/usage-surface.mjs`、`Client/Desktop/ui/workspace-slide.mjs`
 
-引用方　`Client/Desktop/ui/app-pages.mjs`、`Client/Desktop/ui/module-container.mjs`
+引用方　`Client/Desktop/test/extension-broadcast.test.cjs`、`Client/Desktop/ui/app-pages.mjs`、`Client/Desktop/ui/module-container.mjs`
 
 ### module-preview.mjs
 
@@ -1187,6 +1263,16 @@
 
 区域：.module-content; body.contacts-module; html:has(> body.contacts-module),html:has(> body.settings-extension[data-placement=attached]); body.contacts-module > :is(#status-anchor,#screen,#bottom-bar,#os-home,#status-rail,#activity-orbits); body[data-view$=-module-view] :is(#screen,#bottom-bar,#status-rail); body.contacts-module #view-surface; body.contacts-module #view-content; body.contacts-module .contacts-page; body[data-home-detached=true] :is(.window-controls,#brand-title,#account-status); body.module-container > :is(#screen,#bottom-bar,#os-home,#status-rail,#activity-orbits,#task-tabs); body.module-container #view-surface; body.module-container #usage-anchor; body.module-container :is(#status-anchor,#desktop-dock); #module-placeholder; #module-placeholder[hidden]; body.contacts-module[data-placement=attached]::before,body.contacts-module[data-placement=attached]::after; #module-placeholder button; #module-placeholder button:hover。
 
+### module-titlebar.mjs
+
+[Client/Desktop/ui/module-titlebar.mjs](module-titlebar.mjs)
+
+源码声明　`moduleTitle`、`createModuleTitlebar`
+
+导入　`Client/Desktop/ui/program-icons.mjs`
+
+引用方　`Client/Desktop/ui/settings-window.mjs`
+
 ### motion.mjs
 
 [Client/Desktop/ui/motion.mjs](motion.mjs) · desktop.ui · 环1 · 自有源码，顶部注释链由本工具维护
@@ -1195,7 +1281,7 @@
 
 导入　`Client/Desktop/ui/tooltip.mjs`、`Theme/runtime/control-geometry.mjs`
 
-引用方　`Client/Desktop/ui/app-shell.mjs`、`Client/Desktop/ui/ask-user.mjs`、`Client/Desktop/ui/brief-projection.mjs`、`Client/Desktop/ui/chat-column.mjs`、`Client/Desktop/ui/chat-reading.mjs`、`Client/Desktop/ui/composer-mention.mjs`、`Client/Desktop/ui/copy-gesture.mjs`、`Client/Desktop/ui/current-work.mjs`、`Client/Desktop/ui/desktop-shell.mjs`、`Client/Desktop/ui/extension-rail.mjs` 等 49 项
+引用方　`Client/Desktop/ui/app-shell.mjs`、`Client/Desktop/ui/ask-user.mjs`、`Client/Desktop/ui/brief-projection.mjs`、`Client/Desktop/ui/chat-column.mjs`、`Client/Desktop/ui/chat-reading.mjs`、`Client/Desktop/ui/composer-mention.mjs`、`Client/Desktop/ui/copy-gesture.mjs`、`Client/Desktop/ui/current-work.mjs`、`Client/Desktop/ui/desktop-shell.mjs`、`Client/Desktop/ui/extension-rail.mjs` 等 50 项
 
 ### navigation.mjs
 
@@ -1215,15 +1301,25 @@
 
 引用方　`Client/Desktop/ui/agent-view.mjs`
 
+### operation-evidence.mjs
+
+[Client/Desktop/ui/operation-evidence.mjs](operation-evidence.mjs)
+
+源码声明　`scenarios`、`limit`、`validName`、`time`、`safeOperation`、`safeOperations`、`operationFlow`、`createOperationJournal`
+
+导入　`Client/Desktop/ui/ui-outcomes.mjs`
+
+引用方　`Client/Desktop/host/link-office-status.cjs`、`Client/Desktop/ui/health-model.mjs`、`中枢/AIDEBUG/hub.mjs`、`中枢/AIDEBUG/insights.mjs`、`中枢/AIDEBUG/operation-evidence.test.mjs`、`中枢/AIDEBUG/situation.mjs`、`中枢/AIDEBUG/studio.cjs`、`中枢/AIDEBUG/task-trace.mjs`
+
 ### operation-terminal.mjs
 
 [Client/Desktop/ui/operation-terminal.mjs](operation-terminal.mjs) · desktop.ui · 环1 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`LIMIT`、`live`、`shell`、`plain`、`keyOf`、`parse`、`status`、`operationOutput`、`OperationTranscript`
+源码声明　`LIMIT`、`live`、`shell`、`plain`、`sessionOf`、`callIdOf`、`keyOf`、`parse`、`status`、`operationOutput`、`OperationTranscript`
 
 导入　`Client/Desktop/ui/activity.mjs`、`Client/Desktop/ui/desktop/terminal-view.mjs`、`Tool/base/official/terminal/presentation/text.mjs`、`Tool/base/official/update_plan/presentation/model.mjs`、`Tool/presentation/receipt-reader.mjs`
 
-引用方　`Client/Desktop/ui/brief-projection.mjs`、`Client/Desktop/ui/work-surface.mjs`
+引用方　`Client/Desktop/test/desktop-ui-stage106.test.cjs`、`Client/Desktop/ui/brief-projection.mjs`、`Client/Desktop/ui/work-surface.mjs`
 
 ### pacing.mjs
 
@@ -1245,7 +1341,7 @@
 
 [Client/Desktop/ui/page-dialog.mjs](page-dialog.mjs) · desktop.ui · 环1 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`send`、`publishing`
+源码声明　`$`、`send`、`parsed`、`kind`、`message`、`value`、`publishing`、`wellFormed`
 
 引用方　`Client/Desktop/ui/page-dialog.html`
 
@@ -1253,7 +1349,7 @@
 
 [Client/Desktop/ui/partner-chat.mjs](partner-chat.mjs)
 
-源码声明　`isWorking`、`partnerRoute`、`info`、`PARTNER_PAIRS`、`surfaceContact`、`partnerFrame`、`loadPartner`、`stampRuns`、`pendingHomeReceipt`、`mergePartner`、`validateStop`、`targetFor`、`dispatchPartners`
+源码声明　`isWorking`、`info`、`PARTNER_PAIRS`、`surfaceContact`、`partnerFrame`、`loadPartner`、`stampRuns`、`pendingHomeReceipt`、`mergePartner`、`validateStop`、`partnerRouteNotice`、`dispatchPartners`
 
 导入　`Client/Desktop/ui/chat-status.mjs`、`Client/Desktop/ui/work-transcript.mjs`、`中枢/UI/role-identity.mjs`
 
@@ -1271,11 +1367,11 @@
 
 [Client/Desktop/ui/paste-blocks.mjs](paste-blocks.mjs) · desktop.ui · 环1 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`MESSAGE_BYTES`、`messageBytes`、`pasteEditorText`、`marker`、`PasteDraft`、`make`、`sizeText`、`INK_STYLE`、`setupPasteBlocks`
+源码声明　`MESSAGE_BYTES`、`messageBytes`、`pasteEditorText`、`marker`、`hasMarker`、`PasteDraft`、`make`、`sizeText`、`INK_STYLE`、`setupPasteBlocks`
 
 导入　`Client/Desktop/ui/motion.mjs`
 
-引用方　`Client/Desktop/ui/send-queue.mjs`、`Program/os/app.mjs`
+引用方　`Client/Desktop/test/desktop-ui-wave65.test.mjs`、`Client/Desktop/test/paste-and-gallery.test.mjs`、`Client/Desktop/ui/send-queue.mjs`、`Program/os/app.mjs`
 
 ### plan-view.mjs
 
@@ -1333,7 +1429,7 @@
 
 源码声明　`state`、`profileMedia`、`fillRange`、`setupProfileMedia`
 
-导入　`Client/Desktop/ui/media-options.mjs`、`Client/Desktop/ui/theme-library.mjs`、`Client/Desktop/ui/tidy-range.mjs`、`中枢/UI/image-crop.mjs`
+导入　`Client/Desktop/ui/background.mjs`、`Client/Desktop/ui/media-options.mjs`、`Client/Desktop/ui/theme-library.mjs`、`Client/Desktop/ui/tidy-range.mjs`、`中枢/UI/image-crop.mjs`
 
 引用方　`Client/Desktop/ui/chat-layout.mjs`、`Program/settings/settings-controller.mjs`
 
@@ -1341,11 +1437,11 @@
 
 [Client/Desktop/ui/program-agent-overlay.mjs](program-agent-overlay.mjs) · desktop.ui · 环1 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`setupProgramOverlay`、`setupProgramWorkOverlay`
+源码声明　`setupDraftReview`、`setupProgramOverlay`、`setupProgramWorkOverlay`
 
-导入　`Client/Desktop/ui/agent-dock.mjs`、`Client/Desktop/ui/agent-history-page.mjs`、`Client/Desktop/ui/appearance.mjs`、`Client/Desktop/ui/attachments.mjs`、`Client/Desktop/ui/canvas-mentions.mjs`、`Client/Desktop/ui/chat-attachment-viewer.mjs`、`Client/Desktop/ui/chat-column.mjs`、`Client/Desktop/ui/chat-layout.mjs`、`Client/Desktop/ui/chat-reading.mjs`、`Client/Desktop/ui/composer-surface.mjs` 等 20 项
+导入　`Client/Desktop/ui/agent-dock.mjs`、`Client/Desktop/ui/agent-history-page.mjs`、`Client/Desktop/ui/appearance.mjs`、`Client/Desktop/ui/attachments.mjs`、`Client/Desktop/ui/canvas-mentions.mjs`、`Client/Desktop/ui/chat-attachment-viewer.mjs`、`Client/Desktop/ui/chat-column.mjs`、`Client/Desktop/ui/chat-layout.mjs`、`Client/Desktop/ui/chat-material.mjs`、`Client/Desktop/ui/chat-reading.mjs` 等 20 项
 
-引用方　`Client/Desktop/ui/folded-overlay.mjs`
+引用方　`Client/Desktop/test/desktop-ui-stage106.test.cjs`、`Client/Desktop/test/program-draft-review.test.cjs`、`Client/Desktop/test/ui-lifecycle-and-races.test.mjs`、`Client/Desktop/ui/folded-overlay.mjs`
 
 链 `native-chat`：共同聊天动效、原生几何及可见视口确认只有一个所有者。
 
@@ -1367,11 +1463,11 @@
 
 [Client/Desktop/ui/program-agent-surface.mjs](program-agent-surface.mjs) · desktop.ui · 环1 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`programForView`、`surfaceTextDigest`、`surfaceMessagesDigest`、`surfaceDocumentsDigest`、`busy`、`tabs`、`check`、`setupProgramAgentSurface`
+源码声明　`programForView`、`surfaceTextDigest`、`surfaceRowsDigest`、`surfaceMessagesDigest`、`surfaceDocumentsDigest`、`busy`、`codePhases`、`codePhase`、`codeTime`、`codeStep`、`codeAvatar`、`codeName`、`createCodeActivity`、`tabs`、`check`、`setupProgramAgentSurface`
 
-导入　`Client/Desktop/ui/ask-user.mjs`、`Client/Desktop/ui/attachments.mjs`、`Client/Desktop/ui/chat-column.mjs`、`Client/Desktop/ui/chat-layout.mjs`、`Client/Desktop/ui/chat-status.mjs`、`Client/Desktop/ui/layered-chat.mjs`、`Client/Desktop/ui/member-avatars.mjs`、`Client/Desktop/ui/model.mjs`、`Client/Desktop/ui/partner-chat.mjs`、`Client/Desktop/ui/program-icons.mjs` 等 15 项
+导入　`Client/Desktop/ui/ask-user.mjs`、`Client/Desktop/ui/attachments.mjs`、`Client/Desktop/ui/chat-column.mjs`、`Client/Desktop/ui/chat-layout.mjs`、`Client/Desktop/ui/chat-status.mjs`、`Client/Desktop/ui/code-operation.mjs`、`Client/Desktop/ui/layered-chat.mjs`、`Client/Desktop/ui/member-avatars.mjs`、`Client/Desktop/ui/model.mjs`、`Client/Desktop/ui/partner-chat.mjs` 等 17 项
 
-引用方　`Client/Desktop/test/agent-continuity.test.cjs`、`Client/Desktop/ui/program-agent-window.mjs`、`Client/Desktop/ui/session-status.mjs`、`Program/os/app.mjs`
+引用方　`Client/Desktop/test/agent-continuity.test.cjs`、`Client/Desktop/test/code-activity-projection.test.mjs`、`Client/Desktop/test/code-split.test.mjs`、`Client/Desktop/test/program-draft-conflict.test.cjs`、`Client/Desktop/test/window-session-ownership-ui.test.mjs`、`Client/Desktop/ui/program-agent-window.mjs`、`Client/Desktop/ui/session-status.mjs`、`Program/os/app.mjs`
 
 链 `chat`：全部聊天、协作Brief、折叠投影与会话入口共用身份、外观、输入和阅读生命周期。
 
@@ -1397,7 +1493,7 @@
 
 导入　`Client/Desktop/ui/account.mjs`、`Client/Desktop/ui/contacts.mjs`、`Client/Desktop/ui/dock-agents.mjs`、`Client/Desktop/ui/interaction.mjs`、`Client/Desktop/ui/program-agent-surface.mjs`、`Client/Desktop/ui/program-icons.mjs`、`Client/Desktop/ui/session-status.mjs`、`Client/Desktop/ui/status.mjs`
 
-引用方　`Client/Desktop/ui/settings-window.mjs`
+引用方　`Client/Desktop/test/window-session-ownership-ui.test.mjs`、`Client/Desktop/ui/settings-window.mjs`
 
 链 `program`：程序定义、共同人机服务、固定Agent、独立OS会话、窗口与投影构成一套接入体系。
 
@@ -1423,7 +1519,7 @@
 
 导入　`Client/Desktop/ui/interaction.mjs`、`Client/Desktop/ui/work-selection.mjs`
 
-引用方　`Client/Desktop/ui/module-dock.mjs`、`Client/Desktop/ui/program-agent-surface.mjs`、`Client/Desktop/ui/program-agent-window.mjs`、`Client/Desktop/ui/settings-window.mjs`、`Client/Desktop/ui/surface-menu.mjs`、`Program/official/browser/ui/browser-guard.js`、`Program/operations/operations.mjs`、`Program/os/launcher.mjs`、`Program/workspace/workspace.mjs`、`中枢/AIDEBUG/visualizers.mjs`
+引用方　`Client/Desktop/ui/module-dock.mjs`、`Client/Desktop/ui/module-titlebar.mjs`、`Client/Desktop/ui/program-agent-surface.mjs`、`Client/Desktop/ui/program-agent-window.mjs`、`Client/Desktop/ui/surface-menu.mjs`、`Program/code/code.mjs`、`Program/code/project-map.mjs`、`Program/official/browser/ui/browser-guard.js`、`Program/operations/operations.mjs`、`Program/os/launcher.mjs` 等 11 项
 
 ### program-image-jobs.mjs
 
@@ -1445,7 +1541,19 @@
 
 源码声明　`labels`、`sectionIcons`、`mountProgramStatus`、`mountProgramMenu`
 
-引用方　`Program/contacts/contacts-module.mjs`
+### prompt-library.css
+
+[Client/Desktop/ui/prompt-library.css](prompt-library.css)
+
+引用方　`Client/Desktop/ui/index.html`
+
+### prompt-library.mjs
+
+[Client/Desktop/ui/prompt-library.mjs](prompt-library.mjs)
+
+源码声明　`promptLibraryCall`、`historyItems`、`normal`、`preview`、`openPromptLibrary`
+
+引用方　`Client/Desktop/test/prompt-library.test.mjs`、`Client/Desktop/ui/prompts.mjs`、`Program/contacts/contacts.mjs`
 
 ### prompt-sections.mjs
 
@@ -1453,7 +1561,7 @@
 
 源码声明　`PROMPT_LAYERS`、`aliases`、`promptSections`、`joinPromptSections`、`editPromptSection`
 
-引用方　`Client/Desktop/src/prompt-sections.cjs`、`Client/Desktop/src/role-profile.cjs`、`Program/contacts/contacts.mjs`
+引用方　`Client/Desktop/src/prompt-library.cjs`、`Client/Desktop/src/prompt-sections.cjs`、`Client/Desktop/src/role-profile.cjs`、`Program/contacts/contacts.mjs`
 
 ### prompts.mjs
 
@@ -1461,9 +1569,9 @@
 
 源码声明　`setupPromptSettings`
 
-导入　`Client/Desktop/ui/feedback.mjs`、`Client/Desktop/ui/interaction.mjs`、`Client/Desktop/ui/scroll-edges.mjs`
+导入　`Client/Desktop/ui/feedback.mjs`、`Client/Desktop/ui/interaction.mjs`、`Client/Desktop/ui/prompt-library.mjs`、`Client/Desktop/ui/scroll-edges.mjs`
 
-引用方　`Program/settings/settings-controller.mjs`
+引用方　`Client/Desktop/test/prompt-library.test.mjs`、`Program/settings/settings-controller.mjs`
 
 ### providers-page.mjs
 
@@ -1483,7 +1591,7 @@
 
 导入　`Tool/presentation/receipt.mjs`、`Tool/presentation/state.mjs`
 
-引用方　`Client/Desktop/test/chat-surface.test.cjs`、`Client/Desktop/ui/brief-projection.mjs`、`Client/Desktop/ui/work-surface.mjs`
+引用方　`Client/Desktop/test/chat-surface.test.cjs`、`Client/Desktop/test/stream-receipt-isolation.test.cjs`、`Client/Desktop/ui/brief-projection.mjs`、`Client/Desktop/ui/work-surface.mjs`
 
 ### recovered-sends.mjs
 
@@ -1511,15 +1619,15 @@
 
 源码声明　`USAGE`、`REPORT_ID`、`REPORT_VIEW_STATES`、`documentID`、`documentState`、`validID`、`reportFileName`、`createReportHandle`、`deliveryGroup`、`latestDeliveredHandles`、`reportHandleState`、`reportReadRequest`、`setupReportCircles`、`setupReports`
 
-导入　`Client/Desktop/ui/document-template.mjs`、`Client/Desktop/ui/failure-notice.mjs`、`Client/Desktop/ui/feedback.mjs`、`Client/Desktop/ui/html-document.mjs`、`Client/Desktop/ui/markdown.mjs`、`Client/Desktop/ui/scroll-edges.mjs`、`Client/Desktop/ui/system-notices.mjs`、`Client/Desktop/ui/usage-view.mjs`
+导入　`Client/Desktop/ui/document-template.mjs`、`Client/Desktop/ui/failure-notice.mjs`、`Client/Desktop/ui/feedback.mjs`、`Client/Desktop/ui/html-document.mjs`、`Client/Desktop/ui/markdown.mjs`、`Client/Desktop/ui/runtime-immune.mjs`、`Client/Desktop/ui/scroll-edges.mjs`、`Client/Desktop/ui/system-notices.mjs`、`Client/Desktop/ui/usage-surface.mjs`、`Client/Desktop/ui/usage-view.mjs`
 
-引用方　`Client/Desktop/test/agent-continuity.test.cjs`、`Client/Desktop/ui/companion.mjs`、`Client/Desktop/ui/report-surface.mjs`、`Program/os/app.mjs`
+引用方　`Client/Desktop/test/agent-continuity.test.cjs`、`Client/Desktop/test/notice-attribution.test.mjs`、`Client/Desktop/ui/companion.mjs`、`Client/Desktop/ui/report-surface.mjs`、`Program/os/app.mjs`
 
 ### request-records.mjs
 
 [Client/Desktop/ui/request-records.mjs](request-records.mjs) · desktop.ui · 环1 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`SIZE`、`n`、`ROLE_NAMES`、`roleName`、`rate`、`coverage`、`money`、`stamp`、`requestRow`、`setupRequestRecords`
+源码声明　`SIZE`、`n`、`ROLE_NAMES`、`OUTCOME_LABELS`、`USAGE_STATUS_LABELS`、`roleName`、`rate`、`coverage`、`money`、`stamp`、`requestRow`、`localSummaryHead`、`setupRequestRecords`
 
 导入　`Client/Desktop/ui/feedback.mjs`、`Client/Desktop/ui/interaction.mjs`、`Client/Desktop/ui/status.mjs`、`中枢/UI/pagination.mjs`
 
@@ -1547,11 +1655,11 @@
 
 [Client/Desktop/ui/runtime-immune.mjs](runtime-immune.mjs)
 
-源码声明　`IMMUNE_SEVERITY`、`SEVERITY_BY_CODE`、`REDACT_PATTERNS`、`sanitize`、`RULES`、`classifyNotice`、`humanizeNotice`、`TELEMETRY_KEY`、`createHubTelemetry`、`setupRuntimeImmune`
+源码声明　`IMMUNE_SEVERITY`、`SEVERITY_BY_CODE`、`REDACT_PATTERNS`、`sanitize`、`RULES`、`classifyNotice`、`PURE_CANCEL_MESSAGE`、`isPureCancellation`、`noticeCause`、`humanizeNotice`、`TELEMETRY_KEY`、`createHubTelemetry`、`setupRuntimeImmune`
 
-导入　`Client/Desktop/ui/health-model.mjs`
+导入　`Client/Desktop/ui/health-model.mjs`、`Client/Desktop/ui/ui-outcomes.mjs`
 
-引用方　`Client/Desktop/ui/hub-window.mjs`、`Client/Desktop/ui/system-notices.mjs`、`Program/os/app.mjs`、`中枢/AIDEBUG/library-preview.mjs`、`中枢/AIDEBUG/runtime-health.test.mjs`、`中枢/AIDEBUG/situation.test.mjs`
+引用方　`Client/Desktop/test/notice-attribution.test.mjs`、`Client/Desktop/test/official-account.test.cjs`、`Client/Desktop/ui/hub-window.mjs`、`Client/Desktop/ui/reports.mjs`、`Client/Desktop/ui/system-notices.mjs`、`Program/os/app.mjs`、`中枢/AIDEBUG/library-preview.mjs`、`中枢/AIDEBUG/runtime-health.test.mjs`、`中枢/AIDEBUG/runtime-sensing-pipeline.test.mjs`、`中枢/AIDEBUG/situation-freshness.test.mjs` 等 12 项
 
 ### scroll-edges.mjs
 
@@ -1571,7 +1679,7 @@
 
 导入　`Client/Desktop/ui/attachments.mjs`、`Client/Desktop/ui/paste-blocks.mjs`
 
-引用方　`Program/os/app.mjs`
+引用方　`Client/Desktop/test/home-bootstrap.test.mjs`、`Program/os/app.mjs`
 
 ### send-recovery.mjs
 
@@ -1589,9 +1697,9 @@
 
 源码声明　`setupStatusIndicators`、`setupSessionStatus`
 
-导入　`Client/Desktop/ui/interaction.mjs`、`Client/Desktop/ui/model-card.mjs`、`Client/Desktop/ui/model-context.mjs`、`Client/Desktop/ui/model-ui.mjs`、`Client/Desktop/ui/motion.mjs`、`Client/Desktop/ui/program-agent-surface.mjs`、`Client/Desktop/ui/status.mjs`、`Client/Desktop/ui/tooltip.mjs`
+导入　`Client/Desktop/ui/interaction.mjs`、`Client/Desktop/ui/model-context.mjs`、`Client/Desktop/ui/model-ui.mjs`、`Client/Desktop/ui/motion.mjs`、`Client/Desktop/ui/program-agent-surface.mjs`、`Client/Desktop/ui/status.mjs`、`Client/Desktop/ui/tooltip.mjs`
 
-引用方　`Client/Desktop/ui/program-agent-window.mjs`、`Program/os/app.mjs`
+引用方　`Client/Desktop/test/resize-and-surface-resilience.test.mjs`、`Client/Desktop/test/session-status-routing.test.mjs`、`Client/Desktop/test/window-session-ownership-ui.test.mjs`、`Client/Desktop/ui/program-agent-window.mjs`、`Program/os/app.mjs`
 
 ### settings-controller.mjs
 
@@ -1615,11 +1723,11 @@
 
 [Client/Desktop/ui/settings-page.mjs](settings-page.mjs) · desktop.ui · 环1 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`setupSettingsPage`
+源码声明　`visibleViewportBounds`、`setupSettingsPage`
 
-导入　`Client/Desktop/ui/workspace-slide.mjs`
+导入　`Client/Desktop/ui/usage-surface.mjs`、`Client/Desktop/ui/workspace-slide.mjs`
 
-引用方　`Client/Desktop/ui/module-container.mjs`、`Program/os/app.mjs`
+引用方　`Client/Desktop/test/resize-and-surface-resilience.test.mjs`、`Client/Desktop/ui/browser.mjs`、`Client/Desktop/ui/conversation-surface.mjs`、`Client/Desktop/ui/module-container.mjs`、`Client/Desktop/ui/module-page.mjs`、`Program/os/app.mjs`
 
 ### settings-sync.mjs
 
@@ -1641,9 +1749,9 @@
 
 [Client/Desktop/ui/settings-window.mjs](settings-window.mjs) · desktop.ui · 环1 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`api`、`profile`、`theme`、`kind`、`geometry`、`notice`、`bell`、`stop`
+源码声明　`api`、`profile`、`theme`、`titlebar`、`notice`、`bell`、`stop`
 
-导入　`Client/Desktop/ui/interaction.mjs`、`Client/Desktop/ui/program-agent-window.mjs`、`Client/Desktop/ui/program-icons.mjs`、`Client/Desktop/ui/tooltip.mjs`、`Client/Desktop/ui/window-theme.mjs`
+导入　`Client/Desktop/ui/interaction.mjs`、`Client/Desktop/ui/module-titlebar.mjs`、`Client/Desktop/ui/program-agent-window.mjs`、`Client/Desktop/ui/tooltip.mjs`、`Client/Desktop/ui/window-theme.mjs`
 
 引用方　`Client/Desktop/ui/settings-window.html`
 
@@ -1659,11 +1767,11 @@
 
 [Client/Desktop/ui/settings.mjs](settings.mjs) · desktop.ui · 环1 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`setupSettingsWindow`、`mountSettings`
+源码声明　`setupSettingsWindow`、`readSettingsBootstrap`、`mountSettings`
 
 导入　`Client/Desktop/ui/feedback.mjs`、`Client/Desktop/ui/interaction.mjs`、`Client/Desktop/ui/scroll-edges.mjs`、`Client/Desktop/ui/settings-controller.mjs`、`Client/Desktop/ui/window-theme.mjs`、`Program/settings/settings-canvas.mjs`
 
-引用方　`Client/Desktop/host/entry.mjs`
+引用方　`Client/Desktop/host/entry.mjs`、`Client/Desktop/test/resize-and-surface-resilience.test.mjs`、`Client/Desktop/test/settings-startup.test.mjs`
 
 ### setup-guidance.mjs
 
@@ -1677,19 +1785,19 @@
 
 [Client/Desktop/ui/shared-draft.mjs](shared-draft.mjs) · desktop.ui · 环1 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`createSharedDraftPersistence`
+源码声明　`createDraftReview`、`createSharedDraftPersistence`
 
-引用方　`Client/Desktop/ui/program-agent-surface.mjs`
+引用方　`Client/Desktop/test/shared-draft.test.cjs`、`Client/Desktop/ui/program-agent-surface.mjs`
 
 ### shell-workspace.mjs
 
 [Client/Desktop/ui/shell-workspace.mjs](shell-workspace.mjs)
 
-源码声明　`SHELL_TOOLS`、`isRunning`、`isActiveSession`、`isStoppedSession`、`isFailedSession`、`sessionLabel`、`stateLabel`、`shortDir`、`createPtyController`、`setupShellWorkspace`
+源码声明　`SHELL_TOOLS`、`isRunning`、`isActiveSession`、`isStoppedSession`、`isFailedSession`、`sessionLabel`、`stateLabel`、`shortDir`、`clampFloatingPtyGeometry`、`UTF8_ENCODER`、`MAX_INPUT_QUEUE_BYTES`、`INPUT_CHUNK_BYTES`、`SYNC_BEGIN`、`SYNC_END`、`SYNC_MAX_BUF`、`sliceUtf8Bytes` 等 21 项
 
 导入　`Client/Desktop/ui/activity.mjs`、`Client/Desktop/ui/motion.mjs`、`Client/Desktop/ui/terminal-host.mjs`
 
-引用方　`Client/Desktop/ui/companion.mjs`、`Program/os/computer.mjs`
+引用方　`Client/Desktop/test/resize-and-surface-resilience.test.mjs`、`Client/Desktop/test/ui-lifecycle-and-races.test.mjs`、`Client/Desktop/ui/companion.mjs`、`Program/os/computer.mjs`
 
 ### stage-layout.mjs
 
@@ -1723,11 +1831,11 @@
 
 [Client/Desktop/ui/status.mjs](status.mjs) · desktop.ui · 环1 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`projectLive`、`count`、`formatTokens`、`cacheSampleCount`、`cacheReporting`、`usageReadouts`、`formatContext`、`usageSummary`、`workspaceStatus`、`ThoughtSampler`
+源码声明　`projectLive`、`count`、`formatTokens`、`cacheSampleCount`、`cacheReporting`、`imageReadout`、`receiptTokens`、`usageReadouts`、`formatContext`、`usageSummary`、`workspaceStatus`、`ThoughtSampler`
 
 导入　`Client/Desktop/ui/model.mjs`
 
-引用方　`Client/Desktop/src/update-probe.cjs`、`Client/Desktop/ui/desktop-shell.mjs`、`Client/Desktop/ui/program-agent-window.mjs`、`Client/Desktop/ui/request-records.mjs`、`Client/Desktop/ui/session-status.mjs`、`Client/Desktop/ui/team.mjs`、`Client/Desktop/ui/usage-view.mjs`、`Program/os/app.mjs`、`中枢/AIDEBUG/deepseek-usage.test.mjs`
+引用方　`Client/Desktop/src/update-probe.cjs`、`Client/Desktop/test/topbar-usage.test.mjs`、`Client/Desktop/ui/desktop-shell.mjs`、`Client/Desktop/ui/program-agent-window.mjs`、`Client/Desktop/ui/request-records.mjs`、`Client/Desktop/ui/session-status.mjs`、`Client/Desktop/ui/team.mjs`、`Client/Desktop/ui/usage-view.mjs`、`Program/os/app.mjs`、`中枢/AIDEBUG/deepseek-usage.test.mjs`
 
 ### subconscious-timeline.mjs
 
@@ -1753,13 +1861,13 @@
 
 导入　`Client/Desktop/ui/markdown.mjs`
 
-引用方　`Program/os/app.mjs`
+引用方　`Client/Desktop/test/resize-and-surface-resilience.test.mjs`、`Client/Desktop/test/ui-lifecycle-and-races.test.mjs`、`Program/os/app.mjs`
 
 ### surface-menu.css
 
 [Client/Desktop/ui/surface-menu.css](surface-menu.css) · desktop.ui · 环1 · 自有源码，顶部注释链由本工具维护
 
-导入　`Client/Desktop/ui/ui-foundation.css`
+导入　`Client/Desktop/ui/model-picker.css`、`Client/Desktop/ui/ui-foundation.css`
 
 引用方　`Client/Desktop/ui/surface-menu.html`
 
@@ -1779,7 +1887,7 @@
 
 源码声明　`THINK_NAMES`、`api`、`cancelPrepare`、`opacity`、`present`、`metaFields`、`accountCard`、`APP_ICON`、`appDescriptions`、`appRows`、`resize`、`notice`、`PROTO_NAMES`、`renderModelsMenu`
 
-导入　`Client/Desktop/ui/appearance.mjs`、`Client/Desktop/ui/interaction.mjs`、`Client/Desktop/ui/markdown.mjs`、`Client/Desktop/ui/model-context.mjs`、`Client/Desktop/ui/motion.mjs`、`Client/Desktop/ui/popup-frame.mjs`、`Client/Desktop/ui/program-icons.mjs`、`Client/Desktop/ui/tooltip.mjs`
+导入　`Client/Desktop/ui/account-avatar.mjs`、`Client/Desktop/ui/appearance.mjs`、`Client/Desktop/ui/interaction.mjs`、`Client/Desktop/ui/markdown.mjs`、`Client/Desktop/ui/model-context.mjs`、`Client/Desktop/ui/model-filter.mjs`、`Client/Desktop/ui/motion.mjs`、`Client/Desktop/ui/popup-frame.mjs`、`Client/Desktop/ui/program-icons.mjs`、`Client/Desktop/ui/tooltip.mjs`
 
 引用方　`Client/Desktop/ui/surface-menu.html`
 
@@ -1797,9 +1905,9 @@
 
 源码声明　`redactNoticeText`、`stripHtmlNotice`、`noticeFailureText`、`createNoticeInteraction`、`createNoticeCopy`、`setupNoticePreview`、`setupSystemNotices`
 
-导入　`Client/Desktop/ui/interaction.mjs`、`Client/Desktop/ui/markdown.mjs`、`Client/Desktop/ui/motion.mjs`、`Client/Desktop/ui/runtime-immune.mjs`、`Client/Desktop/ui/views.mjs`
+导入　`Client/Desktop/ui/feedback.mjs`、`Client/Desktop/ui/interaction.mjs`、`Client/Desktop/ui/markdown.mjs`、`Client/Desktop/ui/motion.mjs`、`Client/Desktop/ui/runtime-immune.mjs`、`Client/Desktop/ui/views.mjs`
 
-引用方　`Client/Desktop/ui/app-shell.mjs`、`Client/Desktop/ui/browser.mjs`、`Client/Desktop/ui/chat-column.mjs`、`Client/Desktop/ui/chat-status.mjs`、`Client/Desktop/ui/companion.mjs`、`Client/Desktop/ui/feedback.mjs`、`Client/Desktop/ui/reports.mjs`、`中枢/AIDEBUG/library-preview.mjs`
+引用方　`Client/Desktop/test/system-notices-clear-scope.test.mjs`、`Client/Desktop/test/topbar-bell.test.mjs`、`Client/Desktop/ui/app-shell.mjs`、`Client/Desktop/ui/browser.mjs`、`Client/Desktop/ui/chat-column.mjs`、`Client/Desktop/ui/chat-status.mjs`、`Client/Desktop/ui/companion.mjs`、`Client/Desktop/ui/feedback.mjs`、`Client/Desktop/ui/program-agent-overlay.mjs`、`Client/Desktop/ui/reports.mjs` 等 11 项
 
 ### system.css
 
@@ -1815,17 +1923,17 @@
 
 源码声明　`TaskView`
 
-引用方　`Program/os/app.mjs`
+引用方　`Client/Desktop/test/home-bootstrap.test.mjs`、`Program/os/app.mjs`
 
 ### team.mjs
 
 [Client/Desktop/ui/team.mjs](team.mjs) · desktop.ui · 环1 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`TEAM`、`NAMES`、`STATES`、`teamState`、`roleRow`、`busy`、`teamForm`、`usageRows`、`capsuleText`、`capsuleItems`
+源码声明　`TEAM`、`NAMES`、`STATES`、`teamState`、`roleRow`、`busy`、`teamForm`、`roleTokenText`、`usageRows`、`capsuleText`、`capsuleItems`
 
 导入　`Client/Desktop/ui/activity.mjs`、`Client/Desktop/ui/model.mjs`、`Client/Desktop/ui/status.mjs`
 
-引用方　`Client/Desktop/ui/usage-view.mjs`
+引用方　`Client/Desktop/test/topbar-usage.test.mjs`、`Client/Desktop/ui/usage-view.mjs`
 
 ### terminal-host.mjs
 
@@ -1849,7 +1957,7 @@
 
 源码声明　`limit`、`coverImageSize`、`clampView`、`zoomView`、`createThemeViewport`
 
-引用方　`Client/Desktop/ui/theme-library.mjs`
+引用方　`Client/Desktop/test/resize-and-surface-resilience.test.mjs`、`Client/Desktop/ui/theme-library.mjs`
 
 ### theme-library.css
 
@@ -1895,7 +2003,21 @@
 
 源码声明　`tidyValue`、`magneticValue`、`bindTidyRange`
 
-引用方　`Client/Desktop/ui/chat-layout.mjs`、`Client/Desktop/ui/connection.mjs`、`Client/Desktop/ui/profile-media.mjs`、`中枢/AIDEBUG/cultivation.test.mjs`、`中枢/AIDEBUG/library-preview.mjs`
+引用方　`Client/Desktop/test/ui-controls-wave6.test.mjs`、`Client/Desktop/ui/chat-layout.mjs`、`Client/Desktop/ui/connection.mjs`、`Client/Desktop/ui/profile-media.mjs`、`中枢/AIDEBUG/cultivation.test.mjs`、`中枢/AIDEBUG/library-preview.mjs`
+
+### titlebar-controls.css
+
+[Client/Desktop/ui/titlebar-controls.css](titlebar-controls.css)
+
+引用方　`Client/Desktop/ui/ui-system.css`
+
+### titlebar-drag.mjs
+
+[Client/Desktop/ui/titlebar-drag.mjs](titlebar-drag.mjs)
+
+源码声明　`installTitlebarDrag`
+
+引用方　`Client/Desktop/test/titlebar-drag.test.cjs`、`Client/Desktop/ui/module-dock.mjs`
 
 ### tool-digest.mjs
 
@@ -1905,7 +2027,7 @@
 
 导入　`Client/Desktop/ui/activity.mjs`、`Client/Desktop/ui/markdown.mjs`、`Client/Desktop/ui/plan-view.mjs`、`Theme/runtime/layout.mjs`、`Tool/presentation/desktop.mjs`、`Tool/presentation/frame.mjs`、`Tool/presentation/receipt-reader.mjs`、`Tool/presentation/retained-dom.mjs`
 
-引用方　`Client/Desktop/ui/brief-projection.mjs`、`Client/Desktop/ui/stage.mjs`、`Client/Desktop/ui/views.mjs`、`Client/Desktop/ui/work-surface.mjs`、`Tool/presentation/desktop.test.cjs`、`Tool/workbox/presentation/desktop.test.cjs`
+引用方　`Client/Desktop/test/tool-presentation-lifecycle.test.cjs`、`Client/Desktop/ui/brief-projection.mjs`、`Client/Desktop/ui/stage.mjs`、`Client/Desktop/ui/views.mjs`、`Client/Desktop/ui/work-surface.mjs`、`Tool/presentation/desktop.test.cjs`、`Tool/workbox/presentation/desktop.test.cjs`
 
 ### tool-tray.css
 
@@ -1949,7 +2071,7 @@
 
 导入　`Client/Desktop/ui/model-card.mjs`、`Client/Desktop/ui/motion.mjs`、`Client/Desktop/ui/preview-card.mjs`、`Client/Desktop/ui/tooltip-content.mjs`
 
-引用方　`Client/Desktop/renderer/tips.mjs`、`Client/Desktop/ui/account.mjs`、`Client/Desktop/ui/composer-surface.mjs`、`Client/Desktop/ui/eyra-presence.mjs`、`Client/Desktop/ui/folded-overlay.mjs`、`Client/Desktop/ui/glass-select.mjs`、`Client/Desktop/ui/model-ui.mjs`、`Client/Desktop/ui/module-preview.mjs`、`Client/Desktop/ui/motion.mjs`、`Client/Desktop/ui/session-status.mjs` 等 17 项
+引用方　`Client/Desktop/renderer/tips.mjs`、`Client/Desktop/test/home-perf-and-ro.test.mjs`、`Client/Desktop/ui/account.mjs`、`Client/Desktop/ui/composer-surface.mjs`、`Client/Desktop/ui/eyra-presence.mjs`、`Client/Desktop/ui/folded-overlay.mjs`、`Client/Desktop/ui/glass-select.mjs`、`Client/Desktop/ui/model-ui.mjs`、`Client/Desktop/ui/module-preview.mjs`、`Client/Desktop/ui/motion.mjs` 等 19 项
 
 ### turn-scope.mjs
 
@@ -1967,7 +2089,7 @@
 
 导入　`Client/Desktop/ui/motion.mjs`
 
-引用方　`Client/Desktop/test/chat-surface.test.cjs`、`Client/Desktop/ui/companion.mjs`、`Client/Desktop/ui/work-transcript.mjs`
+引用方　`Client/Desktop/test/chat-surface.test.cjs`、`Client/Desktop/test/stream-receipt-isolation.test.cjs`、`Client/Desktop/ui/companion.mjs`、`Client/Desktop/ui/work-transcript.mjs`
 
 ### ui-foundation.css
 
@@ -1979,25 +2101,41 @@
 
 区域：初始化与声明；直接阅读源码。
 
+### ui-outcomes.mjs
+
+[Client/Desktop/ui/ui-outcomes.mjs](ui-outcomes.mjs)
+
+源码声明　`failures`、`ownerByNode`、`outcomeFailure`、`validOutcome`、`outcomeAge`、`foregroundInput`、`foreground`、`trusted`、`inputResult`、`isForegroundOutcome`、`conversationSource`、`safeOutcomes`、`observeUIOutcomes`、`routes`、`visibleRect`、`peerControls` 等 21 项
+
+引用方　`Client/Desktop/ui/daily-conversation.mjs`、`Client/Desktop/ui/health-model.mjs`、`Client/Desktop/ui/operation-evidence.mjs`、`Client/Desktop/ui/runtime-immune.mjs`、`中枢/AIDEBUG/agent-handoff.mjs`、`中枢/AIDEBUG/daily-evidence.mjs`、`中枢/AIDEBUG/daily-origin.test.mjs`、`中枢/AIDEBUG/hub.mjs`、`中枢/AIDEBUG/insights.mjs`、`中枢/AIDEBUG/map.mjs` 等 15 项
+
 ### ui-system.css
 
 [Client/Desktop/ui/ui-system.css](ui-system.css) · desktop.ui · 环1 · 自有源码，顶部注释链由本工具维护
 
-导入　`Client/Desktop/ui/thinking.css`、`Client/Desktop/ui/ui-foundation.css`、`Halo/official/identity.css`、`Tool/presentation/desktop.css`
+导入　`Client/Desktop/ui/thinking.css`、`Client/Desktop/ui/titlebar-controls.css`、`Client/Desktop/ui/ui-foundation.css`、`Halo/official/identity.css`、`Tool/presentation/desktop.css`
 
 引用方　`Client/Desktop/ui/conversation.html`、`Client/Desktop/ui/eyra-presence.html`、`Client/Desktop/ui/folded-overlay.html`、`Client/Desktop/ui/hub-window.html`、`Client/Desktop/ui/index.html`、`Client/Desktop/ui/settings-window.html`
 
 区域：body :is(.module-bar,#status-anchor); body #system-popover; body #system-bubble; body :is(.module-bar,#status-anchor) .window-controls; body :is(.module-bar,#status-anchor) .window-controls *; .window-controls button; body #dock-situation,body #module-situation; body #desktop-dock; body #usage-anchor; body #status-anchor; body #status-rail; body.native-eyra-overlay :is(#emergence,#bottom-bar); body[data-view=conversation-view] #screen *,body[data-view=conversation-view] #screen *::before,body[data-view=conversation-view] #screen *::after; body[data-form=folded] #view-content > :is(#document-viewer,#control-view,#settings-view); body .hx .role-ring; body .hx .role-ring .role-face; .chat-phase; body #onboarding .profile-pair; body #onboarding #role-settings; body #onboarding .profile-card; body #onboarding .profile-card > :is(.avatar-slot,.role-ring); body #onboarding .profile-card .avatar-slot; body #onboarding .identity-controls; body #onboarding .identity-controls input; body #onboarding .identity-controls input:focus; body #onboarding :is(#avatar-eyra,.role-setting .role-ring); body #onboarding :is(#avatar-eyra,.role-setting .role-ring):has(img:not([hidden])); body #onboarding .user-profile .avatar-slot; body #onboarding .user-profile .avatar-slot::after; body #onboarding #avatar-eyra; body #onboarding .avatar-slot img; body #onboarding #avatar-eyra img; body #onboarding #user-ring-colors; body #onboarding #user-ring-colors button; body #onboarding #user-ring-colors button::before; body #onboarding #user-ring-colors button:hover::before; body #onboarding #user-ring-colors button[aria-pressed=true]::before; body .chat-entry.user .chat-avatar; .notice-reason; body #presence-caption:has(.notice-reason:not([hidden])); body #onboarding .role-box .link-name,body #onboarding .role-box .link-control; body #onboarding .role-box .link-control > :first-child; body #onboarding .role-box .link-control > .glass-select; body.settings-extension[data-visible=false] .role-ring::before,body.settings-extension[data-visible=false] .role-ring::after; .chat-entry[data-thought=true] .chat-text; .chat-entry[data-thought=true][data-streaming=false] .chat-text; .chat-entry[data-streaming=true] .chat-text; @media(max-width:900px); body[data-form=work] #screen #conversation; body.composer-open[data-form=work] #screen #conversation; body #usage-anchor .model-display; body #status-anchor; body #desktop-dock; @media(max-width:680px); body #cache-count,body #compression-count,body #output-count,body #model-separator; body #usage-anchor; body #composer #message; body #conversation; body :where(button,[role=button],summary,a[href],input,textarea):focus-visible; body :where(button):disabled; body :is(#plan-pop,#report-pop,#diary-pop,#terminal-pop,#exit-ask); body :is(.glass-select-list,#plan-pop,#report-pop,#diary-pop,#system-popover,#terminal-pop,#exit-ask); .account-status; .account-status[hidden]; .account-status-avatar; body .stage-head .stage-state; body .stage-pane[data-state=running] .stage-head::after; body .stage-pane[data-state=failed] .stage-state; body .tool-evidence; body .tool-evidence h4; body .tool-evidence pre; body .stage-pane[data-kind=transcript] .stage-body; body .stage-pane[data-kind=transcript] .tool-receipts; body .stage-pane[data-kind=transcript] .tool-receipt-body; body .stage-pane[data-kind=transcript] :is(.transcript-command,.transcript-output); body .stage-pane[data-kind=transcript] .transcript-command; body :is(.plan-ball,.diary-ball,.term-orb,.conversation-orb); body :is(.plan-ball,.diary-ball,.term-orb,.conversation-orb) > svg; body .chat-entry[data-subprocess=true] .chat-main; body .chat-entry[data-subprocess=true] .chat-text; body .chat-entry[data-subprocess=true] .chat-name; body .chat-entry[data-subprocess=true] .chat-phase; body .sub-tool-line; body .sub-tool-dot; body .notice-copy; body .esc-stop-hint; body .esc-stop-hint[hidden]; body .esc-stop-hint[data-place=below]; body .esc-stop-hint .esc-stop-text; body .esc-stop-hint .esc-stop-spark; body .esc-stop-hint .esc-stop-spark::after; body .esc-stop-hint[data-state=stopping] .esc-stop-spark; body .esc-stop-hint.esc-stop-ping; body .esc-stop-hint.esc-stop-ping .esc-stop-text; body .esc-stop-hint.esc-stop-ping .esc-stop-spark; body .esc-stop-hint.esc-stop-ping .esc-stop-spark::after; body .esc-stop-hint[data-state=leaving]; @keyframes esc-hint-in; @keyframes esc-hint-sheen; @keyframes esc-hint-spark; @keyframes esc-hint-ripple; body.reduce-motion .esc-stop-hint, body.reduce-motion .esc-stop-hint * , body.reduce-motion .esc-stop-hint .esc-stop-spark::after; @media(prefers-reduced-motion:reduce); @media (prefers-reduced-motion: reduce); body[data-form=folded].composer-open #control-view #control-surface; body[data-form=folded].composer-open #control-remote; body.native-eyra-overlay.composer-open #control-view #control-surface; body :is(#plan-pop,#report-pop,#terminal-pop,#extension-overflow-list,.model-hover,#onboarding .account-pop,.contact-bio,.gv-mention,.gv-station); body dialog#image-viewer; body dialog:not(#onboarding) .ce-option:focus-visible; .web-reference-preview; .web-reference-preview h2; .chat-entry.user .chat-actions; .chat-entry.user:hover .chat-actions,.chat-entry.user:focus-within .chat-actions; .chat-action; .chat-action[hidden]; .chat-action svg; .chat-entry.user[data-clamped=true]:not([data-expanded=true]) .chat-text; body .chat-entry.user .chat-text.user-md; body .chat-entry.user .chat-text.user-md > :first-child; :is(#reconnect,#startup-retry,#startup-settings,#startup-skip,#control-retry); :is(#reconnect,#startup-retry,#startup-settings,#startup-skip,#control-retry):hover:not(:disabled); :is(#reconnect,#startup-retry,#startup-settings,#startup-skip,#control-retry):active:not(:disabled); :is(#reconnect,#startup-retry,#startup-settings,#startup-skip,#control-retry):focus-visible; body #startup; #startup-actions; body .chat-entry.user.link-notice .chat-avatar,body .chat-entry.user.link-notice .chat-name; body .chat-entry.user.link-notice .chat-text; @keyframes ui-status-breathe; body #status-anchor .session-indicators; body #status-anchor .topbar-icon; body #status-anchor .topbar-icon:is(:hover,:focus-visible); body #status-anchor .topbar-icon [hidden]; .topbar-icon[data-active=true] .usage-meter; .model-readout[data-expanded=true] .model-orbit; @keyframes status-meter; @keyframes status-orbit; body.reduce-motion .topbar-icon svg path,body[data-visible=false] .topbar-icon svg path; @media(prefers-reduced-motion:reduce); body #status-anchor .session-indicators[hidden]; .status-readout-measure; body #status-anchor .usage-readout; body #status-anchor .usage-readout>svg; .usage-total; .usage-current; body #status-anchor .model-readout; body #status-anchor .model-readout>svg; .model-slot; body #status-anchor .model-readout[data-expanded=true]; .model-readout>span; .model-readout[data-expanded=true]>span; .session-indicators[data-compact=true] .usage-current; body[data-visible=false] .model-readout>span; .session-model-menu; .session-model-menu p; .session-model-menu button; .session-model-menu button::after; .session-model-menu button[aria-pressed=true]::after; body .session-model-menu button[aria-pressed=true]:not(:hover); body .session-model-menu[data-menu-input=pointer] button:focus-visible; body .session-model-menu[data-menu-input=keyboard] button:hover:not(:focus-visible); body .sd-picker; body .sd-picker .sd-pick; @media(max-width:680px); body #onboarding .ui-tabs; body #onboarding .settings-head .ui-tabs; body #onboarding .settings-head-actions button,body #onboarding .settings-actions > button; body #onboarding .profile-card .avatar-slot; body[data-land="core"]; body[data-land="ring"] :is(#dock-situation,#dock-servers,#dock-workspace,#dock-apps,#dock-pinned-apps); body:is([data-view=document-viewer],[data-scoped-report-open=true]) :is(#emergence,.chat-layer-mini,.chat-layer-fold); body #document-viewer[data-kind=usage]; body #document-viewer[data-kind=usage] :is(#document-content,.usage-page,.usage-section,.usage-scroll); body #document-viewer[data-kind=usage] .usage-tiles。
 
+### usage-surface.mjs
+
+[Client/Desktop/ui/usage-surface.mjs](usage-surface.mjs)
+
+源码声明　`surfaceCovered`、`setupUsageSurface`
+
+引用方　`Client/Desktop/test/topbar-usage.test.mjs`、`Client/Desktop/ui/browser.mjs`、`Client/Desktop/ui/conversation-surface.mjs`、`Client/Desktop/ui/folded-surface.mjs`、`Client/Desktop/ui/module-page.mjs`、`Client/Desktop/ui/program-agent-surface.mjs`、`Client/Desktop/ui/reports.mjs`、`Client/Desktop/ui/settings-page.mjs`、`Client/Desktop/ui/work-surface.mjs`
+
 ### usage-view.mjs
 
 [Client/Desktop/ui/usage-view.mjs](usage-view.mjs) · desktop.ui · 环1 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`ROLE`、`HIT`、`USAGE_RANGES`、`roleName`、`compact`、`whole`、`pad2`、`clock`、`shortDate`、`dateClock`、`isTokenRequest`、`requestBars`、`usageScope`、`usageReport`、`barTooltipLines`、`paintUsage`
+源码声明　`ROLE`、`HIT`、`USAGE_RANGES`、`roleName`、`compact`、`whole`、`pad2`、`clock`、`shortDate`、`dateClock`、`isTokenRequest`、`requestBars`、`usageScope`、`usageQuery`、`usageReport`、`barTooltipLines` 等 21 项
 
 导入　`Client/Desktop/ui/status.mjs`、`Client/Desktop/ui/team.mjs`
 
-引用方　`Client/Desktop/ui/reports.mjs`、`中枢/AIDEBUG/deepseek-usage.test.mjs`
+引用方　`Client/Desktop/test/topbar-usage.test.mjs`、`Client/Desktop/ui/reports.mjs`、`中枢/AIDEBUG/deepseek-usage.test.mjs`
 
 ### viewport.mjs
 
@@ -2049,7 +2187,7 @@
 
 [Client/Desktop/ui/window-shell.mjs](window-shell.mjs) · desktop.ui · 环1 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`api`、`paintTheme`、`stopTheme`
+源码声明　`api`、`paintStatus`、`paintTheme`、`stopTheme`
 
 导入　`Client/Desktop/ui/appearance.mjs`、`Client/Desktop/ui/motion.mjs`
 
@@ -2073,7 +2211,7 @@
 
 导入　`Client/Desktop/ui/appearance.mjs`、`Client/Desktop/ui/background.mjs`、`Client/Desktop/ui/chat-layout.mjs`、`Client/Desktop/ui/live-presentation.mjs`、`Client/Desktop/ui/motion.mjs`、`中枢/UI/program-wallpaper.mjs`
 
-引用方　`Client/Desktop/ui/app-shell.mjs`、`Client/Desktop/ui/companion.mjs`、`Client/Desktop/ui/conversation.mjs`、`Client/Desktop/ui/extension.mjs`、`Client/Desktop/ui/hub-window.mjs`、`Client/Desktop/ui/module-background.mjs`、`Client/Desktop/ui/module-container.mjs`、`Client/Desktop/ui/settings-window.mjs`、`Client/Desktop/ui/settings.mjs`、`Program/contacts/contacts-module.mjs`
+引用方　`Client/Desktop/ui/app-shell.mjs`、`Client/Desktop/ui/canvas-window.mjs`、`Client/Desktop/ui/companion.mjs`、`Client/Desktop/ui/conversation.mjs`、`Client/Desktop/ui/extension.mjs`、`Client/Desktop/ui/hub-window.mjs`、`Client/Desktop/ui/module-background.mjs`、`Client/Desktop/ui/module-container.mjs`、`Client/Desktop/ui/settings-window.mjs`、`Client/Desktop/ui/settings.mjs` 等 11 项
 
 ### work-participants.mjs
 
@@ -2109,9 +2247,9 @@
 
 源码声明　`flag`、`mediaKinds`、`currentOperation`、`operationStateLabel`、`homeOperations`、`workPanels`、`workProjectionGroups`、`setupWorkSurface`、`projectionPathsOverlap`、`briefJournal`、`setupToolWorkSurface`、`homeWorkReaders`、`conversationOperations`、`conversationWorkReaders`
 
-导入　`Client/Desktop/ui/activity.mjs`、`Client/Desktop/ui/chat-layout.mjs`、`Client/Desktop/ui/desktop/terminal-view.mjs`、`Client/Desktop/ui/model.mjs`、`Client/Desktop/ui/motion.mjs`、`Client/Desktop/ui/operation-terminal.mjs`、`Client/Desktop/ui/receipt-preview.mjs`、`Client/Desktop/ui/stage-layout.mjs`、`Client/Desktop/ui/tool-digest.mjs`、`Client/Desktop/ui/work-selection.mjs` 等 18 项
+导入　`Client/Desktop/ui/activity.mjs`、`Client/Desktop/ui/chat-layout.mjs`、`Client/Desktop/ui/desktop/terminal-view.mjs`、`Client/Desktop/ui/model.mjs`、`Client/Desktop/ui/motion.mjs`、`Client/Desktop/ui/operation-terminal.mjs`、`Client/Desktop/ui/receipt-preview.mjs`、`Client/Desktop/ui/stage-layout.mjs`、`Client/Desktop/ui/tool-digest.mjs`、`Client/Desktop/ui/usage-surface.mjs` 等 19 项
 
-引用方　`Client/Desktop/ui/companion.mjs`、`Client/Desktop/ui/conversation.mjs`、`Client/Desktop/ui/program-agent-overlay.mjs`
+引用方　`Client/Desktop/test/desktop-ui-stage106.test.cjs`、`Client/Desktop/test/tool-presentation-lifecycle.test.cjs`、`Client/Desktop/ui/companion.mjs`、`Client/Desktop/ui/conversation.mjs`、`Client/Desktop/ui/program-agent-overlay.mjs`
 
 链 `projection`：真实工具或程序的只读背景投影，复用原服务与完整回执，不再执行副作用。
 

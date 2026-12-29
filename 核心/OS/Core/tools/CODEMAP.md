@@ -15,7 +15,7 @@
 
 [Core/tools/shell_guard.go](shell_guard.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`shellVariable`、`rawDisk`、`CatastrophicCommand`、`CatastrophicCommandWithEnv`、`inspectCatastrophic`、`expandShellPath`、`guardPath`、`dangerousDeleteTarget`、`shellStatements`
+源码声明　`isPosixShellName`、`isPowerShellCommandFlag`、`isPowerShellEncodedFlag`、`decodePowerShellEncodedCommand`、`posixShellScriptIndex`、`shellVariable`、`rawDisk`、`CatastrophicCommand`、`CatastrophicCommandWithEnv`、`cloneVars`、`isPosixShellCmdFlag`、`supportsPowerShellWhatIf`、`supportsWindowsHelpSlash`、`hasDryRunFlag`、`extractCommandSubstitutions`、`unescapeBacktickBody` 等 30 项
 
 导入　`Core/platform` 包
 
@@ -25,7 +25,31 @@
 
 [Core/tools/shell_guard_test.go](shell_guard_test.go)
 
-源码声明　`TestProtectedHomeDirectories`、`TestGuardDoesNotMutatePreparedEnv`
+源码声明　`TestProtectedHomeDirectories`、`TestGuardDoesNotMutatePreparedEnv`、`TestCatastrophicGuardBypasses`
+
+### stage105_guard_test.go
+
+[Core/tools/stage105_guard_test.go](stage105_guard_test.go)
+
+源码声明　`TestCatastrophicCommandBlocksStage105Bypasses`、`TestCatastrophicCommandStillAllowsBenignHelpAndLocalCleanup`
+
+### stage114_shell_guard_test.go
+
+[Core/tools/stage114_shell_guard_test.go](stage114_shell_guard_test.go)
+
+源码声明　`TestStage114ShellGuardBlocksSingleArgQuotedCmdAndPwshScripts`
+
+### stage122_shell_guard_test.go
+
+[Core/tools/stage122_shell_guard_test.go](stage122_shell_guard_test.go)
+
+源码声明　`TestStage122WindowsDriveCdEnvCmdPwshWslAndNtDeviceBypasses`
+
+### wave124_shell_guard_test.go
+
+[Core/tools/wave124_shell_guard_test.go](wave124_shell_guard_test.go)
+
+源码声明　`encodeWave124PS`、`TestWave124CatastrophicGuardCoversPosixFlagsExtraShellsAndPowerShellPrefixes`
 
 ## 原路径记录
 

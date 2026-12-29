@@ -23,7 +23,7 @@
 
 源码声明　`tokenBudgetReached`、`requestBudgetError`、`repairBudgetError`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### agent_budget_test.go
 
@@ -45,7 +45,7 @@
 
 导入　`Agent/contract` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### agent_delivery_recovery.go
 
@@ -53,7 +53,7 @@
 
 源码声明　`pendingDeliveryBoundary`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### agent_delivery_recovery_test.go
 
@@ -65,11 +65,11 @@
 
 [Core/agent_failure.go](agent_failure.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`AgentFailure`、`classifyAgentFailure`、`htmlTitlePattern`、`extractHTMLTitle`、`localErrorText`、`failureHeading`、`modelAvailabilityFailure`、`upstreamErrorText`
+源码声明　`AgentFailure`、`classifyAgentFailure`、`htmlTitlePattern`、`extractHTMLTitle`、`sanitizeFailureCredentials`、`localErrorText`、`failureHeading`、`modelAvailabilityFailure`、`upstreamErrorText`
 
 导入　`API/codec` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### agent_failure_test.go
 
@@ -95,7 +95,9 @@
 
 [Core/agent_package_boundary_test.go](agent_package_boundary_test.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`TestAgentPackageFinalBoundaryRacesMessageAdmission`、`TestAgentPackageRecoveryDrainPreservesNewTurnMessages`、`TestAgentPackageCreationReceiptSurvivesPackageChanges`、`TestAgentPackageRecoveredMessagesPrecedeNewUserTurn`、`TestTurnRestoresHistoryAndUsesCurrentProgramScope`
+源码声明　`TestAgentPackageFinalBoundaryRacesMessageAdmission`、`TestAgentPackageRecoveryDrainPreservesNewTurnMessages`、`TestAgentPackageCreationReceiptSurvivesPackageChanges`、`TestAgentPackageRecoveredMessagesPrecedeNewUserTurn`、`TestTurnRestoresHistoryAndUsesCurrentProgramScope`、`TestPackageProgramRejectsFoldedKeysAndDisabledParent`
+
+导入　`Agent/contract` 包
 
 ### agent_package_cancel_test.go
 
@@ -111,7 +113,7 @@
 
 导入　`Core/extensionhost` 包、`Core/modules` 包、`Tool/contract` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### agent_package_export_test.go
 
@@ -127,7 +129,7 @@
 
 源码声明　`ensurePackageAgentHost`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### agent_package_instance.go
 
@@ -137,7 +139,7 @@
 
 导入　`Agent/contract` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### agent_package_management.go
 
@@ -147,13 +149,13 @@
 
 导入　`Tool/contract` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### agent_package_management_test.go
 
 [Core/agent_package_management_test.go](agent_package_management_test.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`TestAgentPackagePrimaryManagementIsScopedAndCannotReenable`、`TestAgentPackageManagedChildCannotManageSiblingOrDisabledFixedRole`、`TestAgentPackageManagedRoleAdmissionIsAtomic`、`TestAgentPackageSendCannotBypassSupervisorsCurrentTools`
+源码声明　`TestAgentPackagePrimaryManagementIsScopedAndCannotReenable`、`TestAgentPackageManagedChildCannotManageSiblingOrDisabledFixedRole`、`TestAgentPackageManagedRoleAdmissionIsAtomic`、`TestAgentPackageSendCannotBypassSupervisorsCurrentTools`、`TestPackageSupervisorCannotDropAgentsToolWhileSubordinatesMounted`
 
 ### agent_package_memory.go
 
@@ -161,7 +163,7 @@
 
 源码声明　`packageMemoryWorkspace`、`instanceMemoryWorkspace`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### agent_package_messages.go
 
@@ -169,7 +171,7 @@
 
 源码声明　`queuePackageMessageLocked`、`queueAgentMessageLocked`、`hasPackageMessages`、`hasPackageMessagesLocked`、`sealPackageTurn`、`packageNoticeTargetLocked`、`drainPackageMessages`、`drainPackageMessagesBefore`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### agent_package_official_test.go
 
@@ -185,9 +187,9 @@
 
 源码声明　`packageRuntimeKey`、`packageRuntimeContext`、`program`
 
-导入　`Core/modules` 包
+导入　`Agent/contract` 包、`Core/modules` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### agent_package_service.go
 
@@ -197,7 +199,7 @@
 
 导入　`Core/modules` 包、`Tool/contract` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### agent_package_source.go
 
@@ -207,7 +209,7 @@
 
 导入　`Agent/contract` 包、`Agent/official` 包、`Core/extensionhost` 包、`Core/modules` 包、`Tool/contract` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### agent_package_team.go
 
@@ -217,7 +219,7 @@
 
 导入　`Tool/contract` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### agent_package_test.go
 
@@ -233,7 +235,7 @@
 
 源码声明　`packageAgentTool`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### agent_package_workflow.go
 
@@ -243,7 +245,7 @@
 
 导入　`Agent/contract` 包、`Tool/contract` 包、`Tool/workbox` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### agent_package_workflow_test.go
 
@@ -259,7 +261,21 @@
 
 源码声明　`AgentToolDefinition`、`executeAgents`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
+
+### agent_vision.go
+
+[Core/agent_vision.go](agent_vision.go)
+
+源码声明　`visionImageGrant`、`agentVisionTurn`、`toolVisionAdmissionKey`、`toolVisionAdmission`、`visionToolAllowed`、`admit`、`bind`、`recordNativeToolImages`、`project`、`workerVisionBinding`、`restoreWorkerVision`
+
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
+
+### agent_vision_test.go
+
+[Core/agent_vision_test.go](agent_vision_test.go)
+
+源码声明　`astraFixtureReply`、`assertVisionToolReceipt`、`TestAstraVisionAgentRequest`、`TestAstraVisionWorkerScope`、`TestAstraVisionTurnScope`、`TestAstraVisionRetryOriginalAttachment`、`TestAstraVisionRepeatedAttachment`、`TestNativeToolImageTurnScope`
 
 ### api.go
 
@@ -269,7 +285,7 @@
 
 导入　`API/adapter` 包、`API/codec` 包、`API/request` 包、`API/transport` 包、`Contracts/protocol` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### api_adapter.go
 
@@ -279,7 +295,7 @@
 
 导入　`API/adapter` 包、`API/transport` 包、`Core/extensionhost` 包、`Core/modules` 包、`Core/platform` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### api_adapter_test.go
 
@@ -309,23 +325,23 @@
 
 导入　`Contracts/protocol` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### attachment_gc.go
 
 [Core/attachment_gc.go](attachment_gc.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`attachmentHashPattern`、`attachmentHashRunPattern`、`attachmentGCResult`、`attachmentUsagePath`、`attachmentLease`、`collectAttachments`、`scanAttachmentReferences`、`rememberAttachmentJSON`
+源码声明　`isOpaqueMediaFile`、`attachmentGCResult`、`readBoundedGCFile`、`attachmentUsagePath`、`attachmentLease`、`collectAttachments`、`scanAttachmentReferences`、`rememberAttachmentJSON`
 
 导入　`Contracts/storage` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### attachment_gc_test.go
 
 [Core/attachment_gc_test.go](attachment_gc_test.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`gcFixture`、`gcAsset`、`gcWrite`、`gcExists`、`TestAttachmentGCReferencesAndLegacy`、`TestAttachmentGCConservativeFailures`、`TestAttachmentGCRetainedModuleReferences`、`TestAttachmentGCModuleDamageOrLiveWriterRetainsAll`、`TestAttachmentGCContextLifetimes`、`TestAttachmentLeaseHelper`、`TestAttachmentGCNativeProcessLocks`
+源码声明　`gcFixture`、`gcAsset`、`gcWrite`、`gcExists`、`TestAttachmentGCReferencesAndLegacy`、`TestAttachmentGCConservativeFailures`、`TestAttachmentGCRetainedModuleReferences`、`TestAttachmentGCModuleDamageOrLiveWriterRetainsAll`、`TestAttachmentGCContextLifetimes`、`TestAttachmentLeaseHelper`、`TestAttachmentGCNativeProcessLocks`、`TestAttachmentGCScansSQLite3AndCaseInsensitiveExtensions`
 
 ### attachment_lock_other.go
 
@@ -333,7 +349,7 @@
 
 源码声明　`lockAttachmentUsage`、`attachmentProcessAbsent`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### attachment_lock_windows.go
 
@@ -341,7 +357,7 @@
 
 源码声明　`lockAttachmentUsage`、`attachmentProcessAbsent`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### base_tools.go
 
@@ -351,7 +367,7 @@
 
 导入　`Tool/contract` 包、`Tool/toolbox` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### base_tools_report_test.go
 
@@ -365,6 +381,12 @@
 
 源码声明　`baseModeRun`、`TestBaseToolModeMatrixRequestAndCompletion`、`TestFullToolModeStillGatesPlannedDelivery`、`TestBaseToolPermissionsKeepOnlyGrantedBaseTools`、`TestTerminalHostUsesBaseToolsAndTerminalContract`、`TestEmptyFinalUsesLastCommentaryOrNudgesOnce`
 
+### base_url_security_test.go
+
+[Core/base_url_security_test.go](base_url_security_test.go)
+
+源码声明　`testOpenAISettings`、`TestSettingsValidateRejectsPlaintextHTTPUinfoBypassAndMalformedURLs`、`TestSettingsValidateAcceptsLoopbackIPv6AndValidHTTPS`、`TestIsLoopbackBaseURLStrictChecks`
+
 ### cancel_persistence_test.go
 
 [Core/cancel_persistence_test.go](cancel_persistence_test.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
@@ -377,15 +399,15 @@
 
 源码声明　`canvasGrant`、`canvasDirectory`、`canvasGrantFor`、`canvasSetAccess`、`allowed`、`canvasAccounting`
 
-导入　`Core/internal/privatefile` 包
+导入　`Contracts/storage` 包、`Core/internal/privatefile` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### canvas_authority_test.go
 
 [Core/canvas_authority_test.go](canvas_authority_test.go)
 
-源码声明　`TestCanvasMemberRevocationAndIsolatedBilling`、`TestCanvasOrderRepairLedger`
+源码声明　`TestCanvasMemberRevocationAndIsolatedBilling`、`TestCanvasOrderRepairLedger`、`TestCanvasGrantRejectsOversizedOrNonRegularFileAndInvalidUsageID`
 
 ### canvas_clipboard.go
 
@@ -393,7 +415,9 @@
 
 源码声明　`canvasClipboardRequest`、`canvasClipboardResult`、`canvasClipboard`、`canvasDropFiles`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+导入　`Contracts/storage` 包
+
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### canvas_clipboard_other.go
 
@@ -401,7 +425,7 @@
 
 源码声明　`platformCanvasClipboard`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### canvas_clipboard_test.go
 
@@ -415,7 +439,7 @@
 
 源码声明　`canvasUser`、`canvasKernel`、`canvasQueryDrop`、`canvasSequence`、`platformCanvasClipboard`、`canvasAllocateDrop`、`canvasReadDrop`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### canvas_clipboard_windows_test.go
 
@@ -429,9 +453,9 @@
 
 源码声明　`defaultArtistName`、`legacyArtistName`、`artistFile`、`artistFileLimit`、`drawingProfile`、`drawingRegistration`、`drawingIntent`、`digest`、`valid`、`displayName`、`accepts`、`errArtistProfile`、`readDrawingRegistration`、`artistIntentDigest`、`drawingExpertView`、`drawingMember` 等 17 项
 
-导入　`Core/internal/privatefile` 包
+导入　`Contracts/storage` 包、`Core/internal/privatefile` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### canvas_expert_test.go
 
@@ -443,21 +467,33 @@
 
 [Core/canvas_iris.go](canvas_iris.go)
 
-源码声明　`irisTurn`、`irisID`、`irisChoices`、`irisGuide`、`irisTools`、`irisDecision`、`irisPreview`、`irisChat`
+源码声明　`irisChatParameters`、`irisTurn`、`irisID`、`chatModelProfile`、`irisModelHint`、`irisBinding`、`irisGuide`、`irisTurnScope`、`irisOps`、`irisCode`、`irisPermissions`、`irisTools`、`irisDecision`、`irisCharacterOption`、`irisCharacterTools`、`irisModelDecision` 等 25 项
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+导入　`API/catalog` 包、`Contracts/storage` 包
+
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### canvas_iris_test.go
 
 [Core/canvas_iris_test.go](canvas_iris_test.go)
 
-源码声明　`irisCall`、`TestIrisToolContract`、`TestIrisModelIsolation`、`TestIrisEphemeralPreview`、`TestIrisNativeDialogueAndFunctionCalling`
+源码声明　`irisCall`、`TestIrisInspectionAndBatchPermissions`、`TestIrisToolContract`、`TestIrisModelIsolation`、`TestIrisEphemeralPreview`、`TestIrisNativeDialogueAndFunctionCalling`、`TestIrisContactSheetPreservesInputOrder`、`TestIrisRequiredToolToCanvasOrder`、`TestIrisZoomScope`、`TestIrisScopedViewReplacesSheet`、`TestIrisMissingVisionStopsBeforeRequest`、`TestIrisCharacterChoiceIsLimitedToThisCatalogue`、`TestIrisCapabilityCountsWithoutTools`、`TestIrisActionScopeMatchesFinalTools`
 
 ### canvas_live_test.go
 
 [Core/canvas_live_test.go](canvas_live_test.go)
 
 源码声明　`oneShotImageTransport`、`RoundTrip`、`TestCanvasAuthorizedGateway`
+
+### canvas_offers.go
+
+[Core/canvas_offers.go](canvas_offers.go)
+
+源码声明　`canvasOffer`、`canvasCloud`、`canvasCloudKey`、`canvasOffers`、`canvasCloudPrefix`、`profile`、`choice`、`resolveCanvasChoice`、`canvasRouteSizes`、`joinCanvasOffers`
+
+导入　`API/catalog` 包、`Contracts` 包
+
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### canvas_shellcopy_windows_test.go
 
@@ -469,15 +505,17 @@
 
 [Core/canvas_snapshot.go](canvas_snapshot.go)
 
-源码声明　`canvasLocation`、`canvasShortAddress`、`parseCanvasLocation`、`canvasSnapshot`、`readCanvasSnapshot`、`selectWork`
+源码声明　`canvasLocation`、`canvasShortAddress`、`parseCanvasLocation`、`canvasSnapshot`、`readCanvasSnapshot`、`canvasArtworkNumber`、`placementNumber`、`lookup`、`selectWork`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+导入　`Contracts/storage` 包
+
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### canvas_snapshot_test.go
 
 [Core/canvas_snapshot_test.go](canvas_snapshot_test.go)
 
-源码声明　`TestCanvasSnapshotAddressAndDigest`
+源码声明　`TestCanvasSnapshotAddressAndDigest`、`TestCanvasPublicNumberFollowsPlacementAndVersion`
 
 ### canvas_view.go
 
@@ -485,13 +523,33 @@
 
 源码声明　`canvasReadArtifact`、`canvasViewTicket`、`canvasViewAllowed`、`readCanvasPixels`、`attach`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+导入　`Contracts/storage` 包
+
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### canvas_view_test.go
 
 [Core/canvas_view_test.go](canvas_view_test.go)
 
-源码声明　`TestPortableCanvasPixelTransport`
+源码声明　`TestPortableCanvasPixelTransport`、`TestReadCanvasPixelsUsesRootLstatAndSameFileWithoutEvalSymlinksAncestorBreak`
+
+### canvas_workbench.go
+
+[Core/canvas_workbench.go](canvas_workbench.go)
+
+源码声明　`canvasWorkbench`、`defaultSize`、`canvasUpload`、`payload`、`generate`
+
+导入　`API/images` 包、`Contracts/protocol` 包、`Contracts` 包
+
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
+
+### canvas_workbench_test.go
+
+[Core/canvas_workbench_test.go](canvas_workbench_test.go)
+
+源码声明　`TestCanvasWorkbenchOrderViaDesktop`、`TestCanvasWorkbenchReferencesAndQuality`、`TestCanvasKeyOfferUsesEnabledConnectionOnly`
+
+导入　`Contracts/protocol` 包、`Contracts` 包
 
 ### center_tools.go
 
@@ -501,7 +559,7 @@
 
 导入　`Agent/program` 包、`Tool/base/official/center` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### center_tools_test.go
 
@@ -529,13 +587,13 @@
 
 源码声明　`chatRetryRequest`、`retryChat`、`chatRetryRequestID`、`chatRetryReadOnlyTool`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### chat_retry_test.go
 
 [Core/chat_retry_test.go](chat_retry_test.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`TestChatRetryUsesOneOriginalInputAndOneExecution`
+源码声明　`TestChatRetryUsesOneOriginalInputAndOneExecution`、`TestWorkspaceRetryChatBlockedDuringManualCompactionAndContextClean`、`TestConversationReportsRejectsNonDirectoryReportPath`、`TestChatRetryEnforcesSingleWorkspaceObserverMutexAndResetsRunStarted`
 
 ### chat_system_merge_test.go
 
@@ -553,11 +611,11 @@
 
 [Core/chat_tools.go](chat_tools.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`ChatToolDefinition`、`InvalidToolResponseError`、`StreamChatTools`
+源码声明　`ChatToolDefinition`、`InvalidToolResponseError`、`singleFunctionKey`、`requiresSingleFunction`、`StreamChatTools`
 
 导入　`API/codec` 包、`API/request` 包、`API/transport` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### child_prompts.go
 
@@ -567,7 +625,13 @@
 
 导入　`Contracts/storage` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
+
+### code_split_test.go
+
+[Core/code_split_test.go](code_split_test.go)
+
+源码声明　`TestCodeOldGrantsDoNotReopenArtistOrMemberActions`
 
 ### codex_sub2_fidelity.go
 
@@ -577,7 +641,7 @@
 
 导入　`API/request` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### codex_sub2_fidelity_test.go
 
@@ -587,13 +651,35 @@
 
 导入　`API/transport` 包
 
+### coding_dispatch.go
+
+[Core/coding_dispatch.go](coding_dispatch.go)
+
+源码声明　`codingDispatchKey`、`codingProjectInfo`、`codingProjects`、`codingDispatch`、`workerProgressSummary`
+
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
+
+### coding_receipts.go
+
+[Core/coding_receipts.go](coding_receipts.go)
+
+源码声明　`codingEditLimit`、`codingEditLog`、`codingSource`、`valid`、`codingEdit`、`codingEditTask`、`recordCodingStep`、`codingResultEvidence`
+
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
+
+### coding_receipts_test.go
+
+[Core/coding_receipts_test.go](coding_receipts_test.go)
+
+源码声明　`TestCodingTaskResultEdits`、`TestCodingEditOwnershipAndLimit`
+
 ### compaction_recovery.go
 
 [Core/compaction_recovery.go](compaction_recovery.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
 源码声明　`compactionMustStop`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### compaction_recovery_test.go
 
@@ -609,7 +695,7 @@
 
 导入　`Agent/context/contract` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### compaction_window_test.go
 
@@ -619,6 +705,12 @@
 
 导入　`Agent/context/structured` 包、`Agent/official/Eyra/context` 包
 
+### contact_human_race_test.go
+
+[Core/contact_human_race_test.go](contact_human_race_test.go)
+
+源码声明　`TestContactHumanDeletionPending`、`TestContactHumanDeletionPendingReplay`、`deletionAfterContactSnapshot`、`TestContactDeleteStaleAdmission`
+
 ### context.go
 
 [Core/context.go](context.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
@@ -627,7 +719,7 @@
 
 导入　`Agent/context/contract` 包、`Agent/context/structured` 包、`Agent/context/summary` 包、`Agent/context` 包、`Agent/official/Eyra/context` 包、`Contracts/storage` 包、`Core/sessionservice` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### context_checkpoint_history_test.go
 
@@ -641,13 +733,13 @@
 
 源码声明　`CompactionState`、`contextCompactionKey`、`compactBoundaryKey`、`memoryEditHistoryKey`、`contextCompaction`、`cloneCompaction`、`snapshot`、`set`、`compactionPending`、`validateCompaction`、`requestContextCompaction`、`scheduledCompaction`、`record`、`begin`、`completed`、`commitContextCheckpoint` 等 22 项
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### context_compaction_test.go
 
 [Core/context_compaction_test.go](context_compaction_test.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`TestMemoryEditCompactionRuntime`、`TestMemoryEditPermitCancellationAndRecovery`、`TestManualCompactionRuntime`、`TestCompactionBoundaryIdentityAndRecovery`
+源码声明　`TestMemoryEditCompactionRuntime`、`TestMemoryEditPermitCancellationAndRecovery`、`TestManualCompactionRuntime`、`TestCompactionBoundaryIdentityAndRecovery`、`TestScheduledCompactionRestoresPortableJournalPrepare`
 
 ### context_compaction_view.go
 
@@ -655,7 +747,7 @@
 
 源码声明　`checkpointText`、`compactionMessageText`、`compactionTextPage`、`compactionSourcePage`、`compactionKey`、`compactionPhaseText`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### context_compaction_view_test.go
 
@@ -683,7 +775,7 @@
 
 导入　`Agent/context/contract` 包、`Agent/context/packaged` 包、`Contracts/context` 包、`Core/extensionhost` 包、`Core/modules` 包、`Core/platform` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### context_package_test.go
 
@@ -699,15 +791,15 @@
 
 源码声明　`contextProviders`、`resolveContextProvider`、`legacyContextProvider`、`contextProviderMigration`、`validateSessionContextProvider`、`contextProviderSource`、`contextProviderView`、`hydrateContextCheckpoint`、`switchContextProvider`
 
-导入　`Agent/context/contract` 包、`Agent/context/structured` 包、`Agent/official/Eyra/context` 包、`Agent/official` 包、`Contracts/context` 包
+导入　`Agent/context/contract` 包、`Agent/context/structured` 包、`Agent/official/Eyra/context` 包、`Agent/official` 包、`Contracts/context` 包、`Contracts/storage` 包、`Core/internal/privatefile` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### context_provider_test.go
 
 [Core/context_provider_test.go](context_provider_test.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`TestContextProviderMigrationRetainsBytesScopeRollbackAndReopen`、`TestContextProviderUnavailableStaleAndWriteFailurePreserveSelection`、`TestContextProviderArchiveRejectsRewrittenSourceAndCrossSession`、`TestContextProviderPACMigrationHydratesFullSummary`
+源码声明　`TestContextProviderMigrationRetainsBytesScopeRollbackAndReopen`、`TestContextProviderUnavailableStaleAndWriteFailurePreserveSelection`、`TestContextProviderArchiveRejectsRewrittenSourceAndCrossSession`、`TestContextProviderPACMigrationHydratesFullSummary`、`TestSwitchContextProviderAllowsEmptyNewSessionWithoutENOENT`
 
 导入　`Agent/context/structured` 包、`Agent/official/Eyra/context` 包、`Contracts/context` 包
 
@@ -731,15 +823,17 @@
 
 导入　`Contracts/protocol` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### control_registration.go
 
 [Core/control_registration.go](control_registration.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`controlTools`、`registerControl`、`writeControlRegistration`、`controlRegistrationDirectory`
+源码声明　`hasControlDotDot`、`validateControlPath`、`controlTools`、`registerControl`、`writeControlRegistration`、`controlRegistrationDirectory`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+导入　`Contracts/storage` 包、`Core/internal/privatefile` 包
+
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### control_registration_test.go
 
@@ -751,15 +845,17 @@
 
 [Core/conversation_agents.go](conversation_agents.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`conversationOwner`、`conversationManager`、`conversationCall`、`conversationCreate`、`conversationPromptHash`、`conversationTextProjection`、`loadConversationPrompt`、`configureConversation`、`conversationSearchSettings`、`conversationImageSettings`、`conversationHelper`、`conversationTools`、`conversationSnapshot`、`conversationMessages`
+源码声明　`conversationOwner`、`conversationManager`、`conversationCall`、`conversationToolImage`、`conversationCreate`、`conversationPromptHash`、`conversationTextProjection`、`loadConversationPrompt`、`configureConversation`、`conversationSearchSettings`、`conversationImageSettings`、`conversationHelper`、`conversationTools`、`conversationSnapshot`、`conversationMessages`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+导入　`Agent/program` 包、`Contracts/storage` 包
+
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### conversation_agents_test.go
 
 [Core/conversation_agents_test.go](conversation_agents_test.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`TestConversationIdleIndependentHistoryAndRestart`、`TestConversationPromptCASAndInFlightSnapshot`、`TestConversationCannotAcquireExecutionCapabilities`、`TestConversationTextModelProjectionPreservesArchive`、`TestConversationRejectsUnadvertisedExecutionTool`
+源码声明　`TestConversationIdleIndependentHistoryAndRestart`、`TestConversationPromptCASAndInFlightSnapshot`、`TestConversationCannotAcquireExecutionCapabilities`、`TestConversationTextModelProjectionPreservesArchive`、`TestConversationRejectsUnadvertisedExecutionTool`、`TestConversationImageCallHandlesMissingJobWithoutPanicOrLockLeak`、`TestConversationConfigureAndSessionModelRejectLinkMemberAndInvalidTitle`
 
 ### conversation_avatar.go
 
@@ -767,9 +863,9 @@
 
 源码声明　`contactMediaID`、`contactMediaDigest`、`cleanContactAvatarRotation`、`contactAvatarRevision`、`occupiedAvatarIDs`、`initializeContactAvatar`、`initializeAvatarInBatch`
 
-导入　`Agent/program` 包、`Theme/official` 包
+导入　`Agent/program` 包、`Contracts/storage` 包、`Core/internal/privatefile` 包、`Theme/official` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### conversation_avatar_test.go
 
@@ -783,9 +879,9 @@
 
 源码声明　`builtinContactNames`、`builtinContactID`、`ensureBuiltinContacts`、`builtinProfile`、`defaultMotherModel`、`builtinModel`、`builtinTools`、`checkConversationAuthority`、`currentConversationToolAllowed`、`conversationPrompt`、`resolveConversationSpec`、`newBuiltinSession`、`contactSessionTemplate`
 
-导入　`Agent/official` 包、`Agent/program` 包
+导入　`Agent/official` 包、`Agent/program` 包、`Contracts/storage` 包、`Core/internal/privatefile` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### conversation_builtin_test.go
 
@@ -799,7 +895,7 @@
 
 源码声明　`chatPageCursor`、`addRound`、`conversationChatPage`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### conversation_chat_page_conversation_test.go
 
@@ -811,7 +907,7 @@
 
 [Core/conversation_chat_page_test.go](conversation_chat_page_test.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`TestChatPageGroupPagesBackwardsWithoutLossOrDuplicates`
+源码声明　`TestChatPageGroupPagesBackwardsWithoutLossOrDuplicates`、`TestChatPageGroupDoesNotSplitRoundAcross200MessageChunk`
 
 ### conversation_compaction.go
 
@@ -819,29 +915,29 @@
 
 源码声明　`conversationCompaction`、`cloneConversationCompaction`、`conversationCompactionPending`、`validateConversationCompactions`、`conversationCompactionStatus`、`requestConversationCompaction`、`adoptConversationCompaction`、`settleConversationCompaction`、`conversationMaintenanceDone`、`finishConversationMaintenance`、`recoverConversationCompaction`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### conversation_compaction_test.go
 
 [Core/conversation_compaction_test.go](conversation_compaction_test.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`TestMotherConversationCompactionRuntime`、`TestMotherConversationCompactionCrashRecoveryDoesNotCallModel`、`TestMotherConversationCompactionToolRuntime`
+源码声明　`TestMotherConversationCompactionRuntime`、`TestMotherConversationCompactionCrashRecoveryDoesNotCallModel`、`TestMotherConversationCompactionToolRuntime`、`TestConversationCompactionRejectsPersistenceFailedState`
 
 ### conversation_contacts.go
 
 [Core/conversation_contacts.go](conversation_contacts.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`conversationCallerKey`、`contactProfileCreateKey`、`conversationContactsMu`、`contactEffects`、`conversationContact`、`builtinConversationRole`、`conversationPromptID`、`contactDir`、`readContact`、`writeAvatar`、`writeContact`、`decodeContactAvatar`、`validContactText`、`contactPatch`、`thinkingParameterKeys`、`cleanModelParameters` 等 49 项
+源码声明　`conversationCallerKey`、`contactProfileCreateKey`、`conversationContactsMu`、`contactEffects`、`conversationContact`、`builtinConversationRole`、`conversationPromptID`、`contactDir`、`readBoundedContactSnapshot`、`readContact`、`writeAvatar`、`writeContact`、`decodeContactAvatar`、`validContactText`、`contactPatch`、`thinkingParameterKeys` 等 54 项
 
-导入　`Agent/program` 包、`Contracts/storage` 包、`Core/sessionservice` 包
+导入　`Agent/program` 包、`Contracts/storage` 包、`Core/internal/privatefile` 包、`Core/sessionservice` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### conversation_contacts_test.go
 
 [Core/conversation_contacts_test.go](conversation_contacts_test.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`testAvatarURL`、`TestBuiltinContactCannotDeleteOrConfigureModelThroughSession`、`TestContactReopenSkipsPendingAndConvergesAcrossWindows`、`TestConversationContactsSessionsSharedPromptAndArchive`、`TestConversationContactWorkTools`、`ordinaryContactViews`、`builtinContactViews`、`TestIdleContactOrderRemainsStableAcrossPolling`、`TestConversationListTiesUsePersistentIdentity`、`TestInboxPreviewPreservesLongEndingAndExistingSummary`、`TestContactEffectsPersistAndValidate`
+源码声明　`testAvatarURL`、`TestBuiltinContactCannotDeleteOrConfigureModelThroughSession`、`TestContactReopenUsesMessageTimeAfterModelChange`、`TestSessionActivityFollowsInboxPreview`、`TestContactReopenSkipsPendingAndConvergesAcrossWindows`、`TestConversationContactsSessionsSharedPromptAndArchive`、`TestConversationContactWorkTools`、`ordinaryContactViews`、`builtinContactViews`、`TestIdleContactOrderRemainsStableAcrossPolling`、`TestConversationListTiesUsePersistentIdentity`、`TestInboxPreviewPreservesLongEndingAndExistingSummary`、`TestContactEffectsPersistAndValidate`、`TestUpdateContactRollbackPreservesConcurrentTurnCompletion`
 
 ### conversation_defaults_test.go
 
@@ -855,7 +951,9 @@
 
 源码声明　`conversationGreeting`、`greetConversation`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+导入　`Contracts/storage` 包、`Core/internal/privatefile` 包
+
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### conversation_group_attachments_test.go
 
@@ -873,17 +971,17 @@
 
 [Core/conversation_groups.go](conversation_groups.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`conversationGroupsMu`、`errGroupMissing`、`groupMember`、`conversationGroup`、`groupMessage`、`groupDir`、`readGroupSnapshot`、`readGroup`、`coordinatorKey`、`coordinatorContact`、`groupChangeCoordinator`、`writeGroup`、`groupLog`、`groupLogs`、`groupLogPath`、`groupIndex` 等 55 项
+源码声明　`conversationGroupsMu`、`errGroupMissing`、`groupMember`、`conversationGroup`、`groupMessage`、`groupDir`、`readGroupSnapshot`、`readGroup`、`coordinatorKey`、`coordinatorContact`、`groupChangeCoordinator`、`writeGroup`、`groupLog`、`maxGroupLogCacheEntries`、`groupLogs`、`storeGroupLogLocked` 等 60 项
 
-导入　`Core/internal/privatefile` 包
+导入　`Contracts/storage` 包、`Core/internal/privatefile` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### conversation_groups_reliability_test.go
 
 [Core/conversation_groups_reliability_test.go](conversation_groups_reliability_test.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`TestGroupSnapshotReaderDoesNotBlockCommit`、`groupFixture`、`newGroupFixture`、`call`、`must`、`group`、`settle`、`checkSeqs`、`TestGroupLogIsTheCommitPoint`、`TestGroupPostIsIdempotent`、`TestGroupSettleAfterInterruptedReleasePostsOnce`、`TestGroupBacklogPagesWithoutDropping`、`TestGroupHistoryPagesBackAndHostCountsAsActive`、`TestContactUpdateRollsBackOnFailure`、`TestContactThinkingChoice`、`TestGroupLongResultIsShownAndReleased` 等 21 项
+源码声明　`TestGroupSnapshotReaderDoesNotBlockCommit`、`groupFixture`、`newGroupFixture`、`call`、`must`、`group`、`settle`、`checkSeqs`、`TestGroupLogIsTheCommitPoint`、`TestGroupIndexRejectsOversizedLineAndReadGroupRejectsOversizedSnapshot`、`TestGroupPostIsIdempotent`、`TestGroupSettleAfterInterruptedReleasePostsOnce`、`TestGroupBacklogPagesWithoutDropping`、`TestGroupHistoryPagesBackAndHostCountsAsActive`、`TestContactUpdateRollsBackOnFailure`、`TestContactThinkingChoice` 等 22 项
 
 导入　`Core/internal/privatefile` 包
 
@@ -899,7 +997,7 @@
 
 源码声明　`conversationHistory`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### conversation_history_test.go
 
@@ -917,11 +1015,11 @@
 
 [Core/conversation_link.go](conversation_link.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`conversationLinkBinding`、`conversationLinkOrigin`、`conversationLinkCreateKey`、`conversationLinkOriginKey`、`conversationLinkCallerKey`、`conversationLinkRecoveryKey`、`conversationLinkCaller`、`linkLogID`、`CoreLinkToolDefinition`、`coreLinkDefinition`、`CoreCollaborationToolDefinition`、`coreLinkCapable`、`linkScope`、`linkRoom`、`linkMembers`、`linkMember` 等 34 项
+源码声明　`conversationLinkBinding`、`conversationLinkOrigin`、`conversationLinkCreateKey`、`conversationLinkOriginKey`、`conversationLinkCallerKey`、`conversationLinkRecoveryKey`、`conversationLinkCaller`、`linkLogID`、`CoreLinkToolDefinition`、`coreLinkDefinition`、`CoreCollaborationToolDefinition`、`coreLinkCapable`、`linkScope`、`linkRoom`、`linkMembers`、`linkMember` 等 35 项
 
-导入　`Core/sessionservice` 包、`InternalLink` 包
+导入　`Contracts/storage` 包、`Core/sessionservice` 包、`InternalLink` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 链 `chat`：全部聊天、协作Brief、折叠投影与会话入口共用身份、外观、输入和阅读生命周期。
 
@@ -941,7 +1039,7 @@
 
 [Core/conversation_link_test.go](conversation_link_test.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`TestCoreLinkReopenRecoversReceiptWithoutReplayingWork`、`TestCoreLinkIndependentInviteQueueReceiptsAndPrivateScope`、`TestCoreLinkCommittedResultRecoveryAndCancellationFence`
+源码声明　`TestCoreLinkReopenRecoversReceiptWithoutReplayingWork`、`TestCoreLinkIndependentInviteQueueReceiptsAndPrivateScope`、`TestCoreLinkCommittedResultRecoveryAndCancellationFence`、`TestFlushLinkInboxDeliversMultipleSameGenerationMessagesWithoutDroppingSecond`
 
 ### conversation_memory_test.go
 
@@ -955,7 +1053,7 @@
 
 源码声明　`configureSessionModel`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### conversation_project.go
 
@@ -965,7 +1063,7 @@
 
 导入　`Contracts/storage` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### conversation_project_test.go
 
@@ -985,7 +1083,7 @@
 
 源码声明　`conversationReceiptRequest`、`page`、`conversationReceipt`、`conversationReceiptTarget`、`receiptRecord`、`privateReceiptTarget`、`groupReceiptTarget`、`groupReceipt`、`readSessionReceipt`、`homeReceiptMember`、`linkMemberReceipt`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### conversation_receipts_test.go
 
@@ -999,13 +1097,17 @@
 
 源码声明　`conversationReportScope`、`conversationReports`、`conversationDocument`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+导入　`Contracts/storage` 包
+
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### conversation_reports_test.go
 
 [Core/conversation_reports_test.go](conversation_reports_test.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`TestBuiltinCotaReportDefaultAndExplicitRestriction`、`TestConversationReportsKeepSessionOwnershipAndCloseRevision`
+源码声明　`TestBuiltinCotaReportDefaultAndExplicitRestriction`、`TestConversationReportsKeepSessionOwnershipAndCloseRevision`、`TestConversationSnapshotSurvivesCorruptReportMetadata`
+
+导入　`Core/internal/privatefile` 包
 
 ### conversation_results.go
 
@@ -1013,13 +1115,15 @@
 
 源码声明　`saveConversationResult`、`conversationResult`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+导入　`Contracts/storage` 包、`Core/internal/privatefile` 包
+
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### conversation_session_experience_test.go
 
 [Core/conversation_session_experience_test.go](conversation_session_experience_test.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`sessionExperienceCall`、`sessionExperienceModels`、`TestSessionModelIsLocalDurableAndUsedByActualRequest`、`TestConversationGreetingOnceAndRapidCreationUsesLocal`、`TestConversationUsageAggregatesScopeWithoutSiblingOrPrivateText`、`TestConversationGreetingStopsOnUserBoundary`、`TestConversationEmptyContactSurvivesRestart`
+源码声明　`sessionExperienceCall`、`sessionExperienceModels`、`TestSessionModelIsLocalDurableAndUsedByActualRequest`、`TestConversationGreetingOnceAndRapidCreationUsesLocal`、`TestConversationUsageAggregatesScopeWithoutSiblingOrPrivateText`、`TestConversationUsageSensingSemanticsAndPrivacy`、`TestConversationGreetingStopsOnUserBoundary`、`TestConversationEmptyContactSurvivesRestart`、`TestConversationUsageRejectsNegativeTokensAndSortsMixedTimezones`
 
 ### conversation_terminal.go
 
@@ -1027,7 +1131,7 @@
 
 源码声明　`conversationTerminal`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### conversation_terminal_test.go
 
@@ -1041,7 +1145,27 @@
 
 源码声明　`conversationUsageScope`、`conversationUsage`、`conversationUsageSince`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
+
+### core_concurrency_wave4_test.go
+
+[Core/core_concurrency_wave4_test.go](core_concurrency_wave4_test.go)
+
+源码声明　`TestCoreConcurrencyWave4OrchestrationAbortStartReleasesTimerAndFD`、`TestCoreConcurrencyWave4CompactionSaveFailureRollsBackMemory`、`TestCoreConcurrencyWave4MatrixControlActionTimeout`、`TestCoreConcurrencyWave4CompanionGreetingRevisionAndMissingReportDir`、`TestCoreConcurrencyWave4GroupWatchTrackedByClose`、`TestCoreConcurrencyWave4GroupRetryStateMachine`
+
+### core_reliability_wave3_test.go
+
+[Core/core_reliability_wave3_test.go](core_reliability_wave3_test.go)
+
+源码声明　`TestCoreReliabilityWave3MatrixWorkerProtocolDialectAndEnv`、`TestCoreReliabilityWave3AttachmentGCOpaqueMedia`、`TestCoreReliabilityWave3TranscriptOutboxPreservesSessionRouteAcrossRetry`
+
+导入　`API/codec` 包
+
+### core_security_and_isolation_r2_test.go
+
+[Core/core_security_and_isolation_r2_test.go](core_security_and_isolation_r2_test.go)
+
+源码声明　`TestMemoryToolBlocksConsolidateAndHostOnlyActions`、`TestSettingsServiceCallMemoryDoesNotHoldServiceLockAcrossSQLite`、`TestPartnerDelegateRejectsBusyVexAndReturnsOriginalGenerationOnReplay`、`TestCoreLinkInviteReplayWithSessionAliasCanonicalizesContact`、`TestMemoryToolRecallRedactsConfiguredAPIKey`
 
 ### deepseek_accounting_test.go
 
@@ -1069,6 +1193,12 @@
 
 源码声明　`TestDeepSeekAppendOnlyHomePrefix`
 
+### deepseek_chat_tools_test.go
+
+[Core/deepseek_chat_tools_test.go](deepseek_chat_tools_test.go)
+
+源码声明　`deepSeekChatFixture`、`RoundTrip`、`deepSeekChatSettings`、`TestDeepSeekChatToolChoice`、`TestDeepSeekChatTurnContinuity`、`TestDeepSeekChatInterruptedWork`
+
 ### deepseek_discovery_live_test.go
 
 [Core/deepseek_discovery_live_test.go](deepseek_discovery_live_test.go)
@@ -1092,6 +1222,12 @@
 [Core/deepseek_responses_live_test.go](deepseek_responses_live_test.go)
 
 源码声明　`TestLiveDeepSeekVision`、`TestLiveDeepSeekChatVision`、`TestLiveDeepSeekMessagesVision`、`verifyDeepSeekImage`、`TestLiveDeepSeekFunctions`、`TestLiveDeepSeekChatFunctions`、`TestLiveDeepSeekMessagesFunctions`、`verifyDeepSeekFunction`、`TestLiveDeepSeekProFunctions`、`TestLiveDeepSeekReceiptHandoff`、`verifyDeepSeekReceipt`
+
+### deepseek_responses_tools_test.go
+
+[Core/deepseek_responses_tools_test.go](deepseek_responses_tools_test.go)
+
+源码声明　`deepSeekResponsesFixture`、`TestDeepSeekResponsesToolLifecycle`、`TestDeepSeekResponsesInvalidTools`
 
 ### deepseek_switch_live_test.go
 
@@ -1131,6 +1267,12 @@
 
 导入　`API/codec` 包
 
+### desktop_receipt_channel_test.go
+
+[Core/desktop_receipt_channel_test.go](desktop_receipt_channel_test.go)
+
+源码声明　`TestDesktopReceiptChannelAndReconnection`
+
 ### dynamic_prompt.go
 
 [Core/dynamic_prompt.go](dynamic_prompt.go)
@@ -1139,7 +1281,7 @@
 
 导入　`Core/internal/privatefile` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### dynamic_prompt_mother_test.go
 
@@ -1151,17 +1293,17 @@
 
 [Core/dynamic_prompt_profile.go](dynamic_prompt_profile.go)
 
-源码声明　`sharedDynamicPrompts`、`dynamicPromptPath`、`dynamicProfileKey`、`lockDynamicPrompts`、`dynamicVisibleState`、`loadDynamicPromptContextState`、`loadDynamicPrompts`
+源码声明　`sharedDynamicPrompts`、`dynamicPromptPath`、`dynamicProfileKey`、`lockDynamicPrompts`、`dynamicVisibleState`、`loadDynamicPromptContextState`、`loadDynamicPrompts`、`migratedDynamicPromptCandidates`
 
 导入　`Contracts/storage` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### dynamic_prompt_profile_test.go
 
 [Core/dynamic_prompt_profile_test.go](dynamic_prompt_profile_test.go)
 
-源码声明　`promptResult`、`TestDynamicPromptRevocationWhenHistoryIsFull`、`TestDynamicPromptGlobalSurvivesHostReopen`、`TestDynamicPromptDeclaredProfileMigratesLegacyOnce`、`TestDynamicPromptConversationOwnershipAndRevocation`、`TestDynamicPromptConcurrentCASAndProfileIsolation`
+源码声明　`promptResult`、`TestDynamicPromptRevocationWhenHistoryIsFull`、`TestDynamicPromptGlobalSurvivesHostReopen`、`TestDynamicPromptDeclaredProfileMigratesLegacyOnce`、`TestDynamicPromptConversationOwnershipAndRevocation`、`TestDynamicPromptConcurrentCASAndProfileIsolation`、`TestDynamicPromptSurvivesLegacyToUnifiedMigration`
 
 导入　`Contracts/storage` 包
 
@@ -1169,7 +1311,7 @@
 
 [Core/dynamic_prompt_test.go](dynamic_prompt_test.go)
 
-源码声明　`dynamicPromptFixture`、`TestDynamicPromptCASRestoreAndContext`、`TestDynamicPromptTailDoesNotRewriteStablePrefix`、`TestDynamicPromptOfflineDegradesToExplicitTailState`、`TestDynamicPromptRPCRequiresExplicitVersionBeforeMutating`、`TestDynamicPromptWorkspaceRPCUsesTheSameCASStore`、`TestDynamicPromptDesktopRPCUsesTheSameCASStore`、`TestDynamicPromptScopesAndExpiryFilterTail`
+源码声明　`dynamicPromptFixture`、`TestDynamicPromptCASRestoreAndContext`、`TestDynamicPromptTailDoesNotRewriteStablePrefix`、`TestDynamicPromptOfflineDegradesToExplicitTailState`、`TestDynamicPromptRPCRequiresExplicitVersionBeforeMutating`、`TestDynamicPromptWorkspaceRPCUsesTheSameCASStore`、`TestDynamicPromptDesktopRPCUsesTheSameCASStore`、`TestDynamicPromptScopesAndExpiryFilterTail`、`TestDynamicPromptRejectsInvalidExpiresAtAndRestoreIDConflict`、`TestDynamicPromptRejectsNullRPCAndCrossScopeHijack`
 
 ### executor_test.go
 
@@ -1181,11 +1323,11 @@
 
 [Core/eyra_context.go](eyra_context.go)
 
-源码声明　`eyraHistoryView`、`archiveCut`、`eyraExecutionNames`、`eyraHistory`、`eyraDialogueHistory`、`eyraNativeNames`、`eyraResultText`、`eyraToolWord`、`eyraInstruction`、`eyraContextUpdate`、`deepSeekAppendOnly`、`prefixAppendOnly`、`eyraSplitFrozenObservations`
+源码声明　`eyraHistoryView`、`archiveCut`、`eyraExecutionNames`、`eyraEphemeral`、`forArchive`、`eyraHistory`、`eyraSnapshotRead`、`eyraDialogueHistory`、`eyraNativeNames`、`eyraResultText`、`eyraToolWord`、`eyraInstruction`、`eyraContextUpdate`、`deepSeekAppendOnly`、`prefixAppendOnly`、`eyraSplitFrozenObservations`
 
 导入　`API/catalog` 包、`API/request` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### eyra_context_test.go
 
@@ -1193,11 +1335,53 @@
 
 源码声明　`TestEyraOldNativeToolHistoryKeepsPairingAndPositions`、`TestEyraHomeCurrentContextAcrossReopen`
 
+### eyra_departments_test.go
+
+[Core/eyra_departments_test.go](eyra_departments_test.go)
+
+源码声明　`TestMatrixHomeDispatch`
+
 ### eyra_home_runtime_test.go
 
 [Core/eyra_home_runtime_test.go](eyra_home_runtime_test.go)
 
 源码声明　`TestHomeManualCompactWhileForegroundIdle`、`TestHomeResetPreservesHistoryAndOnlyDismissesReviewedErrors`、`TestHomeDirectWorkTools`、`homeToolProbe`、`checkHomeTools`
+
+### eyra_journal.go
+
+[Core/eyra_journal.go](eyra_journal.go)
+
+源码声明　`eyraJournal`、`exclusivePACCall`、`pacMaintenanceHint`、`journalPreparationOnly`
+
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
+
+### eyra_journal_test.go
+
+[Core/eyra_journal_test.go](eyra_journal_test.go)
+
+源码声明　`TestMatrixHomeJournalMerge`、`TestMatrixHomeJournalShortTurn`、`TestMatrixHomeJournalRevision`
+
+### eyra_link_boundary_test.go
+
+[Core/eyra_link_boundary_test.go](eyra_link_boundary_test.go)
+
+源码声明　`eyraLinkFixture`、`has`、`receipt`、`eyraFixtureTool`、`TestEyraLinoDelegationRoundTrip`、`TestEyraForegroundRecoveryUsesDeclaredTool`、`TestEyraLinkReadDuringDeliveredResult`
+
+### eyra_office.go
+
+[Core/eyra_office.go](eyra_office.go)
+
+源码声明　`eyraOfficeTools`、`matchesTool`、`matrixProgram`、`matrixPrograms`、`matrixService`、`eyraPrograms`、`eyraContactIntentKey`、`eyraMembers`
+
+导入　`Agent/program` 包
+
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
+
+### eyra_office_test.go
+
+[Core/eyra_office_test.go](eyra_office_test.go)
+
+源码声明　`TestMatrixHomeFreshSituation`、`TestMatrixHomePriorReceipts`、`TestMatrixHomeProfileBudget`、`TestMatrixHomeMemoryToggleAcrossTurns`、`TestMatrixHomePortableToolboxPrefix`、`TestHomePortableToolboxChanges`、`TestMatrixHomeOffice`、`TestMatrixHomeJournal`
 
 ### eyra_tools.go
 
@@ -1205,7 +1389,7 @@
 
 源码声明　`eyraToolNames`、`eyraWorkActions`、`eyraInternalName`、`eyraGrantNames`、`eyraPublicName`、`eyraToolDefinitions`、`eyraDelegatedWork`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### feature_stage.go
 
@@ -1215,7 +1399,7 @@
 
 导入　`Tool/contract` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### feature_stage_test.go
 
@@ -1231,7 +1415,7 @@
 
 源码声明　`goalCompletionBoundary`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### goal_completion_test.go
 
@@ -1247,13 +1431,19 @@
 
 导入　`API/request` 包、`API/transport` 包
 
+### group_members_and_delegation_test.go
+
+[Core/group_members_and_delegation_test.go](group_members_and_delegation_test.go)
+
+源码声明　`TestGroupSetMembersDeduplicatesContactsAndPreservesState`、`TestPartnerDelegateResultCancelCascadesToVex`
+
 ### handover_minimum.go
 
 [Core/handover_minimum.go](handover_minimum.go)
 
 源码声明　`handoverReceiptName`、`explicitConstraint`、`handoverAsset`、`handoverDelivery`、`handoverVersion`、`handoverHash`、`constraintExcerpts`、`handoverRef`、`canvasExcerpt`、`handoverText`、`typedHistoryFact`、`minimumSize`、`handoverSizes`、`switchMinimum`、`minimumDialogue`、`fitHandover` 等 17 项
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### handover_minimum_test.go
 
@@ -1279,7 +1469,7 @@
 
 源码声明　`attachmentNoteMarker`、`historyAttachmentManifest`、`historyImageAttachments`、`historyUserDisplay`、`attachmentDisplay`、`historyAssistantDisplay`、`changesDisplay`、`artifactNoteRow`、`artifactNoteFiles`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### history_display_test.go
 
@@ -1293,7 +1483,7 @@
 
 源码声明　`LinkToolDefinition`、`hostPluginTool`、`capabilityRow`、`capabilityReference`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### image_batch_actions.go
 
@@ -1303,7 +1493,7 @@
 
 导入　`API/images` 包、`Contracts/protocol` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### image_batch_lock_unix.go
 
@@ -1311,7 +1501,7 @@
 
 源码声明　`lockImageBatch`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### image_batch_lock_windows.go
 
@@ -1319,23 +1509,25 @@
 
 源码声明　`lockImageBatch`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### image_batches.go
 
 [Core/image_batches.go](image_batches.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`imageBatchArgs`、`imageBatch`、`imageBatchID`、`imageRequestIdentityKey`、`imagePaidResponseKey`、`imageExpectedRouteKey`、`imageChoiceFingerprint`、`imageBatchToken`、`saveImageBatch`、`loadImageBatch`、`normalizeImageBatchInput`、`runImageGen`、`summarizeImageBatch`
+源码声明　`imageBatchArgs`、`imageBatch`、`imageBatchID`、`imageRequestIdentityKey`、`imagePaidResponseKey`、`imageExpectedRouteKey`、`imageChoiceFingerprint`、`imageBatchToken`、`saveImageBatch`、`readBoundedSnapshotFile`、`loadImageBatch`、`normalizeImageBatchInput`、`runImageGen`、`summarizeImageBatch`
 
-导入　`Contracts/storage` 包、`Core/internal/privatefile` 包
+导入　`API/catalog` 包、`Contracts/storage` 包、`Core/internal/privatefile` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### image_batches_test.go
 
 [Core/image_batches_test.go](image_batches_test.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`TestImageDurableBatchResumesOnlyUnsentAndDefaultsHigh`、`TestImageBatchLockAndBoundedConcurrency`、`TestImageInterruptedBatchNeverReplaysAndPreservesDamagedRecord`、`TestImagePaidOutputCanRecoverLocallyWithoutChargingAgain`
+源码声明　`TestImageDurableBatchResumesOnlyUnsentAndDefaultsHigh`、`TestImageBatchLockAndBoundedConcurrency`、`TestImageInterruptedBatchNeverReplaysAndPreservesDamagedRecord`、`TestImagePaidOutputCanRecoverLocallyWithoutChargingAgain`、`TestImageBatchWriteSnapshotUnderConcurrentOpenReader`
+
+导入　`Core/internal/privatefile` 包
 
 ### image_catalog.go
 
@@ -1343,7 +1535,7 @@
 
 源码声明　`readGeneratedIndex`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### image_contracts.go
 
@@ -1353,7 +1545,7 @@
 
 导入　`Contracts/protocol` 包、`Tool/toolbox/official/imagegen/contract` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### image_fallback_test.go
 
@@ -1371,13 +1563,13 @@
 
 导入　`Contracts/storage` 包、`Core/internal/privatefile` 包、`Tool/toolbox/official/imagegen` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### image_generation_contract_test.go
 
 [Core/image_generation_contract_test.go](image_generation_contract_test.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`TestImageGenEditMultipartAndImmutableAlbum`、`TestImageGenUnknownStopsBatchAndKeepsSuccess`、`TestImageGenCancellationStopsSubmittedRequestWithoutReplay`、`TestImageGenRejectsInvalidBeforeCharging`、`TestModelsDiscoveryDoesNotExposeCredentials`、`TestViewImageContactSheetMappingAndAlpha`
+源码声明　`TestImageGenEditMultipartAndImmutableAlbum`、`TestImageGenUnknownStopsBatchAndKeepsSuccess`、`TestImageGenCancellationStopsSubmittedRequestWithoutReplay`、`TestImageGenRejectsInvalidBeforeCharging`、`TestModelsDiscoveryDoesNotExposeCredentials`、`TestViewImageContactSheetMappingAndAlpha`、`TestImageIndexLockCaseInsensitiveAndMetaRejectsDirectory`
 
 ### image_labels_test.go
 
@@ -1389,7 +1581,7 @@
 
 [Core/image_recovery_test.go](image_recovery_test.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`TestImagePaidURLBatchRecoversWithoutAnotherCharge`、`retainedImageFixture`、`TestImageRecoveryAccountsRetainedReceiptBeforeDeletingEvidence`、`TestImageURLRecoveryHonorsRouteAndEnabledBoundaries`、`TestImageRecoveryUpdatesOnlyTheOriginalTaskLedger`、`TestImageLegacyReceiptRecoveryKeepsCreationDigestAndExplicitZeroUsage`
+源码声明　`TestImagePaidURLBatchRecoversWithoutAnotherCharge`、`retainedImageFixture`、`TestImageRecoveryAccountsRetainedReceiptBeforeDeletingEvidence`、`TestImageURLRecoveryHonorsRouteAndEnabledBoundaries`、`TestImageRecoveryUpdatesOnlyTheOriginalTaskLedger`、`TestImageLegacyReceiptRecoveryKeepsCreationDigestAndExplicitZeroUsage`、`TestImageRecoveryRejectsOversizedOrNonRegularPaidResponseAndLock`
 
 ### image_tool.go
 
@@ -1399,13 +1591,13 @@
 
 导入　`API/request` 包、`Contracts/storage` 包、`Tool/base/official/view_image/contract` 包、`Tool/base/official/view_image` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### image_tool_test.go
 
 [Core/image_tool_test.go](image_tool_test.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`imageFixture`、`TestImageToolWireSnapshotAndBudget`、`TestImageToolExecRequiresImageEmission`、`TestImageInterpreterReturnsObservationAndHonestCancellation`
+源码声明　`imageFixture`、`TestImageToolWireSnapshotAndBudget`、`TestImageToolExecRequiresImageEmission`、`TestImageInterpreterReturnsObservationAndHonestCancellation`、`TestViewImageReleasesMutexDuringInterpretationAndAtomicSnapshot`
 
 ### image_usage.go
 
@@ -1415,7 +1607,7 @@
 
 导入　`API/images` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### image_usage_test.go
 
@@ -1429,7 +1621,7 @@
 
 源码声明　`inlineThinking`、`asciiLower`、`feed`、`normalizeInlineThinking`、`inlineThinkingEvents`、`inlineThinkingStream`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### inline_thinking_http_test.go
 
@@ -1445,13 +1637,35 @@
 
 导入　`API/codec` 包
 
+### iris_vision.go
+
+[Core/iris_vision.go](iris_vision.go)
+
+源码声明　`visionRouteKey`、`visionResult`、`astraModel`、`probeVisionRoute`、`visionAuthorized`、`irisCanView`、`verifySelectedVision`、`visionCheck`、`visionChallenge`、`visionProbe`
+
+导入　`API/catalog` 包
+
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
+
+### iris_vision_test.go
+
+[Core/iris_vision_test.go](iris_vision_test.go)
+
+源码声明　`irisVisionFixture`、`irisVisionPixelAnswer`、`visionPixelAnswer`、`TestIrisVisionProbe`、`TestIrisVisionDenials`、`TestIrisVisionFailure`、`TestIrisVisionConnectionChange`、`TestIrisVisionConcurrentCancellation`
+
+### iris_workspace_test.go
+
+[Core/iris_workspace_test.go](iris_workspace_test.go)
+
+源码声明　`TestIrisWorkspaceImageBrief`、`TestIrisWorkspaceModelDecision`、`irisWorkspaceRequest`、`TestIrisWorkspaceModelSelectionTurn`、`TestIrisWorkspaceChatParameters`、`TestIrisWorkspaceTextDelivery`
+
 ### known_models.go
 
 [Core/known_models.go](known_models.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
 源码声明　`upgradeKnownProfile`、`enrichNativeThinking`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### legacy_file_history.go
 
@@ -1459,7 +1673,7 @@
 
 源码声明　`legacyFileRequest`、`legacyFileLine`、`legacyFileMatch`、`LegacyFileResult`、`IsLegacyFileTool`、`LegacyFilePreview`、`Display`、`legacyFileDefault`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### legacy_file_history_test.go
 
@@ -1473,7 +1687,7 @@
 
 源码声明　`internalLinkPrivate`、`publicSeatText`、`publicSeatBrief`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### link_public_test.go
 
@@ -1489,7 +1703,7 @@
 
 导入　`Tool/base/official/apply_patch` 包、`Tool/base/official/fs` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### lino_development_test.go
 
@@ -1511,7 +1725,7 @@
 
 导入　`Tool/base/official/terminal` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### lino_workspace.go
 
@@ -1521,17 +1735,17 @@
 
 导入　`Core/platform` 包、`Tool/base/official/apply_patch` 包、`Tool/base/official/fs` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### matrix_activity.go
 
 [Core/matrix_activity.go](matrix_activity.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`AgentActivity`、`mergeShellPreview`、`ActivityPatch`、`activityPatch`、`agentActivityCache`、`newAgentActivityCache`、`put`、`activityBatchIDs`、`activityArgs`、`activityText`、`internalActivityID`、`activityPreview`、`result`、`scan`、`Activity`、`activityPlanOutput`
+源码声明　`AgentActivity`、`mergeShellPreview`、`ActivityPatch`、`activityPatch`、`shellSnapshotKey`、`makeShellSnapshotKey`、`agentActivityCache`、`newAgentActivityCache`、`put`、`activityBatchIDs`、`activityArgs`、`activityText`、`internalActivityID`、`rawActivityToolNames`、`activityBriefText`、`linkActionTitle` 等 21 项
 
 导入　`Tool/base/official/center` 包、`Tool/contract` 包、`Tool/toolbox` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### matrix_activity_continuation_test.go
 
@@ -1557,37 +1771,37 @@
 
 [Core/matrix_agent_runtime.go](matrix_agent_runtime.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`turnSettings`、`programTurnTools`、`historyAfterCheckpoint`、`run`、`restoredCompletedTask`、`publishTaskPlan`、`bindProvider`、`agentRequest`、`agentRequestClock`、`mark`、`snapshot`、`reset`、`appendUsageLedger`、`appendUsageRow`、`appendBackgroundUsage`、`usageHost` 等 20 项
+源码声明　`turnSettings`、`programTurnTools`、`historyAfterCheckpoint`、`homeToolboxPosition`、`place`、`run`、`toolDoomTracker`、`isDoomToolError`、`observe`、`restoredCompletedTask`、`publishTaskPlan`、`bindProvider`、`agentRequest`、`agentRequestClock`、`mark`、`snapshot` 等 32 项
 
 导入　`API/transport` 包、`Agent/coding` 包、`Agent/context/contract` 包、`Contracts/context` 包、`Tool/base/official/center` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### matrix_agents.go
 
 [Core/matrix_agents.go](matrix_agents.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`MatrixAgentManual`、`AgentContext`、`AgentRecord`、`agentJob`、`AgentManager`、`NewAgentManager`、`newAgentManager`、`activeAgent`、`Close`、`saveLocked`、`validateAgentSessionRecord`、`copyRecord`、`ownsLocked`、`List`、`Status`、`agentSummary` 等 48 项
+源码声明　`MatrixAgentManual`、`AgentContext`、`AgentRecord`、`agentJob`、`AgentManager`、`NewAgentManager`、`newAgentManager`、`activeAgent`、`Close`、`saveLocked`、`validateAgentSessionRecord`、`refTypeCache`、`typeHasRefs`、`computeTypeHasRefs`、`deepCloneValue`、`copyRecord` 等 64 项
 
-导入　`API/transport` 包、`Agent/contract` 包、`Contracts/context` 包、`Contracts/storage` 包、`Core/sessionservice` 包、`Tool/base/official/center` 包、`Tool/base/official/fs` 包、`Tool/contract` 包
+导入　`API/transport` 包、`Agent/contract` 包、`Contracts/context` 包、`Contracts/storage` 包、`Core/internal/privatefile` 包、`Core/sessionservice` 包、`Tool/base/official/center` 包、`Tool/base/official/fs` 包、`Tool/contract` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### matrix_agents_test.go
 
 [Core/matrix_agents_test.go](matrix_agents_test.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`testMatrixOwner`、`matrixTestManager`、`memoryTestManager`、`configuredTestManager`、`fixtureAnswer`、`fixtureSizedAnswer`、`TestMatrixAgentToolRoundtripResumeAndOwnership`、`TestMatrixAgentPermissionBudgetAndCancellation`、`TestMatrixAgentCancelDuringRequestAndRecoverUnknown`
+源码声明　`testMatrixOwner`、`matrixTestManager`、`memoryTestManager`、`configuredTestManager`、`fixtureAnswer`、`fixtureSizedAnswer`、`TestMatrixAgentToolRoundtripResumeAndOwnership`、`TestMatrixAgentPermissionBudgetAndCancellation`、`TestMatrixAgentCancelDuringRequestAndRecoverUnknown`、`TestLoadSnapshotSettingsTracksEnvChangesAndAvoidsFreshTickCachePoisoning`、`TestAgentManagerCallOnlyForwardsIDScopedActionsAndFinishCancelsSettledChildShells`
 
 ### matrix_computer.go
 
 [Core/matrix_computer.go](matrix_computer.go)
 
-源码声明　`matrixProject`、`matrixRecord`、`matrixComputer`、`pcRequest`、`matrixName`、`matrixKey`、`matrixToken`、`newMatrixComputer`、`save`、`computer`、`interrupt`、`close`、`reaper`、`remove`、`prepare`、`sampleUsage` 等 22 项
+源码声明　`matrixProject`、`matrixRecord`、`matrixComputer`、`pcRequest`、`matrixName`、`matrixKey`、`matrixToken`、`newMatrixComputer`、`save`、`computer`、`interrupt`、`close`、`reaper`、`remove`、`prepare`、`sampleUsage` 等 24 项
 
 导入　`Contracts/storage` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### matrix_computer_test.go
 
@@ -1603,7 +1817,7 @@
 
 导入　`Contracts/storage` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### matrix_contract_test.go
 
@@ -1621,11 +1835,11 @@
 
 [Core/matrix_control.go](matrix_control.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`MatrixCommand`、`MatrixCommandResult`、`MatrixControl`、`NewMatrixControl`、`WriteMatrixJSON`、`Close`、`serve`、`Call`、`SetWindowOpener`
+源码声明　`MatrixCommand`、`MatrixCommandResult`、`MatrixControl`、`agentActivityRequest`、`NewMatrixControl`、`WriteMatrixJSON`、`Close`、`matrixControlActionTimeout`、`redactMatrixReply`、`redactMatrixResponseJSON`、`serve`、`Call`、`SetWindowOpener`
 
-导入　`Contracts/protocol` 包、`Core/internal/privatefile` 包
+导入　`Contracts/privacy` 包、`Contracts/protocol` 包、`Contracts/storage` 包、`Core/internal/privatefile` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### matrix_control_scope.go
 
@@ -1633,21 +1847,21 @@
 
 源码声明　`taskManager`、`scopedHuman`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### matrix_control_test.go
 
 [Core/matrix_control_test.go](matrix_control_test.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`TestMatrixControlAuthenticationAndRedaction`、`TestMatrixToolFactoryVersionedInputAndNestedPermissions`、`mustProjectRoot`、`TestMatrixEventsPagingRedactionAndPartialTail`
+源码声明　`TestMatrixReplyLoadsSecretsOncePerResponse`、`TestMatrixControlAuthenticationAndRedaction`、`TestMatrixToolFactoryVersionedInputAndNestedPermissions`、`mustProjectRoot`、`TestMatrixEventsPagingRedactionAndPartialTail`
 
 ### matrix_engine.go
 
 [Core/matrix_engine.go](matrix_engine.go)
 
-源码声明　`matrixBaseSHA`、`matrixOwnerLabel`、`matrixHostLabel`、`engineScope`、`matrixDigest`、`matrixEngine`、`matrixCLI`、`binding`、`argv`、`run`、`matrixBuffer`、`Write`、`matrixCommand`、`matrixLocalEngine`、`matrixBaseFile`、`verifyMatrixBase` 等 25 项
+源码声明　`matrixBaseSHA`、`matrixOwnerLabel`、`matrixHostLabel`、`engineScope`、`matrixDigest`、`matrixEngine`、`matrixCLI`、`binding`、`argv`、`run`、`matrixBuffer`、`Write`、`matrixCommand`、`matrixLocalEngine`、`matrixBaseFile`、`verifyMatrixBase` 等 29 项
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### matrix_events.go
 
@@ -1655,7 +1869,7 @@
 
 源码声明　`events`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### matrix_faults_test.go
 
@@ -1677,7 +1891,7 @@
 
 源码声明　`HumanManual`、`errHumanWaiting`、`humanIDPattern`、`HumanOption`、`HumanInput`、`HumanQuestion`、`HumanDecision`、`HumanReply`、`HumanRequest`、`humanBoundaryKey`、`humanHash`、`decodeHuman`、`cloneHuman`、`humanOpen`、`humanState`、`requestHuman` 等 26 项
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### matrix_human_test.go
 
@@ -1693,29 +1907,29 @@
 
 导入　`Contracts/storage` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### matrix_install_test.go
 
 [Core/matrix_install_test.go](matrix_install_test.go)
 
-源码声明　`TestMatrixReimportChecksRemainingSpace`、`TestMatrixInstallDiagnosisAndRecovery`、`matrixIdleProbe`、`run`、`TestMatrixReaperChecksUsersAndPrivateGuest`、`matrixWakeFixture`、`TestMatrixLifetimeHealthAndFirstReading`、`TestMatrixImageOwnershipAndLegacyRead`
+源码声明　`TestMatrixReimportChecksRemainingSpace`、`TestMatrixInstallDiagnosisAndRecovery`、`matrixIdleProbe`、`run`、`TestMatrixReaperChecksUsersAndPrivateGuest`、`matrixWakeFixture`、`TestMatrixLifetimeHealthAndFirstReading`、`TestMatrixImageOwnershipAndLegacyRead`、`TestMatrixImportVerifiesStreamedDigestAndCleansUpTamperedImage`
 
 ### matrix_ledger.go
 
 [Core/matrix_ledger.go](matrix_ledger.go)
 
-源码声明　`matrixArchive`、`matrixLedgerRow`、`matrixLedgerPage`、`archivePath`、`matrixTask`、`record`、`matrixEnsureDir`、`matrixOptionalFile`、`matrixReadFile`、`ledgerBlock`、`ledger`、`matrixArtifactName`、`artifact`
+源码声明　`matrixArchive`、`matrixLedgerRow`、`matrixLedgerPage`、`verifyMatrixArtifact`、`archivePath`、`matrixTask`、`record`、`matrixEnsureDir`、`matrixOptionalFile`、`matrixReadFile`、`ledgerBlock`、`ledger`、`matrixArtifactName`、`artifact`
 
 导入　`Contracts/storage` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### matrix_ledger_test.go
 
 [Core/matrix_ledger_test.go](matrix_ledger_test.go)
 
-源码声明　`TestMatrixShelfRejectsIncompleteIndex`、`TestMatrixLedgerRotationRestartAndIntegrity`、`TestMatrixLedgerGrantAndTask`、`TestMatrixComputerUserHandoff`、`TestMatrixShelfStaleIndexKeepsNewerReceipts`
+源码声明　`TestMatrixSelectionRejectsChangedEnvironment`、`TestMatrixBoundReceiptRejectsOldGrantsAndChecksOutput`、`TestMatrixShelfRejectsIncompleteIndex`、`TestMatrixLedgerRotationRestartAndIntegrity`、`TestMatrixLedgerGrantAndTask`、`TestMatrixComputerUserHandoff`、`TestMatrixShelfStaleIndexKeepsNewerReceipts`
 
 ### matrix_library.go
 
@@ -1725,7 +1939,7 @@
 
 导入　`Tool/contract` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### matrix_library_test.go
 
@@ -1739,13 +1953,13 @@
 
 源码声明　`matrixLifetime`、`alive`、`releaseGuest`、`needsGuest`、`retainGuest`、`saveProjectState`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### matrix_lifetime_test.go
 
 [Core/matrix_lifetime_test.go](matrix_lifetime_test.go)
 
-源码声明　`TestMatrixLifetimePerComputer`、`observeMatrixIdle`、`TestMatrixResumeIdleFixture`
+源码声明　`TestMatrixLifetimePerComputer`、`observeMatrixIdle`、`TestMatrixResumeIdleFixture`、`TestMatrixLifetimeStubChild`、`TestReleaseGuestKillsUnresponsiveProcess`
 
 ### matrix_pressure_other.go
 
@@ -1753,7 +1967,7 @@
 
 源码声明　`matrixAvailableMemory`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### matrix_pressure_windows.go
 
@@ -1761,7 +1975,7 @@
 
 源码声明　`matrixMemStatus`、`matrixAvailableMemory`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### matrix_preview.go
 
@@ -1769,7 +1983,7 @@
 
 源码声明　`matrixPreview`、`close`、`info`、`sharePreview`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### matrix_provider_meter_test.go
 
@@ -1783,7 +1997,7 @@
 
 源码声明　`cloneRunTime`、`checkpointRunTime`、`recoverRunTime`、`startsExecution`、`nestedExecutionObserverKey`、`observeNestedExecution`、`startExecution`、`toolStartObserver`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### matrix_run_time_test.go
 
@@ -1801,11 +2015,17 @@
 
 [Core/matrix_shell.go](matrix_shell.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`newPrivateShellManager`、`shellForRun`
+源码声明　`newPrivateShellManager`、`shellOwnerLocked`、`shellForRun`
 
 导入　`Contracts/storage` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
+
+### matrix_shell_lifecycle_test.go
+
+[Core/matrix_shell_lifecycle_test.go](matrix_shell_lifecycle_test.go)
+
+源码声明　`shellLifecycleFixture`、`TestShellLifecycleRejectsDetachedOrStaleRun`、`TestShellLifecycleImageReadNeverInitializesRuntime`、`TestShellLifecycleCurrentGenerationKeepsSingleOwner`、`TestShellLifecycleDeletionCannotRecreateStorage`
 
 ### matrix_shell_test.go
 
@@ -1819,7 +2039,7 @@
 
 源码声明　`matrixFreeSpace`、`matrixRegistered`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### matrix_storage_windows.go
 
@@ -1827,7 +2047,7 @@
 
 源码声明　`matrixFreeSpace`、`matrixRegistered`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### matrix_system.go
 
@@ -1835,7 +2055,7 @@
 
 源码声明　`installStep`、`bundled`、`mayCollect`、`idleGuest`、`hibernate`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### matrix_task_isolation_test.go
 
@@ -1847,11 +2067,17 @@
 
 [Core/matrix_terminal.go](matrix_terminal.go)
 
-源码声明　`projectPath`、`desktopTerminal`、`activeTerminals`、`hasTerminal`、`mounts`、`sameMatrixDir`、`terminal`、`cleanMatrixSession`
+源码声明　`projectPath`、`desktopTerminal`、`activeTerminals`、`hasTerminal`、`waitTerminal`、`mounts`、`sameMatrixDir`、`terminalProfile`、`findNamedShell`、`validWSLDistro`、`discoverWSLDistros`、`terminalProfiles`、`terminalCompletionItem`、`terminalComplete`、`lastShellToken`、`splitCompletionPath` 等 22 项
 
-导入　`Core/platform` 包
+导入　`Contracts/storage` 包、`Core/platform` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
+
+### matrix_terminal_upgrade_test.go
+
+[Core/matrix_terminal_upgrade_test.go](matrix_terminal_upgrade_test.go)
+
+源码声明　`TestInteractiveShellEnvironmentSeparation`、`TestMatrixTerminalProfilesAndComplete`、`TestMatrixTerminalMultiShellAndLongPoll`
 
 ### matrix_tool_factory.go
 
@@ -1859,9 +2085,9 @@
 
 源码声明　`ToolFactoryManual`、`toolPath`、`customTool`、`toolFactory`
 
-导入　`Tool/contract` 包
+导入　`Contracts/storage` 包、`Tool/contract` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### matrix_tool_runner.go
 
@@ -1869,23 +2095,23 @@
 
 源码声明　`runAsset`、`runToolContainer`、`journal`、`recoverRunner`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### matrix_window.go
 
 [Core/matrix_window.go](matrix_window.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`MatrixWindow`、`TaskWindow`、`Open`、`Hide`、`commandLocked`、`Close`
+源码声明　`readMatrixWindowLine`、`acceptMatrixWindowBridge`、`MatrixWindow`、`TaskWindow`、`Open`、`Hide`、`commandLocked`、`Close`
 
 导入　`Core/platform` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### matrix_window_test.go
 
 [Core/matrix_window_test.go](matrix_window_test.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`TestMatrixTaskWindowRealBridge`
+源码声明　`TestMatrixTaskWindowRealBridge`、`TestMatrixWindowBridgeRejectsOversizedLineAndSurvivesRoguePeer`
 
 ### matrix_work.go
 
@@ -1895,23 +2121,23 @@
 
 导入　`Agent/program` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### matrix_work_test.go
 
 [Core/matrix_work_test.go](matrix_work_test.go)
 
-源码声明　`TestVeraSharedPreview`、`TestMatrixPreviewOwnerAndReplacement`、`TestVeraProgramGateway`
+源码声明　`TestVeraSharedPreview`、`TestMatrixPreviewOwnerAndReplacement`、`TestVeraProgramGateway`、`TestMatrixWorkOrinIdentityAndLibraryGrant`、`TestMatrixPreviewCloseBeforeTimerAndRejectsOversizedOutput`
 
 ### matrix_worker.go
 
 [Core/matrix_worker.go](matrix_worker.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`MatrixWorkerFlag`、`modelWorkerRequest`、`modelWorkerFrame`、`modelWorkerUsageState`、`observe`、`modelWorkerAPIError`、`setError`、`modelWorkerTransportedError`、`Error`、`Unwrap`、`decodedError`、`RunMatrixModelWorker`、`completeAgentProcess`、`drainModelWorkerProcess`、`modelWorkerSettings`、`modelWorkerEnvironment`
+源码声明　`MatrixWorkerFlag`、`modelWorkerRequest`、`modelWorkerFrame`、`modelWorkerProtocolDialectError`、`modelWorkerUsageState`、`observe`、`modelWorkerAPIError`、`setError`、`modelWorkerTransportedError`、`Error`、`Unwrap`、`decodedError`、`RunMatrixModelWorker`、`completeAgentProcess`、`drainModelWorkerProcess`、`modelWorkerSettings` 等 17 项
 
-导入　`API/adapter` 包、`API/transport` 包
+导入　`API/adapter` 包、`API/codec` 包、`API/transport` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### matrix_worker_other.go
 
@@ -1919,7 +2145,7 @@
 
 源码声明　`hideModelWorker`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### matrix_worker_shutdown_test.go
 
@@ -1945,15 +2171,15 @@
 
 源码声明　`hideModelWorker`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### matrix_wsl.go
 
 [Core/matrix_wsl.go](matrix_wsl.go)
 
-源码声明　`wslName`、`wslCommand`、`ownsDistro`、`engine`、`awaitMatrixEngine`、`importDistro`、`beginInstall`、`bootstrap`、`sleepDistro`、`matrixQuote`、`matrixShell`、`uninstall`
+源码声明　`wslName`、`wslCommand`、`ownsDistro`、`engine`、`awaitMatrixEngine`、`importDistro`、`beginInstall`、`bootstrap`、`sleepDistro`、`psSingleQuoteEscaper`、`matrixQuote`、`matrixShell`、`uninstall`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### media_parameters.go
 
@@ -1963,7 +2189,7 @@
 
 导入　`API/catalog` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### media_parameters_test.go
 
@@ -1979,7 +2205,7 @@
 
 导入　`Core/memoryservice` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### memory_helpers_test.go
 
@@ -1991,7 +2217,7 @@
 
 [Core/memory_history_test.go](memory_history_test.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`TestMemoryHistoryPagesSurviveReopenAndExcludeCurrent`、`TestHistoryAllIncludesPreCompressionPublicMessagesWithoutRecordDuplicates`、`TestMemoryHistoryOriginalKeepsSurroundingWhitespace`
+源码声明　`TestMemoryHistoryPagesSurviveReopenAndExcludeCurrent`、`TestHistoryAllIncludesPreCompressionPublicMessagesWithoutRecordDuplicates`、`TestMemoryHistoryOriginalKeepsSurroundingWhitespace`、`TestRecallArchiveCaseExpansionAndShrinkingNoPanic`、`TestMemoryHistoryPagedSearchAbove51AndEnvelopeErrorPropagation`
 
 ### memory_interop_test.go
 
@@ -2007,7 +2233,7 @@
 
 导入　`API/catalog` 包、`API/parameters` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### model_catalog_context.go
 
@@ -2015,7 +2241,7 @@
 
 源码声明　`fmtCatalogParameter`、`RecommendedCompactAtTokens`、`profileOutputReservation`、`profileConfiguredOutput`、`migrateProfileCompact`、`validateCatalogContext`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### model_catalog_context_test.go
 
@@ -2057,7 +2283,7 @@
 
 导入　`API/parameters` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### model_catalog_maintenance_test.go
 
@@ -2071,7 +2297,7 @@
 
 源码声明　`validateCatalogThinking`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### model_catalog_subconscious.go
 
@@ -2079,7 +2305,7 @@
 
 源码声明　`subconsciousPoolProfile`、`clearInvalidSubconsciousProfile`、`SubconsciousSettings`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### model_catalog_subconscious_test.go
 
@@ -2105,17 +2331,17 @@
 
 [Core/model_diagnostic_worker.go](model_diagnostic_worker.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`ModelDiagnosticWorkerFlag`、`modelDiagnosticRequest`、`modelDiagnosticReply`、`modelDiagnostic`、`RunModelDiagnosticWorker`
+源码声明　`ModelDiagnosticWorkerFlag`、`modelDiagnosticRequest`、`modelDiagnosticReply`、`diagnosticSecretVariants`、`redactDiagnosticReplyJSON`、`modelDiagnostic`、`RunModelDiagnosticWorker`
 
-导入　`API/adapter` 包、`API/transport` 包
+导入　`API/adapter` 包、`API/transport` 包、`Contracts/storage` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### model_diagnostic_worker_test.go
 
 [Core/model_diagnostic_worker_test.go](model_diagnostic_worker_test.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`TestModelDiagnosticBoundTransportAndAdmission`、`TestModelDiagnosticActualSettingsServiceUsesCore`、`cfg`、`service`、`settings`、`ping`、`picker`、`diagnostic`、`probe`、`TestModelDiagnosticWorkerEOFReleasesHTTPRequest`
+源码声明　`TestModelDiagnosticBoundTransportAndAdmission`、`TestModelDiagnosticActualSettingsServiceUsesCore`、`cfg`、`service`、`settings`、`ping`、`picker`、`diagnostic`、`probe`、`TestModelDiagnosticWorkerEOFReleasesHTTPRequest`、`TestModelDiagnosticRedactsSecretInReplyAndEncodedError`
 
 导入　`Core/modules` 包
 
@@ -2127,7 +2353,7 @@
 
 导入　`API/catalog` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### model_handover.go
 
@@ -2135,7 +2361,7 @@
 
 源码声明　`switchHistory`、`switchRefs`、`modelBoundary`、`switchLabel`、`noteModel`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### model_handover_test.go
 
@@ -2157,7 +2383,7 @@
 
 导入　`API/parameters` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### model_pool.go
 
@@ -2167,13 +2393,13 @@
 
 导入　`API/catalog` 包、`API/parameters` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### model_pool_test.go
 
 [Core/model_pool_test.go](model_pool_test.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`TestModelPoolBlocksDisabledMissingAndUnselectedRequests`、`TestModelPoolAllowsUntestedChatWithoutInventingCapabilityEvidence`、`TestModelPoolLoadUsesConnectionAndIndependentModelOptions`、`TestModelPoolReusedClientRejectsNewlyDisabledModel`、`TestGenericModelOptionsRequestOwnsLearnedArrays`、`TestLegacyOpenCodeRequestsSummaryWithoutSavingUserConfig`、`TestGenericModelOptionsMapToNativeProtocols`、`summaryItem`、`TestResponsesSummaryStreamsImmediatelyAndReplaysOpaqueReasoning`
+源码声明　`TestModelPoolBlocksDisabledMissingAndUnselectedRequests`、`TestModelPoolAllowsUntestedChatWithoutInventingCapabilityEvidence`、`TestModelPoolLoadUsesConnectionAndIndependentModelOptions`、`TestModelPoolReusedClientRejectsNewlyDisabledModel`、`TestGenericModelOptionsRequestOwnsLearnedArrays`、`TestLegacyOpenCodeRequestsSummaryWithoutSavingUserConfig`、`TestGenericModelOptionsMapToNativeProtocols`、`summaryItem`、`TestResponsesSummaryStreamsImmediatelyAndReplaysOpaqueReasoning`、`TestApplyPoolProfileClearsStaleCompactAtTokensForAutoProfiles`、`TestDisabledProviderConnectionBlockedAcrossPoolApplyValidateAndSubconscious`
 
 导入　`API/codec` 包
 
@@ -2183,7 +2409,7 @@
 
 源码声明　`modelRuntimePrefix`、`textOnlyRuntimePrefix`、`textOnlyObservations`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### model_switch_test.go
 
@@ -2227,9 +2453,9 @@
 
 源码声明　`BuildNativeRequest`、`nativeHTTP`、`CompleteNative`、`StreamNative`
 
-导入　`API/codec` 包、`API/request` 包
+导入　`API/codec` 包、`API/request` 包、`API/transport` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### navi_plugins.go
 
@@ -2237,7 +2463,7 @@
 
 源码声明　`validateNaviCandidate`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### navi_plugins_test.go
 
@@ -2275,7 +2501,7 @@
 
 导入　`Contracts/storage` 包、`Core/internal/privatefile` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### operations_canvas_test.go
 
@@ -2291,7 +2517,7 @@
 
 导入　`Tool/base/official/apply_patch` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### operations_module.go
 
@@ -2299,13 +2525,13 @@
 
 源码声明　`opsMaxData`、`opsModule`、`opsFeed`、`opsAction`、`opsPending`、`opsBinding`、`opsField`、`opsSensitive`、`opsEndpoint`、`opsClass`、`opsTemplateTag`、`opsBindingPattern`、`opsSafeField`、`opsSafePath`、`opsURLPart`、`action` 等 20 项
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### operations_module_test.go
 
 [Core/operations_module_test.go](operations_module_test.go)
 
-源码声明　`TestOperationsModuleLifecycle`、`TestOperationsModuleValidation`、`TestOperationsLegacyReadThroughAndRevoke`
+源码声明　`TestOperationsModuleLifecycle`、`TestOperationsModuleValidation`、`TestOperationsLegacyReadThroughAndRevoke`、`TestOperationsLegacyModuleCanvasHydratesAndMigratesCleanly`
 
 导入　`Contracts/storage` 包
 
@@ -2315,7 +2541,7 @@
 
 源码声明　`opsFromDraft`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### operations_publish_test.go
 
@@ -2329,7 +2555,7 @@
 
 源码声明　`opsSampleLimit`、`setupServer`、`recordSample`、`checkSamples`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### operations_server_test.go
 
@@ -2345,7 +2571,7 @@
 
 导入　`Contracts/storage` 包、`Core/internal/privatefile` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### operations_tools.go
 
@@ -2353,17 +2579,17 @@
 
 源码声明　`opsTarget`、`opsReadRows`、`opsUndo`、`opsNeedsSnapshot`、`operationsCanvasDefinition`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### orchestration.go
 
 [Core/orchestration.go](orchestration.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`orchestrationWorker`、`executionRuntime`、`executionCell`、`cellEvent`、`newExecutionRuntime`、`apply`、`append`、`execFailure`、`execute`、`wait`、`stop`、`finish`、`orchestrationHost`、`workerMessage`、`run`、`call` 等 22 项
+源码声明　`orchestrationWorker`、`executionRuntime`、`executionCell`、`cellEvent`、`newExecutionRuntime`、`apply`、`append`、`execFailure`、`execute`、`abortStart`、`wait`、`advanceCursor`、`closeLog`、`stop`、`finish`、`orchestrationHost` 等 25 项
 
 导入　`Core/platform` 包、`Tool/base/official/apply_patch` 包、`Tool/base/official/terminal` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### orchestration_cancel104_test.go
 
@@ -2377,13 +2603,13 @@
 
 源码声明　`configureExecutionProcess`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### orchestration_test.go
 
 [Core/orchestration_test.go](orchestration_test.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`portableTestCode`、`executionCall`、`runCell`、`selectedText`、`TestExecutionNestedToolAndEmitterContract`、`TestExecutionUnsupportedNestedToolFailsWithoutSideEffects`、`TestExecutionJavaScriptParallelAndDependencies`、`TestExecutionWaitDeltasCancelAndRestore`、`TestExecutionSyntaxErrorAndPersistenceFailure`、`TestExecutionActualParallelProcesses`、`TestExecutionSmallBudgetAndCancelOwnedProcess`、`TestExecutionInterruptedLogAndReplayNeverRerun`、`TestExecutionNestedJournalFailureStopsBeforeMutation`
+源码声明　`portableTestCode`、`executionCall`、`runCell`、`selectedText`、`TestExecutionNestedToolAndEmitterContract`、`TestExecutionUnsupportedNestedToolFailsWithoutSideEffects`、`TestExecutionJavaScriptParallelAndDependencies`、`TestExecutionWaitDeltasCancelAndRestore`、`TestExecutionSyntaxErrorAndPersistenceFailure`、`TestExecutionActualParallelProcesses`、`TestExecutionSmallBudgetAndCancelOwnedProcess`、`TestExecutionInterruptedLogAndReplayNeverRerun`、`TestExecutionNestedJournalFailureStopsBeforeMutation`、`TestShellEnvironmentScrubsProviderKeysAndFailureTruncatesValidUTF8`、`TestOrchestrationWorkerIsolatesBridgeAndScrubsProviderEnv`、`TestOrchestrationWorkerBlocksDynamicImportEscapeGetterAndJSONTampering`
 
 ### orchestration_tools.go
 
@@ -2393,7 +2619,7 @@
 
 导入　`Tool/base/official/view_image/contract` 包、`Tool/base/official/view_image/presentation/text` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### orchestration_windows.go
 
@@ -2401,7 +2627,7 @@
 
 源码声明　`configureExecutionProcess`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### orchestration_worker.cjs
 
@@ -2413,7 +2639,7 @@
 
 源码声明　`OutputLimitError`、`Error`、`outputContinuation`、`explicitOutput`、`apply`、`next`、`completedText`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### output_continuation_test.go
 
@@ -2437,7 +2663,7 @@
 
 导入　`API/parameters` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### parameter_descriptors_test.go
 
@@ -2455,15 +2681,15 @@
 
 [Core/partner_scope.go](partner_scope.go)
 
-源码声明　`partnerScope`、`empty`、`partnerKey`、`pairedProgram`、`isCenterPartnerRecord`、`isPartnerSurfaceRecord`、`delegatedPartnerTurnLocked`、`checkPartnerAction`
+源码声明　`homeDispatchKey`、`partnerScope`、`empty`、`partnerKey`、`pairedProgram`、`partnerLead`、`privatePartnerLead`、`isCenterPartnerRecord`、`isPartnerSurfaceRecord`、`delegatedPartnerTurnLocked`、`checkPartnerAction`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### partner_scope_test.go
 
 [Core/partner_scope_test.go](partner_scope_test.go)
 
-源码声明　`TestPartnerScope`
+源码声明　`programTaskFixture`、`TestPartnerScope`、`TestCodingDispatchTaskResultProgressAndActivityBrief`
 
 ### patch_integration_test.go
 
@@ -2479,7 +2705,7 @@
 
 导入　`Contracts/protocol` 包、`Tool/base/official/update_plan/contract` 包、`Tool/base/official/update_plan` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### plan_adapter.go
 
@@ -2489,7 +2715,7 @@
 
 导入　`Tool/base/official/update_plan` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### plan_dependencies_test.go
 
@@ -2525,11 +2751,11 @@
 
 [Core/portable_control.go](portable_control.go)
 
-源码声明　`portableGrant`、`declared`、`personalExtras`、`currentEpoch`、`enabledLocked`、`changedLocked`、`toolDirectoryChanged`、`stampLocked`、`isOpen`、`currentManualLocked`、`closeManual`、`resetManuals`、`consumeManual`、`resumeManualLocked`、`issue`、`publishedLocked` 等 20 项
+源码声明　`portableGrant`、`declared`、`personalExtras`、`currentEpoch`、`enabledLocked`、`changedLocked`、`toolDirectoryChanged`、`stampLocked`、`isOpen`、`currentManualLocked`、`closeManualLocked`、`closeManual`、`resetManuals`、`consumeManual`、`resumeManualLocked`、`issue` 等 21 项
 
 导入　`Core/internal/privatefile` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### portable_control_test.go
 
@@ -2543,7 +2769,7 @@
 
 源码声明　`errLinkLedger`、`briefFile`、`readBriefs`、`projectInboxView`、`projectInboxHint`、`scopedBriefs`、`inboxPage`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### portable_inbox_test.go
 
@@ -2557,7 +2783,7 @@
 
 源码声明　`projectManuals`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### portable_manual_test.go
 
@@ -2573,17 +2799,17 @@
 
 导入　`Core/internal/privatefile` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### portable_tools.go
 
 [Core/portable_tools.go](portable_tools.go)
 
-源码声明　`portableEntry`、`portableCatalogue`、`portableID`、`portableRegistered`、`toolSwitches`、`portableStamp`、`toolControl`、`load`、`toolEnabled`、`portableOffice`、`portableKey`、`portableRun`、`portable`、`portableContext`、`finish`、`extras` 等 30 项
+源码声明　`portableEntry`、`portableCatalogue`、`portableID`、`portableRegistered`、`toolSwitches`、`portableStamp`、`toolControl`、`load`、`toolEnabled`、`portableOffice`、`portableKey`、`portableRun`、`portable`、`portableContext`、`finish`、`extras` 等 31 项
 
 导入　`Core/internal/privatefile` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### portable_tools_test.go
 
@@ -2597,7 +2823,7 @@
 
 源码声明　`windowLease`、`windowServiceReady`、`release`、`windowOperation`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### portable_window_test.go
 
@@ -2611,7 +2837,7 @@
 
 源码声明　`centerContactsManual`、`serviceCall`、`primaryWorkspace`、`manage`、`routed`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 链 `program`：程序定义、共同人机服务、固定Agent、独立OS会话、窗口与投影构成一套接入体系。
 
@@ -2629,7 +2855,7 @@
 
 导入　`Agent/program` 包、`Contracts/storage` 包、`Core/extensionhost` 包、`Core/modules` 包、`Core/platform` 包、`Tool/base/official/center` 包、`Tool/base/official/fs` 包、`Tool/toolbox` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 链 `browser-instance`：浏览器服务和Navi共用真实浏览器能力，按owner、工作实例及登录身份隔离冲突。
 
@@ -2651,7 +2877,7 @@
 
 [Core/program_agents_test.go](program_agents_test.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`TestProgramBrowserKeepsDesktopBridgeWithPrivateMemory`、`TestResearchProgramChatOnly`、`TestProgramDisableDuringModelRequestFencesToolsAndPreservesSession`、`TestProgramBrowserChatsWithClosedBrowserCapability`、`TestProgramContactShowsEffectiveToolsBeforeAndAfterEdit`、`TestProgramNamesMigrateOnlyUneditedDefaults`、`TestRetiredThemeAgentLeavesArchiveButCannotResume`、`TestMergedProgramsKeepOldAuthorsAndShareOnlyTheNewBinding`、`TestEveryProgramAgentOpensWithShippingToolSelection`、`TestProgramAgentsFollowEyraWithoutCopyingModelsAndKeepIdentity`、`TestProgramDelegationUsesPersistentSessionAndMotherMailbox`、`TestProgramAgentCapabilitiesCannotBeAcquiredByOrdinaryConversation`、`TestProgramModelSelectionBeforeSessionUsesRevisionAndFollowsCurrentMother`、`TestProgramHumanUpgradePreservesEditedCapabilities`、`TestProgramAndOSChatsBindIndependentlyAndCanDeleteOnlyOSChat`、`TestCanvasPromptStockUpgradesPreservePersonalText`
+源码声明　`TestProgramBrowserKeepsDesktopBridgeWithPrivateMemory`、`TestResearchProgramChatOnly`、`TestProgramDisableDuringModelRequestFencesToolsAndPreservesSession`、`TestProgramBrowserChatsWithClosedBrowserCapability`、`TestProgramContactShowsEffectiveToolsBeforeAndAfterEdit`、`TestProgramNamesMigrateOnlyUneditedDefaults`、`TestRetiredThemeAgentLeavesArchiveButCannotResume`、`TestMergedProgramsKeepOldAuthorsAndShareOnlyTheNewBinding`、`TestEveryProgramAgentOpensWithShippingToolSelection`、`TestProgramAgentsFollowEyraWithoutCopyingModelsAndKeepIdentity`、`TestProgramDelegationUsesPersistentSessionAndMotherMailbox`、`TestProgramAgentCapabilitiesCannotBeAcquiredByOrdinaryConversation`、`TestProgramModelSelectionBeforeSessionUsesRevisionAndFollowsCurrentMother`、`TestProgramHumanUpgradePreservesEditedCapabilities`、`TestProgramAndOSChatsBindIndependentlyAndCanDeleteOnlyOSChat`、`TestCanvasPromptStockUpgradesPreservePersonalText` 等 17 项
 
 导入　`Agent/program` 包、`Core/modules` 包
 
@@ -2663,7 +2889,7 @@
 
 导入　`Agent/program` 包、`Tool/base/official/center` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### program_browser_test.go
 
@@ -2679,7 +2905,7 @@
 
 导入　`Contracts/storage` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### program_coding_delegation_test.go
 
@@ -2695,7 +2921,7 @@
 
 导入　`Contracts/storage` 包、`Core/internal/privatefile` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### program_coding_project_test.go
 
@@ -2721,21 +2947,21 @@
 
 [Core/program_delegation.go](program_delegation.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`executorDispatchSource`、`browserDispatchReady`、`executorDispatchDefinition`、`specialistDispatchDefinition`、`motherProgramCall`、`ownsProgramDelegation`、`programAssignmentBrief`、`programDelegationAction`、`programReceiptInput`、`programReceiptOutput`、`pendingProgramResult`、`archivedProgramResultReadLocked`、`programResultRead`、`programResultArguments`、`programResultTarget`、`pendingProgramWaits` 等 23 项
+源码声明　`executorDispatchSource`、`browserDispatchReady`、`executorDispatchDefinition`、`specialistDispatchDefinition`、`departmentReady`、`homeDispatchRoutes`、`dispatchAllowed`、`dispatchSchema`、`motherProgramCall`、`motherProgramCallWithSession`、`ownsProgramDelegation`、`programAssignmentBrief`、`programDelegationAction`、`programReceiptInput`、`programReceiptOutput`、`pendingProgramResult` 等 33 项
 
 导入　`Agent/program` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### program_image_scope.go
 
 [Core/program_image_scope.go](program_image_scope.go)
 
-源码声明　`canvasImageOwner`、`canvasImageModel`、`canvasImageBinding`、`canvasImageReply`、`canvasImageKey`、`canvasArtist`、`canvasProjectID`、`canvasCoordinate`、`canvasOwner`、`canvasModel`、`canvasImageOption`、`canvasImageOptions`、`canvasSupportsEdit`、`prepare`、`canvasAssetName`、`checkModel` 等 20 项
+源码声明　`canvasImageOwner`、`canvasImageModel`、`canvasImageBinding`、`canvasImageReply`、`canvasImageKey`、`canvasArtist`、`canvasProjectID`、`canvasCoordinate`、`canvasOwner`、`canvasModel`、`canvasImageOption`、`canvasImageOptions`、`canvasOptionsWithOffers`、`canvasSupportsEdit`、`prepare`、`canvasAssetName` 等 21 项
 
 导入　`API/catalog` 包、`Core/internal/privatefile` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### program_image_scope_test.go
 
@@ -2749,7 +2975,7 @@
 
 源码声明　`programToolImages`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### program_image_view_test.go
 
@@ -2763,7 +2989,7 @@
 
 源码声明　`programImageRun`、`programImageConfiguration`、`programImages`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### program_operations_test.go
 
@@ -2779,6 +3005,12 @@
 
 导入　`Theme/official` 包
 
+### program_roles_code_iris_test.go
+
+[Core/program_roles_code_iris_test.go](program_roles_code_iris_test.go)
+
+源码声明　`TestCodeIrisStopStaysOnItsCanvas`、`TestCodeIrisFailedReadOnlyTurnCanRecover`、`TestCodeIrisCodingRetryChecksOriginalReceipt`、`TestCodeIrisMiraDispatchAndAriaReceipt`
+
 ### program_roles_test.go
 
 [Core/program_roles_test.go](program_roles_test.go)
@@ -2791,13 +3023,91 @@
 
 源码声明　`programVideoSession`、`programVideos`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### program_videos_test.go
 
 [Core/program_videos_test.go](program_videos_test.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`TestProgramVideoUsesActualIdleSessionWithoutChatModelAndKeepsOwnership`
+源码声明　`TestProgramVideoUsesActualIdleSessionWithoutChatModelAndKeepsOwnership`、`TestProgramVideoSessionBindsCanonicalProgramSessionAndSurvivesOtherSessionDelete`
+
+### project_board.go
+
+[Core/project_board.go](project_board.go)
+
+源码声明　`mapStep`、`mapLog`、`mapCard`、`boardNode`、`boardData`、`boardStamp`、`boardLog`、`boardShelf`、`isMapDoc`、`recentMapSteps`、`projectBoard`、`boardCommand`、`mapPath`、`mapReceipt`、`recordMapReceipt`、`attachMapFileVersion` 等 17 项
+
+导入　`Core/internal/privatefile` 包
+
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
+
+### project_board_roles_test.go
+
+[Core/project_board_roles_test.go](project_board_roles_test.go)
+
+源码声明　`TestCodeMapRolesRetainChronology`、`TestCodeMapRolesSingleSeatUsesFreeSpace`、`TestCodeMapRolesCoverageCounters`、`TestCodeMapRolesToolboxRequiresSuccessfulReceipt`、`TestCodeMapRolesProbeUsesResolvedMatches`、`TestCodeMapRolesProbeNeverProjectsQuery`、`TestCodeMapRolesContinueWithCursor`、`BenchmarkCodeMapRolesDesktop`
+
+### project_board_test.go
+
+[Core/project_board_test.go](project_board_test.go)
+
+源码声明　`saveMapSteps`、`TestProjectBoardFileReceipts`、`TestProjectBoardReadRange`、`TestProjectBoardObservesConfirmedEdits`、`TestProjectBoardCardLifecycle`、`TestProjectBoardFocusRequiresConfirmedSelection`、`TestCodeMapDirectoryReceipts`、`TestCodeMapExecCommandReceipts`、`TestCodeMapProjectionBudget`
+
+### project_document.go
+
+[Core/project_document.go](project_document.go)
+
+源码声明　`codeDocumentDependency`、`codeDocumentRequest`、`codeDocument`、`codeDocumentAllowed`、`codeDocumentDigest`、`codeDocumentBytes`、`readCodeVersion`、`encode`、`codeList`、`codeSearch`、`documentCurrent`、`projectDocument`
+
+导入　`Core/projectcog` 包
+
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
+
+### project_document_commit.go
+
+[Core/project_document_commit.go](project_document_commit.go)
+
+源码声明　`codeDocumentTicket`、`codeDocumentTickets`、`documentTicket`、`documentChange`、`documentDependencies`、`checkDocumentDependencies`、`validDocumentBuffer`、`codeDocumentReceipt`、`receiptScope`、`matchesReceipt`、`inspectDocumentReceipt`、`answer`、`codeDocumentWrites`、`documentWriteLock`、`reviewDocument`、`commitDocument`
+
+导入　`Core/internal/privatefile` 包
+
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
+
+### project_document_other.go
+
+[Core/project_document_other.go](project_document_other.go)
+
+源码声明　`codeDocumentIdentity`
+
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
+
+### project_document_proposal.go
+
+[Core/project_document_proposal.go](project_document_proposal.go)
+
+源码声明　`pairedNavigationDefinition`、`codeProposalInput`、`codeProposal`、`codeProposals`、`clearDocumentProposals`、`dropDocumentProposal`、`liveDocumentProposal`、`queueDocumentProposal`、`proposeDocument`、`checkDocumentProposal`、`pendingDocumentProposal`
+
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
+
+### project_document_proposal_test.go
+
+[Core/project_document_proposal_test.go](project_document_proposal_test.go)
+
+源码声明　`TestCodeDocumentProposalAuthority`、`TestCodeDocumentAriaReviewFlow`、`TestCodeDocumentProposalDiscardExpiryAndDrift`
+
+### project_document_test.go
+
+[Core/project_document_test.go](project_document_test.go)
+
+源码声明　`codeTestArgs`、`codeTestProject`、`makeCodeTestProject`、`makeCodeAgentProject`、`write`、`expect`、`grant`、`call`、`invoke`、`reject`、`proposed`、`approveCodeTest`、`TestCodeDocumentReadGrantAndScope`、`TestCodeDocumentPreviewApplyAndReplay`、`TestCodeDocumentLostAcknowledgement`、`TestCodeDocumentRejectsDriftAndRevocation` 等 19 项
+
+### project_document_windows.go
+
+[Core/project_document_windows.go](project_document_windows.go)
+
+源码声明　`codeDocumentIdentity`
+
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### project_documents.go
 
@@ -2807,7 +3117,7 @@
 
 导入　`Core/projectcog` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### project_documents_test.go
 
@@ -2821,7 +3131,7 @@
 
 源码声明　`investigationRecord`、`openResearchDB`、`researchLedger`、`applyLedger`、`recordBasis`、`recheckRecord`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### project_experiment_live_test.go
 
@@ -2841,7 +3151,7 @@
 
 源码声明　`current`、`surveyGraph`、`graph`、`basis`、`evidenceGraph`、`surveyTestPath`、`surveyLocation`、`impact`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### project_impact_test.go
 
@@ -2853,17 +3163,17 @@
 
 [Core/project_navigation.go](project_navigation.go)
 
-源码声明　`navigationGrant`、`navigationKey`、`navigationRequest`、`navigationLocks`、`navigationLock`、`navigationDir`、`navigationLoad`、`navigationIndex`、`navigationSave`、`projectNavigation`、`navigationBinding`、`visitedCurrent`、`navigationContext`、`activeNavigation`、`navigationDefinition`、`sourceReference` 等 18 项
+源码声明　`navigationGrant`、`navigationKey`、`navigationRequest`、`navigationLocks`、`navigationLock`、`navigationDir`、`navigationLoad`、`navigationIndex`、`navigationSave`、`projectNavigation`、`navigationBinding`、`visitedCurrent`、`navigationContext`、`activeNavigation`、`navigationDefinition`、`sourceReference` 等 19 项
 
 导入　`Core/internal/privatefile` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### project_navigation_test.go
 
 [Core/project_navigation_test.go](project_navigation_test.go)
 
-源码声明　`TestProjectMapPairReference`、`TestProjectSurveyResumeRenameConflict`、`TestProjectNavigationGrant`
+源码声明　`TestProjectMapBriefVerify`、`TestProjectMapVerifyEditReceipt`、`TestProjectMapPairReference`、`TestProjectMapNoteReceipt`、`TestProjectMapNoteReceiptFailure`、`TestProjectSurveyResumeRenameConflict`、`TestProjectNavigationGrant`
 
 ### project_pair_test.go
 
@@ -2879,7 +3189,7 @@
 
 导入　`Core/internal/privatefile` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### project_plan_test.go
 
@@ -2895,7 +3205,7 @@
 
 导入　`Core/projectcog` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### project_probe_test.go
 
@@ -2917,7 +3227,7 @@
 
 导入　`Core/projectcog` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### project_retrieval_test.go
 
@@ -2933,13 +3243,13 @@
 
 源码声明　`explicitPlanReviewKey`、`confirmedPlanReview`、`reviewStamp`、`pending`、`key`、`reviewOrigin`、`reviewTurn`、`planPacket`、`controlReview`、`runPlanReview`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### project_review_test.go
 
 [Core/project_review_test.go](project_review_test.go)
 
-源码声明　`TestProjectPlanReview`
+源码声明　`TestProjectPlanReview`、`TestProjectPlanReviewReplayRejectsMismatchedRevisionOrBinding`
 
 ### project_search_receipt_test.go
 
@@ -2951,11 +3261,11 @@
 
 [Core/project_survey.go](project_survey.go)
 
-源码声明　`surveyMaxSize`、`surveyFile`、`surveyEvidence`、`surveyIndex`、`surveySymbol`、`surveyImport`、`surveySensitive`、`surveyAllowed`、`surveySource`、`surveySizeLimit`、`openRoot`、`surveyOpen`、`surveyRead`、`advance`、`review`
+源码声明　`surveyMaxSize`、`surveyFile`、`surveyEvidence`、`surveyIndex`、`surveySymbol`、`surveyImport`、`surveySensitive`、`surveyAllowed`、`surveySource`、`surveySizeLimit`、`openRoot`、`surveyOpen`、`surveyRead`、`advance`、`review`、`refreshSurveyFile`
 
 导入　`Core/projectcog` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### project_tables.go
 
@@ -2963,7 +3273,7 @@
 
 源码声明　`cellVisitor`、`tableColumn`、`tableHeader`、`researchTable`、`sheetText`、`text`、`sheetRow`、`errSheet`、`researchWorkbook`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### prompt.go
 
@@ -2973,7 +3283,7 @@
 
 导入　`Contracts/storage` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### prompt_locations.go
 
@@ -2983,7 +3293,7 @@
 
 导入　`Contracts/resources` 包、`Contracts/storage` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### prompt_locations_test.go
 
@@ -2999,7 +3309,7 @@
 
 源码声明　`fixedEyraPrompt`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### prompt_sections_test.go
 
@@ -3021,7 +3331,7 @@
 
 导入　`API/adapter` 包、`Contracts/protocol` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### provider_cache_chat_test.go
 
@@ -3065,7 +3375,7 @@
 
 导入　`API/request` 包、`API/transport` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### provider_images.go
 
@@ -3075,13 +3385,13 @@
 
 导入　`API/request` 包、`Contracts/storage` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### provider_protocols_test.go
 
 [Core/provider_protocols_test.go](provider_protocols_test.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`nativeTestSettings`、`nativeSSE`、`anthropicToolEvents`、`TestAnthropicToolStreamAndSignatureReplay`、`TestAnthropicRejectsTruncationAndInvalidTools`、`TestGoogleToolStreamAndThoughtSignature`、`TestNativeHTTPToolRoundTrip`、`TestOpenRouterReasoningReplayAndIsolation`、`TestNativeCredentialArchiveDropsOpaqueCopies`、`TestProviderHeadersStableSessionAndNoCrossOriginLeak`、`TestAnthropicRejectsInvalidBlockIdentity`、`TestNativeRuntimeManualStaysAtRequestTail`
+源码声明　`nativeTestSettings`、`nativeSSE`、`anthropicToolEvents`、`TestAnthropicToolStreamAndSignatureReplay`、`TestAnthropicRejectsTruncationAndInvalidTools`、`TestGoogleToolStreamAndThoughtSignature`、`TestNativeHTTPToolRoundTrip`、`TestOpenRouterReasoningReplayAndIsolation`、`TestNativeCredentialArchiveDropsOpaqueCopies`、`TestProviderHeadersStableSessionAndNoCrossOriginLeak`、`TestAnthropicRejectsInvalidBlockIdentity`、`TestNativeRuntimeManualStaysAtRequestTail`、`TestStreamNativeEmitsUsageOnRejectedGoogleAndAnthropicResponses`
 
 导入　`API/codec` 包
 
@@ -3093,7 +3403,7 @@
 
 导入　`API/catalog` 包、`API/parameters` 包、`API/request` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### redaction_json.go
 
@@ -3103,13 +3413,13 @@
 
 导入　`Contracts/privacy` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### redaction_json_test.go
 
 [Core/redaction_json_test.go](redaction_json_test.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`TestTranscriptPayloadRedactsNestedEscapedCredentials`
+源码声明　`TestTranscriptPayloadRedactsNestedEscapedCredentials`、`TestSettingsRedactionSecretsCoversLegacyAndProfileKeys`
 
 ### request_retry.go
 
@@ -3119,13 +3429,13 @@
 
 导入　`API/transport` 包、`Contracts/protocol` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### request_retry_accounting_test.go
 
 [Core/request_retry_accounting_test.go](request_retry_accounting_test.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`retryAccountingFixture`、`writeRetryAccountingStream`、`readRetryAccountingLedger`、`TestBackgroundUsageRotatesSharedLedger`、`assertRetryAccountingUsage`、`TestRetryBackoffCancelAccountsOriginalAttemptOnce`、`TestRetryAccountingBudgetAndSaveFailureDoNotReplay`、`TestRetryAccountsEachActualAttemptAndKeepsUnknownCache`、`TestDeliveredStreamUsageSurvivesCancellationAndWorkerLoss`、`TestCancelledNextAttemptCannotBorrowPreviousUsage`、`TestModelWorkerDelayedRetryFramesDoNotReassignUsage`
+源码声明　`retryAccountingFixture`、`writeRetryAccountingStream`、`readRetryAccountingLedger`、`TestBackgroundUsageRotatesSharedLedger`、`assertRetryAccountingUsage`、`TestRetryBackoffCancelAccountsOriginalAttemptOnce`、`TestRetryAccountingBudgetAndSaveFailureDoNotReplay`、`TestRetryAccountsEachActualAttemptAndKeepsUnknownCache`、`TestDeliveredStreamUsageSurvivesCancellationAndWorkerLoss`、`TestCancelledNextAttemptCannotBorrowPreviousUsage`、`TestModelWorkerDelayedRetryFramesDoNotReassignUsage`、`TestZeroOutputRetryDoesNotBillPhantomTokensOrExhaustBudget`、`TestPartialStreamRetryEstimatesOutputTokensInsteadOfRawBytes`、`TestAgentRequestLedgerSeparatesOutcomesTTFTAndUnknownUsage`、`readAllUsageLedgerRows`、`TestBackgroundModelCallsRecordTTFTAndNoPhantomUsage` 等 17 项
 
 ### request_retry_test.go
 
@@ -3147,7 +3457,7 @@
 
 导入　`API/codec` 包、`API/request` 包、`API/transport` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### responses_activity_test.go
 
@@ -3187,7 +3497,7 @@
 
 源码声明　`mediaOwner`、`mediaSelection`、`mediaDefaults`、`mediaContact`、`mediaCaller`、`resolve`、`mediaFor`、`roleImageDefaults`、`mediaImageChoice`、`boundImageChoice`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### role_media_test.go
 
@@ -3199,9 +3509,9 @@
 
 [Core/runtime_context.go](runtime_context.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`runtimeContextNames`、`runtimeContextUpdate`、`validate`、`runtimeContextRemoved`、`runtimeContextDelta`、`restorePortableScope`、`decodeRuntimeContext`
+源码声明　`runtimeContextNames`、`runtimeContextUpdate`、`validate`、`runtimeContextRemoved`、`runtimeContextDelta`、`runtimeDelta`、`restorePortableScope`、`decodeRuntimeContext`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### runtime_context_test.go
 
@@ -3225,7 +3535,7 @@
 
 导入　`Contracts/storage` 包、`Core/sessionservice` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### runtime_hygiene_test.go
 
@@ -3247,7 +3557,7 @@
 
 导入　`API/catalog` 包、`Contracts/storage` 包、`Core/platform` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### runtime_resources_night_test.go
 
@@ -3259,7 +3569,7 @@
 
 [Core/runtime_resources_test.go](runtime_resources_test.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`TestRuntimeResourcesAndChildPromptReload`、`TestCompanionContractUsesEditableResourceRoot`
+源码声明　`TestRuntimeResourcesAndChildPromptReload`、`TestCompanionContractUsesEditableResourceRoot`、`TestLoadChildPromptConcurrentAtomicPublish`
 
 ### sera.go
 
@@ -3269,7 +3579,7 @@
 
 导入　`Agent/program` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### sera_adapters.go
 
@@ -3279,7 +3589,7 @@
 
 导入　`API/adapter` 包、`Core/extensionhost` 包、`Core/modules` 包、`Core/platform` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### sera_adapters_test.go
 
@@ -3307,17 +3617,25 @@
 
 [Core/session.go](session.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`sessionIDPattern`、`SessionState`、`RestoredSession`、`SessionPath`、`ID`、`Lock`、`Close`、`RestoreSession`、`read`、`readMessageAt`、`applyToolTurn`、`Start`
+源码声明　`sessionIDPattern`、`SessionState`、`RestoredSession`、`SessionPath`、`ID`、`Lock`、`Close`、`RestoreSession`、`read`、`decodeArchiveMessage`、`readMessageAt`、`applyToolTurn`、`Start`
 
 导入　`Contracts/context` 包、`Core/sessionservice` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### session_catalog_test.go
 
 [Core/session_catalog_test.go](session_catalog_test.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
 源码声明　`TestContextCatalogExternalChangeCannotBeOverwritten`、`TestContextCatalogSharedArchiveRejectsStartupAndReleasesLease`
+
+### session_cold_test.go
+
+[Core/session_cold_test.go](session_cold_test.go)
+
+源码声明　`TestSessionArchiveMessagePreservesJSON`、`TestSessionArchiveLargeRecordsAndStreamBoundaries`、`BenchmarkHomeArchiveReplay`
+
+导入　`Core/sessionservice` 包
 
 ### session_lock.go
 
@@ -3327,7 +3645,7 @@
 
 导入　`Core/sessionservice` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### session_model.go
 
@@ -3335,13 +3653,13 @@
 
 源码声明　`SessionModelPath`、`ApplySessionModel`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### session_records_test.go
 
 [Core/session_records_test.go](session_records_test.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`TestWorkboxSessionSnapshotBindsRecordToDirectory`、`TestSessionDirectoryRejectsInvalidTreeBeforeRecoveryWrites`
+源码声明　`TestWorkboxSessionSnapshotBindsRecordToDirectory`、`TestSessionDirectoryRejectsInvalidTreeBeforeRecoveryWrites`、`TestApplyToolTurnDuplicateAndPartialReceiptsNoPanicAndPreservesMutationFence`、`TestSessionArchiveStartClosesLockAndGCLeaseOnAppendFailure`
 
 ### session_test.go
 
@@ -3357,15 +3675,17 @@
 
 导入　`API/adapter` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### settings_browser.go
 
 [Core/settings_browser.go](settings_browser.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`SetBrowserBridge`、`browserSession`、`browserToolSession`、`callBrowser`、`postDesktop`
+源码声明　`blockedBrowserAgentActions`、`pathInsidePrivateRoot`、`hasPathControlChars`、`sameFileOrAncestor`、`browserPrivateRoots`、`validateBrowserUploadPath`、`validateBrowserCallArgs`、`SetBrowserBridge`、`browserSession`、`browserToolSession`、`callBrowser`、`postDesktop`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+导入　`Contracts/storage` 包
+
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### settings_browser_test.go
 
@@ -3379,7 +3699,9 @@
 
 源码声明　`callMemory`、`existingMemoryProjects`、`memoryStoreLocked`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+导入　`Contracts/storage` 包
+
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### settings_memory_test.go
 
@@ -3393,33 +3715,39 @@
 
 源码声明　`hideSettingsProcess`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### settings_profile_image.go
 
 [Core/settings_profile_image.go](settings_profile_image.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`profileImagePatch`、`profileImage`
+源码声明　`isUNCOrDevicePath`、`checkOrdinaryLocalAncestors`、`samePathCaseAware`、`relCaseAware`、`profileImagePatch`、`profileImage`
 
 导入　`Contracts/storage` 包、`Tool/base/official/view_image` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
+
+### settings_profile_image_test.go
+
+[Core/settings_profile_image_test.go](settings_profile_image_test.go)
+
+源码声明　`makeTestPNG`、`TestProfileImagePatchDownscalesAndNestsRoleAvatar`、`TestProfileImagePatchRejectsInvalidArgsOversizedAndExtremeDimensions`
 
 ### settings_service.go
 
 [Core/settings_service.go](settings_service.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`SettingsService`、`SetCommunityBridge`、`Community`、`callCommunity`、`NewSettingsService`、`admitProfile`、`address`、`settingsStartWaitError`、`startAddress`、`drainSettingsProcess`、`waitSettingsProcess`、`Close`、`closeResult`、`Call`、`CallTool`、`callMethod` 等 19 项
+源码声明　`SettingsService`、`SetCommunityBridge`、`Community`、`callCommunity`、`NewSettingsService`、`admitProfile`、`address`、`settingsStartWaitError`、`startAddress`、`drainSettingsProcess`、`waitSettingsProcess`、`Close`、`closeResult`、`Call`、`CallTool`、`callMethod` 等 20 项
 
 导入　`Contracts/storage` 包、`Core/platform` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### settings_service_shutdown_test.go
 
 [Core/settings_service_shutdown_test.go](settings_service_shutdown_test.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`settingsShutdownFixture`、`trace`、`mode`、`record`、`TestSettingsServiceOwnedShutdown`、`TestSettingsProcessDelayedWaitReceipt`、`TestSettingsServiceExternalShutdownKeepsServer`
+源码声明　`settingsShutdownFixture`、`trace`、`mode`、`record`、`TestSettingsServiceOwnedShutdown`、`TestSettingsProcessDelayedWaitReceipt`、`TestSettingsServiceExternalShutdownKeepsServer`、`TestSettingsServiceCancelledStartDoesNotRacePipeAndWait`
 
 导入　`Core/platform` 包
 
@@ -3449,7 +3777,7 @@
 
 源码声明　`hideSettingsProcess`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### settings_workspace.go
 
@@ -3457,7 +3785,7 @@
 
 源码声明　`workspaceSettings`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### settings_workspace_test.go
 
@@ -3469,11 +3797,11 @@
 
 [Core/shell.go](shell.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`ShellCommand`、`ShellInput`、`ShellRead`、`ShellError`、`ShellResult`、`Pending`、`shellFailure`、`shellJob`、`ShellManager`、`NewShellManager`、`Environment`、`BackgroundNotice`、`Workdir`、`shellBudgetKey`、`WithShellOutputBudget`、`limitShellBudget` 等 36 项
+源码声明　`ShellCommand`、`ShellInput`、`ShellRead`、`ShellError`、`ShellResult`、`Pending`、`shellFailure`、`shellJob`、`ShellManager`、`shellMetaFileLimit`、`isAllowedShellBinary`、`isTrustedShellLocation`、`isShellOnSystemPath`、`readBoundedShellFile`、`NewShellManager`、`Environment` 等 48 项
 
-导入　`Core/platform` 包、`Core/tools` 包、`Tool/base/official/terminal/contract` 包、`Tool/base/official/terminal` 包
+导入　`Contracts/storage` 包、`Core/internal/privatefile` 包、`Core/platform` 包、`Core/tools` 包、`Tool/base/official/terminal/contract` 包、`Tool/base/official/terminal` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### shell_output.go
 
@@ -3481,7 +3809,9 @@
 
 源码声明　`CleanShellText`、`Write`、`boundedShellText`、`readShellRange`、`restoreShellOutput`、`completeShellPrefix`、`completeShellSuffix`、`snapshot`、`populateShellOutcome`、`read`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+导入　`Contracts/storage` 包
+
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### shell_recovery104_test.go
 
@@ -3495,7 +3825,7 @@
 
 源码声明　`bundledShellToolDir`、`shellToolDirBeside`、`bundledShellToolsNotice`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### shell_test.go
 
@@ -3513,7 +3843,7 @@
 
 导入　`Tool/base/official/terminal` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### shell_tty_encoding_windows_test.go
 
@@ -3529,7 +3859,7 @@
 
 导入　`Core/platform` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### shell_unwrap_test.go
 
@@ -3545,13 +3875,95 @@
 
 源码声明　`softwareAPICall`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### software_api_test.go
 
 [Core/software_api_test.go](software_api_test.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`TestToolboxRejectsMalformedNestedArgumentsBeforeDispatch`、`TestSoftwareAPIDesktopScopeAndStableInvocation`、`TestSoftwareAPISettingsDelegatesSameWorkspaceVersionAndRecovery`、`TestSoftwareAPIFailedHostReceiptRetainsCodeAndDoesNotBecomeSuccess`、`TestSoftwareAPIUpdatesUsesExistingServiceWithoutCloudCapability`
+源码声明　`TestToolboxRejectsMalformedNestedArgumentsBeforeDispatch`、`TestSoftwareAPIDesktopScopeAndStableInvocation`、`TestSoftwareAPISettingsDelegatesSameWorkspaceVersionAndRecovery`、`TestSoftwareAPIFailedHostReceiptRetainsCodeAndDoesNotBecomeSuccess`、`TestSoftwareAPIUpdatesUsesExistingServiceWithoutCloudCapability`、`TestSoftwareAPIProgramPermissionCannotBeBypassedByJSONEscapes`
+
+### stage101_runtime_test.go
+
+[Core/stage101_runtime_test.go](stage101_runtime_test.go)
+
+源码声明　`TestSettingsRedactionSecretsSkipsTrivialPlaceholders`、`TestClassifyAgentFailureRedactsProviderTokensAndUserinfo`、`TestSessionArchiveLockAndCloseAreRaceSafe`、`TestSessionArchiveAppendUsesOExclAndRejectsSymlink`、`TestDoStreamEnforcesFirstResponseIdleTimeout`、`TestContextDirectoryHashKeyNormalizesWindowsCase`
+
+导入　`Core/sessionservice` 包
+
+### stage111_core_test.go
+
+[Core/stage111_core_test.go](stage111_core_test.go)
+
+源码声明　`TestStage111CommunityDirectCallRequiresConfirmedForMutations`、`TestStage111RelCaseAwareUnicodeCaseFoldingNoPanic`、`TestStage111HistoryAndSubconsciousCompleteSecretRedaction`、`TestStage111TerminalReadShortFileNoSlicePanic`、`TestStage111OrchestrationAdvanceCursorNoRaceErrorOrFDLeak`、`TestStage111MatrixQuoteSmartQuotesAndNoMutation`、`TestStage111ExecutePlanToolsDoesNotOverwritePlanDocOnPersistFailure`、`TestStage111ResearchExcerptHandlesRuneExpandingUnicode`、`TestStage111WaitTeamBoundaryNilJobDoesNotPanic`
+
+导入　`Contracts/privacy` 包
+
+### stage114_core_security_test.go
+
+[Core/stage114_core_security_test.go](stage114_core_security_test.go)
+
+源码声明　`TestStage114PackageWorkflowRejectsDisabledDeletingAndCancellingAgent`、`TestStage114ShellEnvCaseCollisionAndUppercaseEXEShellClassification`、`TestStage114DecodeContactAvatarBoundsFormatAndBody`、`TestStage114AttachmentLockAndRemoveEmptyRuntimeLock`
+
+导入　`Agent/contract` 包、`Core/platform` 包、`Core/sessionservice` 包
+
+### stage117_groups_test.go
+
+[Core/stage117_groups_test.go](stage117_groups_test.go)
+
+源码声明　`TestStage117GroupToolIdempotencyAndSecretRedaction`
+
+### stage126_coding_project_test.go
+
+[Core/stage126_coding_project_test.go](stage126_coding_project_test.go)
+
+源码声明　`TestStage126ValidContactWorkdirRejectsUnsafeAndRelativePaths`、`TestStage126CodingProjectBoundsPathLengthAndDraftsMap`
+
+### stage131_shell_hardening_test.go
+
+[Core/stage131_shell_hardening_test.go](stage131_shell_hardening_test.go)
+
+源码声明　`TestStage131ShellRejectsUnsafeWorkdirAndNonShellBinaries`、`TestStage131ShellSnapshotPreservesSplitMultibyteUTF8`、`TestStage131UnsafePathsInShellFilesAndProfileImage`、`TestStage131DrainModelWorkerProcessCleanDrain`
+
+### stage134_runtime_window_test.go
+
+[Core/stage134_runtime_window_test.go](stage134_runtime_window_test.go)
+
+源码声明　`TestStage134AcceptMatrixWindowBridgeResistsPreAuthSlowloris`
+
+### stage140_core_hardening_test.go
+
+[Core/stage140_core_hardening_test.go](stage140_core_hardening_test.go)
+
+源码声明　`TestStage140WorkspaceStreamPartsAndCorrectionBounded`、`TestStage140ConversationHistoryRejectsFoldedKeys`、`TestStage140ProgramAndWorkflowAuthRejectDeletedInactiveAndStaleGen`、`TestStage140ConversationResultRedactsLocalPathAndBlocksOversize`、`TestStage140SettingsServiceValidatesBrowserWithoutEmbeddedBridge`、`TestStage140DeleteContactSessionDoesNotHoldContactsMuAcrossWait`、`TestStage140GroupSettleClearsAwaitWhenDownstreamDispatchFails`
+
+导入　`Agent/contract` 包、`Contracts/protocol` 包
+
+### stage95_security_test.go
+
+[Core/stage95_security_test.go](stage95_security_test.go)
+
+源码声明　`TestStage95ProfileImageAndImageGenRejectUNCAndSymlink`、`TestStage95BrowserCallBlocksPrivilegedActionsAndPrivateUploads`、`TestStage95CaseAwarePathHelpers`、`TestStage95OrchestrationClosesLogFDWhenTerminalAndDrained`
+
+### stage97_durability_test.go
+
+[Core/stage97_durability_test.go](stage97_durability_test.go)
+
+源码声明　`TestStage97IrisPreviewUsesPrivateDirAndCleansUp`、`TestStage97WorkspaceMapLockRecoversStaleAndBlocksLive`
+
+### strict_json.go
+
+[Core/strict_json.go](strict_json.go)
+
+源码声明　`decodeStrictJSONObject`、`strictCanonicalString`、`strictCanonicalBool`
+
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
+
+### strict_json_test.go
+
+[Core/strict_json_test.go](strict_json_test.go)
+
+源码声明　`TestStrictJSONBlocksCaseFoldedPolicyBypasses`、`TestStrictJSONBlocksSoftwareAPICapabilityBypass`、`TestStrictJSONBlocksHostPluginConsentBypass`、`TestStrictJSONBlocksCoreLinkPermittedCallBypass`、`TestSensitiveSubprocessEnvStripsInternalBridgesAndOwnerSecrets`
 
 ### subconscious_presentation_test.go
 
@@ -3573,7 +3985,7 @@
 
 导入　`Agent/official` 包、`Agent/program` 包、`Tool/contract` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### team_roles_test.go
 
@@ -3589,7 +4001,7 @@
 
 源码声明　`internalTeamNotification`、`teamTalkLimit`、`talkBriefLimit`、`briefText`、`defaultBrief`、`resultBrief`、`talk`、`talkResult`、`talkResultLocked`、`awaitTeamResult`、`settleTeamAwait`、`deliverTeamResultsLocked`、`appendTalkLocked`、`teamTalkLocked`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### terminal_tool.go
 
@@ -3599,7 +4011,7 @@
 
 导入　`Tool/base/official/terminal` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### terminal_tool_test.go
 
@@ -3615,7 +4027,15 @@
 
 导入　`Tool/base/official/apply_patch/contract` 包、`Tool/contract` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
+
+### tool_doom_loop_test.go
+
+[Core/tool_doom_loop_test.go](tool_doom_loop_test.go)
+
+源码声明　`TestToolDoomTrackerCircuitBreaksIdenticalFailuresAndResetsOnProgress`、`TestCopyRecordDeepCloneIsolatesAllNestedReferencesAndMatchesJSON`、`BenchmarkCopyRecord`
+
+导入　`Agent/contract` 包
 
 ### tool_execution.go
 
@@ -3625,13 +4045,13 @@
 
 导入　`Tool/base/official/apply_patch` 包、`Tool/base/official/center` 包、`Tool/base/official/fs` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### tool_factory_lifecycle_test.go
 
 [Core/tool_factory_lifecycle_test.go](tool_factory_lifecycle_test.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`TestCustomToolLifecycleThroughToolbox`
+源码声明　`TestCustomToolLifecycleThroughToolbox`、`TestToolFactoryRemoveEnforcesCallerPermissionsAndRegisterVerifiesExistingIntegrity`
 
 ### tool_official.go
 
@@ -3641,7 +4061,7 @@
 
 导入　`Core/extensionhost` 包、`Core/modules` 包、`Core/platform` 包、`Tool/base/official/terminal` 包、`Tool` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### tool_official_failure_test.go
 
@@ -3665,7 +4085,7 @@
 
 导入　`Tool/contract` 包、`Tool/workbox` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### tool_packages.go
 
@@ -3675,7 +4095,7 @@
 
 导入　`Contracts/protocol` 包、`Core/extensionhost` 包、`Core/modules` 包、`Core/platform` 包、`Tool/contract` 包、`Tool/workbox` 包、`Tool` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### tool_packages_test.go
 
@@ -3699,7 +4119,7 @@
 
 导入　`Agent/program` 包、`Tool/base/official/apply_patch` 包、`Tool/base/official/center` 包、`Tool/base/official/fs` 包、`Tool/contract` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### tool_plan_cancel_test.go
 
@@ -3713,7 +4133,7 @@
 
 源码声明　`toolReceiptRequest`、`toolReceiptSource`、`receiptUnavailable`、`receiptChanged`、`validReceiptCall`、`validReceiptPage`、`initReceiptIndex`、`bindReceiptIdentity`、`receiptOutputRef`、`resolveReceiptIdentity`、`receiptCellSources`、`indexReceiptSources`、`receiptText`、`receiptPage`、`historyChunk`、`workspaceReceiptView` 等 20 项
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### tool_receipt_read_test.go
 
@@ -3725,7 +4145,7 @@
 
 [Core/tool_workflow_preview_test.go](tool_workflow_preview_test.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`TestLargeWorkflowPreviewRetainsStepsAndNamedOutputs`、`TestWorkflowPreviewBoundsAllAdmittedStepsAndOutputs`
+源码声明　`TestLargeWorkflowPreviewRetainsStepsAndNamedOutputs`、`TestWorkflowPreviewBoundsAllAdmittedStepsAndOutputs`、`TestContinuePackagePreviewNullDataNoPanicAndBoundedNonExecPayload`
 
 ### toolbox.go
 
@@ -3735,15 +4155,15 @@
 
 导入　`Tool/contract` 包、`Tool/runtime` 包、`Tool/toolbox` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### toolbox_credentials.go
 
 [Core/toolbox_credentials.go](toolbox_credentials.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`archiveToolCall`、`archiveToolMessage`
+源码声明　`foldedStringMatch`、`isCredentialArgKey`、`archiveToolCall`、`archiveToolMessage`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### toolbox_discovery.go
 
@@ -3753,7 +4173,7 @@
 
 导入　`Tool/toolbox` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### toolbox_discovery_test.go
 
@@ -3769,9 +4189,9 @@
 
 源码声明　`ImageGenManual`、`newImageGenerator`、`imageGenChoice`、`imageGenSetupHint`、`readImageGenKeys`、`resolveImageGenChoice`、`resolveImageGenSettings`、`imageGenFactory`
 
-导入　`API/images` 包、`Contracts/protocol` 包、`Tool/toolbox/official/imagegen` 包
+导入　`API/images` 包、`Contracts/protocol` 包、`Contracts/storage` 包、`Core/internal/privatefile` 包、`Tool/toolbox/official/imagegen` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### toolbox_image_test.go
 
@@ -3795,7 +4215,7 @@
 
 [Core/toolbox_system_test.go](toolbox_system_test.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`systemCall`、`TestSystemToolboxKeepsDomainGrantsAndRestore`、`TestSystemToolboxCredentialArchiveAndIdentity`、`TestProgramToolboxKeepsIndependentGrantsAndLegacyManuals`、`TestSystemToolboxDiscoverySavings`
+源码声明　`systemCall`、`TestSystemToolboxKeepsDomainGrantsAndRestore`、`TestSystemToolboxCredentialArchiveAndIdentity`、`TestArchiveToolCallRedactsCaseInsensitiveKeys`、`TestProgramToolboxKeepsIndependentGrantsAndLegacyManuals`、`TestSystemToolboxDiscoverySavings`
 
 导入　`Tool/toolbox` 包
 
@@ -3811,11 +4231,11 @@
 
 [Core/tools.go](tools.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`schemaObject`、`schemaString`、`schemaStrings`、`schemaEnum`、`PlanToolDefinition`、`ToolReceipt`、`PlanEngine`、`ToolTurn`、`PlanToolResult`、`Clone`、`apply`、`applyContext`、`ExecutePlanTools`、`executePlanTools`、`Replay`、`ValidateToolTurn`
+源码声明　`schemaObject`、`schemaString`、`schemaStrings`、`schemaEnum`、`PlanToolDefinition`、`ToolReceipt`、`PlanEngine`、`ToolTurn`、`PlanToolResult`、`Clone`、`apply`、`applyContext`、`syncPlanDocIfNeeded`、`applyContextOptions`、`ExecutePlanTools`、`executePlanTools` 等 18 项
 
 导入　`Contracts/protocol` 包、`Tool/base/official/apply_patch` 包、`Tool/base/official/update_plan` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### types.go
 
@@ -3825,7 +4245,7 @@
 
 导入　`API/parameters` 包、`API/transport` 包、`Contracts/protocol` 包、`Contracts/storage` 包、`Core/internal/privatefile` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### types_test.go
 
@@ -3879,15 +4299,15 @@
 
 导入　`API/catalog` 包、`API/videos` 包、`Contracts/protocol` 包、`Contracts/storage` 包、`Core/internal/privatefile` 包、`Tool/toolbox/official/videogen` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### video_tasks_test.go
 
 [Core/video_tasks_test.go](video_tasks_test.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`videoTestTransport`、`RoundTrip`、`videoTestFixture`、`videoTestResponse`、`videoTestMedia`、`TestVideoTaskDurableLifecycleDoesNotRechargeOnPollFailureOrReopen`、`TestVideoTaskUnknownSubmissionRecoveryAndPinnedConnection`、`TestVideoTaskToolboxDispatchCancellationAndPackageDisable`、`TestVideoListToolReceiptsCountOnlySavedTasks`、`TestVideoDefaultSelectionAndExistingRequestBinding`
+源码声明　`videoTestTransport`、`RoundTrip`、`videoTestFixture`、`videoTestResponse`、`videoTestMedia`、`TestVideoTaskDurableLifecycleDoesNotRechargeOnPollFailureOrReopen`、`TestVideoTaskUnknownSubmissionRecoveryAndPinnedConnection`、`TestVideoTaskToolboxDispatchCancellationAndPackageDisable`、`TestVideoListToolReceiptsCountOnlySavedTasks`、`TestVideoDefaultSelectionAndExistingRequestBinding`、`TestVideoTaskCleansPartialOnCorruptDownloadAndRejectsOversizedRecovery`、`TestVideoTaskWriteSnapshotUnderConcurrentOpenReader`
 
-导入　`API/videos` 包
+导入　`API/videos` 包、`Core/internal/privatefile` 包
 
 ### vision_team_test.go
 
@@ -3895,15 +4315,95 @@
 
 源码声明　`TestLegacyExecutionSettlesOnlyWhenTeamClosed`、`TestCotaTakesScopedWorkWithBriefs`
 
+### wave102_core_hardening_test.go
+
+[Core/wave102_core_hardening_test.go](wave102_core_hardening_test.go)
+
+源码声明　`TestWave102SettingsServiceCallMethodStatusOverflowAndURL`、`TestWave102SnapshotRedactionDraftsCookiesEnvAndBoundedCache`、`TestWave102ToolboxImageBaseURLMismatchDoesNotPollute`、`TestWave102SettingsMemoryRejectsNonRegularSidecar`
+
+### wave106_core_media_cred_test.go
+
+[Core/wave106_core_media_cred_test.go](wave106_core_media_cred_test.go)
+
+源码声明　`TestWave106ProfileImageRejectsNTDeviceControlDotDotAndDuplicateKeys`、`TestWave106ToolboxCredentialsRedactsTokensSecretsCookiesAndNestedMaps`、`TestWave106CleanContactAvatarRotationRejectsDuplicateKeys`
+
+### wave113_core_runtime_test.go
+
+[Core/wave113_core_runtime_test.go](wave113_core_runtime_test.go)
+
+源码声明　`TestWave113ControlRegistrationRejectsUNCNTAndOversizedLocator`、`TestWave113BuiltinProfileIgnoresNonRegularAndLoadsCleanSnapshot`、`TestWave113LoadConversationPromptRejectsNonRegularAndPersistsCleanly`、`TestWave113CanvasClipboardRejectsUnsafePathBeforeOS`
+
+### wave119_canvas_group_test.go
+
+[Core/wave119_canvas_group_test.go](wave119_canvas_group_test.go)
+
+源码声明　`createWave119RedirectedDir`、`makeWave119TinyJPEG`、`TestWave119DrawingRegistrationRejectsRedirectedDirAndOversizedFile`、`TestWave119IrisDecisionValueLimitTrailingAndPreviewDir`、`TestWave119GroupAndLinkRejectRedirectedGroupDir`、`TestWave119GroupIndexInvalidatesOnReplacedLogAndBoundsCache`
+
+### wave121_browser_account_test.go
+
+[Core/wave121_browser_account_test.go](wave121_browser_account_test.go)
+
+源码声明　`TestWave121ValidateBrowserCallArgsBlocksAieyraAccountProfile`
+
+### wave124_core_runtime_test.go
+
+[Core/wave124_core_runtime_test.go](wave124_core_runtime_test.go)
+
+源码声明　`TestWave124ShellRejectsRelativeAndUntrustedPathShellBinary`、`TestWave124WorkspaceMapLockSerializesWithoutUnlinkRaceAndRejectsRedirectedDir`、`TestWave124MatrixComputerReaperStopsWhenClosed`、`TestWave124OpsReadAndSummaryRejectRedirectedDirectory`
+
+### wave77_browser_profile_race_test.go
+
+[Core/wave77_browser_profile_race_test.go](wave77_browser_profile_race_test.go)
+
+源码声明　`TestWave77ValidateBrowserUploadPathBlocksHardlinkControlCharsAndPrivateRoots`
+
+### wave78_durability_concurrency_test.go
+
+[Core/wave78_durability_concurrency_test.go](wave78_durability_concurrency_test.go)
+
+源码声明　`TestWave78WorkboxStoreLockRejectsRedirectedLockAndDirectory`、`TestWave78MatrixRecoverRunnerRejectsOversizedOrNonRegularJournal`、`TestWave78VideoDownloadPreservesSentinelAtPredictablePartial`
+
+### wave82_groups_test.go
+
+[Core/wave82_groups_test.go](wave82_groups_test.go)
+
+源码声明　`TestWave82GroupViewBoundsAfterPageAndAppendRejectsNonRegularLog`
+
+### wave87_workspace_test.go
+
+[Core/wave87_workspace_test.go](wave87_workspace_test.go)
+
+源码声明　`TestWave87ArtifactPathBlocksPrivateStateDotfilesAndSymlinks`、`TestWave87ReopenReceiptBoundsSizeAndRejectsNonRegularTargets`
+
+### wave91_core_security_test.go
+
+[Core/wave91_core_security_test.go](wave91_core_security_test.go)
+
+源码声明　`TestWave91ModelDiagnosticRejectsGoogleMapMergeAndChatDualLimits`、`TestWave91OpsPublishConcurrentAndPersistNoPreCommitMutation`、`TestWave91WorkspaceProjectMemoryAndGlobChars`、`TestWave91MatrixControlRejectsSameSiteContentEncodingAndRedactsJSONEscapedSecrets`、`TestWave91ImageBatchesRejectsUNCAndSymlinkDest`
+
+导入　`API/adapter` 包
+
+### wave96_core_security_test.go
+
+[Core/wave96_core_security_test.go](wave96_core_security_test.go)
+
+源码声明　`TestWave96WebReferenceBlocksDuplicateKeysAndCanonicalizes`、`TestWave96SystemErrorRecordsFailClosedOnRedactionError`、`TestWave96CanvasAuthorityStaleRevisionAndReservedUsageID`、`TestWave96PrepareOSRuntimeDoesNotDeleteDirOnMarkerFailure`、`TestWave96TranscriptOutboxRetainsRowsOnSettingsReadError`
+
+### wave98_attachment_gc_test.go
+
+[Core/wave98_attachment_gc_test.go](wave98_attachment_gc_test.go)
+
+源码声明　`TestWave98AttachmentGCNoStrayLocksAndVirtualTableSafety`
+
 ### web_search.go
 
 [Core/web_search.go](web_search.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`WebSearchRequest`、`WebSearchHit`、`WebSearchRound`、`WebSearchResult`、`webSearchKey`、`webSearchUsageWriterKey`、`webSearchSystem`、`SupportsWebSearch`、`WithWebSearch`、`WebSearchToolDefinition`、`webOperations`、`webSearchDefinitionFor`、`webSearch`
+源码声明　`WebSearchRequest`、`WebSearchHit`、`WebSearchRound`、`WebSearchResult`、`webSearchKey`、`webSearchUsageWriterKey`、`webSearchSystem`、`SupportsWebSearch`、`WithWebSearch`、`WebSearchToolDefinition`、`webOperations`、`webSearchDefinitionFor`、`extractSearchHTTPStatus`、`classifyWebSearchOutcome`、`webSearch`
 
 导入　`Contracts/protocol` 包、`Tool/base/official/web_search/contract` 包、`Tool/base/official/web_search` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### web_search_compat_test.go
 
@@ -3921,7 +4421,7 @@
 
 导入　`Tool/base/official/web_search` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### web_search_native.go
 
@@ -3931,13 +4431,13 @@
 
 导入　`API/search` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### web_search_native_test.go
 
 [Core/web_search_native_test.go](web_search_native_test.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`TestNativeSearchProtocolsAndCitations`、`TestNativeSearchFallbackOnlyForExplicitUnsupported`、`TestNativeSearchDoesNotInventGroundingOrTrustRelayName`、`TestQwenMultimodalSearchStreamRequiresCompleteSourceEvidence`、`TestQwenNativeWithoutSourcesUsesResponsesReceipt`
+源码声明　`TestNativeSearchProtocolsAndCitations`、`TestNativeSearchFallbackOnlyForExplicitUnsupported`、`TestNativeSearchDoesNotInventGroundingOrTrustRelayName`、`TestQwenMultimodalSearchStreamRequiresCompleteSourceEvidence`、`TestQwenNativeWithoutSourcesUsesResponsesReceipt`、`TestWebSearchRecordsOutcomeUsageStatusAndTTFT`
 
 ### web_search_receipt_test.go
 
@@ -3959,7 +4459,7 @@
 
 导入　`Contracts/protocol` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### wire_summary_test.go
 
@@ -3981,7 +4481,7 @@
 
 源码声明　`executionByKey`、`stopExecutionKey`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workbox_host.go
 
@@ -3989,7 +4489,7 @@
 
 源码声明　`openWorkboxHost`、`ensureWorkboxHost`、`primaryWorkflowActor`、`workflowSupervisorKey`、`workflowTarget`、`taskManager`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workbox_host_test.go
 
@@ -4005,7 +4505,7 @@
 
 源码声明　`workboxNotice`、`deliverWorkboxResultsLocked`、`deliverServiceResultsLocked`、`prepareAgentNoticeLocked`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workbox_output121_test.go
 
@@ -4023,7 +4523,7 @@
 
 导入　`Core/extensionhost` 包、`Core/modules` 包、`Tool/contract` 包、`Tool/workbox` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workbox_runner.go
 
@@ -4033,7 +4533,7 @@
 
 导入　`Tool/runtime` 包、`Tool/workbox` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workbox_service.go
 
@@ -4043,7 +4543,7 @@
 
 导入　`Contracts/storage` 包、`Tool/workbox` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workbox_store.go
 
@@ -4051,9 +4551,9 @@
 
 源码声明　`workboxDocument`、`workboxStore`、`workflowHash`、`workflowNow`、`workflowStore`、`validWorkflowID`、`lock`、`runnerLease`、`recordFile`、`validateIdentity`、`read`、`validateDocument`、`write`、`update`
 
-导入　`Core/sessionservice` 包、`Tool/workbox` 包
+导入　`Contracts/storage` 包、`Core/sessionservice` 包、`Tool/workbox` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workbox_summary.go
 
@@ -4063,13 +4563,13 @@
 
 导入　`Core/sessionservice` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workbox_test.go
 
 [Core/workbox_test.go](workbox_test.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`packageSamplePath`、`installWorkflowSample`、`workflowTestCall`、`workflowTestWait`、`workflowCommandArgs`、`TestWorkboxRealToolsReviewRestartAndIdempotency`、`TestWorkboxDependencyChangesBlockNewStepsAndPreserveResults`、`TestWorkboxImagePauseRecoveryNeverResubmits`、`TestWorkboxSpecialistUsesExistingManagerAndIsolatedTemplate`、`TestWorkboxNativeServiceUsesSameOwnerReceiptsAndRejectsCrossTask`、`TestWorkboxUnknownImageNeverReplaysAcrossCommands`、`TestWorkboxCompletionOutboxRetainsEveryGeneration`
+源码声明　`packageSamplePath`、`installWorkflowSample`、`workflowTestCall`、`workflowTestWait`、`workflowCommandArgs`、`TestWorkboxRealToolsReviewRestartAndIdempotency`、`TestWorkboxDependencyChangesBlockNewStepsAndPreserveResults`、`TestWorkboxImagePauseRecoveryNeverResubmits`、`TestWorkboxSpecialistUsesExistingManagerAndIsolatedTemplate`、`TestWorkboxNativeServiceUsesSameOwnerReceiptsAndRejectsCrossTask`、`TestWorkboxUnknownImageNeverReplaysAcrossCommands`、`TestWorkboxCompletionOutboxRetainsEveryGeneration`、`TestWorkboxImageGenRejectsNullArgumentsWithoutPanic`、`TestWorkboxRecoverPreservesCancelRequested`、`TestWorkboxCancelReplayDoesNotKillResumedSpecialistAndRecoverPreservesPreDispatchFailed`
 
 导入　`Core/modules` 包、`Tool/workbox` 包
 
@@ -4081,7 +4581,7 @@
 
 导入　`Contracts/protocol` 包、`Tool/workbox` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workspace.go
 
@@ -4089,7 +4589,7 @@
 
 源码声明　`Workspace`、`workspaceMessage`、`workspaceState`、`workspaceTalk`、`workspaceContextKey`、`workspaceTrustedKey`、`workspaceContext`、`workspaceID`、`validWorkspaceRole`、`workspacePermissions`、`NewWorkspace`、`newWorkspace`、`newWorkspaceWithSplit`、`Close`、`stop`、`saveLocked` 等 36 项
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workspace_apps_test.go
 
@@ -4101,11 +4601,11 @@
 
 [Core/workspace_artifacts.go](workspace_artifacts.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`WorkspaceArtifact`、`fileStamp`、`artifactSkipDirs`、`artifactStateNames`、`artifactStatePaths`、`privateStateRoots`、`scanWorkdir`、`artifactKind`、`diffArtifacts`、`artifactPath`
+源码声明　`WorkspaceArtifact`、`fileStamp`、`artifactSkipDirs`、`artifactStateNames`、`artifactStatePaths`、`privateStateRoots`、`scanWorkdir`、`artifactKind`、`diffArtifacts`、`artifactPathBlocked`、`artifactPath`
 
 导入　`Contracts/storage` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workspace_artifacts_test.go
 
@@ -4117,9 +4617,9 @@
 
 [Core/workspace_ask.go](workspace_ask.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`WorkspaceAskOption`、`WorkspaceAskRequest`、`cloneWorkspaceAsks`、`AskUserToolDefinition`、`askUserAvailable`、`askUser`、`askUserReceipt`、`pendingAsksLocked`、`askAnswerDisplay`、`replyAsk`
+源码声明　`WorkspaceAskOption`、`WorkspaceAskRequest`、`cloneWorkspaceAsks`、`AskUserToolDefinition`、`askUserAvailable`、`askUser`、`askUserReceipt`、`pendingAsksLocked`、`parseAskAnswerBody`、`askAnswerDisplay`、`replyAsk`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workspace_ask_display_test.go
 
@@ -4137,17 +4637,17 @@
 
 [Core/workspace_attachments.go](workspace_attachments.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`composerLabel`、`composerSendRejection`、`Error`、`Unwrap`、`attachmentMessageHash`、`attachmentContent`、`prepareComposerAttachments`
+源码声明　`composerLabel`、`composerSendRejection`、`Error`、`Unwrap`、`attachmentMessageHash`、`attachmentContent`、`decodeStrictJSONValue`、`decodeStrictWebRefObject`、`prepareComposerAttachments`
 
 导入　`Contracts/storage` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workspace_attachments_test.go
 
 [Core/workspace_attachments_test.go](workspace_attachments_test.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`composerAsset`、`TestComposerSnapshotValidationAndImageCapabilities`、`TestComposerPrimaryChildAndSplitLoopback`、`TestComposerRequestIdentitySurvivesRetirementAndMissingSnapshot`、`TestComposerAgentCreateAndContinuationIdentity`、`TestComposerSteeringDrainValidatesBeforeAcknowledging`、`TestComposerUserImageWireOnceAndCorruptionNotice`、`TestBrowserReferenceIsBoundToImmutableSnapshot`
+源码声明　`composerAsset`、`TestComposerSnapshotValidationAndImageCapabilities`、`TestComposerPrimaryChildAndSplitLoopback`、`TestComposerRequestIdentitySurvivesRetirementAndMissingSnapshot`、`TestComposerAgentCreateAndContinuationIdentity`、`TestComposerSteeringDrainValidatesBeforeAcknowledging`、`TestComposerUserImageWireOnceAndCorruptionNotice`、`TestBrowserReferenceIsBoundToImmutableSnapshot`、`TestPrepareComposerAttachmentsRejectsRedirectedV2Directory`
 
 ### workspace_audit_test.go
 
@@ -4163,7 +4663,7 @@
 
 导入　`Core/platform` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workspace_changes.go
 
@@ -4171,7 +4671,7 @@
 
 源码声明　`noteChanges`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workspace_chat.go
 
@@ -4179,7 +4679,7 @@
 
 源码声明　`workspaceChatTurns`、`workspaceRetiredMessage`、`workspaceTextHash`、`workspaceChatInput`、`workspaceChatOutput`、`workspacePendingInput`、`retainChatLocked`、`snapshotMessagesLocked`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workspace_chat_test.go
 
@@ -4193,7 +4693,7 @@
 
 源码声明　`workspaceCollaboration`、`collaborationModeLocked`、`collaborationRoleLocked`、`collaborationContract`、`collaborationToolDefinition`、`collaborationCall`、`collaborationSnapshot`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workspace_collaboration_contract_test.go
 
@@ -4217,15 +4717,17 @@
 
 [Core/workspace_compact_runtime_test.go](workspace_compact_runtime_test.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`TestWorkspaceCompactRuntime`、`workspaceCompactWire`、`workspaceCompactFixture`、`counts`、`releaseLate`、`serve`、`workspaceCompactHost`、`workspaceCompactSend`、`workspaceCompactArchive`、`workspaceCompactPairs`、`workspaceCompactUsage`、`workspaceCompactEvidence`、`workspaceCompactSnapshot`、`testWorkspaceCompactRuntime`
+源码声明　`TestWorkspaceCompactRuntime`、`workspaceCompactWire`、`workspaceCompactFixture`、`counts`、`releaseLate`、`serve`、`workspaceCompactHost`、`workspaceCompactSend`、`workspaceCompactArchive`、`workspaceCompactPairs`、`workspaceCompactUsage`、`workspaceCompactEvidence`、`workspaceCompactSnapshot`、`testWorkspaceCompactRuntime`、`TestManualCompactCancelledOnWorkspaceClose`
 
 ### workspace_companion.go
 
 [Core/workspace_companion.go](workspace_companion.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`startupGreetingSettings`、`companionContract`、`greet`、`acceptConnectionResponse`、`greetingAnchorLocked`、`shortSpeech`、`profileContext`、`publishDocumentLocked`、`publishMessageLocked`、`publishRedactedLocked`、`notice`、`reportRedactionKeys`、`redactRequired`、`deliveryDigest`、`validDeliveryKey`、`report` 等 19 项
+源码声明　`startupGreetingSettings`、`companionContract`、`greet`、`acceptConnectionResponse`、`greetingAnchorLocked`、`shortSpeech`、`profileContext`、`publishDocumentLocked`、`publishMessageLocked`、`resumeReportLocked`、`publishRedactedLocked`、`notice`、`reportRedactionKeys`、`redactRequired`、`deliveryDigest`、`validDeliveryKey` 等 20 项
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+导入　`Contracts/storage` 包、`Core/internal/privatefile` 包
+
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workspace_companion_test.go
 
@@ -4237,21 +4739,21 @@
 
 [Core/workspace_context.go](workspace_context.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`eyraContextSession`、`contextStatistics`、`eyraContextBook`、`SessionIdentity`、`contextCleaning`、`contextDirectory`、`contextSessionLocked`、`loadContextBookLocked`、`contextArchivePath`、`saveContextBookLocked`、`persistContextChatLocked`、`contextArchiveLocked`、`contextIdleLocked`、`contextSourceLocked`、`contextEditableText`、`contextViewLocked` 等 23 项
+源码声明　`eyraContextSession`、`contextStatistics`、`eyraContextBook`、`SessionIdentity`、`contextCleaning`、`contextDirectory`、`contextSessionLocked`、`loadContextBookLocked`、`contextArchivePath`、`saveContextBookLocked`、`persistContextChatLocked`、`contextArchiveLocked`、`contextIdleLocked`、`contextSourceLocked`、`contextEditableText`、`contextViewLocked` 等 25 项
 
-导入　`Contracts/context` 包、`Core/sessionservice` 包
+导入　`Agent/context/contract` 包、`Contracts/context` 包、`Contracts/storage` 包、`Core/internal/privatefile` 包、`Core/sessionservice` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workspace_context_path.go
 
 [Core/workspace_context_path.go](workspace_context_path.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`resolveContextDirectory`、`memoryProject`、`memoryProjectIdentity`
+源码声明　`contextDirectoryHashKey`、`sameContextWorkdir`、`resolveContextDirectory`、`memoryProject`、`memoryProjectIdentity`
 
 导入　`Contracts/storage` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workspace_context_projection_test.go
 
@@ -4263,7 +4765,7 @@
 
 [Core/workspace_context_test.go](workspace_context_test.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`contextTestView`、`TestEyraReusesProviderConnectionAcrossHomeTurns`、`TestEyraReusesStreamingConnectionAcrossHomeTurns`、`checkStreamingConnectionAcrossHomeTurns`、`TestContextStatisticsRestoreWithoutReplayingRequests`、`TestEyraContextProjectReferencesDoNotLockFinishedWork`、`TestEyraContextCleaningUsesFreshRequestAndRejectsLateApply`、`TestEyraContextCleaningNativeAdapterReturnsEditableText`、`contextTestAction`、`contextTestTurn`、`TestEyraContextFreshEditRestoreSwitchAndReopen`、`TestEyraContextVersionConflictAndWriteFailureKeepOriginal`、`TestGroupLongResultCanBeRetrievedThroughActualMemberConversation`、`TestEyraContextRestoreIncludesMemorySetting`、`TestEyraContextMutationWaitsForRunningTask`、`TestEyraContextCleaningFailureAndCancellationPreserveOriginal`
+源码声明　`contextTestView`、`TestEyraReusesProviderConnectionAcrossHomeTurns`、`TestEyraReusesStreamingConnectionAcrossHomeTurns`、`checkStreamingConnectionAcrossHomeTurns`、`TestContextStatisticsRestoreWithoutReplayingRequests`、`TestEyraContextProjectReferencesDoNotLockFinishedWork`、`TestEyraContextCleaningUsesFreshRequestAndRejectsLateApply`、`TestEyraContextCleaningNativeAdapterReturnsEditableText`、`contextTestAction`、`contextTestTurn`、`TestEyraContextFreshEditRestoreSwitchAndReopen`、`TestEyraContextVersionConflictAndWriteFailureKeepOriginal`、`TestGroupLongResultCanBeRetrievedThroughActualMemberConversation`、`TestEyraContextRestoreIncludesMemorySetting`、`TestEyraContextMutationWaitsForRunningTask`、`TestEyraContextCleaningFailureAndCancellationPreserveOriginal` 等 22 项
 
 ### workspace_continuity.go
 
@@ -4271,7 +4773,7 @@
 
 源码声明　`continuitySnapshot`、`readContinuity`、`rememberOSContinuity`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workspace_continuity_test.go
 
@@ -4285,13 +4787,13 @@
 
 源码声明　`workspaceMessageHash`、`controlSend`、`controlSendScoped`、`linkNotice`、`controlStatus`、`controlCancel`、`controlEvents`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workspace_control_test.go
 
 [Core/workspace_control_test.go](workspace_control_test.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`TestWorkspaceControlOriginalMessageHashSurvivesRecovery`、`TestWorkspaceControlHumanCancellationAndExpiryFinalizeOnce`、`TestWorkspaceControlReconcileRequiresFinishedMatchingGeneration`、`TestWorkspaceControlHashKeepsRedactedMessagesDistinct`、`TestLinkNoticeQueuesWithOriginAndStaysIdempotent`
+源码声明　`TestWorkspaceControlOriginalMessageHashSurvivesRecovery`、`TestWorkspaceControlHumanCancellationAndExpiryFinalizeOnce`、`TestWorkspaceControlReconcileRequiresFinishedMatchingGeneration`、`TestWorkspaceControlHashKeepsRedactedMessagesDistinct`、`TestLinkNoticeQueuesWithOriginAndStaysIdempotent`、`TestControlEventsReadsUnifiedContextArchiveAndNextCursor`
 
 ### workspace_core_link.go
 
@@ -4301,7 +4803,7 @@
 
 导入　`InternalLink` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workspace_core_link_test.go
 
@@ -4327,7 +4829,7 @@
 
 源码声明　`workspaceDesktopAction`、`desktopToolDefinition`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workspace_desktop_test.go
 
@@ -4347,7 +4849,7 @@
 
 源码声明　`workspaceFeed`、`publish`、`read`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workspace_events_test.go
 
@@ -4361,23 +4863,23 @@
 
 源码声明　`failureDirectory`、`failureReport`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workspace_failure_test.go
 
 [Core/workspace_failure_test.go](workspace_failure_test.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`TestFailureRecordOutlivesOSRuntimeDirectory`、`TestFailureRecordRetainsActualRequestTelemetry`、`TestFailureSummaryDistinguishesMissingFinishAndAutomaticLimit`
+源码声明　`TestFailureRecordOutlivesOSRuntimeDirectory`、`TestFailureRecordRetainsActualRequestTelemetry`、`TestFailureSummaryDistinguishesMissingFinishAndAutomaticLimit`、`TestFailureReportShowsCaptureEvidenceValidityState`
 
 ### workspace_fastmemory.go
 
 [Core/workspace_fastmemory.go](workspace_fastmemory.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`fastMemory`、`transcriptRow`、`fastSegment`、`fastSnapshot`、`fastKeepTurns`、`fastMemoryOn`、`transcriptKey`、`transcriptRows`、`readFastMemory`、`fastWeekdays`、`fastClock`、`fastDateClock`、`fastTime`、`fastSegmentHeading`、`renderFastMemory`、`fastCompactInstruction` 等 19 项
+源码声明　`transcriptRoute`、`fastMemory`、`transcriptRow`、`fastSegment`、`fastSnapshot`、`fastKeepTurns`、`fastMemoryOn`、`transcriptKey`、`transcriptRows`、`readFastMemory`、`fastWeekdays`、`fastClock`、`fastDateClock`、`fastTime`、`fastSegmentHeading`、`renderFastMemory` 等 20 项
 
 导入　`Agent/official/Eyra/context` 包、`Core/memoryservice` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workspace_fastmemory_test.go
 
@@ -4391,7 +4893,7 @@
 
 源码声明　`forumSurface`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workspace_greeting_scope_test.go
 
@@ -4403,9 +4905,11 @@
 
 [Core/workspace_history.go](workspace_history.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`historySource`、`historyRef`、`historyEntry`、`workspaceHistory`、`resetHistoryLocked`、`historySources`、`historyScan`、`recordReasoning`、`visit`、`indexHistoryLocked`、`historyRead`、`receiptText`、`historyPage`、`historyTurnsPerPage`、`numberedHistory`、`historyMatches` 等 20 项
+源码声明　`historySource`、`historyRef`、`historyEntry`、`workspaceHistory`、`resetHistoryLocked`、`historySources`、`historyScan`、`recordReasoning`、`visit`、`indexHistoryLocked`、`historyRead`、`receiptText`、`historyReadSession`、`newHistoryReadSession`、`close`、`redact` 等 29 项
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+导入　`Contracts/privacy` 包
+
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workspace_history_chat.go
 
@@ -4413,7 +4917,7 @@
 
 源码声明　`managedHistoryMessage`、`historyChatKey`、`managedHistoryChat`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workspace_history_chat_test.go
 
@@ -4427,19 +4931,19 @@
 
 源码声明　`compactionReceipt`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workspace_history_context_test.go
 
 [Core/workspace_history_context_test.go](workspace_history_context_test.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`TestManagedHistoryColdReopenKeepsReceiptsAndDoesNotDuplicateMemory`、`TestManagedHistoryRetainsOriginalsBeyondChatTail`、`TestManagedSelectionPreservesOriginalAndRevisesNextRequest`、`verifySelectionRequest`
+源码声明　`TestManagedHistoryColdReopenKeepsReceiptsAndDoesNotDuplicateMemory`、`TestManagedHistoryRetainsOriginalsBeyondChatTail`、`TestManagedSelectionPreservesOriginalAndRevisesNextRequest`、`verifySelectionRequest`、`TestBeginContextBookSetsHistorySegment`
 
 ### workspace_history_search_test.go
 
 [Core/workspace_history_search_test.go](workspace_history_search_test.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`TestHistorySearchFindsMessagesNewestFirstAndPages`
+源码声明　`TestHistorySearchFindsMessagesNewestFirstAndPages`、`seedArchivedHistory`、`TestHistoryPaginatedSearchRedactionAndScale`、`BenchmarkHistoryPaginatedSearch`
 
 ### workspace_history_summary.go
 
@@ -4447,7 +4951,7 @@
 
 源码声明　`historySummaryRunes`、`patchFileLine`、`historyToolSummary`、`historyPlanChanges`、`historyPatchFiles`、`historyFirstLine`、`historyClip`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workspace_history_summary_test.go
 
@@ -4461,7 +4965,7 @@
 
 源码声明　`historyTerminalKey`、`historyTerminalState`、`historyTerminalLifecycle`、`recordTerminal`、`projectHistoryTerminals`、`projectReceiptTerminals`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workspace_history_terminal_test.go
 
@@ -4473,7 +4977,15 @@
 
 [Core/workspace_history_test.go](workspace_history_test.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`historyFixture`、`TestNumberedHistoryKeepsTenWholeTurnsAndSearchResults`、`TestWorkspaceHistoryKeepsInternalTeamInputOutOfConversation`、`TestWorkspaceHistoryPublicThinkingIsPagedOriginalAndNotDuplicatedByToolTurn`、`TestWorkspaceHistoryStablePagesAndCompactBoundary`、`TestWorkspaceHistoryOriginalReceiptPagingAndOwnership`、`TestWorkspaceHistoryNestedAndPartialArchive`、`TestWorkspaceHistoryScanBudgetExcludesSystemActions`、`TestWorkspaceHistorySeparatesNoticesFromReportsAndCompaction`、`TestWorkspaceHistoryLongMessagesAndDamagedSource`、`TestWorkspaceHistoryExcludesDurableHostActionsAndKeepsUnavailableMessages`、`TestWorkspaceNoticeSharedRetryAndCollision`、`TestCenterErrorRecordsFollowBellAcrossPages`、`TestWorkspaceHistoryKeepsDeliveredFiles`、`TestWorkspaceHistoryArchivedFileChangeIsReadableWithExactReceipt`、`TestModelOptionNotice`
+源码声明　`historyFixture`、`TestNumberedHistoryKeepsTenWholeTurnsAndSearchResults`、`TestWorkspaceHistoryKeepsInternalTeamInputOutOfConversation`、`TestWorkspaceHistoryPublicThinkingIsPagedOriginalAndNotDuplicatedByToolTurn`、`TestWorkspaceHistoryStablePagesAndCompactBoundary`、`TestWorkspaceHistoryOriginalReceiptPagingAndOwnership`、`TestWorkspaceHistoryNestedAndPartialArchive`、`TestWorkspaceHistoryScanBudgetExcludesSystemActions`、`TestWorkspaceHistorySeparatesNoticesFromReportsAndCompaction`、`TestWorkspaceHistoryLongMessagesAndDamagedSource`、`TestWorkspaceHistoryExcludesDurableHostActionsAndKeepsUnavailableMessages`、`TestWorkspaceNoticeSharedRetryAndCollision`、`TestCenterErrorRecordsFollowBellAcrossPages`、`TestWorkspaceHistoryKeepsDeliveredFiles`、`TestWorkspaceHistoryArchivedFileChangeIsReadableWithExactReceipt`、`TestAccountServiceNotice` 等 20 项
+
+### workspace_home_selection_test.go
+
+[Core/workspace_home_selection_test.go](workspace_home_selection_test.go)
+
+源码声明　`homeSelectionFixture`、`seedHomeSelection`、`unchangedHomeFiles`、`TestHomeResetChoosesOnlyInstalledWorkdir`、`TestHomeResetNeverBorrowsOnlyUnrelatedCatalog`、`TestHomeResetRespectsMigrationAndRefusesAmbiguity`、`addHomeConflict`、`TestHomeResetRejectsConflictingWindowsCaseCatalogs`
+
+导入　`Contracts/storage` 包、`Core/userdata` 包
 
 ### workspace_host.go
 
@@ -4483,7 +4995,7 @@
 
 导入　`Agent/program` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workspace_identity.go
 
@@ -4491,7 +5003,7 @@
 
 源码声明　`motherIdentityState`、`motherIdentityKey`、`motherTakeover`、`motherIdentityRequestKey`、`motherIdentityRequest`、`motherIdentity`、`cloneMotherIdentity`、`identityOpen`、`snapshot`、`active`、`save`、`restoreMotherIdentity`、`finish`、`recover`、`target`、`allowed` 等 27 项
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workspace_identity_coding_test.go
 
@@ -4521,11 +5033,11 @@
 
 [Core/workspace_index.go](workspace_index.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`MapSymbol`、`MapFile`、`ProjectMap`、`mapSkip`、`mapLanguage`、`mapParse`、`index`
+源码声明　`MapSymbol`、`MapFile`、`ProjectMap`、`mapSkip`、`mapLanguage`、`mapParse`、`acquireWorkspaceMapLock`、`index`
 
-导入　`Core/projectcog` 包
+导入　`Contracts/storage` 包、`Core/internal/privatefile` 包、`Core/projectcog` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workspace_index_test.go
 
@@ -4553,7 +5065,7 @@
 
 导入　`Agent/program` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workspace_matrix_test.go
 
@@ -4565,9 +5077,9 @@
 
 [Core/workspace_memory.go](workspace_memory.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`memoryContract`、`MemoryToolDefinition`、`archiveMemoryKey`、`ephemeralArchiveKey`、`recallArchive`、`memory`、`memorySurface`、`memorySettingsContract`、`rememberEpisode`
+源码声明　`memoryContract`、`MemoryToolDefinition`、`archiveMemoryKey`、`ephemeralArchiveKey`、`lowerByteOffsetToByteIndex`、`recallArchive`、`memory`、`memorySurface`、`memorySettingsContract`、`rememberEpisode`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workspace_memory_cursor_test.go
 
@@ -4579,9 +5091,9 @@
 
 [Core/workspace_memory_history.go](workspace_memory_history.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`memoryHistoryEnabled`、`memoryHistory`、`historyPageMemory`、`memoryHistoryRow`、`projectMemoryRows`、`historySupplementText`、`memoryHistoryOriginal`
+源码声明　`memoryHistoryEnabled`、`memoryHistoryChunk`、`memoryHistory`、`maxHistoryScanRows`、`historyPageMemory`、`memoryHistoryRow`、`projectMemoryRows`、`historySupplementText`、`memoryHistoryOriginal`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workspace_memory_prompt_test.go
 
@@ -4595,7 +5107,7 @@
 
 源码声明　`messageMark`、`messageRevision`、`apply`、`reviseHistory`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workspace_mode.go
 
@@ -4603,13 +5115,15 @@
 
 源码声明　`HostMode`、`SetMode`、`SetControl`、`Mode`、`unified`、`workspaceDirectory`、`managerDirectory`、`ListCLIWorkspaces`、`listSessions`、`CloseSession`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workspace_mode_test.go
 
 [Core/workspace_mode_test.go](workspace_mode_test.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`modeWorkspace`、`TestOSConversationEphemeralAndLiveContextRetained`、`TestOSReportsSharedRevisionAndCleanup`、`TestOSReportSnapshotCacheAndExplicitRefresh`、`TestUnifiedHostsHaveOnePrimaryAndRejectSavedSessions`
+源码声明　`modeWorkspace`、`TestOSConversationEphemeralAndLiveContextRetained`、`TestOSReportsSharedRevisionAndCleanup`、`TestOSReportSnapshotCacheAndExplicitRefresh`、`TestOSPrimarySurvivesCorruptReportIndex`、`TestUnifiedHostsHaveOnePrimaryAndRejectSavedSessions`
+
+导入　`Core/internal/privatefile` 包
 
 ### workspace_model_inheritance_test.go
 
@@ -4631,7 +5145,7 @@
 
 导入　`Core/extensionhost` 包、`Core/modules` 包、`Core/platform` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workspace_modules_test.go
 
@@ -4645,7 +5159,7 @@
 
 源码声明　`validateMotherAudit`、`motherConversationCall`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workspace_mother_packages.go
 
@@ -4653,39 +5167,39 @@
 
 源码声明　`motherPackageManagementKey`、`motherPackageCall`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workspace_mother_test.go
 
 [Core/workspace_mother_test.go](workspace_mother_test.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`TestMotherInterventionIsAttributedScopedAndAudited`
+源码声明　`TestMotherInterventionIsAttributedScopedAndAudited`、`TestMotherWorkstationDelegationAvoidsLockOrderDeadlock`
 
 ### workspace_observe.go
 
 [Core/workspace_observe.go](workspace_observe.go)
 
-源码声明　`workspaceDescribe`、`workspaceDescribeWithArgs`、`turnUsage`、`turnUsagePage`
+源码声明　`workspaceDescribe`、`workspaceDescribeWithArgs`、`turnUsage`、`safeTurnErrorCategory`、`normalizeTurnOutcome`、`normalizeTurnUsageStatus`、`normalizeTurnErrorAndHTTP`、`cloneInt64Ptr`、`cloneTurnTiming`、`turnUsagePage`
 
 导入　`Core/modules` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workspace_observe_test.go
 
 [Core/workspace_observe_test.go](workspace_observe_test.go)
 
-源码声明　`TestDesktopWorkspaceCatalog`、`isIdentifier`、`TestOperationsCatalogTracksHostAndRequest`、`TestDesktopTurnUsagePage`、`TestDescribeCompactAndLazySchema`
+源码声明　`TestDesktopWorkspaceCatalog`、`isIdentifier`、`TestOperationsCatalogTracksHostAndRequest`、`TestDesktopTurnUsagePage`、`TestTurnUsagePageSensingSemanticsAndPrivacy`、`TestDescribeAgentActivity`、`TestDescribeCompactAndLazySchema`
 
 ### workspace_os_storage.go
 
 [Core/workspace_os_storage.go](workspace_os_storage.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`classifyNoticeError`、`noticeErrorCategoryLocked`、`systemErrorsLocked`、`systemErrorRecords`、`compareReportPosition`、`reportDirectory`、`cachedOSReportStamp`、`refreshSnapshotReportsLocked`、`refreshReportsLocked`、`loadOSReport`、`saveReportLocked`、`workflowDirectory`、`prepareOSRuntime`、`releaseOSRuntime`
+源码声明　`classifyNoticeError`、`noticeErrorCategoryLocked`、`systemErrorsLocked`、`systemErrorRecords`、`compareReportPosition`、`reportDirectory`、`cachedOSReportStamp`、`refreshSnapshotReportsLocked`、`refreshReportsLocked`、`loadOSReport`、`errCorruptReportMetadata`、`loadOSReportWithInfo`、`saveReportLocked`、`workflowDirectory`、`readEphemeralMarker`、`prepareOSRuntime` 等 17 项
 
-导入　`Program/development/center/situation` 包
+导入　`Contracts/storage` 包、`Core/internal/privatefile` 包、`Program/development/center/situation` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workspace_pac.go
 
@@ -4695,7 +5209,7 @@
 
 导入　`Agent/official/Eyra/context` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workspace_pac_recovery_test.go
 
@@ -4715,7 +5229,7 @@
 
 源码声明　`cloneWorkspaceModels`、`mergeWorkspaceUsage`、`backgroundUsageScopeLocked`、`recordBackgroundUsageLocked`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workspace_preferences_test.go
 
@@ -4727,11 +5241,11 @@
 
 [Core/workspace_project.go](workspace_project.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`workspaceHash`、`projectWorkdir`、`projectPathGuard`、`project`、`ListWorkspaces`、`listWorkspaceDirectory`
+源码声明　`workspaceHash`、`projectWorkdir`、`projectPathGuard`、`project`、`readBoundedWorkspaceFile`、`ListWorkspaces`、`listWorkspaceDirectory`
 
-导入　`Core/platform` 包
+导入　`Contracts/storage` 包、`Core/internal/privatefile` 包、`Core/platform` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workspace_project_root_test.go
 
@@ -4769,7 +5283,7 @@
 
 源码声明　`ErrWorkspaceInUse`、`DesktopStartupWorkspace`、`startupWorkdirMatches`、`startupWorkspaceState`、`rememberActive`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workspace_recent_test.go
 
@@ -4777,13 +5291,21 @@
 
 源码声明　`TestDesktopStartupRestoresOnlyVisibleWorkspace`、`TestDesktopStartupRejectsInvalidPointer`
 
+### workspace_reliability_test.go
+
+[Core/workspace_reliability_test.go](workspace_reliability_test.go)
+
+源码声明　`blockingWriteProcess`、`Write`、`Wait`、`Stop`、`Close`、`TestShellManagerCloseWaitsForInFlightUserInput`、`TestNewExecutionRuntimeClosesOpenedLogsOnSubsequentError`、`TestTranscriptOutboxReleasesConsumedQueueBacking`
+
 ### workspace_reopen.go
 
 [Core/workspace_reopen.go](workspace_reopen.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`reopenPolicy`、`shutdownStamp`、`startupReopenPolicy`、`reopenFile`、`recentShutdown`、`consumeRecentShutdown`、`saveNormalShutdown`、`resumeRecentReopen`、`shownGreeting`
+源码声明　`reopenPolicy`、`shutdownStamp`、`startupReopenPolicy`、`reopenReceiptName`、`maxReopenReceiptBytes`、`reopenDir`、`reopenFile`、`recentShutdown`、`consumeRecentShutdown`、`saveNormalShutdown`、`resumeRecentReopen`、`shownGreeting`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+导入　`Contracts/storage` 包
+
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workspace_reopen_test.go
 
@@ -4797,7 +5319,7 @@
 
 源码声明　`motherRepairEvent`、`motherRepairRun`、`motherRepairNotice`、`matches`、`motherRepairRunKey`、`motherRepairTargetKey`、`errMotherRepairStopped`、`repairRunRequest`、`repairEpisode`、`repairFailure`、`matchesSource`、`undeliveredInterruptedRepair`、`repairBlockedCode`、`motherRepairHome`、`repairServiceLocked`、`independentRepairSource` 等 27 项
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workspace_repairs_test.go
 
@@ -4809,13 +5331,15 @@
 
 [Core/workspace_report_delivery_test.go](workspace_report_delivery_test.go)
 
-源码声明　`TestWorkspaceReportDeliveryOrderingAndAccess`、`TestConversationReportDeliverySurvivesReadAndReopen`、`TestReportDeliveryKeysAreScopedInSharedOSStore`、`TestWorkspaceReportRejectsUnreadableRedactionConfiguration`
+源码声明　`TestWorkspaceReportDeliveryOrderingAndAccess`、`TestConversationReportDeliverySurvivesReadAndReopen`、`TestConversationReportResumesInterruptedDelivery`、`TestInterruptedReportRespectsNewerDeliveryInSharedStore`、`TestReportDeliveryKeysAreScopedInSharedOSStore`、`TestWorkspaceReportRejectsUnreadableRedactionConfiguration`
 
 ### workspace_reports_test.go
 
 [Core/workspace_reports_test.go](workspace_reports_test.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`TestWorkspaceReportReadPinRecallPreservesOriginal`、`TestWorkspaceReportIdempotentDeliveryAndConflict`
+源码声明　`TestWorkspaceReportReadPinRecallPreservesOriginal`、`TestWorkspaceReportIdempotentDeliveryAndConflict`、`TestOSReportsSnapshotConcurrentWriteAndVanishedEntry`、`TestPublishRedactedSystemEvictionRespectsLockAndPinnedDiskState`
+
+导入　`Core/internal/privatefile` 包
 
 ### workspace_runtime_fixture_test.go
 
@@ -4829,7 +5353,7 @@
 
 源码声明　`ordinaryRuntimeDirectory`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workspace_runtime_windows.go
 
@@ -4837,7 +5361,9 @@
 
 源码声明　`ordinaryRuntimeDirectory`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+导入　`Contracts/storage` 包
+
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workspace_runtime_windows_test.go
 
@@ -4855,15 +5381,15 @@
 
 [Core/workspace_send_receipt.go](workspace_send_receipt.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`sendReceipt`
+源码声明　`otherContextHasInputLocked`、`sendReceipt`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workspace_send_receipt_test.go
 
 [Core/workspace_send_receipt_test.go](workspace_send_receipt_test.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`TestSendReceiptIsReadOnlyAndRetainsExactContentAcrossContextsAndReopen`、`TestSendReceiptMatchesRetiredContentHashWithoutRevivingWork`、`TestCodingContactsRejectNewStandaloneSessionsAndKeepExistingRecords`
+源码声明　`TestSendReceiptIsReadOnlyAndRetainsExactContentAcrossContextsAndReopen`、`TestHomeSendRejectsOtherSessionRequestAfterSwitchAndReopen`、`TestSendReceiptMatchesRetiredContentHashWithoutRevivingWork`、`TestCodingContactsRejectNewStandaloneSessionsAndKeepExistingRecords`
 
 ### workspace_send_recovery_test.go
 
@@ -4877,7 +5403,7 @@
 
 源码声明　`beginShutdown`、`shutdownStatus`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workspace_shutdown_test.go
 
@@ -4891,9 +5417,9 @@
 
 源码声明　`readCenterSample`、`shellSituation`、`situationAgents`、`liveAgentManagers`、`situation`、`agentOverview`
 
-导入　`Core/internal/privatefile` 包、`Program/development/center/situation` 包
+导入　`Agent/program` 包、`Core/internal/privatefile` 包、`Program/development/center/situation` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workspace_situation_receipt.go
 
@@ -4903,7 +5429,7 @@
 
 导入　`Program/development/center/situation` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workspace_situation_test.go
 
@@ -4917,15 +5443,15 @@
 
 源码声明　`Snapshot`、`snapshot`、`workspaceRoleStatus`、`workspaceRoleStatusSince`、`workspaceJobStatus`、`workspaceJobStatusSince`、`workspaceRecordStatus`、`workspaceRecordStatusSince`、`filterUsageSince`、`workspaceUsageSince`、`workspaceUsage`、`messagePage`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workspace_snapshot_perf_test.go
 
 [Core/workspace_snapshot_perf_test.go](workspace_snapshot_perf_test.go)
 
-源码声明　`TestWorkspaceSnapshotFastPathRedactionAndConfigRefresh`、`TestWorkspaceStreamLateBodyBeforeAndAfterToolCall`、`TestPartnerPairsStopAndRetryIsolation`
+源码声明　`TestWorkspaceSnapshotFastPathRedactionAndConfigRefresh`、`TestWorkspaceStreamLateBodyBeforeAndAfterToolCall`、`TestPartnerPairsStopAndRetryIsolation`、`TestSettingsCloneDeepCopiesAllMutableFields`、`TestWorkspaceStreamMultiPartPrefixAndTailBounds`、`TestActivityIdlePollPreservesBackgroundRetentionAndRedaction`、`TestStreamNativeKeepAliveConnectionReuse`、`BenchmarkWorkspaceStreamResponsesDeltas`、`BenchmarkWorkspaceStreamResponsesReasoning`、`BenchmarkActivityIncrementalPoll`
 
-导入　`API/codec` 包、`API/transport` 包
+导入　`API/codec` 包、`API/transport` 包、`Contracts/protocol` 包
 
 ### workspace_split.go
 
@@ -4933,7 +5459,7 @@
 
 源码声明　`workspaceSplit`、`workspaceMembership`、`splitTarget`、`splitWorkspaces`、`splitRow`、`splitCall`、`startSplit`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workspace_startup.go
 
@@ -4941,7 +5467,7 @@
 
 源码声明　`startupCompressionThreshold`、`startupCompactTimeout`、`startStartupLocked`、`startupArchive`、`startupHistoryDigest`、`prepareStartup`、`finishStartup`、`startupBoundary`、`awaitStartup`、`startupStatusLocked`、`recordStartupUsage`、`startupCompactCut`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workspace_startup_boundary_test.go
 
@@ -4961,7 +5487,7 @@
 
 源码声明　`workspaceStationScript`、`stationProfile`、`stationPython`、`stationOutput`、`Write`、`stationErrorCode`、`workspaceStation`、`splitStationBoundary`、`splitStationRun`、`splitStationBoundaryLocked`、`splitStationData`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workspace_station.py
 
@@ -4985,11 +5511,11 @@
 
 [Core/workspace_stream.go](workspace_stream.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`workspaceStreamTextLimit`、`startWorkspaceReasoning`、`finishWorkspaceReasoning`、`stream`、`taskStream`、`streamLocked`、`requestStart`、`toolTurnWriter`、`taskRequestStart`、`compactionStart`、`finishBoundary`、`appendWorkspacePart`、`hasWorkspacePartOutput`、`correctWorkspacePart`、`workspacePartsText`、`workspaceThoughtTail`
+源码声明　`workspaceStreamTextLimit`、`startWorkspaceReasoning`、`finishWorkspaceReasoning`、`stream`、`taskStream`、`streamLocked`、`requestStart`、`toolTurnWriter`、`taskRequestStart`、`compactionStart`、`finishBoundary`、`workspaceMaxStreamParts`、`workspacePartIndex`、`appendWorkspaceBodyPart`、`appendWorkspaceThoughtPart`、`workspacePartsPrefix` 等 21 项
 
 导入　`Contracts/protocol` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workspace_stream_interleave_test.go
 
@@ -5011,7 +5537,9 @@
 
 源码声明　`subActivity`、`subDiary`、`subconscious`、`subconsciousView`、`diaryAction`、`isSubconsciousTool`、`filterSubconsciousTools`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+导入　`Contracts/privacy` 包
+
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workspace_subconscious_regression_test.go
 
@@ -5031,7 +5559,7 @@
 
 源码声明　`taskOwner`、`scopedWorkspaceAction`、`scopedTaskCall`、`navigationSnapshot`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workspace_task_window.go
 
@@ -5039,7 +5567,7 @@
 
 源码声明　`openTaskWindow`、`hideTaskWindow`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workspace_tasks.go
 
@@ -5049,7 +5577,7 @@
 
 导入　`Contracts/storage` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workspace_tasks_test.go
 
@@ -5071,7 +5599,7 @@
 
 导入　`Core/platform` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workspace_terminals_test.go
 
@@ -5089,11 +5617,11 @@
 
 [Core/workspace_test_reset.go](workspace_test_reset.go)
 
-源码声明　`HomeTestStatus`、`PrepareHomeTest`
+源码声明　`HomeTestStatus`、`homeTestDirectory`、`PrepareHomeTest`
 
-导入　`Core/sessionservice` 包
+导入　`Contracts/storage` 包、`Core/sessionservice` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workspace_tools.go
 
@@ -5103,15 +5631,17 @@
 
 导入　`Tool/toolbox/official/videogen` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workspace_transcript_outbox.go
 
 [Core/workspace_transcript_outbox.go](workspace_transcript_outbox.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`transcriptEnvelope`、`transcriptOutboxDirectory`、`transcribe`、`transcriptObserver`、`transcribeAt`、`drainTranscript`、`flushTranscript`
+源码声明　`maxTranscriptQueueRows`、`transcriptEnvelope`、`transcriptOutboxDirectory`、`transcribe`、`transcriptObserver`、`transcribeAt`、`drainTranscript`、`flushTranscript`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+导入　`Contracts/storage` 包、`Core/internal/privatefile` 包
+
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workspace_transcript_outbox_test.go
 
@@ -5131,13 +5661,13 @@
 
 源码声明　`freezeForUpdate`、`admissionFrozen`、`updateNotice`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workspace_updates_test.go
 
 [Core/workspace_updates_test.go](workspace_updates_test.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`TestUpdateFreezeIncludesPrivateConversationAndBlocksNewAdmission`、`TestUpdateFreezeRetainsNativeManagerAdmissionAndContextCatalog`
+源码声明　`TestUpdateFreezeIncludesPrivateConversationAndBlocksNewAdmission`、`TestUpdateFreezeRetainsNativeManagerAdmissionAndContextCatalog`、`TestUpdateToolCanPinUserDecisionToReviewedRelease`、`TestUpdateToolCanPinRoundAcrossLocalBridge`、`TestUpdateFreezeCoversMediaRunsAndWorkflowAdmission`
 
 ### workspace_wait.go
 
@@ -5145,7 +5675,7 @@
 
 源码声明　`waitTeamBoundary`
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workspace_workboxes.go
 
@@ -5155,15 +5685,15 @@
 
 导入　`Tool/contract` 包
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workspace_workflow.go
 
 [Core/workspace_workflow.go](workspace_workflow.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`workflowContextKey`、`workflowContext`、`WorkflowFile`、`WorkflowCapture`、`WorkflowEvidence`、`WorkflowDelivery`、`WorkflowState`、`workflowVisible`、`atomicWorkspaceFile`、`loadWorkflowLocked`、`workflowMarkdown`、`saveWorkflowLocked`、`workflowUnknown`、`syncWorkflow`、`bindPlanTaskBoundary`、`workflowFiles` 等 23 项
+源码声明　`workflowContextKey`、`workflowContext`、`WorkflowFile`、`WorkflowCapture`、`WorkflowEvidence`、`WorkflowDelivery`、`WorkflowState`、`workflowVisible`、`atomicWorkspaceFile`、`loadWorkflowLocked`、`workflowMarkdown`、`saveWorkflowLocked`、`workflowUnknown`、`syncWorkflow`、`bindPlanTaskBoundary`、`workflowFiles` 等 24 项
 
-引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/desktop` 包
+引用方　`Core/host` 包、`中枢/Core/cmd/aidebug-home` 包、`中枢/Core/cmd/aieyra-link` 包、`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
 ### workspace_workflow_prefix_test.go
 
@@ -5175,7 +5705,7 @@
 
 [Core/workspace_workflow_test.go](workspace_workflow_test.go) · core · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`TestWorkflowEvidenceCurrentVersionsAndDurableDelivery`、`TestWorkflowRejectsOldReceiptEscapeCASAndCorruption`、`TestWorkflowRealShellReceiptAndPostInterruptionReconciliation`、`TestWorkflowSeesDurableEarlierReceiptWithinSameToolTurn`、`TestWorkflowVisibleOmitsInternalReceiptMembershipWithoutChangingArchive`、`TestWorkflowReceiptRefsPreserveEvidenceGuards`
+源码声明　`TestWorkflowEvidenceCurrentVersionsAndDurableDelivery`、`TestWorkflowRejectsOldReceiptEscapeCASAndCorruption`、`TestWorkflowRealShellReceiptAndPostInterruptionReconciliation`、`TestWorkflowSeesDurableEarlierReceiptWithinSameToolTurn`、`TestWorkflowVisibleOmitsInternalReceiptMembershipWithoutChangingArchive`、`TestWorkflowReceiptRefsPreserveEvidenceGuards`、`TestWorkflowRejectsPrivateRootsStaleReconciliationAndBadCaptureTime`
 
 ## 原路径记录
 

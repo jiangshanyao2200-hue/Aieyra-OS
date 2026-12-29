@@ -12,3 +12,9 @@
 源码声明　`Ack`、`Open`、`Environment`
 
 引用方　`中枢/Core/desktop` 包
+
+### lease_test.go
+
+[Core/internal/osowner/lease_test.go](lease_test.go)
+
+源码声明　`TestEnvironmentStripsCaseInsensitiveOwnerVars`、`TestOpenLeaseHandshakeRejectAndCloseLifecycle`

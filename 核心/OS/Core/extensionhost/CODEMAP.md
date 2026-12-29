@@ -45,9 +45,9 @@
 
 [Core/extensionhost/legacy.go](legacy.go) · core.extensionhost · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`loadSource`
+源码声明　`isUNCSource`、`hasDotSegment`、`validateOrdinaryLegacySource`、`loadSource`
 
-导入　`Core/modules` 包、`Program/contract` 包
+导入　`Contracts/storage` 包、`Core/modules` 包、`Program/contract` 包
 
 引用方　`Core/host` 包、`Core` 包
 
@@ -55,7 +55,7 @@
 
 [Core/extensionhost/legacy_test.go](legacy_test.go) · core.extensionhost · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`legacySource`、`TestLegacyProgramUsesCommonLifecycleAndOriginalReceipts`、`TestLegacyProgramRejectsIntegrityPathsAndBroadAuthority`、`TestLegacyNetworkIsExplicitAndRequiresCommonGrants`
+源码声明　`legacySource`、`TestLegacyProgramUsesCommonLifecycleAndOriginalReceipts`、`TestLegacyProgramRejectsIntegrityPathsAndBroadAuthority`、`TestLegacyNetworkIsExplicitAndRequiresCommonGrants`、`TestLegacyLoadSourceHandlesModernZipAndDirectoryWithAieyraSuffix`、`TestLegacyLoadSourceRejectsRelativeUNCAndRedirectedAieyraBeforeStat`
 
 导入　`Core/modules` 包
 
@@ -129,7 +129,7 @@
 
 [Core/extensionhost/official_programs_upgrade_test.go](official_programs_upgrade_test.go) · core.extensionhost · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`TestOfficialBrowserUpgradeFrom1156`、`TestOfficialServersUpgradePreLifecycleFixBindings`、`TestOfficialServersUpgradeSharedShellBindings`、`TestOfficialWorkspaceRejoinsCoding`、`verifyOfficialProgramUpgrade`、`TestOfficialWorkspacePreviousInstalledPayloadUpgrade`
+源码声明　`TestOfficialBrowserUpgradeFrom1156`、`TestOfficialBrowserUpgradeFrom1165`、`TestOfficialServersUpgradePreLifecycleFixBindings`、`TestOfficialServersUpgradeSharedShellBindings`、`TestOfficialWorkspaceRejoinsCoding`、`verifyOfficialProgramUpgrade`、`TestOfficialWorkspacePreviousInstalledPayloadUpgrade`
 
 导入　`Core/modules` 包
 
@@ -149,6 +149,12 @@
 
 导入　`Core/modules` 包、`Tool` 包
 
+### stage105_symlink_test.go
+
+[Core/extensionhost/stage105_symlink_test.go](stage105_symlink_test.go)
+
+源码声明　`TestValidateOrdinaryLegacySourceRejectsDotSegmentsBeforeClean`
+
 ### theme_sounds_test.go
 
 [Core/extensionhost/theme_sounds_test.go](theme_sounds_test.go) · core.extensionhost · 环0 · 自有源码，顶部注释链由本工具维护
@@ -162,6 +168,14 @@
 [Core/extensionhost/tools_test.go](tools_test.go) · core.extensionhost · 环0 · 自有源码，顶部注释链由本工具维护
 
 源码声明　`TestToolPackagesRequireImplementationManualViewsAndExactPermissions`
+
+导入　`Core/modules` 包
+
+### wave101_extensionhost_test.go
+
+[Core/extensionhost/wave101_extensionhost_test.go](wave101_extensionhost_test.go)
+
+源码声明　`TestWave101LegacyIsUNCSourceRejectsDeviceAndControlChars`、`TestWave101ThemePackageRejectsCapabilities`
 
 导入　`Core/modules` 包
 

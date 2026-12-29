@@ -9,7 +9,7 @@
 
 [Program/contract/definition.go](definition.go) · program.contract · 环1 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`Operation`、`Desktop`、`Navigation`、`Definition`、`Decode`
+源码声明　`Operation`、`Desktop`、`Navigation`、`Definition`、`Decode`、`hasDisallowedControl`、`validProgramEntry`、`rejectDuplicateJSONKeys`、`checkJSONValueNoDup`
 
 引用方　`Core/extensionhost` 包、`中枢/Core/desktop` 包
 
@@ -25,13 +25,13 @@
 
 [Program/contract/definition_test.go](definition_test.go) · program.contract · 环1 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`TestNativeProcessUsesModuleEntryWithoutWeakeningSandbox`
+源码声明　`TestNativeProcessUsesModuleEntryWithoutWeakeningSandbox`、`TestConvertLegacyRejectsCSPInjectionOrigins`、`TestDecodeRejectsInvalidUTF8AndBlankOrControlDescriptions`
 
 ### legacy.go
 
 [Program/contract/legacy.go](legacy.go) · program.contract · 环1 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`ConvertLegacy`
+源码声明　`legacyOriginHost`、`blockedLegacyPrefixes`、`isPublicLegacyAddr`、`validLegacyHTTPSOrigin`、`ConvertLegacy`
 
 引用方　`Core/extensionhost` 包、`中枢/Core/desktop` 包
 
@@ -42,3 +42,15 @@
 源码声明　`validateProgramContext`
 
 引用方　`Client/Desktop/host/composer-draft.cjs`、`Program/workspace/project-references.cjs`
+
+### stage109_legacy_test.go
+
+[Program/contract/stage109_legacy_test.go](stage109_legacy_test.go)
+
+源码声明　`TestConvertLegacyRejectsPrivateAndLocalHTTPSOrigins`、`TestConvertLegacyRejectsFileDirectoryPrefixCollision`
+
+### wave101_program_contract_test.go
+
+[Program/contract/wave101_program_contract_test.go](wave101_program_contract_test.go)
+
+源码声明　`TestWave101ProgramDecodeDuplicateKeysAndEntryValidation`、`TestWave101ConvertLegacyDuplicateKeysAndDirCaseCollision`、`itoa`

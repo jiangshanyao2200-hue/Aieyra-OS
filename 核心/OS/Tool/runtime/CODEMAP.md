@@ -9,8 +9,16 @@
 
 [Tool/runtime/javascript.go](javascript.go) · tool.runtime · 环1 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`JavaScript`
+源码声明　`maxJavaScriptInputBytes`、`validateUniqueJSONInput`、`walkUniqueJSONValue`、`JavaScript`
 
 导入　`Tool/contract` 包
 
 引用方　`Core` 包
+
+### javascript_test.go
+
+[Tool/runtime/javascript_test.go](javascript_test.go)
+
+源码声明　`TestJavaScriptRejectsDuplicateKeysTrailingJSONAndInvalidUTF8`
+
+导入　`Tool/contract` 包

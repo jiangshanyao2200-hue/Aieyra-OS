@@ -11,6 +11,8 @@
 
 源码声明　`net`、`ACK`、`ownerEnvironment`、`openLease`
 
+引用方　`Client/Desktop/test/host-hardening-stage87.test.cjs`
+
 ### preload.cjs
 
 [Client/Desktop/host/modules/preload.cjs](preload.cjs) · desktop.host · 环1 · 自有源码，顶部注释链由本工具维护
@@ -21,11 +23,11 @@
 
 [Client/Desktop/host/modules/registry.cjs](registry.cjs) · desktop.host · 环1 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`fs`、`PROTOCOL`、`MODULES`、`LINE_LIMIT`、`CAPTURE_BYTES`、`moduleId`、`registryDirectory`、`recordFile`、`validRecord`、`readRecord`、`alive`、`removeIfStale`、`lineReader`、`publish`、`connect`
+源码声明　`fs`、`PROTOCOL`、`MODULES`、`LINE_LIMIT`、`CAPTURE_BYTES`、`moduleId`、`registryDirectory`、`recordFile`、`validRecord`、`OPEN_NOFOLLOW_RDONLY`、`readBoundedTextSync`、`readRecord`、`alive`、`removeIfStale`、`lineReader`、`publish` 等 17 项
 
 导入　`Client/Desktop/host/json-storage.cjs`、`Contracts/storage/paths.cjs`
 
-引用方　`Client/Desktop/host/main.cjs`、`Client/Desktop/host/module-dock.cjs`、`Client/Desktop/test/runtime-handoff.test.cjs`、`中枢/AIDEBUG/hub.mjs`、`中枢/AIDEBUG/live.mjs`、`中枢/AIDEBUG/replays.cjs`
+引用方　`Client/Desktop/host/main.cjs`、`Client/Desktop/host/module-dock.cjs`、`Client/Desktop/test/host-resilience-stage71.test.cjs`、`Client/Desktop/test/host-security-stage109.test.cjs`、`Client/Desktop/test/runtime-handoff.test.cjs`、`Client/Desktop/test/vex-desk-contract.test.cjs`、`中枢/AIDEBUG/agent-proof.test.mjs`、`中枢/AIDEBUG/hub.mjs`、`中枢/AIDEBUG/live-watch.test.mjs`、`中枢/AIDEBUG/live.mjs` 等 11 项
 
 链 `aidebug`：从实际程序与Core事实集中观察、留证、收集问题、正常退出，再集中修复并受影响复验。
 

@@ -9,6 +9,12 @@
 
 [Tool/presentation/text/preview.go](preview.go) · tool.presentation · 环1 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`Preview`
+源码声明　`maxPreviewBytes`、`Preview`
 
 导入　`Tool/contract` 包
+
+### preview_test.go
+
+[Tool/presentation/text/preview_test.go](preview_test.go)
+
+源码声明　`TestPreviewRejectsDuplicateCaseFoldedAndNonObjectReceipts`

@@ -35,7 +35,7 @@
 
 源码声明　`test`、`surface`
 
-导入　`Halo/official/effects.mjs`、`Halo/official/instrument.mjs`
+导入　`Halo/official/effects.mjs`、`Halo/official/instrument.mjs`、`Halo/runtime/settings.cjs`
 
 ### transition.test.cjs
 

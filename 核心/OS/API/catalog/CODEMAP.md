@@ -17,7 +17,7 @@
 
 [API/catalog/endpoints.go](endpoints.go) · api.catalog · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`Provider`、`gatewayHost`、`GatewayGPTResponses`、`VerifiedGateway`、`bailianWorkspaceHost`、`VerifiedBailianEndpoint`
+源码声明　`Provider`、`gatewayHost`、`GatewayGPTResponses`、`hasUnsafeURLChars`、`VerifiedGateway`、`bailianWorkspaceHost`、`VerifiedBailianEndpoint`
 
 导入　`Contracts` 包
 
@@ -27,7 +27,7 @@
 
 [API/catalog/image.go](image.go)
 
-源码声明　`ImageRoute`、`ResolveImageRoute`
+源码声明　`ImageRoute`、`ResolveImageRoute`、`IsCanvasImageName`、`NativeImageOutput`、`CanvasNativeSize`
 
 引用方　`API/adapter` 包、`API/catalog` 包、`API/images` 包、`API/search` 包、`API/videos` 包、`Core` 包
 

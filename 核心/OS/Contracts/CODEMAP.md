@@ -11,7 +11,7 @@
 
 源码声明　`layoutJSON`、`developmentJSON`、`development`、`layout`、`init`、`ModuleSource`、`LegacyUpdateFile`、`DevelopmentDocument`
 
-引用方　`API/catalog` 包、`Core/host` 包、`Core` 包
+引用方　`API/catalog` 包、`API/images` 包、`Core/host` 包、`Core` 包
 
 ### official-services.mjs
 
@@ -25,7 +25,7 @@
 
 源码声明　`officialServicesJSON`、`OfficialServices`、`official`、`init`、`Official`、`OfficialGatewayHostPath`
 
-引用方　`API/catalog` 包、`Core/host` 包、`Core` 包
+引用方　`API/catalog` 包、`API/images` 包、`Core/host` 包、`Core` 包
 
 ### program-partners.cjs
 

@@ -27,123 +27,120 @@
 273.3　创建或交互 document.addEventListener　'eyra-web-reference'
 293.3　创建或交互 document.addEventListener　'aieyra:message-resend'
 294.3　创建或交互 document.addEventListener　'aieyra:chat-retry'
-323.3　创建或交互 document.body.classList.add　'composer-open'
-353.5　创建或交互 $('eyra-trigger').classList.toggle　'has-draft'
-406.5　动态状态 $('composer').hidden　!open
-408.5　创建或交互 document.body.classList.toggle　'composer-open'
-409.5　创建或交互 $('eyra-trigger').setAttribute　'aria-expanded'
-422.33　创建或交互 document.querySelector　'dialog[open]'
-433.5　创建或交互 document.body.classList.add　'panel-open'
-435.5　动态状态 $('panel-content').hidden　false
-436.5　创建或交互 $('eyra-trigger').setAttribute　'aria-expanded'
-455.5　动态状态 $('panel').hidden　true
-456.5　创建或交互 document.body.classList.remove　'panel-open'
-457.5　动态状态 $('panel-content').hidden　false
-458.5　创建或交互 $('eyra-trigger').setAttribute　'aria-expanded'
-459.23　创建或交互 $('panel-content').replaceChildren
-467.7　创建或交互 document.documentElement.style.setProperty　'--scale'
-468.5　创建或交互 document.body.classList.toggle　'reduce-motion'
-533.5　动态状态 $('status-anchor').dataset.ready　String(next.ready)
-536.5　动态状态 $('status-anchor').dataset.active　String(active)
-537.5　动态状态 $('status-anchor').dataset.phase　status.phase
-538.5　动态状态 document.body.dataset.phase　status.phase
-543.5　动态状态 $('brand-model').hidden　!model.text
-545.5　动态状态 $('api-slot').hidden　$('api-bubble')?.dataset.moduleState === 'detached'
-546.5　动态状态 $('stop').hidden　!active
-547.5　创建或交互 $('api-bubble').classList.toggle　'attention'
-575.63　动态状态 $('status-anchor').dataset.sessionId　next.session_id
-583.7　动态状态 $('panel-content').hidden　false
-604.7　创建或交互 $('eyra-trigger').classList.toggle　'has-draft'
-622.5　创建或交互 $('eyra-trigger').classList.toggle　'busy'
-623.5　创建或交互 $('eyra-trigger').classList.toggle　'attention'
-658.5　动态状态 $('message').disabled　$('send').disabled=$('add-attachment').disabled=false
-658.27　动态状态 $('send').disabled　$('add-attachment').disabled=false
-658.46　动态状态 $('add-attachment').disabled　false
-708.5　动态状态 root.hidden　!visible
-708.26　创建或交互 document.body.classList.toggle　'has-task-tabs'
-712.26　创建或交互 el　'button'
-712.60　创建或交互 button.setAttribute　'role'
-712.94　动态状态 button.onclick　()=>switchTask(task.id)
-713.45　创建或交互 button.setAttribute　'aria-label'
-714.7　动态状态 button.dataset.state　task.state
-714.39　创建或交互 button.setAttribute　'aria-selected'
-715.7　动态状态 button.tabIndex　task.id===next.session_id?0:-1
-715.54　创建或交互 button.setAttribute　'aria-disabled'
-721.3　动态状态 $('task-tabs').onkeydown　event=>{ if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return; const buttons=[...$('task-tabs').children],ind…
-738.5　创建或交互 box.replaceChildren　...(list.length ? artifactChips(list).childNodes : [])
-739.5　动态状态 box.hidden　!list.length
-747.46　动态状态 $('stop').hidden　false
-774.83　动态状态 $('emergence').dataset.work　'true'
-822.7　动态状态 document.body.dataset.phase　'error'
-823.7　动态状态 $('status-anchor').dataset.ready　'false'
-824.7　动态状态 $('status-anchor').dataset.active　'false'
-825.7　动态状态 $('status-anchor').dataset.phase　'error'
-827.7　动态状态 $('api-slot').hidden　$('api-bubble')?.dataset.moduleState === 'detached'
-828.7　创建或交互 $('api-bubble').classList.add　'attention'
-921.19　创建或交互 window.addEventListener　'beforeunload'
-925.20　动态状态 settingsEntry.onclick　() => showOnboarding({toggle:true})
-927.3　创建或交互 document.addEventListener　'workspace-view-change'
-928.3　创建或交互 window.addEventListener　'beforeunload'
-929.3　动态状态 $('minimize-window').onclick　() => api.minimizeWindow()
-930.3　动态状态 $('maximize-window').onclick　async () => { const result = await api.toggleMaximize(); $('maximize-window').classList.toggle('maximized',result?.maximized===…
-932.5　创建或交互 $('maximize-window').classList.toggle　'maximized'
-933.5　创建或交互 $('maximize-window').setAttribute　'aria-label'
-935.3　动态状态 $('close-window').onclick　() => api.closeWindow()
-936.3　动态状态 $('close-panel').onclick　closePanel
-942.3　创建或交互 document.addEventListener　'workspace-view-before-change'
-945.3　创建或交互 $('message').addEventListener　'compositionstart'
-946.3　创建或交互 $('message').addEventListener　'compositionend'
-950.3　创建或交互 $('message').addEventListener　'input'
-952.3　创建或交互 $('message').addEventListener　'input'
-953.3　创建或交互 $('message').addEventListener　'compositionend'
-954.3　创建或交互 window.addEventListener　'resize'
-960.3　动态状态 $('send').onclick　event=>{ if(homeControls?.both()&&!$('message').value.trim()&&!attachments.length)return homeControls.stopMenu($('send')); retu…
-968.5　动态状态 $('stop').disabled　true
-971.15　动态状态 $('stop').disabled　false
-973.3　动态状态 $('stop').onclick　() => stopMatrix()
-974.3　创建或交互 document.addEventListener　'click'
-977.3　创建或交互 document.addEventListener　'keydown'
-980.3　创建或交互 document.addEventListener　'keydown'
-984.49　创建或交互 document.querySelector　'dialog[open]'
-992.9　创建或交互 document.querySelector　'dialog[open]'
-993.97　创建或交互 document.querySelector　'#composer-menu:not([hidden])'
-1003.3　创建或交互 window.addEventListener　'beforeunload'
-1012.88　动态状态 document.body.inert　composerClosing.wasInert||updateFrozen
-1016.69　动态状态 document.body.inert　true
-1034.137　创建或交互 document.querySelector　'dialog[open]'
-1042.32　动态状态 document.body.inert　true
-1046.25　动态状态 document.body.inert　!!composerClosing
-1050.25　动态状态 document.body.inert　!!composerClosing
-1054.68　动态状态 document.body.inert　!!composerClosing
-1067.3　创建或交互 window.addEventListener　'beforeunload'
-1072.3　创建或交互 window.addEventListener　'beforeunload'
-1074.3　创建或交互 window.addEventListener　'beforeunload'
-1075.3　创建或交互 window.addEventListener　'beforeunload'
-1080.3　创建或交互 window.addEventListener　'beforeunload'
-1087.3　创建或交互 window.addEventListener　'beforeunload'
-1092.3　创建或交互 window.addEventListener　'beforeunload'
-1097.119　创建或交互 document.querySelector　'.presence-header:hover'
-1099.78　创建或交互 document.addEventListener　'workspace-view-change'
-1106.3　创建或交互 document.addEventListener　'eyra-artifact'
-1123.5　创建或交互 document.addEventListener　'os-member-card'
-1136.5　创建或交互 window.addEventListener　'beforeunload'
-1151.3　创建或交互 window.addEventListener　'beforeunload'
-1158.3　创建或交互 window.addEventListener　'beforeunload'
-1161.3　创建或交互 document.addEventListener　'aieyra:model-changed'
+332.3　创建或交互 document.body.classList.add　'composer-open'
+362.5　创建或交互 $('eyra-trigger').classList.toggle　'has-draft'
+415.5　动态状态 $('composer').hidden　!open
+417.5　创建或交互 document.body.classList.toggle　'composer-open'
+418.5　创建或交互 $('eyra-trigger').setAttribute　'aria-expanded'
+431.33　创建或交互 document.querySelector　'dialog[open]'
+442.5　创建或交互 document.body.classList.add　'panel-open'
+444.5　动态状态 $('panel-content').hidden　false
+445.5　创建或交互 $('eyra-trigger').setAttribute　'aria-expanded'
+464.5　动态状态 $('panel').hidden　true
+465.5　创建或交互 document.body.classList.remove　'panel-open'
+466.5　动态状态 $('panel-content').hidden　false
+467.5　创建或交互 $('eyra-trigger').setAttribute　'aria-expanded'
+468.23　创建或交互 $('panel-content').replaceChildren
+476.7　创建或交互 document.documentElement.style.setProperty　'--scale'
+477.5　创建或交互 document.body.classList.toggle　'reduce-motion'
+542.5　动态状态 $('status-anchor').dataset.ready　String(next.ready)
+545.5　动态状态 $('status-anchor').dataset.active　String(active)
+546.5　动态状态 $('status-anchor').dataset.phase　status.phase
+547.5　动态状态 document.body.dataset.phase　status.phase
+552.5　动态状态 $('brand-model').hidden　!model.text
+554.5　动态状态 $('api-slot').hidden　$('api-bubble')?.dataset.moduleState === 'detached'
+555.5　动态状态 $('stop').hidden　!active
+556.5　创建或交互 $('api-bubble').classList.toggle　'attention'
+584.63　动态状态 $('status-anchor').dataset.sessionId　next.session_id
+592.7　动态状态 $('panel-content').hidden　false
+613.7　创建或交互 $('eyra-trigger').classList.toggle　'has-draft'
+631.5　创建或交互 $('eyra-trigger').classList.toggle　'busy'
+632.5　创建或交互 $('eyra-trigger').classList.toggle　'attention'
+667.5　动态状态 $('message').disabled　$('send').disabled=$('add-attachment').disabled=false
+667.27　动态状态 $('send').disabled　$('add-attachment').disabled=false
+667.46　动态状态 $('add-attachment').disabled　false
+718.5　动态状态 root.hidden　!visible
+718.26　创建或交互 document.body.classList.toggle　'has-task-tabs'
+722.26　创建或交互 el　'button'
+722.60　创建或交互 button.setAttribute　'role'
+722.94　动态状态 button.onclick　()=>switchTask(task.id)
+723.45　创建或交互 button.setAttribute　'aria-label'
+724.7　动态状态 button.dataset.state　task.state
+724.39　创建或交互 button.setAttribute　'aria-selected'
+725.7　动态状态 button.tabIndex　task.id===next.session_id?0:-1
+725.54　创建或交互 button.setAttribute　'aria-disabled'
+731.3　动态状态 $('task-tabs').onkeydown　event=>{ if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return; const buttons=[...$('task-tabs').children],ind…
+748.5　创建或交互 box.replaceChildren　...(list.length ? artifactChips(list).childNodes : [])
+749.5　动态状态 box.hidden　!list.length
+757.46　动态状态 $('stop').hidden　false
+784.83　动态状态 $('emergence').dataset.work　'true'
+826.7　动态状态 document.body.dataset.phase　'error'
+827.7　动态状态 $('status-anchor').dataset.ready　'false'
+828.7　动态状态 $('status-anchor').dataset.active　'false'
+829.7　动态状态 $('status-anchor').dataset.phase　'error'
+831.7　动态状态 $('api-slot').hidden　$('api-bubble')?.dataset.moduleState === 'detached'
+832.7　创建或交互 $('api-bubble').classList.add　'attention'
+932.19　创建或交互 window.addEventListener　'beforeunload'
+936.20　动态状态 settingsEntry.onclick　() => showOnboarding({toggle:true})
+938.3　创建或交互 document.addEventListener　'workspace-view-change'
+939.3　创建或交互 window.addEventListener　'beforeunload'
+940.3　动态状态 $('minimize-window').onclick　() => api.minimizeWindow()
+941.3　动态状态 $('maximize-window').onclick　async () => { const result = await api.toggleMaximize(); $('maximize-window').classList.toggle('maximized',result?.maximized===…
+943.5　创建或交互 $('maximize-window').classList.toggle　'maximized'
+944.5　创建或交互 $('maximize-window').setAttribute　'aria-label'
+946.3　动态状态 $('close-window').onclick　() => api.closeWindow()
+947.3　动态状态 $('close-panel').onclick　closePanel
+953.3　创建或交互 document.addEventListener　'workspace-view-before-change'
+956.3　创建或交互 $('message').addEventListener　'compositionstart'
+957.3　创建或交互 $('message').addEventListener　'compositionend'
+961.3　创建或交互 $('message').addEventListener　'input'
+963.3　创建或交互 $('message').addEventListener　'input'
+964.3　创建或交互 $('message').addEventListener　'compositionend'
+965.3　创建或交互 window.addEventListener　'resize'
+971.3　动态状态 $('send').onclick　event=>{ if(homeControls?.both()&&!$('message').value.trim()&&!attachments.length)return homeControls.stopMenu($('send')); retu…
+979.5　动态状态 $('stop').disabled　true
+982.15　动态状态 $('stop').disabled　false
+984.3　动态状态 $('stop').onclick　() => stopMatrix()
+985.3　创建或交互 document.addEventListener　'click'
+988.3　创建或交互 document.addEventListener　'keydown'
+991.3　创建或交互 document.addEventListener　'keydown'
+995.49　创建或交互 document.querySelector　'dialog[open]'
+1003.9　创建或交互 document.querySelector　'dialog[open]'
+1004.97　创建或交互 document.querySelector　'#composer-menu:not([hidden])'
+1014.3　创建或交互 window.addEventListener　'beforeunload'
+1023.88　动态状态 document.body.inert　composerClosing.wasInert||updateFrozen
+1027.69　动态状态 document.body.inert　true
+1045.137　创建或交互 document.querySelector　'dialog[open]'
+1053.32　动态状态 document.body.inert　true
+1057.25　动态状态 document.body.inert　!!composerClosing
+1061.25　动态状态 document.body.inert　!!composerClosing
+1065.68　动态状态 document.body.inert　!!composerClosing
+1078.3　创建或交互 window.addEventListener　'beforeunload'
+1083.3　创建或交互 window.addEventListener　'beforeunload'
+1085.3　创建或交互 window.addEventListener　'beforeunload'
+1086.3　创建或交互 window.addEventListener　'beforeunload'
+1091.3　创建或交互 window.addEventListener　'beforeunload'
+1098.3　创建或交互 window.addEventListener　'beforeunload'
+1103.3　创建或交互 window.addEventListener　'beforeunload'
+1108.119　创建或交互 document.querySelector　'.presence-header:hover'
+1110.78　创建或交互 document.addEventListener　'workspace-view-change'
+1117.3　创建或交互 document.addEventListener　'eyra-artifact'
+1134.5　创建或交互 document.addEventListener　'os-member-card'
+1147.5　创建或交互 window.addEventListener　'beforeunload'
 1162.3　创建或交互 window.addEventListener　'beforeunload'
-1163.27　动态状态 document.body.dataset.homeDetached　String(s.modules?.home?.detached===true)
-1166.21　创建或交互 document.getElementById　'view-content'
-1166.80　创建或交互 document.getElementById　'screen'
-1174.3　创建或交互 window.addEventListener　'beforeunload'
-1176.3　创建或交互 window.addEventListener　'beforeunload'
-1177.3　创建或交互 window.addEventListener　'beforeunload'
-1180.67　创建或交互 document.querySelector　'dialog[open],#composer-menu:not([hidden]):not([data-state=closing]),:popover-open,.ask-user:not([hidden])'
-1182.3　创建或交互 window.addEventListener　'beforeunload'
-1186.3　创建或交互 window.addEventListener　'beforeunload'
-1193.22　动态状态 document.body.dataset.land　'ring'
-1222.5　动态状态 $('status-anchor').dataset.ready　'false'
-1224.5　动态状态 $('api-slot').hidden　$('api-bubble')?.dataset.moduleState === 'detached'
-1225.5　创建或交互 $('api-bubble').classList.add　'attention'
+1169.3　创建或交互 window.addEventListener　'beforeunload'
+1172.3　创建或交互 document.addEventListener　'aieyra:model-changed'
+1173.3　创建或交互 window.addEventListener　'beforeunload'
+1174.27　动态状态 document.body.dataset.homeDetached　String(s.modules?.home?.detached===true)
+1177.21　创建或交互 document.getElementById　'view-content'
+1177.80　创建或交互 document.getElementById　'screen'
+1185.3　创建或交互 window.addEventListener　'beforeunload'
+1187.3　创建或交互 window.addEventListener　'beforeunload'
+1188.3　创建或交互 window.addEventListener　'beforeunload'
+1191.67　创建或交互 document.querySelector　'dialog[open],#composer-menu:not([hidden]):not([data-state=closing]),:popover-open,.ask-user:not([hidden])'
+1193.3　创建或交互 window.addEventListener　'beforeunload'
+1197.3　创建或交互 window.addEventListener　'beforeunload'
+1206.22　动态状态 document.body.dataset.land　'ring'
 ```
 
 ## computer.css

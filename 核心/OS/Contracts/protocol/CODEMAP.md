@@ -25,7 +25,7 @@
 
 [Contracts/protocol/document_test.go](document_test.go)
 
-源码声明　`TestReportDeliveryMetadataRoundTrip`
+源码声明　`TestReportDeliveryMetadataRoundTrip`、`TestCloneMessagesOwnsExtraContent`
 
 ### image.go
 
@@ -59,6 +59,18 @@
 
 引用方　`API/adapter` 包、`API/catalog` 包、`API/codec` 包、`API/images` 包、`API/parameters` 包、`API/request` 包、`API/search` 包、`API/transport` 包、`API/videos` 包、`Agent/coding` 包 等 32 项
 
+### stage119_protocol_test.go
+
+[Contracts/protocol/stage119_protocol_test.go](stage119_protocol_test.go)
+
+源码声明　`TestStage119ImageRequestValidateHardening`
+
+### stage130_usage_test.go
+
+[Contracts/protocol/stage130_usage_test.go](stage130_usage_test.go)
+
+源码声明　`TestStage130UsageUnmarshalClampsNegativeTokens`
+
 ### terminal.go
 
 [Contracts/protocol/terminal.go](terminal.go) · contracts.protocol · 环0 · 自有源码，顶部注释链由本工具维护
@@ -90,3 +102,9 @@
 源码声明　`VideoRequest`、`Validate`、`VideoTask`、`VideoProviderError`、`Error`、`GeneratedVideoByteLimit`
 
 引用方　`API/adapter` 包、`API/catalog` 包、`API/codec` 包、`API/images` 包、`API/parameters` 包、`API/request` 包、`API/search` 包、`API/transport` 包、`API/videos` 包、`Agent/coding` 包 等 32 项
+
+### video_test.go
+
+[Contracts/protocol/video_test.go](video_test.go)
+
+源码声明　`TestVideoRequestValidateRejectsControlModelAndCountsPromptRunes`

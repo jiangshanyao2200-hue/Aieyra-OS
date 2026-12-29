@@ -9,7 +9,7 @@
 
 [API/parameters/catalog.go](catalog.go) · api.parameters · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`setCatalogPath`、`ApplyCatalog`、`slicesHas`
+源码声明　`setCatalogPath`、`detachOptionValue`、`ApplyCatalog`、`slicesHas`
 
 引用方　`API/adapter` 包、`API/catalog` 包、`API/parameters` 包、`Core` 包
 
@@ -17,7 +17,7 @@
 
 [API/parameters/generic.go](generic.go) · api.parameters · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`Sampling`、`stripSamplingOptions`、`ApplyGeneric`、`upperASCII`
+源码声明　`validReasoningEffort`、`validReasoningBudget`、`validServiceTier`、`validReasoningSummary`、`Sampling`、`stripSamplingOptions`、`ApplyGeneric`、`upperASCII`
 
 引用方　`API/adapter` 包、`API/catalog` 包、`API/parameters` 包、`Core` 包
 
@@ -25,7 +25,7 @@
 
 [API/parameters/learned.go](learned.go) · api.parameters · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`Learned`
+源码声明　`validLearnedSpec`、`Learned`
 
 引用方　`API/adapter` 包、`API/catalog` 包、`API/parameters` 包、`Core` 包
 
@@ -33,7 +33,7 @@
 
 [API/parameters/parameters_test.go](parameters_test.go) · api.parameters · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`TestCloneOptionsDetachesSnapshotAndKeepsExplicitValues`、`TestGenericMappingsKeepExplicitFalseAndZero`、`TestReviewedRuleWinsAndStreamConstraintIsPerRequest`、`TestDescriptorRejectsIdentityAndNonFiniteValues`、`TestSnapshotMatchesJSON`、`BenchmarkModelOptionsSnapshot`
+源码声明　`TestCloneOptionsDetachesSnapshotAndKeepsExplicitValues`、`TestGenericMappingsKeepExplicitFalseAndZero`、`TestReviewedRuleWinsAndStreamConstraintIsPerRequest`、`TestDescriptorRejectsIdentityAndNonFiniteValues`、`TestSnapshotMatchesJSON`、`BenchmarkModelOptionsSnapshot`、`TestCatalogEdgeCasesInvalidBudgetEmptyWirePathAndAdaptiveAlwaysThinking`
 
 导入　`API/parameters` 包
 
@@ -41,7 +41,7 @@
 
 [API/parameters/paths.go](paths.go) · api.parameters · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`parameterIdentifier`、`ValidPath`
+源码声明　`parameterIdentifier`、`reservedWireSegments`、`isReservedWireSegment`、`safeWirePath`、`ValidPath`
 
 引用方　`API/adapter` 包、`API/catalog` 包、`API/parameters` 包、`Core` 包
 
@@ -55,6 +55,12 @@
 
 引用方　`API/adapter` 包、`API/catalog` 包、`API/parameters` 包、`Core` 包
 
+### stage105_params_test.go
+
+[API/parameters/stage105_params_test.go](stage105_params_test.go)
+
+源码声明　`TestLearnedEnforcesNestedDenylistAndStructuralChecks`、`TestApplyGenericSetsGoogleResponseMimeTypeBeforeCatalogReturn`
+
 ### values.go
 
 [API/parameters/values.go](values.go) · api.parameters · 环0 · 自有源码，顶部注释链由本工具维护
@@ -62,3 +68,17 @@
 源码声明　`CloneOptions`、`snapshotValue`、`ValidValue`、`Number`
 
 引用方　`API/adapter` 包、`API/catalog` 包、`API/parameters` 包、`Core` 包
+
+### wave122_parameters_test.go
+
+[API/parameters/wave122_parameters_test.go](wave122_parameters_test.go)
+
+源码声明　`TestWave122ReservedWireSegmentsAndGenericValidation`
+
+导入　`API/parameters` 包
+
+### wave97_parameters_test.go
+
+[API/parameters/wave97_parameters_test.go](wave97_parameters_test.go)
+
+源码声明　`TestWave97ParametersBlocksBillingAndControlFieldsAndCleansThinking`

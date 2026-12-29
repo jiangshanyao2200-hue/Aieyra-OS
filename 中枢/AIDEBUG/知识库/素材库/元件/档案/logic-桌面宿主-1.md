@@ -208,7 +208,7 @@
 
 `核心/OS/Client/Desktop/host/composer-draft.cjs`
 
-产品与共享层 · 原登记消费 ctrl.paste-chip · 直接引用 main.cjs
+产品与共享层 · 原登记消费 ctrl.paste-chip · 直接引用 home-cold.cjs、main.cjs
 
 ```text
 199.17　公共接口 createComposerDraft

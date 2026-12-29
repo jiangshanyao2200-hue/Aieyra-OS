@@ -9,7 +9,7 @@
 
 [Core/userdata/init.go](init.go) · core.userdata · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`lockName`、`ordinary`、`Init`、`initialize`、`validateConfig`、`writeMarker`
+源码声明　`lockName`、`ordinary`、`hasControlChars`、`rejectUnsafeRawPath`、`Init`、`initialize`、`validateConfig`、`writeMarker`
 
 导入　`Contracts/storage` 包、`Core/internal/privatefile` 包、`Core/sessionservice` 包
 
@@ -23,13 +23,21 @@
 
 导入　`Contracts/storage` 包、`Core/sessionservice` 包
 
+### installed_migrating_wave77_test.go
+
+[Core/userdata/installed_migrating_wave77_test.go](installed_migrating_wave77_test.go)
+
+源码声明　`TestWave77InstalledProfileRejectsMigratingAndUnknownStates`
+
+导入　`Contracts/storage` 包
+
 ### installed_profile.go
 
 [Core/userdata/installed_profile.go](installed_profile.go) · core.userdata · 环0 · 自有源码，顶部注释链由本工具维护
 
 源码声明　`installedProfileFile`、`installationProfile`、`installedProfile`、`PrepareInstalledProfile`
 
-导入　`Contracts/storage` 包
+导入　`Contracts/storage` 包、`Core/internal/privatefile` 包
 
 引用方　`Core/host` 包、`Core` 包、`中枢/Core/editions` 包
 
@@ -55,7 +63,7 @@
 
 [Core/userdata/migrate.go](migrate.go) · core.userdata · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`migrationLock`、`journalName`、`transferWork`、`transferJournal`、`migrationHooks`、`Migrate`、`migrate`、`samePath`、`overlaps`、`sourceRoots`、`nonce`、`writeJSON`、`inventorySHA`、`readJournal`、`sourceReader`、`sourceHash` 等 22 项
+源码声明　`migrationLock`、`journalName`、`transferWork`、`transferJournal`、`migrationHooks`、`Migrate`、`migrate`、`samePath`、`overlaps`、`sourceRoots`、`nonce`、`writeJSON`、`inventorySHA`、`readJournal`、`sourceReader`、`sourceHash` 等 24 项
 
 导入　`Contracts/storage` 包、`Core/internal/privatefile` 包、`Core/platform` 包、`Core/sessionservice` 包
 
@@ -65,7 +73,7 @@
 
 [Core/userdata/migrate_test.go](migrate_test.go) · core.userdata · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`offlineHooks`、`migrationFixture`、`assertOriginals`、`TestMigrationPreservesOpaqueHistoryAndRepeatedMove`、`TestMigrationResumesEveryDurableBoundary`、`TestMigrationRefusesOwnersLocksAndOldProcesses`、`TestMigrationConflictsAndChangedSourceStayFenced`、`TestMigrationRefusesUnknownNonemptyAndOverlap`、`TestMigrationRejectsDestinationLink`、`TestMigrationCorruptCompletedReceiptCannotRedirect`、`TestMigrationLegacyMemoryAndFlatLayout`、`TestMigrationCancellationRetainsBothCopiesAndCannotUndoReady`、`TestMigrationKeepsActualComposerDraftScopeAcrossMoves`
+源码声明　`offlineHooks`、`migrationFixture`、`assertOriginals`、`TestMigrationPreservesOpaqueHistoryAndRepeatedMove`、`TestMigrationResumesEveryDurableBoundary`、`TestMigrationRefusesOwnersLocksAndOldProcesses`、`TestMigrationConflictsAndChangedSourceStayFenced`、`TestMigrationRefusesUnknownNonemptyAndOverlap`、`TestMigrationRejectsDestinationLink`、`TestMigrationCorruptCompletedReceiptCannotRedirect`、`TestMigrationLegacyMemoryAndFlatLayout`、`TestMigrationCancellationRetainsBothCopiesAndCannotUndoReady`、`TestMigrationKeepsActualComposerDraftScopeAcrossMoves`、`TestMigrationRoundTripMoveBackAndAncestorMove`、`TestMigrationPublishesWhenHardLinksUnsupportedAndNeverClobbersExisting`
 
 导入　`Contracts/storage` 包、`Core/sessionservice` 包
 
@@ -83,6 +91,24 @@
 
 [Core/userdata/portable_test.go](portable_test.go) · core.userdata · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`TestPortableProfilesAreLocalAndRetainUserBytes`、`TestPortableLegacyAndUnknownDataAreNotMigratedImplicitly`、`TestPortableReadonlyFallbackIsStableAndPerInstallation`、`TestPortableResumesOwnInitializationAndRefusesDamagedMarker`
+源码声明　`TestPortableProfilesAreLocalAndRetainUserBytes`、`TestPortableLegacyAndUnknownDataAreNotMigratedImplicitly`、`TestPortableReadonlyFallbackIsStableAndPerInstallation`、`TestPortableResumesOwnInitializationAndRefusesDamagedMarker`、`TestPortableReadonlyFallbackFollowsExplicitMigration`、`TestPrepareInstalledProfileNormalizesRelativeDataRootAndPersistsAtomically`
 
 导入　`Contracts/storage` 包
+
+### stage128_userdata_test.go
+
+[Core/userdata/stage128_userdata_test.go](stage128_userdata_test.go)
+
+源码声明　`TestStage128RejectUnsafeRawPathBlocksMixedUNCAndNTDevice`
+
+### stage134_migrate_acl_test.go
+
+[Core/userdata/stage134_migrate_acl_test.go](stage134_migrate_acl_test.go)
+
+源码声明　`TestStage134PublishMigrationFileFallbackPreservesExclusivity`
+
+### userdata_wave75_test.go
+
+[Core/userdata/userdata_wave75_test.go](userdata_wave75_test.go)
+
+源码声明　`TestWave75ValidateConfigRejectsInvalidUTF8AndRedirect`、`TestWave75InstalledProfileRejectsUnknownFieldsTrailingAndControlChars`、`TestWave75PrepareInstalledProfileRejectsBlankStageAndUnsafePaths`、`TestWave75CancelMigrationRejectsBlankDestination`、`TestWave75PortableRejectsRelativeOrBlankUserDirAndControlInstall`、`TestWave75VerifyDestinationRejectsSymlinkedDirectory`

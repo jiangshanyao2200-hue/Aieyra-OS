@@ -13,7 +13,7 @@
 
 导入　`Theme/contract/definition.mjs`、`Theme/runtime/layout.mjs`
 
-引用方　`Client/Desktop/ui/appearance.mjs`、`中枢/AIDEBUG/visualizers.mjs`
+引用方　`Client/Desktop/ui/appearance.mjs`
 
 链 `chat`：全部聊天、协作Brief、折叠投影与会话入口共用身份、外观、输入和阅读生命周期。
 
@@ -31,7 +31,7 @@
 
 导入　`Theme/contract/definition.mjs`
 
-引用方　`Client/Desktop/host/mod-packages.cjs`
+引用方　`Client/Desktop/host/mod-packages.cjs`、`Client/Desktop/test/theme-api-wave55.test.cjs`
 
 ### control-geometry.mjs
 
@@ -71,11 +71,11 @@
 
 [Theme/runtime/markdown.mjs](markdown.mjs) · theme.runtime · 环1 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`cache`、`component`、`wrapper`、`element`、`safeLink`、`CODE_KW`、`TOKEN_RE`、`highlightCode`、`inline`、`cells`、`aligns`、`bullet`、`separator`、`blocks`、`disposeTree`、`activate` 等 19 项
+源码声明　`cache`、`component`、`wrapper`、`element`、`safeLink`、`CODE_KW`、`TOKEN_TAIL`、`TOKEN_RE_BASE`、`TOKEN_RE_HASH`、`TOKEN_RE_SQL`、`highlightCode`、`inline`、`cells`、`aligns`、`bullet`、`separator` 等 22 项
 
 导入　`Theme/runtime/layout.mjs`
 
-引用方　`Client/Desktop/ui/markdown.mjs`、`中枢/AIDEBUG/map.mjs`
+引用方　`Client/Desktop/test/markdown-thinking-projection.test.cjs`、`Client/Desktop/test/stream-receipt-isolation.test.cjs`、`Client/Desktop/ui/markdown.mjs`、`中枢/AIDEBUG/map.mjs`
 
 ### media-preferences.cjs
 
@@ -99,11 +99,11 @@
 
 [Theme/runtime/official-library.cjs](official-library.cjs) · theme.runtime · 环1 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`fs`、`MEDIA_ROOT`、`BUILTIN_MEDIA`、`hash`、`MAX_IMAGE`、`CATALOGUE_TTL`、`clone`、`category`、`mediaDigest`、`describe`、`bytesOf`、`backgroundJPEG`、`imageDecoder`、`publicCache`、`createOfficialLibrary`
+源码声明　`fs`、`MEDIA_ROOT`、`BUILTIN_MEDIA`、`hash`、`MAX_IMAGE`、`CATALOGUE_TTL`、`clone`、`category`、`mediaDigest`、`describe`、`bytesOf`、`readRegularBounded`、`assertSafeExistingDir`、`writeFileDurable`、`backgroundJPEG`、`PNG_SIG` 等 22 项
 
 导入　`Theme/runtime/library-builtins.mjs`、`Theme/runtime/media-preferences.cjs`
 
-引用方　`Client/Desktop/host/main.cjs`、`Client/Desktop/host/theme-image-decoder.cjs`、`Client/Desktop/test/media-random.test.cjs`、`Client/Desktop/test/wallpaper-motion.test.cjs`、`scripts/portrait-rotation.test.cjs`
+引用方　`Client/Desktop/host/main.cjs`、`Client/Desktop/host/theme-image-decoder.cjs`、`Client/Desktop/test/desktop-security-stage116.test.cjs`、`Client/Desktop/test/media-random.test.cjs`、`Client/Desktop/test/theme-api-wave55.test.cjs`、`Client/Desktop/test/theme-desktop-wave114.test.cjs`、`Client/Desktop/test/wallpaper-motion.test.cjs`、`scripts/portrait-rotation.test.cjs`
 
 ### overrides.cjs
 
@@ -113,7 +113,7 @@
 
 导入　`Theme/contract/definition.mjs`
 
-引用方　`Theme/runtime/presets.cjs`、`Theme/runtime/settings.cjs`
+引用方　`Client/Desktop/test/appearance-store-hardening.test.cjs`、`Theme/runtime/presets.cjs`、`Theme/runtime/settings.cjs`
 
 ### presets.cjs
 
@@ -123,7 +123,7 @@
 
 导入　`Theme/contract/definition.mjs`、`Theme/runtime/overrides.cjs`
 
-引用方　`Client/Desktop/host/theme-preset-files.cjs`、`Theme/runtime/settings.cjs`
+引用方　`Client/Desktop/host/theme-preset-files.cjs`、`Client/Desktop/test/appearance-store-hardening.test.cjs`、`Client/Desktop/test/theme-host-wave108.test.cjs`、`Theme/runtime/settings.cjs`
 
 ### preview.cjs
 
@@ -159,19 +159,19 @@
 
 [Theme/runtime/recovery.cjs](recovery.cjs) · theme.runtime · 环1 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`installThemeRecovery`
+源码声明　`defaultTrustedContents`、`installThemeRecovery`
 
-引用方　`Client/Desktop/host/main.cjs`
+引用方　`Client/Desktop/host/main.cjs`、`Client/Desktop/test/browser-theme-wave88.test.cjs`
 
 ### settings.cjs
 
 [Theme/runtime/settings.cjs](settings.cjs) · theme.runtime · 环1 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`fs`、`cfg`、`themes`、`presets`、`fonts`、`regions`、`uiScales`、`thinkingAnimations`、`statusAnimations`、`motionChoices`、`fields`、`readingStyle`、`RECOMMENDED`、`defaults`、`own`、`object` 等 27 项
+源码声明　`fs`、`cfg`、`ownership`、`themes`、`presets`、`fonts`、`regions`、`uiScales`、`thinkingAnimations`、`statusAnimations`、`motionChoices`、`fields`、`readingStyle`、`RECOMMENDED`、`defaults`、`own` 等 29 项
 
-导入　`Client/Desktop/host/center-revisions.cjs`、`Core/platform/config-file.cjs`、`Theme/runtime/overrides.cjs`、`Theme/runtime/presets.cjs`
+导入　`Client/Desktop/host/center-revisions.cjs`、`Contracts/storage/ownership.cjs`、`Core/platform/config-file.cjs`、`Theme/runtime/overrides.cjs`、`Theme/runtime/presets.cjs`
 
-引用方　`Client/Desktop/src/os-appearance.cjs`
+引用方　`Client/Desktop/src/os-appearance.cjs`、`Client/Desktop/test/appearance-store-hardening.test.cjs`、`Client/Desktop/test/desktop-security-stage84.test.cjs`、`Client/Desktop/test/programs-theme-stage102.test.cjs`、`Client/Desktop/test/theme-host-wave108.test.cjs`
 
 ### sounds.mjs
 
@@ -191,13 +191,13 @@
 
 导入　`Theme/runtime/layout.mjs`
 
-引用方　`Client/Desktop/ui/thought-view.mjs`
+引用方　`Client/Desktop/test/markdown-thinking-projection.test.cjs`、`Client/Desktop/ui/thought-view.mjs`
 
 ### wallpaper-motion.cjs
 
 [Theme/runtime/wallpaper-motion.cjs](wallpaper-motion.cjs)
 
-源码声明　`fs`、`MiB`、`sha`、`defer`、`selection`、`validateSet`、`verify`、`cache`、`createWallpaperMotion`
+源码声明　`fs`、`MiB`、`sha`、`defer`、`selection`、`validFile`、`film`、`slot`、`validateSet`、`verify`、`cache`、`createWallpaperMotion`
 
 导入　`Theme/runtime/media-preferences.cjs`
 

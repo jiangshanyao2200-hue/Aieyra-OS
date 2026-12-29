@@ -9,7 +9,7 @@
 
 [Halo/contract/definition.go](definition.go) · halo.contract · 环1 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`Schema`、`states`、`identifier`、`color`、`Definition`、`Layer`、`Motion`、`Frame`、`bounded`、`noNull`、`exactKeys`、`exactDefinition`、`Decode`、`Validate`
+源码声明　`Schema`、`states`、`identifier`、`color`、`Definition`、`Layer`、`Motion`、`Frame`、`bounded`、`noNull`、`exactKeys`、`exactDefinition`、`validateUniqueJSONKeys`、`Decode`、`Validate`
 
 引用方　`Core/extensionhost` 包
 
@@ -19,10 +19,16 @@
 
 源码声明　`STATES`、`object`、`number`、`optional`、`color`、`validateHalo`、`validateSelection`
 
-引用方　`Client/Desktop/host/eyra-presence.cjs`、`Client/Desktop/host/mod-packages.cjs`、`Halo/runtime/desktop.mjs`、`Halo/runtime/settings.cjs`、`Halo/test/contract.test.cjs`
+引用方　`Client/Desktop/host/eyra-presence.cjs`、`Client/Desktop/host/mod-packages.cjs`、`Client/Desktop/test/halo-contract-stage118.test.mjs`、`Halo/runtime/desktop.mjs`、`Halo/runtime/settings.cjs`、`Halo/test/contract.test.cjs`
 
 ### definition_test.go
 
 [Halo/contract/definition_test.go](definition_test.go) · halo.contract · 环1 · 自有源码，顶部注释链由本工具维护
 
 源码声明　`TestSharedCases`
+
+### stage118_halo_test.go
+
+[Halo/contract/stage118_halo_test.go](stage118_halo_test.go)
+
+源码声明　`TestStage118DecodeRejectsDuplicateKeysAndSpaceKeys`

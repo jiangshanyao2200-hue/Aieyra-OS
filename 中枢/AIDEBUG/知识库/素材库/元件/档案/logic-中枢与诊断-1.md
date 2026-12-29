@@ -123,7 +123,7 @@
 工程工具 · 符号清单 · 直接引用 city-architecture.mjs、map.mjs
 
 ```text
-89.1　导出 branchSymbol　node
+90.1　导出 branchSymbol　node
 ```
 
 ## browser-hints.cjs
@@ -1513,7 +1513,7 @@
 6750.68　消息链路 input.dispatchEvent　new Event('input',{bubbles:true})
 6762.68　消息链路 input.dispatchEvent　new Event('input',{bubbles:true})
 6797.22　消息链路 field.dispatchEvent　new Event('input')
-7006.17　公共接口 run
+7011.17　公共接口 run
 ```
 
 ## review-routes.mjs

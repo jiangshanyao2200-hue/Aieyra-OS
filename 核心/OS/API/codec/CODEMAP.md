@@ -9,13 +9,13 @@
 
 [API/codec/backend_activity_test.go](backend_activity_test.go) · api.codec · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`TestBodyStreamsBeforeReasoningItemCloses`、`TestReasoningEndNotBlockedByAnotherOutput`、`TestBodyActivityDoesNotReorderBodyOrReleaseTools`
+源码声明　`TestBodyStreamsBeforeReasoningItemCloses`、`TestReasoningEndNotBlockedByAnotherOutput`、`TestBodyActivityDoesNotReorderBodyOrReleaseTools`、`TestResponsesMixedMessageAndReasoningItemEmitsPublicText`
 
 ### chat.go
 
 [API/codec/chat.go](chat.go) · api.codec · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`ChatToolDefinition`、`InvalidToolResponseError`、`Error`、`MarshalJSON`、`ChatIdentity`、`ReadChatTools`、`streamProviderError`、`utf8Prefix`
+源码声明　`ChatToolDefinition`、`InvalidToolResponseError`、`Error`、`MarshalJSON`、`isNormalChatFinish`、`ChatIdentity`、`ReadChatTools`、`readChatTools`、`streamProviderError`、`parseNonSSEJSONError`、`inspectNonSSEPayload`、`utf8Prefix`
 
 导入　`API/transport` 包
 
@@ -25,15 +25,37 @@
 
 [API/codec/chat_framing_test.go](chat_framing_test.go) · api.codec · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`chatFramingProbe`、`Read`、`chatFramingChunk`、`TestChatSingleNewlineStreamsBeforeNextChunk`、`TestChatMultilineSSEPreservesPayloadAndRequiresTerminal`
+源码声明　`chatFramingProbe`、`Read`、`chatFramingChunk`、`TestChatSingleNewlineStreamsBeforeNextChunk`、`TestChatMultilineSSEPreservesPayloadAndRequiresTerminal`、`TestChatToolsPreservesThoughtSignatureAcrossNullDeltaAndDeferredReasoningSig`、`TestReadChatToolsBoundedEventLimitAndLargeSingleLine`
 
 ### chat_text.go
 
 [API/codec/chat_text.go](chat_text.go) · api.codec · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`ChatChunk`、`ReadChat`
+源码声明　`ChatChunk`、`maxChatTextStreamBytes`、`ReadChat`
 
 引用方　`API/request` 包、`API/search` 包、`Core` 包
+
+### deepseek_chat.go
+
+[API/codec/deepseek_chat.go](deepseek_chat.go)
+
+源码声明　`ReadDeepSeekChatTools`、`DeepSeekChatIdentity`
+
+导入　`API/transport` 包
+
+引用方　`API/request` 包、`API/search` 包、`Core` 包
+
+### deepseek_chat_test.go
+
+[API/codec/deepseek_chat_test.go](deepseek_chat_test.go)
+
+源码声明　`TestDeepSeekChatInvalidBatch`、`TestDeepSeekChatInterruptedStream`、`TestDeepSeekChatAmbiguousFragments`
+
+### deepseek_responses_test.go
+
+[API/codec/deepseek_responses_test.go](deepseek_responses_test.go)
+
+源码声明　`TestDeepSeekResponsesObjectArguments`
 
 ### dialect.go
 
@@ -57,7 +79,7 @@
 
 [API/codec/late_text_and_gateway_error_test.go](late_text_and_gateway_error_test.go)
 
-源码声明　`TestFourProtocolsPreserveLateTrailingBodyAfterToolCall`、`TestFourProtocolsDirtyHTMLAndEmptyPayloadSummaries`
+源码声明　`TestFourProtocolsPreserveLateTrailingBodyAfterToolCall`、`TestFourProtocolsDirtyHTMLAndEmptyPayloadSummaries`、`TestReadChatStreamErrorsAndNonSSEJSONAcrossAllProtocols`、`TestResponsesEnvelopeNumericErrorCodePreservesUsage`、`TestReadChatToolsTrailingStopNeverOverwritesRestrictiveFinish`
 
 导入　`API/transport` 包
 
@@ -65,9 +87,7 @@
 
 [API/codec/native.go](native.go) · api.codec · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`EmptyGoogleTextPart`、`nativeEvents`、`StringValue`、`nativeIndex`、`Numeric`、`nativeTokenCount`、`NativeMessage`、`anthropicAPIError`、`ParseAnthropic`、`AnthropicUsage`、`ReadSSE`、`ReadAnthropic`、`googleEnvelope`、`GoogleUsage`、`googleAPIError`、`isPlainGoogleTextPart` 等 19 项
-
-导入　`API/transport` 包
+源码声明　`unmarshalPreserveNumbers`、`compatResponseID`、`EmptyGoogleTextPart`、`nativeEvents`、`StringValue`、`parseNativeFloat`、`nativeIndex`、`Numeric`、`nativeTokenCount`、`NativeMessage`、`anthropicAPIError`、`ParseAnthropic`、`AnthropicUsage`、`ReadSSE`、`ReadAnthropic`、`googleEnvelope` 等 22 项
 
 引用方　`API/request` 包、`API/search` 包、`Core` 包
 
@@ -75,19 +95,19 @@
 
 [API/codec/native_usage_test.go](native_usage_test.go) · api.codec · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`TestNativeUsagePresenceSurvivesDecodeAndWorkerJSON`、`TestAnthropicThinkingUsageAliasUsesValidValue`
+源码声明　`TestNativeUsagePresenceSurvivesDecodeAndWorkerJSON`、`TestAnthropicThinkingUsageAliasUsesValidValue`、`TestReadAnthropicHandlesCitationsDeltaAndSplitMessageDelta`、`TestReadAnthropicPreservesStartUsageAndRejectsNegativeOrFabricatedZero`
 
 ### protocol_chaos_test.go
 
 [API/codec/protocol_chaos_test.go](protocol_chaos_test.go)
 
-源码声明　`TestProtocolChaosDirtyGatewayMatrix`
+源码声明　`TestProtocolChaosDirtyGatewayMatrix`、`TestCompatResponseIDUniqueAcrossRoundsAndDuplicateNativeToolIDs`
 
 ### responses.go
 
 [API/codec/responses.go](responses.go) · api.codec · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`NewResponseDecoder`、`responsePart`、`responseItem`、`UnmarshalJSON`、`ResponseFeatures`、`ResponseEnvelope`、`UsageValue`、`Message`、`MessageWithFeatures`、`responseSSE`、`ReasoningEvents`、`responseTextBuffer`、`responseSlot`、`ResponseDecoder`、`slot`、`drain` 等 26 项
+源码声明　`NewResponseDecoder`、`responsePart`、`responseItem`、`UnmarshalJSON`、`ResponseFeatures`、`ResponseError`、`ResponseEnvelope`、`UsageValue`、`Message`、`hasResponseControlByte`、`MessageWithFeatures`、`responseSSE`、`ReasoningEvents`、`responseTextBuffer`、`responseSlot`、`argsString` 等 36 项
 
 导入　`API/transport` 包、`Contracts/protocol` 包
 
@@ -97,7 +117,7 @@
 
 [API/codec/responses_args_test.go](responses_args_test.go) · api.codec · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`TestToolArgumentsAgree`、`TestResponsesEmptyArgumentsDoneRetainsStreamUntilFinalValidation`、`TestResponsesGatewayZeroOrRepeatedDeltaSequenceNumbers`、`TestResponsesGatewayRewrittenResponseIDAndItemID`、`ContentMsg`
+源码声明　`TestToolArgumentsAgree`、`TestResponsesEmptyArgumentsDoneRetainsStreamUntilFinalValidation`、`TestResponsesGatewayZeroOrRepeatedDeltaSequenceNumbers`、`TestResponsesGatewayRewrittenResponseIDAndItemID`、`ContentMsg`、`TestResponsesContentPartSummaryAndRefusalIsolation`、`TestReadAnthropicPreserves64BitIntegerToolArgs`、`TestSSEBoundedLineAndEventByteLimits`、`TestResponsesSeqZeroConsecutiveIdenticalDeltasAndStrictDialect`、`TestResponsesDrainWaitsForLeadingOutputIndexZero`、`TestNativeStreamingAndNonStreaming64BitPrecisionParityAndCancelStop`、`TestResponsesSettleTextRepeatedCorrectionNeverPanics`
 
 ### responses_features_test.go
 
@@ -110,6 +130,48 @@
 [API/codec/responses_reasoning_test.go](responses_reasoning_test.go) · api.codec · 环0 · 自有源码，顶部注释链由本工具维护
 
 源码声明　`TestResponsesPublicReasoningArchiveRoundtrip`、`TestPublicReasoningLegacyAndMismatchedItemsRemainUnclassified`
+
+### responses_replay_test.go
+
+[API/codec/responses_replay_test.go](responses_replay_test.go)
+
+源码声明　`TestResponsesReplayAfterZeroHeader`
+
+### responses_test.go
+
+[API/codec/responses_test.go](responses_test.go)
+
+源码声明　`infiniteByteReader`、`Read`、`TestReadBoundedLineAbortsImmediatelyWithoutUnboundedDrain`、`TestNewResponseDecoderHandlesNilSendAndEnforcesBounds`
+
+### stage101_bounds_test.go
+
+[API/codec/stage101_bounds_test.go](stage101_bounds_test.go)
+
+源码声明　`TestReadChatDropsOversizedLineAndEventWithoutSmuggling`、`TestReadChatSkipsEntireEventOnBufferOverflowWithoutSmuggling`、`TestReadChatToolsEnforces32MiBCumulativeTextCap`、`TestReadAnthropicEnforces32MiBCumulativeTextCap`、`TestReadGoogleEnforces32MiBCumulativeTextCap`、`TestResponseDecoderAccountsNonDoneItemPartText`
+
+### stage112_bounds_test.go
+
+[API/codec/stage112_bounds_test.go](stage112_bounds_test.go)
+
+源码声明　`TestStage112ChatCodecBoundsToolNameExtraContentAndDetails`、`TestStage112GoogleUsageClampsNegativeTokensAndResponsesCapsDoneArgs`
+
+### stage130_codec_test.go
+
+[API/codec/stage130_codec_test.go](stage130_codec_test.go)
+
+源码声明　`TestStage130ChatParallelToolCallsZeroArgAndDuplicateID`、`TestStage130AnthropicWhitespaceInputDeltaPreservesEmptyObject`、`TestStage130ResponseEnvelopeClampsNegativeUsage`
+
+### stage138_chat_text_test.go
+
+[API/codec/stage138_chat_text_test.go](stage138_chat_text_test.go)
+
+源码声明　`TestStage138ReadChatCountsOversizedFramesAndNoDoneAfterError`
+
+### streaming_alloc_test.go
+
+[API/codec/streaming_alloc_test.go](streaming_alloc_test.go)
+
+源码声明　`measureAllocBytes`、`TestStreamingCodecsAvoidQuadraticAllocations`
 
 ### tool_query.go
 
@@ -134,3 +196,9 @@
 导入　`API/transport` 包、`Contracts/protocol` 包
 
 引用方　`API/request` 包、`API/search` 包、`Core` 包
+
+### wave115_responses_test.go
+
+[API/codec/wave115_responses_test.go](wave115_responses_test.go)
+
+源码声明　`TestWave115ResponsesEnvelopeCapsOutputItemsToolCallsAndControlIDs`

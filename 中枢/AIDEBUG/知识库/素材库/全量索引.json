@@ -11,9 +11,9 @@
   "roles": 13,
   "tools": 7,
   "totals": {
-   "ui": 35670,
+   "ui": 35671,
    "motion": 2425,
-   "logic": 10788,
+   "logic": 10789,
    "review": 436
   },
   "kinds": {
@@ -23,14 +23,14 @@
    "条件或定义": 768,
    "policy": 277,
    "标记": 2560,
-   "创建或交互": 11752,
-   "动态状态": 5032,
+   "创建或交互": 11755,
+   "动态状态": 5030,
    "cancel": 208,
    "frame": 274,
    "界面构造": 1410,
    "waapi": 41,
    "复核": 436,
-   "公共接口": 963,
+   "公共接口": 964,
    "canvas": 65,
    "消息链路": 585,
    "模块": 53,
@@ -741,7 +741,7 @@
     "workspace-rest.cjs",
     "zones.mjs"
    ],
-   "digest": "eacd7dd01e73c77ac8d8cb2cd42f33ea4bcf11a87f185526b584b460b05beb12"
+   "digest": "e1d1fb61f57828e906e73234213728e86acef803898d42f0e496f19c7314276c"
   },
   {
    "rel": "素材库/元件/档案/review-中枢与诊断-1.md",
@@ -1460,7 +1460,7 @@
     "lino-search.cjs",
     "parity.cjs"
    ],
-   "digest": "1c3774f326f42f2f25c88bcad57d8559d4f257aee627233674d096ba1d3f6874"
+   "digest": "ebf38a2b7dd31423d2e968a332bef5373ce53d2f280a54f553fe5cd3051a4cbc"
   },
   {
    "rel": "素材库/元件/档案/motion-工程诊断-1.md",
@@ -1598,7 +1598,7 @@
     "link-task-activity.test.py",
     "neural-load.mjs"
    ],
-   "digest": "1f64acf8d005c5192cef4048515dc252e2d0c817e60db650bbc468c06a1663ec"
+   "digest": "04c7fb2ec108cc9318a5fee2d1fedc4726463df33ce1c8d91790d3c80a508bea"
   },
   {
    "rel": "素材库/元件/档案/review-工程诊断-1.md",
@@ -2387,7 +2387,7 @@
     "window-theme.cjs",
     "windows-program-identity.cjs"
    ],
-   "digest": "3d3d374ad7e2dcac6bf9425f47ee97ff2f32dfd47b31c2fd8e113af170a05f13"
+   "digest": "655e7796192682582312b099174ed615e74ffd95357a9de49ba00dd52714a1bf"
   },
   {
    "rel": "素材库/元件/档案/review-桌面宿主-1.md",
@@ -3459,7 +3459,7 @@
     "tool-directory.mjs",
     "tool-steps.mjs"
    ],
-   "digest": "b500eab9debf53cfd97bc2c3f5092993f7a11bdbfd27613f74133170df17ecb9"
+   "digest": "295b87a2ca42c5b211a248f7fe0816a2ff6cd9a2bb586f31afef3b5c81401993"
   },
   {
    "rel": "素材库/元件/档案/motion-首页与工作电脑-1.md",
@@ -3477,7 +3477,7 @@
     "system-tasks.mjs",
     "terminal-enhance.mjs"
    ],
-   "digest": "12fa055c05ef86b0d2136e58c65873e1873db6546141aae12f15c11fe283bafa"
+   "digest": "208f893c3a3f050bcbbb655905d11a3979a9af73366f3cfaefe7f8a2b87d3104"
   },
   {
    "rel": "素材库/元件/档案/logic-首页与工作电脑-1.md",
@@ -3499,7 +3499,7 @@
     "tool-directory.mjs",
     "tool-steps.mjs"
    ],
-   "digest": "c3af30a467893776e1e8113b13104af2ea0596b60b329b16ff22852b6f4aeb15"
+   "digest": "becafd8e07b7b5ff3959bbb331a75285a852ac2beb4c779808457c7d35c89944"
   },
   {
    "rel": "素材库/元件/档案/review-首页与工作电脑-1.md",
@@ -3517,7 +3517,7 @@
    "title": "基建覆盖与原登记差异",
    "kind": "overview",
    "keys": [],
-   "digest": "ce763d0a01ff029c3c5b1816361e56c7d0eae15280f614aca5addb3ad08578c4"
+   "digest": "1d7b921745fb88bd798c3b1a4992444689728291675f94ac40c2ca4ff740a02e"
   },
   {
    "rel": "素材库/元件/档案/gaps.md",
@@ -4750,7 +4750,7 @@
   },
   {
    "path": "中枢/AIDEBUG/branch-symbols.mjs",
-   "hash": "048b59c39c5a386aab04ce580881a08a98d20181c7f9d9674234cc9640b37386",
+   "hash": "35c3ff90ef73c9777839e0d6fb1385ea81ed585a678b76442bc8e73f43f35eab",
    "group": "中枢与诊断",
    "rows": 1
   },
@@ -5398,7 +5398,7 @@
   },
   {
    "path": "中枢/AIDEBUG/replays.cjs",
-   "hash": "05007bef85cd86ed50f2ca15c034840139d5aec312b88ac6cb422dedb791e766",
+   "hash": "4ef42e04e7f57cdab8d48ca38d56316b67dab6ad7202da14462a3459b1927c76",
    "group": "中枢与诊断",
    "rows": 1281
   },
@@ -6478,9 +6478,9 @@
   },
   {
    "path": "核心/OS/AIDEBUG/ui-probe/home-cold.cjs",
-   "hash": "bd047639f15b547f0f19dee0db9f67f7a03fbc0dcd32a247ac5e5b40711b18b5",
+   "hash": "04ab5cfebcffe52c9e6f61ce42ddfd6fb5b95eea45c55e909278b49fbb70079a",
    "group": "工程诊断",
-   "rows": 23
+   "rows": 28
   },
   {
    "path": "核心/OS/AIDEBUG/ui-probe/link-archive-test.py",
@@ -12766,7 +12766,7 @@
   },
   {
    "path": "核心/OS/Program/official/browser/manifest.json",
-   "hash": "b4e445a9abc0611fae83998fb1b8a8df018b8cc57e4159190372ef979089b0de",
+   "hash": "be578fecb6bd9b12a867846e543549914599126211efb99ce7c25c6cc72b551e",
    "group": "浏览器",
    "rows": 1
   },
@@ -14104,9 +14104,9 @@
   },
   {
    "path": "核心/OS/Program/os/app.mjs",
-   "hash": "a619bd1433f747272cc7a1d173cee180c5a6387a71725166d841f7e0c1af82c9",
+   "hash": "88a82c15187cc0da9988bc540633f687d18c8239be2ff3f484f743f44feb369e",
    "group": "首页与工作电脑",
-   "rows": 144
+   "rows": 141
   },
   {
    "path": "核心/OS/Program/os/computer.css",

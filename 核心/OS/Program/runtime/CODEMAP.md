@@ -9,9 +9,9 @@
 
 [Program/runtime/desktop.cjs](desktop.cjs) · program.runtime · 环1 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`crypto`、`digest`、`modes`、`checkCancelled`、`filename`、`descriptor`、`createProgramRuntime`
+源码声明　`crypto`、`digest`、`modes`、`MIME_TYPES`、`cspOriginHost`、`isBlockedNetworkHost`、`assertNoSymlinkAncestors`、`validateNetworkOrigins`、`checkCancelled`、`filename`、`descriptor`、`verifyAllowedNetworkRequest`、`createProgramRuntime`
 
-引用方　`Client/Desktop/host/mod-packages.cjs`
+引用方　`Client/Desktop/host/mod-packages.cjs`、`Client/Desktop/test/desktop-program-stage117.test.cjs`、`Client/Desktop/test/host-security-stage109.test.cjs`、`Client/Desktop/test/operations-modules.test.cjs`、`Client/Desktop/test/program-halo-wave57.test.cjs`、`Client/Desktop/test/runtime-src-wave110.test.cjs`、`Client/Desktop/test/src-security-wave81.test.cjs`
 
 链 `program`：程序定义、共同人机服务、固定Agent、独立OS会话、窗口与投影构成一套接入体系。
 
@@ -29,4 +29,4 @@
 
 导入　`Program/official/catalog.cjs`
 
-引用方　`Client/Desktop/host/main.cjs`
+引用方　`Client/Desktop/host/main.cjs`、`Client/Desktop/test/native-programs.test.cjs`

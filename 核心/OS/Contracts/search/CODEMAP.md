@@ -15,10 +15,28 @@
 
 引用方　`API/search` 包、`Tool/base/official/web_search/contract` 包、`Tool/base/official/web_search` 包
 
+### stage114_safeurl_test.go
+
+[Contracts/search/stage114_safeurl_test.go](stage114_safeurl_test.go)
+
+源码声明　`TestSafeURLBlocksSSRFPrivateAndControlBypass`
+
+### stage138_safeurl_test.go
+
+[Contracts/search/stage138_safeurl_test.go](stage138_safeurl_test.go)
+
+源码声明　`TestStage138SafeURLBlocksNonCanonicalIPsSpecialRangesAndMultiDots`
+
 ### text.go
 
 [Contracts/search/text.go](text.go) · contracts.search · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`SafeURL`、`PrefixBytes`
+源码声明　`blockedSearchPrefixes`、`isNumericOrHexLabel`、`isBlockedSearchHost`、`SafeURL`、`PrefixBytes`
 
 引用方　`API/search` 包、`Tool/base/official/web_search/contract` 包、`Tool/base/official/web_search` 包
+
+### text_test.go
+
+[Contracts/search/text_test.go](text_test.go)
+
+源码声明　`TestPrefixBytesHandlesNegativeZeroAndUTF8Boundaries`

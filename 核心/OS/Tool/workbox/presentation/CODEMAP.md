@@ -15,7 +15,7 @@
 
 [Tool/workbox/presentation/desktop.mjs](desktop.mjs) · tool.workbox · 环1 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`resultLabels`、`labels`、`renderWorkflowDigest`
+源码声明　`resultLabels`、`labels`、`labelOf`、`renderWorkflowDigest`
 
 导入　`Tool/presentation/frame.mjs`、`Tool/presentation/value.mjs`
 

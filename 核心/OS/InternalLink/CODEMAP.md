@@ -9,6 +9,18 @@
 
 [InternalLink/link.go](link.go) · internal-link · 环3 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`Binding`、`Origin`、`Mailbox`、`Call`、`LogID`、`MessageRequest`、`maxHops`、`ValidateMessage`、`Valid`、`Stopped`
+源码声明　`Binding`、`Origin`、`Mailbox`、`Call`、`LogID`、`MessageRequest`、`maxHops`、`hasControlChars`、`ValidateMessage`、`Valid`、`Stopped`
 
 引用方　`Core` 包
+
+### stage118_link_test.go
+
+[InternalLink/stage118_link_test.go](stage118_link_test.go)
+
+源码声明　`TestStage118ValidateMessageRejectsNegativeHopsControlCharsAndInvalidUTF8`
+
+### stage138_link_test.go
+
+[InternalLink/stage138_link_test.go](stage138_link_test.go)
+
+源码声明　`TestStage138OriginValidAndMailboxStopped`

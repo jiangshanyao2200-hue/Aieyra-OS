@@ -12,7 +12,7 @@
 
 ```text
 12.1　动效偏好 setupMotion　系统或程序动效偏好　同文件含动效偏好线索
-410.5　逐帧调度 toggleComposer · requestAnimationFrame　内联回调 · 帧调度，可能只做布局　同文件含动效偏好线索
+419.5　逐帧调度 toggleComposer · requestAnimationFrame　内联回调 · 帧调度，可能只做布局　同文件含动效偏好线索
 ```
 
 ## computer.css

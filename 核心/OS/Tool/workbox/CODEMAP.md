@@ -17,7 +17,7 @@
 
 [Tool/workbox/definition.go](definition.go) · tool.workbox · 环1 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`Schema`、`StateSchema`、`MaxSteps`、`identifier`、`Tool`、`Condition`、`Step`、`AgentTemplate`、`Definition`、`Package`、`strict`、`Decode`、`Validate`
+源码声明　`Schema`、`StateSchema`、`MaxSteps`、`identifier`、`Tool`、`Condition`、`Step`、`MarshalJSON`、`AgentTemplate`、`Definition`、`Package`、`rawMessageType`、`structJSONFields`、`validateStrictJSONObject`、`validateStrictJSONObjectBody`、`validateStrictJSONValue` 等 21 项
 
 导入　`Tool/contract` 包
 
@@ -31,18 +31,36 @@
 
 引用方　`Core/extensionhost` 包、`Core` 包
 
+### stage120_workbox_test.go
+
+[Tool/workbox/stage120_workbox_test.go](stage120_workbox_test.go)
+
+源码声明　`TestStage120WorkboxRejectsControlCharsAndInvalidUTF8InTitlesAndDescriptions`
+
 ### state.go
 
 [Tool/workbox/state.go](state.go) · tool.workbox · 环1 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`StepState`、`LockedTool`、`Instance`、`New`、`CompletedResults`、`Next`、`Prepare`、`Interrupted`、`Finish`
+源码声明　`StepState`、`LockedTool`、`Instance`、`New`、`CompletedResults`、`Next`、`skippedSteps`、`referencesSkippedStep`、`bindOutputsWithSkipped`、`Prepare`、`Interrupted`、`Finish`
 
 导入　`Contracts/protocol` 包、`Tool/contract` 包
 
 引用方　`Core/extensionhost` 包、`Core` 包
 
+### wave115_workbox_test.go
+
+[Tool/workbox/wave115_workbox_test.go](wave115_workbox_test.go)
+
+源码声明　`TestWave115WorkboxRejectsControlCharsInManualOwnerAndTimestamp`
+
+### wave122_workbox_skip_test.go
+
+[Tool/workbox/wave122_workbox_skip_test.go](wave122_workbox_skip_test.go)
+
+源码声明　`TestWave122ConditionalSkipPropagatesThroughPrepareAndFinish`
+
 ### workbox_test.go
 
 [Tool/workbox/workbox_test.go](workbox_test.go) · tool.workbox · 环1 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`sample`、`instance`、`TestWorkflowAdmissionAndReviewBoundary`、`TestInterruptedEffectsNeverReturnToPending`、`TestConditionsUseActualResultsAndUnavailableBindingsFail`、`TestDefinitionRejectsUndeclaredToolsAndDependencies`、`TestAcceptedInputAndDefinitionAreIndependentSnapshots`
+源码声明　`sample`、`instance`、`TestWorkflowAdmissionAndReviewBoundary`、`TestInterruptedEffectsNeverReturnToPending`、`TestConditionsUseActualResultsAndUnavailableBindingsFail`、`TestDefinitionRejectsUndeclaredToolsAndDependencies`、`TestAcceptedInputAndDefinitionAreIndependentSnapshots`、`TestZeroArgCallStepSurvivesSnapshotRoundTripAndFinishRejectsCorruptSnapshots`、`TestStrictWorkboxJSONRejectsNullDuplicatesAndCaseMismatchedFields`

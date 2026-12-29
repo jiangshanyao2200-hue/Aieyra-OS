@@ -9,7 +9,7 @@
 
 [Agent/context/packaged/provider.go](provider.go) · agent.context · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`Definition`、`Decode`、`Provider`、`New`、`Cut`、`Compact`
+源码声明　`Definition`、`allowedDefinitionKeys`、`validateStrictDefinitionJSON`、`Decode`、`Provider`、`New`、`Cut`、`Compact`
 
 导入　`Agent/context/contract` 包、`Agent/context/history` 包、`Agent/context/summary` 包、`Contracts/context` 包、`Contracts/protocol` 包
 
@@ -19,6 +19,6 @@
 
 [Agent/context/packaged/provider_test.go](provider_test.go) · agent.context · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`fixture`、`TestPackagePolicyUsesFullSourceAndValidatedSummary`、`TestPackagePolicyRetainsNamespacedStateAndRequestBytes`
+源码声明　`fixture`、`TestPackagePolicyUsesFullSourceAndValidatedSummary`、`TestPackagePolicyRetainsNamespacedStateAndRequestBytes`、`TestPackagePolicyCutPreservesBaseTurnRetentionWhenKeepTurnsExceedsHistory`、`TestPackagePolicyDecodeRejectsNullDuplicateAndCaseFoldedKeys`
 
 导入　`Agent/context/contract` 包、`Contracts/context` 包、`Contracts/protocol` 包

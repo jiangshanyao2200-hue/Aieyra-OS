@@ -38,6 +38,36 @@ node --test 核心/OS/Client/Desktop/test/chat-history-layout.test.cjs 核心/OS
 
 相关回放场景为 `eyra`、`reading`、`pages`、`handover`。在合成历史中定位较早消息，翻页后切换会话。等首个查询返回，确认当前会话没有混入旧结果。打开档案期间检查任务数和工具调用数保持不变。
 
+### 源文件与职责
+
+| 文件相对路径 | 职责 | 对应 AI-NODE（含所属链路） |
+| --- | --- | --- |
+| 核心/OS/Program/os/launcher.mjs | 公共工具 | os.desktop |
+| 核心/OS/Program/os/servers/app-servers.mjs | 档案、图表和 SSH 终端 | os.servers、workspace.servers |
+| `核心/OS/Program/os/app.mjs` | 首页装配与发送 | `os.home` |
+| `核心/OS/Client/Desktop/ui/chat-column.mjs` | 按回合渲染 | `eyra.chat-column` |
+| `核心/OS/Client/Desktop/ui/history.mjs` | 历史动作与作用域 | `eyra.history` |
+| `核心/OS/Client/Desktop/ui/history-search.mjs` | 作者、正文与定位 | `eyra.search` |
+| `核心/OS/Client/Desktop/ui/history-pages.mjs` | 代次隔离与分页 | `eyra.pages` |
+| `核心/OS/Core/workspace_message_revision.go` | 原档追加修订 | `core.history` |
+
+### 上下游调用关系
+
+首页 → setupHistory → createHistorySearch / HistoryPages → workspace.history → 原档；选区修改 → reviseHistory → message_revision 追加 → 下一轮按修订还原。
+
+### 数据与状态变化
+
+首页工具执行流以 Core 会话、执行者实例、代次和当前输入为归属。新独立轮次确认前保持实时工具流为空，同一执行内补充输入沿用该执行的归属。工作日志先更新再投影。思考时长使用 Core 发布的毫秒边界，显示在同一条状态行中。已结束执行的实时工具流与最终正文在同一次布局更新中交接，回执仍可从历史读取。
+
+分页 scope 由 core_epoch、session_id、history_segment 确定；搜索携 task_id、segment、query、match_authors。复制不写原档；message_mark 是阅读标记，message_edit 才改变之后采用的正文。
+
+**历史页码：已统一裁决为每组 10 页（`PAGE_WINDOW = 10`）。**
+- [共用分页](../../../../UI/pagination.mjs) 渲染至多 10 个连续页码，与请求记录、主题选择共用数字按钮和忙态。历史用 [history-pages.mjs](../../../../../核心/OS/Client/Desktop/ui/history-pages.mjs) 独立维护页组和档案读取；左右按钮 ±10 移动窗口中心，重叠数字保留节点，点击页号才读取档案。
+
+### 容易复现的问题
+
+连续相同文字错改另一条 → 用原件身份、选区和版本回验；切会话迟到结果不能覆盖新页。
+
 ## 7. 接手说明
 
 留下合成消息的排列、查询词、页码、手势方向和触发跳动的更新顺序。若模型切换也参与复现，附上切换发生时该轮回复是否结束。

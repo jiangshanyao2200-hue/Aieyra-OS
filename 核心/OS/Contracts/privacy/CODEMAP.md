@@ -9,6 +9,12 @@
 
 [Contracts/privacy/text.go](text.go) · contracts.privacy · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`RedactSecretEncodings`
+源码声明　`jsonStringNoEscapeHTML`、`isUpperHex`、`isHex`、`lowercasePercentEscapes`、`SecretVariants`、`RedactWithVariants`、`RedactSecretEncodings`
 
 引用方　`API/search` 包、`Core` 包
+
+### text_test.go
+
+[Contracts/privacy/text_test.go](text_test.go)
+
+源码声明　`TestRedactSecretEncodingsCoversURLAndSlashEscapedVariants`

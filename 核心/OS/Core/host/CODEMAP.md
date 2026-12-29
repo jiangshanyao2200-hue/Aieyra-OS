@@ -89,9 +89,9 @@
 
 [Core/host/install_windows.go](install_windows.go) · core.host · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`installerBaseline`、`installerArchiveLimit`、`installerManifest`、`InstallProgress`、`installVersion`、`installerManifestFrom`、`installDirectory`、`emptyInstallRoot`、`containsInstallPath`、`installStageParent`、`installerEntries`、`extractInstallFile`、`InstallWindows`、`installShortcuts`
+源码声明　`isUNCInstallPath`、`validateArchivePath`、`writeSyncedFile`、`installerBaseline`、`installerArchiveLimit`、`installerManifest`、`InstallProgress`、`installVersion`、`installerManifestFrom`、`installDirectory`、`emptyInstallRoot`、`containsInstallPath`、`installStageParent`、`installerEntries`、`extractInstallFile`、`InstallWindows` 等 17 项
 
-导入　`Core/userdata` 包
+导入　`Contracts/storage` 包、`Core/userdata` 包
 
 引用方　`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
@@ -99,9 +99,9 @@
 
 [Core/host/managed_update.go](managed_update.go) · core.host · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`updateFile`、`updatePlan`、`updateDeviceName`、`updateMediaPath`、`updatePublicPrompt`、`updateProductPath`、`updatePromptSidecar`、`updateDatabaseName`、`spreadsheetThemePath`、`updatePublicConfig`、`updatePath`、`updateDigest`、`checkUpdateFiles`、`writeUpdateJSON`、`copyUpdateFile`、`loadUpdatePlan` 等 29 项
+源码声明　`updateFile`、`updatePlan`、`updateBackupName`、`updateHex64`、`errUpdateSuperseded`、`errUpdateTargetChanged`、`hasUpdateControlChar`、`isUnsafeUpdatePath`、`updateDeviceName`、`isReservedUpdateDeviceName`、`updateMediaPath`、`updatePublicPrompt`、`updateProductPath`、`updatePromptSidecar`、`updateDatabaseName`、`spreadsheetThemePath` 等 52 项
 
-导入　`Contracts` 包、`Core/extensionhost` 包
+导入　`Contracts/storage` 包、`Contracts` 包、`Core/extensionhost` 包
 
 引用方　`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
@@ -111,27 +111,75 @@
 
 源码声明　`TestManagedUpdateDualEntryAllowlist`
 
+### managed_update_cycle_test.go
+
+[Core/host/managed_update_cycle_test.go](managed_update_cycle_test.go)
+
+源码声明　`cycleWrite`、`cycleLoad`、`cycleApply`、`cycleRollback`、`TestManagedUpdateCycleRetry`、`TestManagedUpdateCycleInterruptedBackup`、`TestManagedUpdateCycleStalePlan`、`TestManagedUpdateCyclePending`、`TestManagedUpdateCycleBackupScope`、`TestManagedUpdateCycleLaterEdit`、`TestManagedUpdateCycleNextRelease`
+
+### managed_update_edits_test.go
+
+[Core/host/managed_update_edits_test.go](managed_update_edits_test.go)
+
+源码声明　`TestManagedUpdatePreparedBackupRequired`、`TestManagedUpdateStagedCopyEdit`、`TestManagedUpdateRecoveryPartialConflict`
+
+### managed_update_guard_windows_test.go
+
+[Core/host/managed_update_guard_windows_test.go](managed_update_guard_windows_test.go)
+
+源码声明　`guardSnapshot`、`TestManagedUpdateGuardNoWrites`、`TestManagedUpdateGuardLegacyRecovery`、`TestManagedUpdateGuardTerminal`
+
+### managed_update_marker_windows_test.go
+
+[Core/host/managed_update_marker_windows_test.go](managed_update_marker_windows_test.go)
+
+源码声明　`TestManagedUpdateBeforeFirstWrite`
+
 ### managed_update_other.go
 
 [Core/host/managed_update_other.go](managed_update_other.go) · core.host · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`hideUpdateProcess`、`rejectUpdateHardlink`、`waitUpdateParent`
+源码声明　`hideUpdateProcess`、`rejectUpdateHardlink`、`claimUpdateStore`、`waitUpdateParent`
 
 引用方　`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
+
+### managed_update_ready_windows_test.go
+
+[Core/host/managed_update_ready_windows_test.go](managed_update_ready_windows_test.go)
+
+源码声明　`TestManagedUpdateRecoveryReady`
+
+### managed_update_recovery_test.go
+
+[Core/host/managed_update_recovery_test.go](managed_update_recovery_test.go)
+
+源码声明　`terminalUpdateFixture`、`TestManagedUpdateTerminalReceipt`、`TestManagedUpdateReceiptRetry`、`TestManagedUpdateRecoveryBoundToInstallation`、`TestManagedUpdateRollbackKeepsUntouchedFiles`
 
 ### managed_update_test.go
 
 [Core/host/managed_update_test.go](managed_update_test.go) · core.host · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`testUpdatePlan`、`TestManagedUpdateTransactionAndRollback`、`TestManagedUpdateRecoveryPreservesLaterEdit`、`TestManagedUpdateRejectsConcurrentEdit`、`TestManagedUpdateRejectsCandidateTamper`、`TestManagedUpdatePartialJournalRecovery`、`TestManagedUpdateProtectsPersonalPaths`、`TestManagedUpdatePreservesFileAddedAfterBackup`、`TestManagedUpdateRejectsHardLink`、`TestManagedUpdatePublicDocumentsAndModulePaths`、`BenchmarkUpdatePath`
+源码声明　`testUpdatePlan`、`TestManagedUpdateTransactionAndRollback`、`TestManagedUpdateRecoveryPreservesLaterEdit`、`TestManagedUpdateRejectsConcurrentEdit`、`TestManagedUpdateRejectsCandidateTamper`、`TestManagedUpdatePartialJournalRecovery`、`TestManagedUpdateProtectsPersonalPaths`、`TestManagedUpdatePreservesFileAddedAfterBackup`、`TestManagedUpdateRejectsHardLink`、`TestManagedUpdatePublicDocumentsAndModulePaths`、`BenchmarkUpdatePath`、`TestManagedUpdateCleanEnvCaseInsensitive`、`TestManagedUpdateRejectsInvalidPendingMarkers`、`TestManagedUpdateWriteJSONRejectsHardlinksAndCleansStaleTemp`、`TestManagedUpdateRecoveryChildHelper`、`TestStartUpdateRecoveryTimeoutDoesNotRaceOrLeak`
+
+### managed_update_wave86_test.go
+
+[Core/host/managed_update_wave86_test.go](managed_update_wave86_test.go)
+
+源码声明　`TestWave86CopyUpdateFileBoundsSizeAndWritesExclusiveTemp`、`TestWave86LoadUpdatePlanRejectsUNCControlCharsAndNonHexSHA`、`TestWave86RecoverTerminalUpdateRejectsNonRegularReceipt`
 
 ### managed_update_windows.go
 
 [Core/host/managed_update_windows.go](managed_update_windows.go) · core.host · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`hideUpdateProcess`、`rejectUpdateHardlink`、`waitUpdateParent`
+源码声明　`createUpdateMutexFn`、`hideUpdateProcess`、`rejectUpdateHardlink`、`claimUpdateStore`、`waitUpdateParent`
 
 引用方　`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
+
+### managed_update_windows_test.go
+
+[Core/host/managed_update_windows_test.go](managed_update_windows_test.go)
+
+源码声明　`TestClaimUpdateStoreRequiresSharedGuard`、`TestManagedUpdateRejectsNTFSJunctions`
 
 ### regress_test.go
 
@@ -140,6 +188,18 @@
 源码声明　`TestLoadSettingsExplicitMissingErrors`、`TestLoadPromptsExplicitMissingErrors`、`TestLoadPromptsAfterMigrationWithoutSource`、`TestSavePreservesFileKeyWhenEnvKey`
 
 导入　`Core/userdata` 包、`Core` 包
+
+### stage121_update_test.go
+
+[Core/host/stage121_update_test.go](stage121_update_test.go)
+
+源码声明　`TestStage121FilterUpdateEnvStripsShadowAndInjectionVars`、`TestStage121AssertRegularUpdateExecutableRejectsUNCDirectoryAndHardlink`
+
+### stage127_host_test.go
+
+[Core/host/stage127_host_test.go](stage127_host_test.go)
+
+源码声明　`TestStage127UnsafeUpdatePathsAndExtendedReservedNames`、`TestStage127InstallDirectoryAndConfigGUIEnvWindows`
 
 ### terminal_windows_test.go
 
@@ -151,7 +211,9 @@
 
 [Core/host/win.go](win.go) · core.host · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`ConfigDirName`、`ElectronDir`、`findElectron`、`isSafeElectronName`、`LaunchConfigGUI`、`EnsureConsoleUTF8`、`AttachParentConsole`、`EnsureChatConsole`、`ReportStartupError`、`handleUsable`、`PrepareTerminalConsole`
+源码声明　`ConfigDirName`、`ElectronDir`、`readBoundedSmallRegularFile`、`findElectron`、`isSafeElectronName`、`LaunchConfigGUI`、`EnsureConsoleUTF8`、`AttachParentConsole`、`EnsureChatConsole`、`filterConfigGUIEnv`、`filterStartupErrorEnv`、`ReportStartupError`、`handleUsable`、`PrepareTerminalConsole`
+
+导入　`Contracts/storage` 包
 
 引用方　`中枢/Core/cmd/aieyra-os` 包、`中枢/Core/desktop` 包
 
@@ -167,7 +229,7 @@
 
 [Core/host/win_test.go](win_test.go) · core.host · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`TestFindElectronUsesPathTxt`、`TestFindElectronFallsBackToConvention`、`TestFindElectronErrorIsActionable`、`TestFindElectronIgnoresDirectory`、`TestEnsureConsoleUTF8SetsCodePage`、`TestElectronDirReportsMissingConfig`
+源码声明　`TestFindElectronUsesPathTxt`、`TestFindElectronFallsBackToConvention`、`TestFindElectronErrorIsActionable`、`TestFindElectronIgnoresDirectory`、`TestEnsureConsoleUTF8SetsCodePage`、`TestElectronDirReportsMissingConfig`、`TestFilterStartupErrorEnvCaseInsensitive`、`TestInstallDirectoryAndArchivePathRejectUNCControlCharsAndRedirected`、`TestFindElectronIgnoresOversizedPathTxt`
 
 ## 原路径记录
 

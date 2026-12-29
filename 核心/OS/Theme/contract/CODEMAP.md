@@ -9,7 +9,7 @@
 
 [Theme/contract/assets.go](assets.go) · theme.contract · 环1 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`Asset`、`assetID`、`assetPath`、`assetRef`、`assetCall`、`validateAssets`、`assetProperty`、`ValidateFiles`
+源码声明　`Asset`、`assetID`、`assetPath`、`assetRef`、`assetCall`、`validateAssets`、`assetProperty`、`ValidateFiles`、`validateWOFF2Header`
 
 引用方　`Core/extensionhost` 包
 
@@ -31,7 +31,7 @@
 
 [Theme/contract/definition.go](definition.go) · theme.contract · 环1 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`elements`、`Node`、`Rule`、`Definition`、`LayoutSpec`、`catalog`、`init`、`token`、`unsafeValue`、`css`、`properties`、`Decode`、`validateTrees`
+源码声明　`elements`、`Node`、`Rule`、`Definition`、`LayoutSpec`、`catalog`、`init`、`token`、`unsafeValue`、`hasControlChar`、`rejectDuplicateJSONKeys`、`checkJSONValueNoDup`、`balancedQuotes`、`css`、`exactKeys`、`validateRawRule` 等 21 项
 
 引用方　`Core/extensionhost` 包
 
@@ -39,17 +39,17 @@
 
 [Theme/contract/definition.mjs](definition.mjs) · theme.contract · 环1 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`own`、`byteLength`、`object`、`keys`、`css`、`properties`、`validateTheme`、`applyThemeValues`、`resolvePreset`、`resolveThemePreset`
+源码声明　`own`、`byteLength`、`object`、`keys`、`balancedQuotes`、`css`、`properties`、`validateTheme`、`applyThemeValues`、`resolvePreset`、`resolveThemePreset`
 
 导入　`Theme/contract/assets.mjs`、`Theme/contract/elements.mjs`
 
-引用方　`Client/Desktop/host/mod-packages.cjs`、`Theme/runtime/appearance.mjs`、`Theme/runtime/assets.cjs`、`Theme/runtime/layout.mjs`、`Theme/runtime/overrides.cjs`、`Theme/runtime/presets.cjs`、`Theme/runtime/preview.cjs`
+引用方　`Client/Desktop/host/mod-packages.cjs`、`Client/Desktop/test/theme-api-wave55.test.cjs`、`Theme/runtime/appearance.mjs`、`Theme/runtime/assets.cjs`、`Theme/runtime/layout.mjs`、`Theme/runtime/overrides.cjs`、`Theme/runtime/presets.cjs`、`Theme/runtime/preview.cjs`
 
 ### definition_test.go
 
 [Theme/contract/definition_test.go](definition_test.go) · theme.contract · 环1 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`TestContentRendererAdmission`
+源码声明　`TestContentRendererAdmission`、`TestThemeContractExactKeysNullCoercionAndCSSBreakoutGuards`
 
 ### elements.mjs
 
@@ -94,3 +94,9 @@
 导入　`Theme/contract/assets.mjs`
 
 引用方　`Client/Desktop/tools/check.cjs`
+
+### wave101_theme_contract_test.go
+
+[Theme/contract/wave101_theme_contract_test.go](wave101_theme_contract_test.go)
+
+源码声明　`TestWave101ThemeDecodeStrictJSONAndCSSGuards`、`TestWave101WOFF2HeaderBoundsAndFlavorValidation`

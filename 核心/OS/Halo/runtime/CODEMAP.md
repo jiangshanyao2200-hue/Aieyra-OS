@@ -37,9 +37,9 @@
 
 源码声明　`fs`、`cfg`、`createHaloStore`
 
-导入　`Core/platform/config-file.cjs`、`Halo/contract/definition.mjs`
+导入　`Contracts/storage/ownership.cjs`、`Core/platform/config-file.cjs`、`Halo/contract/definition.mjs`
 
-引用方　`Client/Desktop/host/main.cjs`、`Client/Desktop/host/program-agent-overlay.cjs`、`Halo/test/contract.test.cjs`、`Halo/test/packages.test.cjs`
+引用方　`Client/Desktop/host/main.cjs`、`Client/Desktop/host/program-agent-overlay.cjs`、`Client/Desktop/test/desktop-ui-stage106.test.cjs`、`Client/Desktop/test/halo-settings-wave97.test.cjs`、`Client/Desktop/test/program-halo-wave57.test.cjs`、`Halo/test/contract.test.cjs`、`Halo/test/packages.test.cjs`、`Halo/test/state.test.cjs`
 
 ### transition.mjs
 
@@ -49,4 +49,4 @@
 
 导入　`Halo/official/pulsar-burst.mjs`
 
-引用方　`Client/Desktop/test/folded-position.test.cjs`、`Client/Desktop/ui/desktop-shell.mjs`、`Client/Desktop/ui/layered-chat.mjs`、`Halo/test/transition.test.cjs`、`Program/workspace/artist.mjs`
+引用方　`Client/Desktop/test/folded-position.test.cjs`、`Client/Desktop/ui/desktop-shell.mjs`、`Client/Desktop/ui/layered-chat.mjs`、`Halo/test/transition.test.cjs`

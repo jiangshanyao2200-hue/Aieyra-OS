@@ -27,7 +27,7 @@
 
 [API/adapter/definition.go](definition.go) · api.adapter · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`Selection`、`Field`、`Definition`、`identity`、`digest`、`route`、`header`、`Validate`、`Decode`、`validRoute`、`Prepare`
+源码声明　`Selection`、`Field`、`Definition`、`identity`、`digest`、`route`、`header`、`Validate`、`hasASCIIControl`、`validModelIdentifier`、`rejectDuplicateAdapterKeys`、`checkAdapterJSONNoDup`、`Decode`、`validRoute`、`Prepare`
 
 导入　`API/parameters` 包、`Contracts/protocol` 包
 
@@ -37,7 +37,7 @@
 
 [API/adapter/definition_test.go](definition_test.go) · api.adapter · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`example`、`TestPreparePreservesProtocolContentAndExplicitUserValues`、`TestAdmissionRejectsRoutingCredentialsAndProtocolMutation`、`TestNativeRouteKeepsModelEscapedAndOutputValuesIndependent`
+源码声明　`example`、`TestPreparePreservesProtocolContentAndExplicitUserValues`、`TestAdmissionRejectsRoutingCredentialsAndProtocolMutation`、`TestNativeRouteKeepsModelEscapedAndOutputValuesIndependent`、`TestAdapterRejectsDotSegmentModelTraversal`
 
 导入　`API/parameters` 包
 
@@ -48,3 +48,15 @@
 源码声明　`TestGPTWireRoster`、`TestGeminiWireRoster`、`TestAmbiguousRoutes`
 
 导入　`Contracts/protocol` 包
+
+### stage112_adapter_test.go
+
+[API/adapter/stage112_adapter_test.go](stage112_adapter_test.go)
+
+源码声明　`TestStage112AdapterRejectsTraversalAndQueryCharsInModelAliasesAndRoutes`
+
+### wave107_adapter_test.go
+
+[API/adapter/wave107_adapter_test.go](wave107_adapter_test.go)
+
+源码声明　`TestWave107AdapterRejectsDuplicateKeysExtraAuthHeadersAndRemotePlainHTTP`

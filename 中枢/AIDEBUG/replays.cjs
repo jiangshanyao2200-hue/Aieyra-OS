@@ -7001,6 +7001,11 @@ const handover=ctx=>require('./handover.cjs')({...ctx,loopback,size:desktopSize(
 const sera=ctx=>require('./sera.cjs')({...ctx,loopback,rpc:contactCall(ctx.core),settings:settingsControls(ctx.probe),size:desktopSize(ctx.owner,ctx.probe)});
 // AI-CHECK: homecold.first-input | chain | high
 // AI-CHECK: homearchive.first-input | chain | high
-const homeStart=scene=>ctx=>ctx.check(scene+'.first-input',phase=>require('../../核心/OS/AIDEBUG/ui-probe/home-cold.cjs')({...ctx,phase,scene}));
+// AI-CHECK: homearchive.recovery | chain | high
+const homeStart=scene=>async ctx=>{
+ const cold=require('../../核心/OS/AIDEBUG/ui-probe/home-cold.cjs');
+ const sample=await ctx.check(scene+'.first-input',phase=>cold({...ctx,phase,scene}));
+ if(scene==='homearchive')await ctx.check('homearchive.recovery',phase=>cold.recovery({...ctx,phase,draft:sample.draft}));
+};
 const scenes={homecold:homeStart('homecold'),homearchive:homeStart('homearchive'),foundation:ctx=>require('./foundation.cjs')({...ctx,settings:settingsControls(ctx.probe)}),operations,browser,studio,capacity,partners,handover,sera,reading:require('./reading.cjs'),topbar,popups,pages:pagination,contacts,appearance,eyra,workspace,center,hubreturn,models,link:require('./link-coordination.cjs'),'live-coding':liveCoding};
 module.exports={run};

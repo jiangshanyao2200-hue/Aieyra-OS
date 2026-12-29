@@ -47,7 +47,7 @@
 
 [Core/memoryservice/history.go](history.go) · core.memoryservice · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`transcriptHistory`、`transcriptHistoryOriginal`、`payloadOriginalText`
+源码声明　`transcriptHistoryCursorClause`、`transcriptHistory`、`transcriptHistoryOriginal`、`payloadOriginalText`
 
 引用方　`Core` 包
 
@@ -55,7 +55,21 @@
 
 [Core/memoryservice/history_cursor_test.go](history_cursor_test.go) · core.memoryservice · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`TestPACHistoryPagingConcurrentWrites`、`TestPACHistoryCursorBindsQueryAndScope`、`TestPACHistoryLegacyNumericCursorRemainsReadable`
+源码声明　`TestPACHistoryPagingConcurrentWrites`、`TestPACHistoryCursorBindsQueryAndScope`、`TestPACHistoryLegacyNumericCursorRemainsReadable`、`TestTranscriptHistoryPrefixSessionsAtSameTimestampNeverSkipRows`
+
+### journal.go
+
+[Core/memoryservice/journal.go](journal.go)
+
+源码声明　`journalCalendar`
+
+引用方　`Core` 包
+
+### journal_test.go
+
+[Core/memoryservice/journal_test.go](journal_test.go)
+
+源码声明　`TestJournalCalendar`
 
 ### lookup.go
 
@@ -69,7 +83,7 @@
 
 [Core/memoryservice/lookup_test.go](lookup_test.go) · core.memoryservice · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`TestMemoryLookupKeepsSourcesProjectsAndPaging`、`TestMemoryLookupEmptyPageCanReachEarlierOriginal`、`TestMemoryLookupBoundsAndLegacyScope`
+源码声明　`TestMemoryLookupKeepsSourcesProjectsAndPaging`、`TestMemoryLookupEmptyPageCanReachEarlierOriginal`、`TestMemoryLookupBoundsAndLegacyScope`、`TestDeepSnippetAndDeepSearchCaseExpansionNoPanic`、`TestMemoryMatchExcerptUnicodeExpansionAndDeepSearchLikeEscaping`、`TestTermsAndLookupRetainMixedCJKAndASCIITokens`、`TestDeepSearchAndTranscriptRangeIsolateProjectsAndEnforceStrictInts`
 
 ### pac.go
 
@@ -91,7 +105,7 @@
 
 [Core/memoryservice/pac_test.go](pac_test.go) · core.memoryservice · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`pacTestStore`、`pacTestTranscript`、`pacTestSeal`、`TestPACSealReplayHierarchyAndProjectIsolation`、`TestPACOriginalPaginationPreservesLongToolPayload`、`TestPACFailureRollsBackAndConcurrentMergeCannotConsumeTwice`、`TestPACLegacyMigrationIsIdempotentAndKeepsDiarySources`、`TestPACSchemaUpgradeMakesConsistentBackup`、`TestPACUnsealedHistoryRemainsDiscoverableAndScoped`、`TestPACHistoryMultiTermAllConstraintsAndPaging`
+源码声明　`pacTestStore`、`pacTestTranscript`、`pacTestSeal`、`TestPACSealReplayHierarchyAndProjectIsolation`、`TestPACOriginalPaginationPreservesLongToolPayload`、`TestPACFailureRollsBackAndConcurrentMergeCannotConsumeTwice`、`TestPACLegacyMigrationIsIdempotentAndKeepsDiarySources`、`TestPACSchemaUpgradeMakesConsistentBackup`、`TestPACUnsealedHistoryRemainsDiscoverableAndScoped`、`TestPACHistoryMultiTermAllConstraintsAndPaging`、`TestPacOriginalMissingRowCleanError`
 
 ### projects.go
 
@@ -113,25 +127,47 @@
 
 源码声明　`TestMemorySourceRoleFiltersBeforeScanAndPreservesOtherSources`、`TestPACHistoryCursorTiesAcrossSessions`
 
+### stage101_isolation_test.go
+
+[Core/memoryservice/stage101_isolation_test.go](stage101_isolation_test.go)
+
+源码声明　`TestTranscriptRowsKeywordRedactionPreservesValidJSON`、`TestTranscriptHistoryAndOriginalEnforceProjectIsolation`
+
+导入　`Contracts/protocol` 包
+
+### stage114_isolation_test.go
+
+[Core/memoryservice/stage114_isolation_test.go](stage114_isolation_test.go)
+
+源码声明　`TestFastMemoryAndTranscriptActionsEnforceProjectIsolation`
+
 ### store.go
 
 [Core/memoryservice/store.go](store.go) · core.memoryservice · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`memorySchema`、`Store`、`memorySQL`、`Row`、`memoryRow`、`Options`、`Open`、`Close`、`memoryRows`、`memoryOne`、`memoryExec`、`String`、`Int`、`memClamp`、`memHash`、`memSlice` 等 36 项
+源码声明　`memorySchema`、`Store`、`memorySQL`、`Row`、`memoryRow`、`Options`、`memorySQLiteDSN`、`Open`、`Close`、`memoryRows`、`memoryOne`、`memoryExec`、`String`、`Int`、`memStrictInt`、`memClamp` 等 40 项
+
+导入　`Contracts/storage` 包
 
 引用方　`Core` 包
+
+### store_pragma_test.go
+
+[Core/memoryservice/store_pragma_test.go](store_pragma_test.go)
+
+源码声明　`TestMemoryStoreSQLitePragmasPersistAcrossReconnectAndSpecialPath`、`TestMemoryStoreInMemoryDSNAppliesPragmas`
 
 ### store_test.go
 
 [Core/memoryservice/store_test.go](store_test.go) · core.memoryservice · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`nativeMemory`、`memoryCall`、`TestNativeMemoryConnectionsCASCorrectionForgetAndReplay`、`TestNativeMemoryIdempotencyIsolationAndRevision`、`TestNativeDreamLeaseDeliveryAndPreStartBoundary`
+源码声明　`nativeMemory`、`memoryCall`、`TestNativeMemoryConnectionsCASCorrectionForgetAndReplay`、`TestNativeMemoryIdempotencyIsolationAndRevision`、`TestNativeDreamLeaseDeliveryAndPreStartBoundary`、`TestMemoryStoreConcurrentWALReadDuringWrite`、`TestTranscriptPendingPreservesContiguousTailOnBudgetOverflow`、`TestDreamWriteRedactsExpandedMemorySecrets`、`BenchmarkMemoryStoreStatus`
 
 ### subconscious.go
 
 [Core/memoryservice/subconscious.go](subconscious.go) · core.memoryservice · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`memIDs`、`memPlaceholders`、`fastOrganize`、`dreamWrite`、`dreamState`、`diaryView`、`diaryList`、`diaryRead`、`diaryMark`、`deepSnippet`、`deepScore`、`deepSearch`、`doubleArgs`、`transcriptRange`
+源码声明　`memIDs`、`memPlaceholders`、`fastOrganize`、`dreamWrite`、`dreamState`、`diaryView`、`diaryList`、`diaryRead`、`diaryMark`、`lowerByteOffsetToRuneIndex`、`deepSnippet`、`deepScore`、`deepSearch`、`doubleArgs`、`transcriptRange`
 
 引用方　`Core` 包
 
@@ -139,7 +175,7 @@
 
 [Core/memoryservice/transcript.go](transcript.go) · core.memoryservice · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`TranscriptRow`、`TranscriptRows`、`utf8Prefix`
+源码声明　`TranscriptRow`、`redactJSONValue`、`redactJSONStringValues`、`TranscriptRows`、`utf8Prefix`
 
 导入　`Contracts/protocol` 包
 
@@ -154,3 +190,9 @@
 导入　`Contracts/protocol` 包
 
 引用方　`Core` 包
+
+### wave102_store_test.go
+
+[Core/memoryservice/wave102_store_test.go](wave102_store_test.go)
+
+源码声明　`TestWave102MemoryOpenRejectsNonRegularSidecarAndBacksUpV1Privately`

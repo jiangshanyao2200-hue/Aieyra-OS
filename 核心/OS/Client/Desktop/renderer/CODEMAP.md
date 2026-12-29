@@ -59,7 +59,7 @@
 
 [Client/Desktop/renderer/renderer.js](renderer.js) · desktop.renderer · 环2 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`api`、`S`、`tr`、`$`、`allKeys`、`labels`、`el`、`status`、`inactive`、`maxDefault`、`options`、`selection`、`set`、`renderSelect`、`renderField`、`providerAction` 等 32 项
+源码声明　`api`、`S`、`bootstrapSeq`、`tr`、`$`、`allKeys`、`labels`、`el`、`status`、`inactive`、`maxDefault`、`options`、`selection`、`set`、`renderSelect`、`renderField` 等 33 项
 
 引用方　`Client/Desktop/renderer/index.html`
 

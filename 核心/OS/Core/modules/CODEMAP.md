@@ -11,13 +11,15 @@
 
 源码声明　`errRegistryBusy`、`registryWriteWait`、`lockRegistry`、`waitForRegistry`、`storeObject`、`ensureDefaults`、`defaultUpdate`
 
+导入　`Contracts/storage` 包
+
 引用方　`Core/extensionhost` 包、`Core` 包、`中枢/Core/desktop` 包
 
 ### defaults_test.go
 
 [Core/modules/defaults_test.go](defaults_test.go) · core.modules · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`defaultFixture`、`withDefaults`、`registryBytes`、`TestDefaultsRegisterDependencyGraphOnceAndRetainRemovedObjects`、`TestDefaultsMigrateLegacyRegistryWithoutReplacingUserState`、`TestNewDefaultDoesNotReviveDisabledOrRemovedDependency`、`TestNewCompiledDefaultDoesNotUpdateExistingBinding`、`TestDefaultsFailureAndCancellationDoNotCommitPartialRegistry`、`TestDefaultsDeferUnsupportedHostWithoutConsumingRegistration`、`TestDefaultsRejectCompleteGraphCyclesAtomically`、`TestDefaultsDeferUnsupportedDependenciesTransitively`、`TestDefaultsConcurrentFirstReadersShareOneRegistration`、`TestDefaultsCancelWhileAnotherWriterHoldsRegistry`、`TestDefaultsReaderWaitsForSlowFirstCommit`
+源码声明　`defaultFixture`、`withDefaults`、`registryBytes`、`TestDefaultsRegisterDependencyGraphOnceAndRetainRemovedObjects`、`TestDefaultsMigrateLegacyRegistryWithoutReplacingUserState`、`TestNewDefaultDoesNotReviveDisabledOrRemovedDependency`、`TestNewCompiledDefaultDoesNotUpdateExistingBinding`、`TestDefaultsFailureAndCancellationDoNotCommitPartialRegistry`、`TestDefaultsDeferUnsupportedHostWithoutConsumingRegistration`、`TestDefaultsRejectCompleteGraphCyclesAtomically`、`TestDefaultsDeferUnsupportedDependenciesTransitively`、`TestDefaultsConcurrentFirstReadersShareOneRegistration`、`TestDefaultsCancelWhileAnotherWriterHoldsRegistry`、`TestDefaultsReaderWaitsForSlowFirstCommit`、`TestLockRegistryRejectsUNCAndDecodeManifestRejectsCaseCollisionsControlsAndBlank`
 
 ### files_unix.go
 
@@ -31,7 +33,7 @@
 
 [Core/modules/files_windows.go](files_windows.go) · core.modules · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`linked`、`singleFile`
+源码声明　`isNameSurrogateReparseTag`、`linked`、`singleFile`
 
 引用方　`Core/extensionhost` 包、`Core` 包、`中枢/Core/desktop` 包
 
@@ -39,15 +41,21 @@
 
 [Core/modules/host.go](host.go) · core.modules · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`toolScope`、`validScope`
+源码声明　`toolScope`、`httpsOriginHost`、`cgnatPrefix`、`isRestrictedOriginAddr`、`validHTTPSOrigin`、`validScope`
 
 引用方　`Core/extensionhost` 包、`Core` 包、`中枢/Core/desktop` 包
+
+### host_test.go
+
+[Core/modules/host_test.go](host_test.go)
+
+源码声明　`TestValidScopeRejectsCSPInjectionNetworkOrigins`
 
 ### lock_unix.go
 
 [Core/modules/lock_unix.go](lock_unix.go) · core.modules · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`lockFile`、`lockContended`
+源码声明　`openRegistryLockFile`、`lockFile`、`lockContended`
 
 引用方　`Core/extensionhost` 包、`Core` 包、`中枢/Core/desktop` 包
 
@@ -55,7 +63,7 @@
 
 [Core/modules/lock_windows.go](lock_windows.go) · core.modules · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`lockFile`、`lockContended`
+源码声明　`openRegistryLockFile`、`lockFile`、`lockContended`
 
 引用方　`Core/extensionhost` 包、`Core` 包、`中枢/Core/desktop` 包
 
@@ -63,7 +71,7 @@
 
 [Core/modules/manager.go](manager.go) · core.modules · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`Release`、`Installed`、`receipt`、`registry`、`Snapshot`、`Request`、`Result`、`Manager`、`New`、`read`、`write`、`directory`、`installedManifests`、`check`、`Inspect`、`OfficialCatalogError` 等 21 项
+源码声明　`Release`、`Installed`、`receipt`、`registry`、`Snapshot`、`Request`、`Result`、`Manager`、`New`、`read`、`write`、`directory`、`installedManifests`、`check`、`Inspect`、`OfficialCatalogError` 等 22 项
 
 导入　`Core/internal/privatefile` 包
 
@@ -73,13 +81,13 @@
 
 [Core/modules/manager_test.go](manager_test.go) · core.modules · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`testHost`、`fixture`、`checked`、`install`、`mutate`、`TestInstallWaitsForRegistryWriter`、`TestLifecyclePersistsReplayAndRollback`、`TestDependencySnapshotsAndAtomicRejection`、`TestRevisionDigestAndPermissionGuards`、`TestPublisherSignatureAndContinuity`、`TestUntrustedPathsIntegrityAndInterruptedImport`、`TestOptionalDisabledDependencyAndCorruptRollback`、`BenchmarkManifestValidate`
+源码声明　`testHost`、`fixture`、`checked`、`install`、`mutate`、`TestInstallWaitsForRegistryWriter`、`TestLifecyclePersistsReplayAndRollback`、`TestDependencySnapshotsAndAtomicRejection`、`TestRevisionDigestAndPermissionGuards`、`TestPublisherSignatureAndContinuity`、`TestUntrustedPathsIntegrityAndInterruptedImport`、`TestOptionalDisabledDependencyAndCorruptRollback`、`TestRollbackPrunesExcessGrantsAndGuardsMissingPreviousPermission`、`BenchmarkManifestValidate`、`TestManifestRejectsDirectoryCaseAndPrefixCollisions`、`TestEnableRejectsOptionalDependencyCycle` 等 17 项
 
 ### manifest.go
 
 [Core/modules/manifest.go](manifest.go) · core.modules · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`Schema`、`MaxFiles`、`MaxBytes`、`MaxManifest`、`idPattern`、`publisherPattern`、`platformPattern`、`digestPattern`、`reservedName`、`File`、`Dependency`、`Permission`、`View`、`DataContract`、`Signature`、`Manifest` 等 27 项
+源码声明　`Schema`、`MaxFiles`、`MaxBytes`、`MaxManifest`、`idPattern`、`publisherPattern`、`platformPattern`、`digestPattern`、`reservedName`、`isWindowsReservedBase`、`File`、`Dependency`、`Permission`、`View`、`DataContract`、`Signature` 等 31 项
 
 引用方　`Core/extensionhost` 包、`Core` 包、`中枢/Core/desktop` 包
 
@@ -95,7 +103,9 @@
 
 [Core/modules/package.go](package.go) · core.modules · 环0 · 自有源码，顶部注释链由本工具维护
 
-源码声明　`Package`、`loadSource`、`ReadSourceFile`、`ordinaryPath`、`boundedRead`、`Load`、`FromFiles`、`write`
+源码声明　`Package`、`loadSource`、`isUNCSource`、`ReadSourceFile`、`ordinaryPath`、`boundedRead`、`newPackageCollector`、`readZipArchive`、`LoadZipBytes`、`Load`、`FromFiles`、`write`
+
+导入　`Contracts/storage` 包
 
 引用方　`Core/extensionhost` 包、`Core` 包、`中枢/Core/desktop` 包
 
@@ -133,6 +143,18 @@
 
 源码声明　`TestResolveSnapshotRetainsOneRevisionAndStillValidatesObjects`
 
+### stage113_manifest_test.go
+
+[Core/modules/stage113_manifest_test.go](stage113_manifest_test.go)
+
+源码声明　`TestDecodeManifestRejectsNestedDuplicateKeysAndAllowsMixedCaseFileNames`
+
+### stage126_modules_test.go
+
+[Core/modules/stage126_modules_test.go](stage126_modules_test.go)
+
+源码声明　`TestStage126FileNameBlocksExtendedWindowsReservedDeviceNames`、`TestStage126LockRegistryRejectsNonRegularLockAndAcquiresCleanly`
+
 ### version.go
 
 [Core/modules/version.go](version.go) · core.modules · 环0 · 自有源码，顶部注释链由本工具维护
@@ -140,3 +162,15 @@
 源码声明　`version`、`parseVersion`、`compare`、`Satisfies`
 
 引用方　`Core/extensionhost` 包、`Core` 包、`中枢/Core/desktop` 包
+
+### wave100_modules_test.go
+
+[Core/modules/wave100_modules_test.go](wave100_modules_test.go)
+
+源码声明　`TestWave100ValidScopeBlocksLoopbackPrivateLinkLocalCGNATAndLocalhost`、`TestWave100PackageCollectorEnforcesExactMaxFilesAndRejectsControlPath`
+
+### wave105_modules_test.go
+
+[Core/modules/wave105_modules_test.go](wave105_modules_test.go)
+
+源码声明　`TestWave105GrantedRejectsDuplicatesAndEnableStoresCanonicalGrants`、`TestWave105LoadDirWalksOpenRootCleanly`
