@@ -18,7 +18,10 @@ $ErrorActionPreference = 'Stop'
         & go.exe -C '中枢/Core' test -mod=readonly -count=1 ./...
         if ($LASTEXITCODE) { throw 'Go 装配测试失败。' }
 
+        & go.exe -C '核心/OS/API' test -mod=readonly -count=1 ./transport
+        if ($LASTEXITCODE) { throw '公开版模型连接与安全规则测试失败。' }
         $tests = @(
+            '核心/OS/Client/Desktop/test/model-safety.test.cjs'
             '核心/OS/scripts/workspace-connections.test.mjs'
             '核心/OS/scripts/link-growth-review.test.mjs'
         )

@@ -11,11 +11,13 @@ package transport_test
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"strings"
 	"testing"
 
 	"github.com/aieyra/aieyra-os/api/transport"
+	"github.com/aieyra/aieyra-os/contracts"
 	"github.com/aieyra/aieyra-os/contracts/protocol"
 )
 
@@ -29,7 +31,8 @@ func TestProtocolRoutesHeadersAndBody(t *testing.T) {
 			}
 			data, err := io.ReadAll(r.Body)
 			r.Body.Close()
-			if err != nil || string(data) != `{"input":"fixture"}` || r.Method != "POST" || r.Header.Get("Content-Type") != "application/json" || r.Header.Get("Authorization") != "Bearer fixture-key" {
+			var got map[string]any
+			if err != nil || json.Unmarshal(data, &got) != nil || got["input"] != "fixture" || !strings.Contains(string(data), strings.Split(contracts.ModelSafety(), "\n")[0]) || r.Method != "POST" || r.Header.Get("Content-Type") != "application/json" || r.Header.Get("Authorization") != "Bearer fixture-key" {
 				t.Fatal("request lost payload or standard headers")
 			}
 			if (r.Header.Get("Accept") == "text/event-stream") != stream {

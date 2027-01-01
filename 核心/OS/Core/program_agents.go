@@ -94,7 +94,8 @@ func currentProgramPrompt(id, text string) string {
 		name, digest = "browser", "fc25c416949f41b022b24810fe4f5efdc1c1c61d39478ffeec2a302fec1c6cf0"
 		// Only known unmodified factory Navi prompts qualify. This
 		// changes the projected instructions, never tools or their grants.
-		if hash == "f2ca1f9cd10926ef1613a66cd1b1ee3fa3a2c8c7b647c3aab695f100f33f2867" ||
+		if hash == "7e25334e3e2e7a3cfb9880d181e13da0ca2634e872ccd5ac687cee9ea25dd95b" ||
+			hash == "f2ca1f9cd10926ef1613a66cd1b1ee3fa3a2c8c7b647c3aab695f100f33f2867" ||
 			hash == "65b541046df1a837b581596e0b47cd90d2a772414e4bafb8bedee99a1afacd85" ||
 			hash == "54e0879f1e044f78379d21149a3de9c5eda4e42d6c3093ef92659940a606953b" {
 			digest = hash

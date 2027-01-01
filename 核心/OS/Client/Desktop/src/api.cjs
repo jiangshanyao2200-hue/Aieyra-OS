@@ -256,7 +256,8 @@ async function requestModel(settings,body,timeoutMs=72000){
  const protocol=settings.api_protocol,url=requestURL(settings);
  const key=require('./runtime-credential.cjs').keyFor(settings);
  const secrets=[key,settings.api_key].filter(Boolean);
- try{return await postJson(url,key,body,timeoutMs,protocol,settings.__diagnostic_session);}catch(e){
+ const safeBody=require('./model-safety.cjs').protectModelBody(protocol||'responses',body);
+ try{return await postJson(url,key,safeBody,timeoutMs,protocol,settings.__diagnostic_session);}catch(e){
   redactError(e,secrets);throw e;
  }
 }

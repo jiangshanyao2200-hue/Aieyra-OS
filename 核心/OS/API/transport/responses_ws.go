@@ -193,6 +193,9 @@ func DialResponsesWS(ctx context.Context, httpEndpoint string, headers http.Head
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
+	if err := checkModelDestination(httpEndpoint); err != nil {
+		return nil, nil, err
+	}
 	wsURL, err := ResponsesWSURL(httpEndpoint)
 	if err != nil {
 		return nil, nil, fmt.Errorf("%w: %v", ErrWSFallback, err)
@@ -675,6 +678,9 @@ func BuildResponsesWSCreateFrame(reqJSON []byte, prevID string, deltaInput []jso
 	}
 	if m == nil {
 		return nil, errors.New("responses websocket request payload must be a JSON object")
+	}
+	if err := secureResponses(m); err != nil {
+		return nil, err
 	}
 	m["type"] = json.RawMessage(`"response.create"`)
 	delete(m, "stream") // WebSocket transport streams natively

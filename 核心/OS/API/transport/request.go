@@ -179,6 +179,13 @@ func NewRequest(ctx context.Context, c Connection, body any, stream bool) (*http
 	if err != nil {
 		return nil, fmt.Errorf("encode model request: %w", err)
 	}
+	if err := checkModelDestination(endpoint); err != nil {
+		return nil, err
+	}
+	data, err = protectModelBody(c.Protocol, data)
+	if err != nil {
+		return nil, err
+	}
 	apiKey := strings.TrimSpace(c.APIKey)
 	if hasControlChar(apiKey) {
 		return nil, fmt.Errorf("API 密钥包含无效控制字符")
